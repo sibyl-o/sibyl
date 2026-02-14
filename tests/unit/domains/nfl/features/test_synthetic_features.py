@@ -72,11 +72,10 @@ class TestSyntheticFeatureExtractor:
         assert isinstance(result, dict)
 
     def test_extract_returns_expected_count(self, extractor, base_features):
-        """Test that extract returns ~37 features."""
+        """Test that extract returns ~42 features."""
         result = extractor.extract(base_features)
-        # Should be around 37 features (11 interaction + 11 momentum + 15 research)
-        assert len(result) >= 35
-        assert len(result) <= 40
+        # Should be 42 features (10 interaction + 13 momentum + 19 research)
+        assert len(result) == 42
 
     def test_qb_ol_synergy_positive_elite(self, extractor, base_features):
         """Test QB-OL synergy with elite QB and elite OL."""

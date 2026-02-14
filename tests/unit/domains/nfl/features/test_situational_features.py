@@ -169,10 +169,11 @@ class TestCoachingFeatures:
 
     def test_dc_continuity_same(self, extractor, mock_db):
         """DC continuity: same coordinator."""
-        # Mock DC query
+        # Mock DC query (3 calls: OC, DC, HC)
         mock_db.fetch_one.side_effect = [
             ("Andy Reid", "Andy Reid", 1),  # OC query
             ("Steve Spagnuolo", "Steve Spagnuolo", 1),  # DC query
+            ("Andy Reid", "Andy Reid", 1),  # HC query
         ]
 
         features = extractor._coaching_features("KC", 2024)
@@ -185,6 +186,7 @@ class TestCoachingFeatures:
         mock_db.fetch_one.side_effect = [
             ("Andy Reid", "Andy Reid", 1),  # OC
             ("Jim Schwartz", "Jonathan Gannon", 0),  # DC (new)
+            ("Kevin Stefanski", "Kevin Stefanski", 1),  # HC
         ]
 
         features = extractor._coaching_features("CLE", 2024)
@@ -235,12 +237,13 @@ class TestRestFeatures:
         # Last game was week 5, this is week 6 but only 4 days (TNF)
         mock_db.fetch_one.side_effect = [
             (5,),  # last week played
-            (4,),  # DOW = Thursday
+            (4,),  # current DOW = Thursday
+            (0,),  # previous DOW = Sunday
         ]
 
         features = extractor._rest_features("KC", 2024, 6)
 
-        # Days computed as: 4 (Thu) - 0 (Sun previous week) = 4
+        # Days computed as: 7 - 3 = 4 (Thursday vs Sunday)
         assert features["is_short_week"] == 1.0
         assert features["is_long_week"] == 0.0
 

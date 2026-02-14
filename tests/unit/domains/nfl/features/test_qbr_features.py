@@ -41,14 +41,14 @@ class TestFeatureKeys:
             [(78.2,), (72.1,), (75.0,), (80.0,)],
         ]
 
-        # Mock season-to-date features
+        # Mock season-to-date features (fetch_one returns tuples)
         mock_db.fetch_one.side_effect = [
             # Starting QB
             ("00-0012345", "Patrick Mahomes", 75.5, 10),
             # Season QBR averages
-            {"season_qbr_avg": 75.0, "season_pts_added_avg": 14.0},
+            (75.0, 14.0),
             # Component averages
-            {"pass_component_avg": 73.0, "run_component_avg": 59.0, "sack_component_avg": 47.0},
+            (73.0, 59.0, 47.0),
             # Qualified check
             (True,),
             # ANY/A data
