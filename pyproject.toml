@@ -22,11 +22,18 @@ dependencies = [
 
 [project.optional-dependencies]
 claude = ["anthropic>=0.40"]
+nfl = [
+    "xgboost>=2.0",
+    "psycopg2-binary>=2.9",
+    "numpy>=1.24",
+    "pandas>=2.0",
+]
 dev = [
     "pytest>=8.0",
     "pytest-asyncio>=0.24",
     "ruff>=0.8",
     "mypy>=1.13",
+    "sibyl[nfl]",
 ]
 
 [project.scripts]
@@ -34,6 +41,9 @@ sibyl = "sibyl.cli:app"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/sibyl"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"src/sibyl/domains/nfl/models" = "sibyl/domains/nfl/models"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
