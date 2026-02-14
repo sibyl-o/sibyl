@@ -1,0 +1,214 @@
+"""
+TOML configuration loader with environment variable interpolation.
+
+Loads configuration from multiple sources, merged in priority order:
+    1. Built-in defaults (SibylConfig dataclass defaults)
+    2. User config: ~/.config/sibyl/config.toml
+    3. Project config: ./sibyl.toml
+    4. Environment variables (override specific fields)
+
+Environment variable interpolation:
+    Any string value containing "${VAR_NAME}" is replaced with the
+    environment variable's value. Useful for secrets:
+
+        [exchange.kalshi]
+        api_key = "${KALSHI_API_KEY}"
+
+Usage:
+    from sibyl.config.loader import load_config
+
+    config = load_config()  # Auto-discovers config files
+    config = load_config("/path/to/sibyl.toml")  # Explicit path
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import re
+import sys
+from pathlib import Path
+from typing import Any
+
+from sibyl.config.schema import (
+    ArbitrageStrategyConfig,
+    ClaudeValidatorConfig,
+    DirectionalStrategyConfig,
+    DomainConfig,
+    KalshiExchangeConfig,
+    MarketMakerStrategyConfig,
+    MonitoringConfig,
+    RiskConfig,
+    SibylConfig,
+    StatArbStrategyConfig,
+    StrategyConfigs,
+)
+
+logger = logging.getLogger(__name__)
+
+# Environment variable pattern: ${VAR_NAME}
+_ENV_PATTERN = re.compile(r"\$\{([^}]+)\}")
+
+# Default config file locations
+_USER_CONFIG = Path.home() / ".config" / "sibyl" / "config.toml"
+_PROJECT_CONFIG = Path("sibyl.toml")
+
+
+def load_config(path: str | Path | None = None) -> SibylConfig:
+    """Load and merge configuration from all sources.
+
+    Args:
+        path: Explicit config file path. If None, auto-discovers
+              from user and project locations.
+
+    Returns:
+        Fully resolved SibylConfig with env vars interpolated.
+    """
+    raw: dict[str, Any] = {}
+
+    # Load user config
+    if _USER_CONFIG.exists():
+        raw = _deep_merge(raw, _load_toml(_USER_CONFIG))
+        logger.debug("Loaded user config from %s", _USER_CONFIG)
+
+    # Load project config
+    if _PROJECT_CONFIG.exists():
+        raw = _deep_merge(raw, _load_toml(_PROJECT_CONFIG))
+        logger.debug("Loaded project config from %s", _PROJECT_CONFIG)
+
+    # Load explicit path (highest priority)
+    if path is not None:
+        p = Path(path)
+        if p.exists():
+            raw = _deep_merge(raw, _load_toml(p))
+            logger.debug("Loaded config from %s", p)
+        else:
+            logger.warning("Config file not found: %s", p)
+
+    # Interpolate env vars
+    raw = _interpolate_env(raw)
+
+    # Apply environment variable overrides for common fields
+    _apply_env_overrides(raw)
+
+    # Build typed config
+    return _build_config(raw)
+
+
+def _load_toml(path: Path) -> dict[str, Any]:
+    """Load a TOML file."""
+    if sys.version_info >= (3, 11):
+        import tomllib
+    else:
+        import tomli as tomllib
+
+    with open(path, "rb") as f:
+        return tomllib.load(f)
+
+
+def _interpolate_env(data: Any) -> Any:
+    """Recursively replace ${VAR} with environment variable values."""
+    if isinstance(data, str):
+        def replacer(match: re.Match) -> str:
+            var_name = match.group(1)
+            value = os.environ.get(var_name, "")
+            if not value:
+                logger.warning("Environment variable %s not set", var_name)
+            return value
+        return _ENV_PATTERN.sub(replacer, data)
+    elif isinstance(data, dict):
+        return {k: _interpolate_env(v) for k, v in data.items()}
+    elif isinstance(data, list):
+        return [_interpolate_env(v) for v in data]
+    return data
+
+
+def _apply_env_overrides(raw: dict[str, Any]) -> None:
+    """Apply well-known environment variable overrides."""
+    env_map = {
+        "KALSHI_API_KEY": ("exchange", "kalshi", "api_key"),
+        "KALSHI_USER_ID": ("exchange", "kalshi", "user_id"),
+        "KALSHI_PRIVATE_KEY_PATH": ("exchange", "kalshi", "private_key_path"),
+        "SIBYL_BANKROLL_CENTS": ("risk", "bankroll_cents"),
+        "SIBYL_PAPER_MODE": ("paper_mode",),
+        "ANTHROPIC_API_KEY": ("claude_validator", "api_key"),
+    }
+
+    for env_var, path in env_map.items():
+        value = os.environ.get(env_var)
+        if value is not None:
+            _set_nested(raw, path, value)
+
+
+def _set_nested(data: dict, path: tuple[str, ...], value: str) -> None:
+    """Set a nested dict value from a key path."""
+    for key in path[:-1]:
+        data = data.setdefault(key, {})
+
+    final_key = path[-1]
+    # Try to preserve types
+    if value.lower() in ("true", "false"):
+        data[final_key] = value.lower() == "true"
+    else:
+        try:
+            data[final_key] = int(value)
+        except ValueError:
+            try:
+                data[final_key] = float(value)
+            except ValueError:
+                data[final_key] = value
+
+
+def _deep_merge(base: dict, override: dict) -> dict:
+    """Deep merge two dicts. Override wins on conflicts."""
+    result = base.copy()
+    for key, value in override.items():
+        if key in result and isinstance(result[key], dict) and isinstance(value, dict):
+            result[key] = _deep_merge(result[key], value)
+        else:
+            result[key] = value
+    return result
+
+
+def _build_config(raw: dict[str, Any]) -> SibylConfig:
+    """Build typed SibylConfig from raw dict."""
+    exchange_kalshi = _build_dataclass(
+        KalshiExchangeConfig, raw.get("exchange", {}).get("kalshi", {})
+    )
+    risk = _build_dataclass(RiskConfig, raw.get("risk", {}))
+    monitoring = _build_dataclass(MonitoringConfig, raw.get("monitoring", {}))
+    claude = _build_dataclass(ClaudeValidatorConfig, raw.get("claude_validator", {}))
+
+    # Strategies
+    strat_raw = raw.get("strategy", {})
+    strategies = StrategyConfigs(
+        directional=_build_dataclass(DirectionalStrategyConfig, strat_raw.get("directional", {})),
+        arbitrage=_build_dataclass(ArbitrageStrategyConfig, strat_raw.get("arbitrage", {})),
+        stat_arb=_build_dataclass(StatArbStrategyConfig, strat_raw.get("stat_arb", {})),
+        market_maker=_build_dataclass(MarketMakerStrategyConfig, strat_raw.get("market_maker", {})),
+    )
+
+    # Domains
+    domains: dict[str, DomainConfig] = {}
+    for name, domain_raw in raw.get("domains", {}).items():
+        if isinstance(domain_raw, dict):
+            domains[name] = _build_dataclass(DomainConfig, domain_raw)
+
+    return SibylConfig(
+        exchange_kalshi=exchange_kalshi,
+        risk=risk,
+        strategies=strategies,
+        monitoring=monitoring,
+        domains=domains,
+        claude_validator=claude,
+        paper_mode=raw.get("paper_mode", True),
+    )
+
+
+def _build_dataclass(cls: type, data: dict[str, Any]) -> Any:
+    """Build a dataclass from a dict, ignoring unknown keys."""
+    import dataclasses
+
+    field_names = {f.name for f in dataclasses.fields(cls)}
+    filtered = {k: v for k, v in data.items() if k in field_names}
+    return cls(**filtered)

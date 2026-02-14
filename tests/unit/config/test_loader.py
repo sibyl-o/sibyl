@@ -1,0 +1,188 @@
+"""Tests for TOML config loader."""
+
+from __future__ import annotations
+
+import os
+import tempfile
+from pathlib import Path
+
+import pytest
+
+from sibyl.config.loader import (
+    _build_config,
+    _deep_merge,
+    _interpolate_env,
+    _set_nested,
+    load_config,
+)
+from sibyl.config.schema import SibylConfig
+
+
+# ============================================================
+# Environment variable interpolation
+# ============================================================
+
+
+class TestInterpolation:
+    def test_simple_var(self, monkeypatch):
+        monkeypatch.setenv("TEST_KEY", "secret123")
+        assert _interpolate_env("${TEST_KEY}") == "secret123"
+
+    def test_missing_var(self, monkeypatch):
+        monkeypatch.delenv("NONEXISTENT_VAR", raising=False)
+        assert _interpolate_env("${NONEXISTENT_VAR}") == ""
+
+    def test_nested_dict(self, monkeypatch):
+        monkeypatch.setenv("MY_KEY", "val")
+        result = _interpolate_env({"a": {"b": "${MY_KEY}"}})
+        assert result == {"a": {"b": "val"}}
+
+    def test_list(self, monkeypatch):
+        monkeypatch.setenv("X", "found")
+        result = _interpolate_env(["${X}", "plain"])
+        assert result == ["found", "plain"]
+
+    def test_non_string_passthrough(self):
+        assert _interpolate_env(42) == 42
+        assert _interpolate_env(True) is True
+
+
+# ============================================================
+# Deep merge
+# ============================================================
+
+
+class TestDeepMerge:
+    def test_flat_override(self):
+        result = _deep_merge({"a": 1}, {"a": 2})
+        assert result == {"a": 2}
+
+    def test_nested_merge(self):
+        base = {"a": {"x": 1, "y": 2}}
+        override = {"a": {"y": 3, "z": 4}}
+        result = _deep_merge(base, override)
+        assert result == {"a": {"x": 1, "y": 3, "z": 4}}
+
+    def test_new_keys_added(self):
+        result = _deep_merge({"a": 1}, {"b": 2})
+        assert result == {"a": 1, "b": 2}
+
+    def test_non_dict_replaces_dict(self):
+        result = _deep_merge({"a": {"nested": 1}}, {"a": "flat"})
+        assert result == {"a": "flat"}
+
+
+# ============================================================
+# set_nested
+# ============================================================
+
+
+class TestSetNested:
+    def test_simple_path(self):
+        data = {}
+        _set_nested(data, ("key",), "value")
+        assert data == {"key": "value"}
+
+    def test_deep_path(self):
+        data = {}
+        _set_nested(data, ("a", "b", "c"), "deep")
+        assert data == {"a": {"b": {"c": "deep"}}}
+
+    def test_bool_conversion(self):
+        data = {}
+        _set_nested(data, ("flag",), "true")
+        assert data["flag"] is True
+
+    def test_int_conversion(self):
+        data = {}
+        _set_nested(data, ("count",), "42")
+        assert data["count"] == 42
+
+    def test_float_conversion(self):
+        data = {}
+        _set_nested(data, ("rate",), "0.15")
+        assert data["rate"] == 0.15
+
+
+# ============================================================
+# Build config from raw dict
+# ============================================================
+
+
+class TestBuildConfig:
+    def test_empty_dict_returns_defaults(self):
+        config = _build_config({})
+        assert isinstance(config, SibylConfig)
+        assert config.paper_mode is True
+        assert config.risk.bankroll_cents == 100_000
+
+    def test_risk_override(self):
+        config = _build_config({"risk": {"bankroll_cents": 500_000}})
+        assert config.risk.bankroll_cents == 500_000
+
+    def test_strategy_config(self):
+        config = _build_config({
+            "strategy": {"directional": {"min_edge_cents": 10}}
+        })
+        assert config.strategies.directional.min_edge_cents == 10
+
+    def test_domain_config(self):
+        config = _build_config({
+            "domains": {"nfl": {"enabled": True, "model_dir": "/models/nfl"}}
+        })
+        assert "nfl" in config.domains
+        assert config.domains["nfl"].model_dir == "/models/nfl"
+
+    def test_unknown_keys_ignored(self):
+        """Unknown keys in TOML don't crash the loader."""
+        config = _build_config({"risk": {"bankroll_cents": 100, "unknown_field": True}})
+        assert config.risk.bankroll_cents == 100
+
+
+# ============================================================
+# Full load_config with TOML file
+# ============================================================
+
+
+class TestLoadConfig:
+    def test_load_from_file(self, tmp_path):
+        toml_content = b"""
+paper_mode = false
+
+[risk]
+bankroll_cents = 200_000
+max_daily_loss_pct = 0.05
+
+[exchange.kalshi]
+base_url = "https://demo-api.kalshi.co"
+"""
+        config_path = tmp_path / "test.toml"
+        config_path.write_bytes(toml_content)
+        config = load_config(config_path)
+        assert config.paper_mode is False
+        assert config.risk.bankroll_cents == 200_000
+        assert config.exchange_kalshi.base_url == "https://demo-api.kalshi.co"
+
+    def test_load_missing_file_returns_defaults(self):
+        config = load_config("/nonexistent/path.toml")
+        assert isinstance(config, SibylConfig)
+        assert config.paper_mode is True
+
+    def test_env_var_override(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("KALSHI_API_KEY", "test-key-123")
+        toml_content = b"paper_mode = true\n"
+        config_path = tmp_path / "test.toml"
+        config_path.write_bytes(toml_content)
+        config = load_config(config_path)
+        assert config.exchange_kalshi.api_key == "test-key-123"
+
+    def test_env_interpolation_in_toml(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("MY_SECRET", "s3cr3t")
+        toml_content = b"""
+[exchange.kalshi]
+api_key = "${MY_SECRET}"
+"""
+        config_path = tmp_path / "test.toml"
+        config_path.write_bytes(toml_content)
+        config = load_config(config_path)
+        assert config.exchange_kalshi.api_key == "s3cr3t"

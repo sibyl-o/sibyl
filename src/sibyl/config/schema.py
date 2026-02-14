@@ -1,0 +1,144 @@
+"""
+Configuration schema for Sibyl trading system.
+
+Defines typed configuration dataclasses that mirror the TOML config file
+structure. Supports environment variable interpolation for secrets.
+
+Sections:
+    [exchange.kalshi] — Kalshi API credentials and endpoints
+    [risk] — Risk management parameters
+    [strategy.*] — Per-strategy configuration
+    [monitoring] — Alerting and logging
+    [domains.*] — Per-domain plugin configuration
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+
+@dataclass
+class KalshiExchangeConfig:
+    """Kalshi exchange connection settings."""
+
+    api_key: str = ""
+    user_id: str = ""
+    private_key_path: str = ""
+    base_url: str = "https://trading-api.kalshi.com"
+    ws_url: str = "wss://trading-api.kalshi.com/trade-api/ws/v2"
+
+
+@dataclass
+class RiskConfig:
+    """Global risk management parameters."""
+
+    bankroll_cents: int = 100_000  # $1,000 default
+    max_daily_loss_pct: float = 0.10  # 10% daily loss → kill switch
+    max_drawdown_pct: float = 0.20  # 20% drawdown → kill switch
+    max_consecutive_errors: int = 10
+    max_position_per_contract: int = 200
+    max_total_exposure_pct: float = 0.50  # 50% of bankroll max exposed
+    enforce_feature_health: bool = True
+    enforce_kill_switch: bool = True
+    enforce_position_limits: bool = True
+
+
+@dataclass
+class DirectionalStrategyConfig:
+    """Directional strategy parameters."""
+
+    enabled: bool = True
+    min_edge_cents: int = 5
+    max_contracts_per_signal: int = 50
+    kelly_fraction_cap: float = 0.25
+    use_meta_labeling: bool = True
+    min_meta_prob: float = 0.40
+    prediction_cache_seconds: int = 300
+
+
+@dataclass
+class ArbitrageStrategyConfig:
+    """Arbitrage strategy parameters."""
+
+    enabled: bool = True
+    min_edge_cents: int = 3
+    max_contracts_per_signal: int = 100
+    cooldown_seconds: int = 10
+
+
+@dataclass
+class StatArbStrategyConfig:
+    """Statistical arbitrage parameters."""
+
+    enabled: bool = False  # Off by default — needs pair definitions
+    z_score_threshold: float = 2.0
+    lookback_window: int = 100
+    min_observations: int = 20
+    max_contracts_per_signal: int = 50
+
+
+@dataclass
+class MarketMakerStrategyConfig:
+    """Market maker parameters."""
+
+    enabled: bool = False
+    base_spread_cents: int = 2
+    max_inventory: int = 100
+    quote_size: int = 10
+    uncertainty_multiplier: float = 4.0
+
+
+@dataclass
+class StrategyConfigs:
+    """All strategy configurations."""
+
+    directional: DirectionalStrategyConfig = field(default_factory=DirectionalStrategyConfig)
+    arbitrage: ArbitrageStrategyConfig = field(default_factory=ArbitrageStrategyConfig)
+    stat_arb: StatArbStrategyConfig = field(default_factory=StatArbStrategyConfig)
+    market_maker: MarketMakerStrategyConfig = field(default_factory=MarketMakerStrategyConfig)
+
+
+@dataclass
+class MonitoringConfig:
+    """Monitoring and alerting configuration."""
+
+    log_trades: bool = True
+    log_dir: str = ""
+    alert_on_kill_switch: bool = True
+    alert_on_drawdown_pct: float = 0.10  # Alert at 10% drawdown
+    pnl_snapshot_interval_seconds: int = 60
+
+
+@dataclass
+class DomainConfig:
+    """Per-domain plugin configuration."""
+
+    enabled: bool = True
+    model_dir: str = ""
+    extra: dict = field(default_factory=dict)
+
+
+@dataclass
+class ClaudeValidatorConfig:
+    """Claude signal validator configuration."""
+
+    enabled: bool = False
+    api_key: str = ""
+    model: str = "claude-sonnet-4-5-20250929"
+    timeout_seconds: float = 10.0
+
+
+@dataclass
+class SibylConfig:
+    """Top-level configuration for the Sibyl trading system.
+
+    Maps 1:1 with the TOML config file structure.
+    """
+
+    exchange_kalshi: KalshiExchangeConfig = field(default_factory=KalshiExchangeConfig)
+    risk: RiskConfig = field(default_factory=RiskConfig)
+    strategies: StrategyConfigs = field(default_factory=StrategyConfigs)
+    monitoring: MonitoringConfig = field(default_factory=MonitoringConfig)
+    domains: dict[str, DomainConfig] = field(default_factory=dict)
+    claude_validator: ClaudeValidatorConfig = field(default_factory=ClaudeValidatorConfig)
+    paper_mode: bool = True  # Default to paper trading (safe)

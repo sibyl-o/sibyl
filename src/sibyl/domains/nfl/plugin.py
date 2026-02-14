@@ -1,0 +1,127 @@
+"""
+NFL domain plugin for Sibyl.
+
+The first and reference implementation of the domain plugin system.
+Bundles the NFL contract parser and prediction model adapter.
+
+Usage:
+    from sibyl.domains.nfl.plugin import NFLDomainPlugin
+    from sibyl.domains.registry import DomainRegistry
+
+    registry = DomainRegistry()
+    registry.register(NFLDomainPlugin())
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from sibyl.domains.base import ContractParser, DomainPlugin, PredictionModel
+from sibyl.domains.nfl.model import NFLPredictionModel
+from sibyl.domains.nfl.parser import NFLContractParser
+
+# NFL-specific feature groups for the FeatureHealthChecker
+NFL_FEATURE_GROUPS = {
+    "base_offensive": {
+        "prefixes": ["home_off_", "away_off_"],
+        "min_count": 40,
+        "critical": True,
+        "source": "mart.team_offensive_stats",
+    },
+    "base_defensive": {
+        "prefixes": ["home_def_", "away_def_"],
+        "min_count": 30,
+        "critical": True,
+        "source": "mart.team_defensive_stats",
+    },
+    "nextgen": {
+        "prefixes": ["home_ngs_", "away_ngs_"],
+        "min_count": 20,
+        "critical": True,
+        "source": "nextgen_passing/rushing/receiving",
+    },
+    "qbr": {
+        "prefixes": ["home_qbr_", "away_qbr_"],
+        "min_count": 10,
+        "critical": True,
+        "source": "ESPN QBR API",
+    },
+    "injury": {
+        "prefixes": ["home_injury_", "away_injury_", "injury_"],
+        "min_count": 8,
+        "critical": True,
+        "source": "nflreadr injuries",
+    },
+    "turnover_luck": {
+        "prefixes": ["to_"],
+        "min_count": 10,
+        "critical": False,
+        "source": "derived from plays",
+    },
+    "primetime": {
+        "prefixes": ["pt_"],
+        "min_count": 5,
+        "critical": False,
+        "source": "game schedule",
+    },
+    "strength_of_victory": {
+        "prefixes": ["sov_"],
+        "min_count": 8,
+        "critical": False,
+        "source": "derived from games",
+    },
+    "rest": {
+        "prefixes": ["rest_", "is_home_", "is_away_", "home_days_", "away_days_"],
+        "min_count": 4,
+        "critical": False,
+        "source": "game schedule",
+    },
+    "semantic": {
+        "prefixes": ["sem_"],
+        "min_count": 20,
+        "critical": False,
+        "source": "Ollama/MLX LLM inference",
+    },
+    "synthetic": {
+        "prefixes": ["syn_", "mom_", "res_"],
+        "min_count": 20,
+        "critical": False,
+        "source": "derived features",
+    },
+}
+
+
+class NFLDomainPlugin(DomainPlugin):
+    """NFL domain plugin — the reference implementation.
+
+    Provides NFL-specific contract parsing (KXNFL-* IDs) and prediction
+    model adaptation (wraps GameOutcomeModel from nfl-analytics).
+    """
+
+    def __init__(self, model_dir: str = "") -> None:
+        self._model_dir = model_dir
+        self._parser = NFLContractParser()
+        self._model: NFLPredictionModel | None = None
+
+    @property
+    def name(self) -> str:
+        return "nfl"
+
+    def get_model(self) -> PredictionModel:
+        if self._model is None:
+            self._model = NFLPredictionModel(model_dir=self._model_dir)
+        return self._model
+
+    def get_parser(self) -> ContractParser:
+        return self._parser
+
+    def configure(self, config: dict[str, Any]) -> None:
+        if "model_dir" in config:
+            self._model_dir = config["model_dir"]
+            # Reset model so it's re-created with new config
+            self._model = None
+
+    @property
+    def feature_groups(self) -> dict[str, dict]:
+        """NFL-specific feature groups for the FeatureHealthChecker."""
+        return NFL_FEATURE_GROUPS

@@ -1,0 +1,88 @@
+# Sibyl — Prediction Market Trading System Configuration
+# Copy to ~/.config/sibyl/config.toml or ./sibyl.toml
+
+# Paper mode: true = simulated trading (default, safe)
+paper_mode = true
+
+# ─────────────────────────────────────────────
+# Exchange: Kalshi
+# ─────────────────────────────────────────────
+[exchange.kalshi]
+api_key = "${KALSHI_API_KEY}"
+user_id = "${KALSHI_USER_ID}"
+private_key_path = "${KALSHI_PRIVATE_KEY_PATH}"
+base_url = "https://trading-api.kalshi.com"
+ws_url = "wss://trading-api.kalshi.com/trade-api/ws/v2"
+
+# ─────────────────────────────────────────────
+# Risk Management
+# ─────────────────────────────────────────────
+[risk]
+bankroll_cents = 100_000        # $1,000
+max_daily_loss_pct = 0.10       # 10% daily loss → kill switch
+max_drawdown_pct = 0.20         # 20% total drawdown → kill switch
+max_consecutive_errors = 10
+max_position_per_contract = 200
+max_total_exposure_pct = 0.50   # 50% of bankroll max
+enforce_feature_health = true
+enforce_kill_switch = true
+enforce_position_limits = true
+
+# ─────────────────────────────────────────────
+# Strategies
+# ─────────────────────────────────────────────
+[strategy.directional]
+enabled = true
+min_edge_cents = 5
+max_contracts_per_signal = 50
+kelly_fraction_cap = 0.25
+use_meta_labeling = true
+min_meta_prob = 0.40
+
+[strategy.arbitrage]
+enabled = true
+min_edge_cents = 3
+max_contracts_per_signal = 100
+cooldown_seconds = 10
+
+[strategy.stat_arb]
+enabled = false                 # Enable after defining pairs
+z_score_threshold = 2.0
+lookback_window = 100
+min_observations = 20
+
+[strategy.market_maker]
+enabled = false
+base_spread_cents = 2
+max_inventory = 100
+quote_size = 10
+
+# ─────────────────────────────────────────────
+# Monitoring
+# ─────────────────────────────────────────────
+[monitoring]
+log_trades = true
+log_dir = ""                    # Empty = current directory
+alert_on_kill_switch = true
+alert_on_drawdown_pct = 0.10
+pnl_snapshot_interval_seconds = 60
+
+# ─────────────────────────────────────────────
+# Claude Signal Validator (optional)
+# ─────────────────────────────────────────────
+[claude_validator]
+enabled = false
+api_key = "${ANTHROPIC_API_KEY}"
+model = "claude-sonnet-4-5-20250929"
+timeout_seconds = 10.0
+
+# ─────────────────────────────────────────────
+# Domain Plugins
+# ─────────────────────────────────────────────
+[domains.nfl]
+enabled = true
+model_dir = "models/production/game_outcome_v2"
+
+# [domains.crypto]
+# enabled = false
+# model_dir = ""

@@ -1,0 +1,155 @@
+"""
+Domain plugin abstractions for the Sibyl prediction market system.
+
+Domains represent knowledge areas (NFL, crypto, politics, weather) that
+produce probability estimates for prediction market contracts. Each domain
+provides:
+
+1. A PredictionModel — produces probability estimates from contract IDs
+2. A ContractParser — identifies which contracts belong to this domain
+3. A DomainPlugin — bundles the above for registration
+
+The core trading system is domain-agnostic. It discovers domains at startup
+via the DomainRegistry and routes contracts to the correct domain's model.
+
+Usage:
+    from sibyl.domains.base import DomainPlugin, PredictionModel, ContractParser
+
+    class MyPlugin(DomainPlugin):
+        name = "crypto"
+        def get_model(self) -> PredictionModel: ...
+        def get_parser(self) -> ContractParser: ...
+"""
+
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from dataclasses import dataclass, field
+from typing import Any
+
+
+@dataclass
+class ContractMetadata:
+    """Parsed metadata from a contract ID.
+
+    Each domain's ContractParser extracts domain-specific fields.
+    Common fields are defined here; domain-specific data goes in `extra`.
+    """
+
+    domain: str  # e.g., "nfl", "crypto", "politics"
+    contract_type: str  # e.g., "win", "spread", "total", "binary"
+    raw_id: str  # Original contract ID
+    extra: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def cache_key(self) -> str:
+        """Key for caching predictions related to this contract."""
+        return f"{self.domain}:{self.raw_id}"
+
+
+class PredictionModel(ABC):
+    """Domain-specific model that produces probability estimates.
+
+    Each domain implements this to bridge its ML models into the
+    trading system. The predict() method returns a probability (0-1)
+    that the YES outcome of a contract will occur.
+
+    Models are heavy (load ML artifacts) and should be instantiated once,
+    then reused across many predict() calls.
+    """
+
+    @abstractmethod
+    def predict(self, contract_id: str, metadata: ContractMetadata, **context: Any) -> float:
+        """Produce a probability estimate for a contract.
+
+        Args:
+            contract_id: The exchange contract ID.
+            metadata: Parsed contract metadata from the domain's parser.
+            **context: Additional context (e.g., season, week for NFL).
+
+        Returns:
+            Probability (0.0-1.0) that the YES outcome occurs.
+        """
+
+    @abstractmethod
+    def predict_full(
+        self, contract_id: str, metadata: ContractMetadata, **context: Any
+    ) -> dict[str, Any]:
+        """Produce full prediction output including uncertainty.
+
+        Returns a dict with at minimum:
+        - "probability": float (0.0-1.0)
+        - "confidence": float (0.0-1.0)
+
+        Domain-specific keys (e.g., "spread", "total_points") are allowed.
+        """
+
+    def load(self) -> None:
+        """Load model artifacts. Called once at startup.
+
+        Override if your model needs to load files, connect to services, etc.
+        Default: no-op.
+        """
+
+    def unload(self) -> None:
+        """Release model resources. Called on shutdown.
+
+        Default: no-op.
+        """
+
+
+class ContractParser(ABC):
+    """Parses exchange contract IDs into domain-specific metadata.
+
+    Each domain implements this to identify which contracts it can handle
+    and extract structured information from contract ID strings.
+
+    The DomainRegistry uses can_handle() to route contracts to the
+    correct domain.
+    """
+
+    @abstractmethod
+    def can_handle(self, contract_id: str) -> bool:
+        """Check if this parser can handle a contract ID.
+
+        Should be fast (regex match or prefix check). Called on every
+        market data update to route contracts to domains.
+        """
+
+    @abstractmethod
+    def parse(self, contract_id: str) -> ContractMetadata | None:
+        """Parse a contract ID into structured metadata.
+
+        Returns None if the contract ID doesn't match expected patterns
+        (even if can_handle() returned True — defensive).
+        """
+
+
+class DomainPlugin(ABC):
+    """Registers a domain (NFL, crypto, politics) with the system.
+
+    Each domain plugin bundles a PredictionModel and ContractParser.
+    Plugins are discovered and registered at startup by the DomainRegistry.
+    """
+
+    @property
+    @abstractmethod
+    def name(self) -> str:
+        """Domain identifier (e.g., 'nfl', 'crypto', 'politics')."""
+
+    @abstractmethod
+    def get_model(self) -> PredictionModel:
+        """Create or return the domain's prediction model."""
+
+    @abstractmethod
+    def get_parser(self) -> ContractParser:
+        """Create or return the domain's contract parser."""
+
+    def configure(self, config: dict[str, Any]) -> None:
+        """Apply configuration to this plugin.
+
+        Called by the system after registration with domain-specific
+        config from the TOML config file.
+
+        Default: no-op.
+        """
