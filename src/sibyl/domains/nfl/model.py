@@ -1,26 +1,30 @@
-"""
-NFL prediction model adapter for Sibyl.
+"""NFL prediction model — self-contained XGBoost inference.
 
-Wraps an external GameOutcomeModel (from nfl-analytics or standalone
-model artifacts) as a sibyl PredictionModel. This is the adapter layer
-between domain-specific ML models and the generic trading system.
+Loads 3 XGBoost model artifacts (spread, total, win probability) and runs
+inference using the NFLFeatureExtractor orchestrator. Replaces the nfl-analytics
+GameOutcomeModel dependency with a standalone implementation.
 
-The model produces:
-- Win probability: Direct probability for win contracts
-- Spread probability: P(home covers line) via normal CDF
-- Total probability: P(total > line) via normal CDF
+Produces:
+- Win probability: Direct from XGBClassifier
+- Spread probability: P(home covers line) via normal CDF (math.erfc)
+- Total probability: P(total > line) via normal CDF (math.erfc)
 
 Usage:
     from sibyl.domains.nfl.model import NFLPredictionModel
 
-    model = NFLPredictionModel(model_dir="models/production/game_outcome_v2")
+    model = NFLPredictionModel(model_dir="path/to/game_outcome_v2")
     model.load()
     prob = model.predict("KXNFL-26-WIN-KC", metadata, week=5)
 """
 
 from __future__ import annotations
 
+import json
 import logging
+import math
+import time
+from importlib import resources
+from pathlib import Path
 from typing import Any
 
 from sibyl.domains.base import ContractMetadata, PredictionModel
@@ -28,22 +32,40 @@ from sibyl.domains.base import ContractMetadata, PredictionModel
 logger = logging.getLogger(__name__)
 
 
+def _normal_cdf(x: float, loc: float = 0.0, scale: float = 1.0) -> float:
+    """Standard normal CDF without scipy.
+
+    Uses math.erfc: Phi(z) = 0.5 * erfc(-z / sqrt(2))
+    """
+    z = (x - loc) / scale
+    return 0.5 * math.erfc(-z / math.sqrt(2))
+
+
+def _default_model_dir() -> Path:
+    """Resolve the bundled model artifacts directory."""
+    return Path(__file__).parent / "models" / "game_outcome_v2"
+
+
 class NFLPredictionModel(PredictionModel):
-    """Adapter wrapping a GameOutcomeModel as a sibyl PredictionModel.
+    """Self-contained XGBoost model for NFL game outcome predictions.
 
-    The actual model loading is optional — if the underlying model isn't
-    available (no nfl-analytics dependency), the adapter logs a warning
-    and returns None from predict methods.
-
-    For production use, inject the model via set_model() or ensure the
-    model artifacts are available at model_dir.
+    Loads model artifacts from JSON files (no pickle). Uses NFLFeatureExtractor
+    for feature generation and math.erfc for probability conversion (no scipy).
     """
 
-    def __init__(self, model_dir: str = "") -> None:
+    def __init__(self, model_dir: str = "", db: Any = None) -> None:
         self._model_dir = model_dir
-        self._model: Any = None  # Will be GameOutcomeModel if available
-        self._current_week: int | None = None
+        self._db = db
+        self._spread_model: Any = None
+        self._total_model: Any = None
+        self._win_prob_model: Any = None
+        self._feature_names: list[str] | None = None
+        self._feature_extractor: Any = None
+        self._spread_std: float = 13.5  # From metadata
+        self._total_std: float = 13.1
+        self._loaded: bool = False
         self._current_season: int | None = None
+        self._current_week: int | None = None
 
     def set_week(self, season: int, week: int) -> None:
         """Set the current season/week for feature extraction."""
@@ -51,40 +73,76 @@ class NFLPredictionModel(PredictionModel):
         self._current_week = week
 
     def set_model(self, model: Any) -> None:
-        """Inject a model instance directly (for testing or custom models)."""
-        self._model = model
+        """Inject a single model instance for all three targets (testing)."""
+        self._spread_model = model
+        self._total_model = model
+        self._win_prob_model = model
+        self._feature_names = []
+        self._loaded = True
 
     def load(self) -> None:
-        """Load model artifacts from model_dir.
+        """Load XGBoost model artifacts from model_dir.
 
-        Attempts to import GameOutcomeModel from nfl-analytics.
-        Falls back gracefully if not available.
+        Loads 3 JSON models (spread, total, win_prob), feature names,
+        and metadata with uncertainty estimates.
         """
-        if self._model is not None:
-            return  # Already loaded or injected
+        if self._loaded:
+            return
 
-        if not self._model_dir:
-            logger.info("NFLPredictionModel: no model_dir specified, model not loaded")
+        model_path = Path(self._model_dir) if self._model_dir else _default_model_dir()
+
+        if not model_path.exists():
+            logger.info("Model directory %s not found, model not loaded", model_path)
             return
 
         try:
-            # Try to import from nfl-analytics (optional dependency)
-            from py.models.game_outcome_model_fixed import GameOutcomeModel
-
-            self._model = GameOutcomeModel(model_dir=self._model_dir)
-            self._model.load_models()
-            logger.info("Loaded GameOutcomeModel from %s", self._model_dir)
+            import xgboost as xgb
         except ImportError:
-            logger.info(
-                "GameOutcomeModel not available (nfl-analytics not installed). "
-                "Inject a model via set_model() for production use."
+            logger.warning(
+                "xgboost not installed. Install with: pip install 'sibyl[nfl]'"
             )
+            return
+
+        try:
+            # Load 3 models
+            self._spread_model = xgb.XGBRegressor()
+            self._spread_model.load_model(str(model_path / "spread_model.json"))
+
+            self._total_model = xgb.XGBRegressor()
+            self._total_model.load_model(str(model_path / "total_model.json"))
+
+            self._win_prob_model = xgb.XGBClassifier()
+            self._win_prob_model.load_model(str(model_path / "win_prob_model.json"))
+
+            # Load feature names (defines feature vector order)
+            with open(model_path / "feature_names.json") as f:
+                self._feature_names = json.load(f)
+
+            # Load metadata for uncertainty estimates
+            meta_path = model_path / "metadata.json"
+            if meta_path.exists():
+                with open(meta_path) as f:
+                    metadata = json.load(f)
+                self._spread_std = metadata.get("spread_uncertainty", 13.5)
+                self._total_std = metadata.get("total_uncertainty", 13.1)
+
+            self._loaded = True
+            logger.info(
+                "Loaded NFL models from %s (%d features, spread_std=%.1f, total_std=%.1f)",
+                model_path, len(self._feature_names), self._spread_std, self._total_std,
+            )
+
         except Exception:
-            logger.exception("Failed to load GameOutcomeModel from %s", self._model_dir)
+            logger.exception("Failed to load NFL models from %s", model_path)
 
     def unload(self) -> None:
         """Release model resources."""
-        self._model = None
+        self._spread_model = None
+        self._total_model = None
+        self._win_prob_model = None
+        self._feature_names = None
+        self._feature_extractor = None
+        self._loaded = False
 
     def predict(self, contract_id: str, metadata: ContractMetadata, **context: Any) -> float:
         """Predict probability for an NFL contract.
@@ -98,7 +156,7 @@ class NFLPredictionModel(PredictionModel):
         self, contract_id: str, metadata: ContractMetadata, **context: Any
     ) -> dict[str, Any]:
         """Produce full prediction including spread, total, win_prob, and uncertainty."""
-        if self._model is None:
+        if not self._loaded:
             return {"probability": 0.5, "confidence": 0.0}
 
         home_team = metadata.extra.get("home_team", "")
@@ -107,45 +165,55 @@ class NFLPredictionModel(PredictionModel):
         week = context.get("week", self._current_week)
 
         if not away_team:
-            # Win contracts don't have opponent in the ID
             return {"probability": 0.5, "confidence": 0.0}
 
         try:
-            result = self._model.predict(
-                home_team=home_team,
-                away_team=away_team,
-                season=season,
-                week=week,
+            import numpy as np
+
+            # Extract features via orchestrator
+            features = self._get_features(home_team, away_team, season, week)
+
+            # Build feature vector in training order
+            X = np.array(
+                [[features.get(col, 0.0) for col in self._feature_names]],
+                dtype=np.float32,
             )
 
-            # Convert model output to probability for this contract type
-            contract_type = metadata.contract_type
-            home_win_prob = result["home_win_probability"]
-            home_spread = result["home_spread"]
-            total_points = result["total_points"]
-            spread_std = result.get("spread_std", 3.5)
-            total_std = result.get("total_std", 5.0)
+            # Run inference
+            home_spread = float(self._spread_model.predict(X)[0])
+            total_points = float(self._total_model.predict(X)[0])
+            home_win_prob = float(self._win_prob_model.predict_proba(X)[0, 1])
 
+            # Convert to contract probability
             prob = self._contract_probability(
-                contract_type, metadata, home_win_prob, home_spread,
-                total_points, spread_std, total_std,
+                metadata.contract_type, metadata,
+                home_win_prob, home_spread, total_points,
             )
 
-            confidence = max(0.1, 1.0 - (spread_std / 20.0))
+            confidence = max(0.1, 1.0 - (self._spread_std / 20.0))
 
             return {
                 "probability": prob,
                 "confidence": confidence,
-                "home_spread": home_spread,
-                "total_points": total_points,
-                "home_win_probability": home_win_prob,
-                "spread_std": spread_std,
-                "total_std": total_std,
+                "home_spread": round(home_spread, 1),
+                "total_points": round(total_points, 1),
+                "home_win_probability": round(home_win_prob, 3),
+                "spread_std": round(self._spread_std, 2),
+                "total_std": round(self._total_std, 2),
             }
 
         except Exception:
-            logger.exception("NFLPredictionModel.predict_full failed for %s", contract_id)
+            logger.exception("predict_full failed for %s", contract_id)
             return {"probability": 0.5, "confidence": 0.0}
+
+    def _get_features(
+        self, home_team: str, away_team: str, season: int, week: int | None
+    ) -> dict[str, float]:
+        """Get features from the orchestrator, creating it lazily."""
+        if self._feature_extractor is None:
+            from sibyl.domains.nfl.features.extractor import NFLFeatureExtractor
+            self._feature_extractor = NFLFeatureExtractor(self._db)
+        return self._feature_extractor.extract(home_team, away_team, season, week or 1)
 
     def _contract_probability(
         self,
@@ -154,8 +222,6 @@ class NFLPredictionModel(PredictionModel):
         home_win_prob: float,
         home_spread: float,
         total_points: float,
-        spread_std: float,
-        total_std: float,
     ) -> float:
         """Convert model outputs to probability for a specific contract type."""
         if contract_type == "win":
@@ -165,18 +231,16 @@ class NFLPredictionModel(PredictionModel):
             line = metadata.extra.get("line")
             if line is None:
                 return 0.5
-            from scipy.stats import norm
-
-            prob = float(norm.cdf(home_spread + line, loc=0, scale=spread_std))
+            # P(home_spread + line > 0) — positive line means home is underdog
+            prob = _normal_cdf(home_spread + line, loc=0, scale=self._spread_std)
             return max(0.01, min(0.99, prob))
 
         if contract_type == "total":
             line = metadata.extra.get("line")
             if line is None:
                 return 0.5
-            from scipy.stats import norm
-
-            prob = 1.0 - float(norm.cdf(line, loc=total_points, scale=total_std))
+            # P(total > line) = 1 - Phi((line - total_points) / std)
+            prob = 1.0 - _normal_cdf(line, loc=total_points, scale=self._total_std)
             return max(0.01, min(0.99, prob))
 
         return 0.5
