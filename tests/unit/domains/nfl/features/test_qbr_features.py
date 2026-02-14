@@ -85,9 +85,9 @@ class TestANYAComputation:
         mock_db.fetch_one.side_effect = [
             ("00-0012345", "QB Name", 70.0, 9),
             # Season QBR (not used in ANY/A test)
-            {"season_qbr_avg": 70.0, "season_pts_added_avg": 10.0},
+            (70.0, 10.0),
             # Component averages (not used)
-            {"pass_component_avg": 65.0, "run_component_avg": 55.0, "sack_component_avg": 50.0},
+            (65.0, 55.0, 50.0),
             # Qualified
             (True,),
             # ANY/A data: (pass_yds=1000, pass_td=10, int=5, sack_yds=50, att=300, sacks=20)
@@ -114,8 +114,8 @@ class TestANYAComputation:
         """ANY/A returns default when no attempts (division by zero)."""
         mock_db.fetch_one.side_effect = [
             ("00-0012345", "QB", 50.0, 5),
-            {"season_qbr_avg": 50.0, "season_pts_added_avg": 0.0},
-            {"pass_component_avg": 50.0, "run_component_avg": 50.0, "sack_component_avg": 50.0},
+            (50.0, 0.0),
+            (50.0, 50.0, 50.0),
             (True,),
             # Zero attempts + sacks → division by zero
             (500, 5, 2, 30, 0, 0),
@@ -166,8 +166,8 @@ class TestNoQualifiedQB:
         # Mock unqualified backup QB
         mock_db.fetch_one.side_effect = [
             ("00-0099999", "Backup QB", 45.0, 3),
-            {"season_qbr_avg": 45.0, "season_pts_added_avg": -2.0},
-            {"pass_component_avg": 45.0, "run_component_avg": 50.0, "sack_component_avg": 55.0},
+            (45.0, -2.0),
+            (45.0, 50.0, 55.0),
             (False,),  # Not qualified
             (200, 1, 3, 40, 50, 5),
         ]
@@ -195,8 +195,8 @@ class TestQBRConsistency:
         """All QBR values identical → consistency ≈ 1.0."""
         mock_db.fetch_one.side_effect = [
             ("00-0012345", "QB", 70.0, 10),
-            {"season_qbr_avg": 70.0, "season_pts_added_avg": 10.0},
-            {"pass_component_avg": 65.0, "run_component_avg": 55.0, "sack_component_avg": 50.0},
+            (70.0, 10.0),
+            (65.0, 55.0, 50.0),
             (True,),
             (1000, 10, 5, 50, 300, 20),
         ]
@@ -217,8 +217,8 @@ class TestQBRConsistency:
         """Volatile QB (boom/bust) → low consistency."""
         mock_db.fetch_one.side_effect = [
             ("00-0012345", "Volatile QB", 60.0, 8),
-            {"season_qbr_avg": 60.0, "season_pts_added_avg": 5.0},
-            {"pass_component_avg": 60.0, "run_component_avg": 50.0, "sack_component_avg": 50.0},
+            (60.0, 5.0),
+            (60.0, 50.0, 50.0),
             (True,),
             (900, 8, 7, 60, 280, 18),
         ]
@@ -243,8 +243,8 @@ class TestQBRConsistency:
         """Only 1 game → return default consistency (can't compute std)."""
         mock_db.fetch_one.side_effect = [
             ("00-0012345", "Rookie QB", 55.0, 2),
-            {"season_qbr_avg": 55.0, "season_pts_added_avg": 1.0},
-            {"pass_component_avg": 55.0, "run_component_avg": 50.0, "sack_component_avg": 50.0},
+            (55.0, 1.0),
+            (55.0, 50.0, 50.0),
             (True,),
             (300, 2, 1, 20, 80, 5),
         ]

@@ -72,16 +72,35 @@ class TestOffensiveFeatures:
         """Test offensive features returns expected structure."""
         # Mock _get_recent_game_ids to return 4 games
         extractor._get_recent_game_ids = MagicMock(
-            return_value=make_game_rows(
-                ("2024_01_KC_BUF", 2024, 1),
-                ("2023_18_KC_LAC", 2023, 18),
-                ("2023_17_KC_CIN", 2023, 17),
-                ("2023_16_KC_NE", 2023, 16),
-            )
+            return_value=["2024_01_KC_BUF", "2023_18_KC_LAC", "2023_17_KC_CIN", "2023_16_KC_NE"]
         )
 
-        # Mock fetch_one to return realistic stats
-        mock_db.fetch_one.return_value = make_play_stats(avg_epa=0.15, success_rate=0.50)
+        # Mock fetch_one to return tuple of stats (23 fields for offensive)
+        mock_db.fetch_one.return_value = (
+            0.15,  # avg_epa_per_play
+            0.50,  # success_rate
+            0.22,  # explosive_play_rate
+            0.16,  # stuff_rate
+            0.37,  # first_down_rate
+            0.42,  # third_down_conv_rate
+            0.18,  # pass_epa_per_play
+            0.52,  # pass_success_rate
+            7.2,   # avg_yds_per_pass
+            0.66,  # completion_pct
+            0.05,  # sack_rate
+            0.12,  # rush_epa_per_play
+            0.48,  # rush_success_rate
+            4.5,   # avg_yds_per_rush
+            0.018, # turnover_rate
+            0.048, # penalty_rate
+            0.58,  # rz_tds_per_game
+            68.0,  # avg_plays
+            24.5,  # avg_points
+            355.0, # avg_yards
+            245.0, # avg_pass_yards
+            110.0, # avg_rush_yards
+            0.38,  # scoring_drives_pct
+        )
 
         features = extractor.extract_offensive("KC", 2024, 2)
 

@@ -250,7 +250,11 @@ class TestRestFeatures:
     def test_bye_week_recovery(self, extractor, mock_db):
         """Bye week: 14 days since last game."""
         # Last game was week 4, this is week 6 (bye in week 5)
-        mock_db.fetch_one.return_value = (4,)  # last week played
+        mock_db.fetch_one.side_effect = [
+            (4,),  # last week played
+            (0,),  # current DOW = Sunday
+            (0,),  # previous DOW = Sunday
+        ]
 
         features = extractor._rest_features("KC", 2024, 6)
 
@@ -270,15 +274,17 @@ class TestRestFeatures:
 
     def test_mini_bye(self, extractor, mock_db):
         """Mini bye: Monday night to next Sunday."""
-        # Last game was week 5, this is week 6, 10 days rest
+        # Last game was week 5 (Monday), this is week 6 (Sunday), 6 days rest
         mock_db.fetch_one.side_effect = [
             (5,),  # last week
+            (0,),  # current game is Sunday
             (1,),  # previous game was Monday (DOW=1)
         ]
 
         features = extractor._rest_features("KC", 2024, 6)
 
-        assert features["is_long_week"] == 1.0  # >9 days
+        # 7 - 1 = 6 days (Monday to Sunday)
+        assert features["days_since_last_game"] == 6.0
 
 
 class TestInjuryFeatures:
@@ -351,26 +357,22 @@ class TestExtractIntegration:
                 0,  # Sunday
                 20,  # 8pm
             ),
-            # OC query
+            # Home coaching (3 queries: OC, DC, HC)
             ("Eric Bieniemy", "Eric Bieniemy", 1),
-            # DC query
             ("Steve Spagnuolo", "Steve Spagnuolo", 1),
-            # HC query
             ("Andy Reid", "Andy Reid", 1),
-            # Last game week (home)
-            (5,),
-            # Last game DOW (home)
-            (0,),  # Sunday
-            # OC query (away)
+            # Away coaching (3 queries: OC, DC, HC)
             ("Ken Dorsey", "Brian Daboll", 0),
-            # DC query (away)
             ("Leslie Frazier", "Leslie Frazier", 1),
-            # HC query (away)
             ("Sean McDermott", "Sean McDermott", 1),
-            # Last game week (away)
+            # Home rest (3 queries: last week, current DOW, prev DOW)
             (5,),
-            # Last game DOW (away)
-            (0,),
+            (0,),  # Sunday
+            (0,),  # Sunday
+            # Away rest (3 queries: last week, current DOW, prev DOW)
+            (5,),
+            (0,),  # Sunday
+            (0,),  # Sunday
         ]
 
         # Mock injury queries

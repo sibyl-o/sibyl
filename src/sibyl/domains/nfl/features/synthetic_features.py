@@ -1,12 +1,12 @@
 """Synthetic feature extraction for NFL games.
 
-Creates ~37 derived features from base feature outputs. This module computes
+Creates 42 derived features from base feature outputs. This module computes
 interaction, momentum, and research-driven features WITHOUT direct database access.
 
 Features are organized into three groups:
-1. Interaction Features (11): QB-OL synergy, defensive balance, explosive mismatch
-2. Momentum Features (11): Form intensity, pressure consistency, turnover momentum
-3. Research-Driven Features (15): nfelo EPA weighting, coaching rationality
+1. Interaction Features (10): QB-OL synergy, defensive balance, explosive mismatch, coaching confidence
+2. Momentum Features (13): Form intensity, pressure consistency, turnover momentum, RZ efficiency
+3. Research-Driven Features (19): nfelo EPA weighting, coaching rationality, rookie adjustments
 
 All features use base features as input and compute derived metrics that capture
 complex relationships missed by individual features.
@@ -32,13 +32,13 @@ POINTS_PER_TURNOVER = 4.0  # Expected points per turnover
 class SyntheticFeatureExtractor:
     """Computes derived features from other feature outputs.
 
-    This extractor takes a dictionary of base features and computes ~37 synthetic
+    This extractor takes a dictionary of base features and computes 42 synthetic
     features that capture complex relationships. No database access is required.
 
     Features:
-        - Interaction (11): QB-OL synergy, defensive balance, explosive mismatch, etc.
-        - Momentum (11): Form intensity, pressure consistency, turnover momentum, etc.
-        - Research-Driven (15): nfelo EPA weighting, coaching rationality, etc.
+        - Interaction (10): QB-OL synergy, defensive balance, explosive mismatch, coaching confidence
+        - Momentum (13): Form intensity, pressure consistency, turnover momentum, RZ efficiency
+        - Research-Driven (19): nfelo EPA weighting, coaching rationality, rookie adjustments
     """
 
     def extract(self, base_features: dict[str, float]) -> dict[str, float]:
@@ -49,10 +49,10 @@ class SyntheticFeatureExtractor:
                 Missing features will use default values (0.0 or league average).
 
         Returns:
-            Dictionary of ~37 synthetic features with prefixes:
-                - syn_*: Interaction features
-                - mom_*: Momentum features
-                - res_*: Research-driven features
+            Dictionary of 42 synthetic features with prefixes:
+                - syn_*: Interaction features (10 total)
+                - mom_*: Momentum features (13 total)
+                - res_*: Research-driven features (19 total)
         """
         features = {}
 
@@ -64,7 +64,7 @@ class SyntheticFeatureExtractor:
         return features
 
     def _interaction_features(self, f: dict[str, float]) -> dict[str, float]:
-        """Compute interaction features (~11 total).
+        """Compute interaction features (10 total).
 
         Captures synergies and mismatches:
         - QB × OL synergy (elite QB + elite OL amplification)
@@ -138,7 +138,7 @@ class SyntheticFeatureExtractor:
         return features
 
     def _momentum_features(self, f: dict[str, float]) -> dict[str, float]:
-        """Compute momentum features (~11 total).
+        """Compute momentum features (13 total).
 
         Captures recent form and trends:
         - Form intensity (recent vs medium-term performance)
@@ -202,7 +202,7 @@ class SyntheticFeatureExtractor:
         return features
 
     def _research_driven_features(self, f: dict[str, float]) -> dict[str, float]:
-        """Compute research-driven features (~15 total).
+        """Compute research-driven features (19 total).
 
         Based on published NFL analytics research:
         - nfelo EPA weighting (offensive EPA 1.6x more predictive)
