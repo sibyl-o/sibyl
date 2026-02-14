@@ -22,8 +22,6 @@ from __future__ import annotations
 import json
 import logging
 import math
-import time
-from importlib import resources
 from pathlib import Path
 from typing import Any
 
@@ -150,7 +148,7 @@ class NFLPredictionModel(PredictionModel):
         Returns 0.5 (no-edge) if the model isn't loaded.
         """
         result = self.predict_full(contract_id, metadata, **context)
-        return result.get("probability", 0.5)
+        return float(result.get("probability", 0.5))
 
     def predict_full(
         self, contract_id: str, metadata: ContractMetadata, **context: Any
@@ -174,8 +172,9 @@ class NFLPredictionModel(PredictionModel):
             features = self._get_features(home_team, away_team, season, week)
 
             # Build feature vector in training order
+            feature_cols = self._feature_names or []
             X = np.array(
-                [[features.get(col, 0.0) for col in self._feature_names]],
+                [[features.get(col, 0.0) for col in feature_cols]],
                 dtype=np.float32,
             )
 
@@ -213,7 +212,8 @@ class NFLPredictionModel(PredictionModel):
         if self._feature_extractor is None:
             from sibyl.domains.nfl.features.extractor import NFLFeatureExtractor
             self._feature_extractor = NFLFeatureExtractor(self._db)
-        return self._feature_extractor.extract(home_team, away_team, season, week or 1)
+        result = self._feature_extractor.extract(home_team, away_team, season, week or 1)
+        return dict(result)
 
     def _contract_probability(
         self,

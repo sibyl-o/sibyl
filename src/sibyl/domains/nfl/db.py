@@ -8,9 +8,10 @@ from __future__ import annotations
 
 import logging
 import os
+from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Any, Iterator
+from typing import Any
 
 import pandas as pd
 import psycopg2
@@ -56,61 +57,72 @@ class NFLDatabase:
         c = self.config
         return f"host={c.host} port={c.port} dbname={c.dbname} user={c.user} password={c.password}"
 
-    def _ensure_pool(self) -> None:
+    def _get_pool(self) -> psycopg2.pool.ThreadedConnectionPool:
+        """Return the connection pool, creating it if needed."""
         if self._pool is None:
             self._pool = psycopg2.pool.ThreadedConnectionPool(
                 self.config.min_connections,
                 self.config.max_connections,
                 self.dsn,
             )
+        return self._pool
 
     @contextmanager
     def get_connection(self) -> Iterator[Any]:
-        self._ensure_pool()
-        conn = self._pool.getconn()
+        pool = self._get_pool()
+        conn = pool.getconn()
         try:
             yield conn
         finally:
-            self._pool.putconn(conn)
+            pool.putconn(conn)
 
-    def fetch_all(self, query: str, params: tuple[Any, ...] | None = None) -> list[tuple[Any, ...]]:
-        self._ensure_pool()
-        conn = self._pool.getconn()
+    def fetch_all(
+        self, query: str, params: tuple[Any, ...] | None = None,
+    ) -> list[tuple[Any, ...]]:
+        pool = self._get_pool()
+        conn = pool.getconn()
         try:
             with conn.cursor() as cur:
                 cur.execute(query, params)
-                return cur.fetchall()
+                return list(cur.fetchall())
         finally:
-            self._pool.putconn(conn)
+            pool.putconn(conn)
 
-    def fetch_one(self, query: str, params: tuple[Any, ...] | None = None) -> tuple[Any, ...] | None:
-        self._ensure_pool()
-        conn = self._pool.getconn()
+    def fetch_one(
+        self, query: str, params: tuple[Any, ...] | None = None,
+    ) -> tuple[Any, ...] | None:
+        pool = self._get_pool()
+        conn = pool.getconn()
         try:
             with conn.cursor() as cur:
                 cur.execute(query, params)
-                return cur.fetchone()
+                result = cur.fetchone()
+                return tuple(result) if result is not None else None
         finally:
-            self._pool.putconn(conn)
+            pool.putconn(conn)
 
-    def fetch_dataframe(self, query: str, params: tuple[Any, ...] | None = None) -> Any:
+    def fetch_dataframe(
+        self, query: str, params: tuple[Any, ...] | None = None,
+    ) -> Any:
         """Execute query and return pandas DataFrame."""
-        self._ensure_pool()
-        conn = self._pool.getconn()
+        pool = self._get_pool()
+        conn = pool.getconn()
         try:
             return pd.read_sql_query(query, conn, params=params)
         finally:
-            self._pool.putconn(conn)
+            pool.putconn(conn)
 
-    def execute(self, query: str, params: tuple[Any, ...] | None = None) -> None:
-        self._ensure_pool()
-        conn = self._pool.getconn()
+    def execute(
+        self, query: str, params: tuple[Any, ...] | None = None,
+    ) -> None:
+        pool = self._get_pool()
+        conn = pool.getconn()
         try:
             with conn.cursor() as cur:
                 cur.execute(query, params)
             conn.commit()
         finally:
-            self._pool.putconn(conn)
+            pool.putconn(conn)
 
     def close(self) -> None:
         if self._pool is not None:

@@ -87,9 +87,11 @@ class TestModelLoadAndPredict:
         if not model._loaded:
             pytest.skip("Model artifacts not available")
 
+        contract_id = f"KXNFL-{TEST_SEASON}-WIN-{TEST_HOME}"
         metadata = ContractMetadata(
-            contract_id=f"KXNFL-{TEST_SEASON}-WIN-{TEST_HOME}",
-            title=f"{TEST_HOME} vs {TEST_AWAY}",
+            domain="nfl",
+            contract_type="win",
+            raw_id=contract_id,
             extra={
                 "home_team": TEST_HOME,
                 "away_team": TEST_AWAY,
@@ -98,7 +100,7 @@ class TestModelLoadAndPredict:
         )
 
         result = model.predict_full(
-            metadata.contract_id, metadata, week=TEST_WEEK
+            contract_id, metadata, week=TEST_WEEK
         )
 
         # Should have prediction keys

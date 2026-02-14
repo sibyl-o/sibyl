@@ -152,6 +152,14 @@ class PlayFeatureExtractor:
         self.db = db
         self.lookback_window = lookback_window
 
+    def _val(self, val: Any, key: str) -> float:
+        """Return val if non-None, else the league-average default.
+
+        Uses explicit None check instead of ``val or default``
+        because 0.0 is a valid feature value (e.g. league-average EPA).
+        """
+        return float(val if val is not None else self.DEFAULTS[key])
+
     def _get_recent_game_ids(self, team: str, season: int, week: int) -> list[str]:
         """Get game IDs for recent games before target week (temporal safety).
 
@@ -210,16 +218,21 @@ class PlayFeatureExtractor:
             AVG(CASE WHEN down = 3 AND first_down = 1 THEN 1.0 ELSE 0.0 END)
                 FILTER (WHERE down = 3) as third_down_conv_rate,
             AVG(epa) FILTER (WHERE "pass" = 1) as pass_epa_per_play,
-            AVG(CASE WHEN success = 1 THEN 1.0 ELSE 0.0 END) FILTER (WHERE "pass" = 1) as pass_success_rate,
-            AVG(yards_gained) FILTER (WHERE "pass" = 1) as avg_yds_per_pass,
+            AVG(CASE WHEN success = 1 THEN 1.0 ELSE 0.0 END)
+                FILTER (WHERE "pass" = 1) as pass_success_rate,
+            AVG(yards_gained)
+                FILTER (WHERE "pass" = 1) as avg_yds_per_pass,
             AVG(CASE WHEN complete_pass = 1 THEN 1.0 ELSE 0.0 END)
                 FILTER (WHERE "pass" = 1) as completion_pct,
             AVG(CASE WHEN sack = 1 THEN 1.0 ELSE 0.0 END)
                 FILTER (WHERE qb_dropback = 1) as sack_rate,
             AVG(epa) FILTER (WHERE rush = 1) as rush_epa_per_play,
-            AVG(CASE WHEN success = 1 THEN 1.0 ELSE 0.0 END) FILTER (WHERE rush = 1) as rush_success_rate,
-            AVG(yards_gained) FILTER (WHERE rush = 1) as avg_yds_per_rush,
-            AVG(CASE WHEN interception = 1 OR fumble_lost = 1 THEN 1.0 ELSE 0.0 END) as turnover_rate,
+            AVG(CASE WHEN success = 1 THEN 1.0 ELSE 0.0 END)
+                FILTER (WHERE rush = 1) as rush_success_rate,
+            AVG(yards_gained)
+                FILTER (WHERE rush = 1) as avg_yds_per_rush,
+            AVG(CASE WHEN interception = 1 OR fumble_lost = 1
+                THEN 1.0 ELSE 0.0 END) as turnover_rate,
             AVG(CASE WHEN penalty = 1 THEN 1.0 ELSE 0.0 END) as penalty_rate,
             -- Red zone TD rate
             COALESCE(
@@ -288,9 +301,12 @@ class PlayFeatureExtractor:
                     WHEN g.away_team = %s THEN g.away_score
                     ELSE NULL
                 END)::float as points_scored,
-                SUM(p.yards_gained) FILTER (WHERE p.posteam = %s)::float as total_yards,
-                SUM(p.yards_gained) FILTER (WHERE p.posteam = %s AND p."pass" = 1)::float as pass_yards,
-                SUM(p.yards_gained) FILTER (WHERE p.posteam = %s AND p.rush = 1)::float as rush_yards,
+                SUM(p.yards_gained)
+                    FILTER (WHERE p.posteam = %s)::float as total_yards,
+                SUM(p.yards_gained)
+                    FILTER (WHERE p.posteam = %s AND p."pass" = 1)::float as pass_yards,
+                SUM(p.yards_gained)
+                    FILTER (WHERE p.posteam = %s AND p.rush = 1)::float as rush_yards,
                 SUM(CASE WHEN p.posteam = %s AND p.touchdown = 1 THEN 1 ELSE 0 END) as touchdowns
             FROM plays p
             LEFT JOIN games g ON p.game_id = g.game_id
@@ -321,29 +337,29 @@ class PlayFeatureExtractor:
 
         # Map result to features
         features = {
-            "off_epa_per_play": float(result[0] or self.DEFAULTS["off_epa_per_play"]),
-            "off_success_rate": float(result[1] or self.DEFAULTS["off_success_rate"]),
-            "off_explosive_play_rate": float(result[2] or self.DEFAULTS["off_explosive_play_rate"]),
-            "off_stuff_rate": float(result[3] or self.DEFAULTS["off_stuff_rate"]),
-            "off_first_down_rate": float(result[4] or self.DEFAULTS["off_first_down_rate"]),
-            "off_third_down_conv_rate": float(result[5] or self.DEFAULTS["off_third_down_conv_rate"]),
-            "off_pass_epa_per_play": float(result[6] or self.DEFAULTS["off_pass_epa_per_play"]),
-            "off_pass_success_rate": float(result[7] or self.DEFAULTS["off_pass_success_rate"]),
-            "off_avg_yds_per_pass": float(result[8] or self.DEFAULTS["off_avg_yds_per_pass"]),
-            "off_completion_pct": float(result[9] or self.DEFAULTS["off_completion_pct"]),
-            "off_sack_rate": float(result[10] or self.DEFAULTS["off_sack_rate"]),
-            "off_rush_epa_per_play": float(result[11] or self.DEFAULTS["off_rush_epa_per_play"]),
-            "off_rush_success_rate": float(result[12] or self.DEFAULTS["off_rush_success_rate"]),
-            "off_avg_yds_per_rush": float(result[13] or self.DEFAULTS["off_avg_yds_per_rush"]),
-            "off_turnover_rate": float(result[14] or self.DEFAULTS["off_turnover_rate"]),
-            "off_penalty_rate": float(result[15] or self.DEFAULTS["off_penalty_rate"]),
-            "off_red_zone_td_rate": float(result[16] or self.DEFAULTS["off_red_zone_td_rate"]),
-            "off_plays_per_game": float(result[17] or self.DEFAULTS["off_plays_per_game"]),
-            "off_points_per_game": float(result[18] or self.DEFAULTS["off_points_per_game"]),
-            "off_yds_per_game": float(result[19] or self.DEFAULTS["off_yds_per_game"]),
-            "off_pass_yds_per_game": float(result[20] or self.DEFAULTS["off_pass_yds_per_game"]),
-            "off_rush_yds_per_game": float(result[21] or self.DEFAULTS["off_rush_yds_per_game"]),
-            "off_scoring_drives_pct": float(result[22] or self.DEFAULTS["off_scoring_drives_pct"]),
+            "off_epa_per_play": self._val(result[0], "off_epa_per_play"),
+            "off_success_rate": self._val(result[1], "off_success_rate"),
+            "off_explosive_play_rate": self._val(result[2], "off_explosive_play_rate"),
+            "off_stuff_rate": self._val(result[3], "off_stuff_rate"),
+            "off_first_down_rate": self._val(result[4], "off_first_down_rate"),
+            "off_third_down_conv_rate": self._val(result[5], "off_third_down_conv_rate"),
+            "off_pass_epa_per_play": self._val(result[6], "off_pass_epa_per_play"),
+            "off_pass_success_rate": self._val(result[7], "off_pass_success_rate"),
+            "off_avg_yds_per_pass": self._val(result[8], "off_avg_yds_per_pass"),
+            "off_completion_pct": self._val(result[9], "off_completion_pct"),
+            "off_sack_rate": self._val(result[10], "off_sack_rate"),
+            "off_rush_epa_per_play": self._val(result[11], "off_rush_epa_per_play"),
+            "off_rush_success_rate": self._val(result[12], "off_rush_success_rate"),
+            "off_avg_yds_per_rush": self._val(result[13], "off_avg_yds_per_rush"),
+            "off_turnover_rate": self._val(result[14], "off_turnover_rate"),
+            "off_penalty_rate": self._val(result[15], "off_penalty_rate"),
+            "off_red_zone_td_rate": self._val(result[16], "off_red_zone_td_rate"),
+            "off_plays_per_game": self._val(result[17], "off_plays_per_game"),
+            "off_points_per_game": self._val(result[18], "off_points_per_game"),
+            "off_yds_per_game": self._val(result[19], "off_yds_per_game"),
+            "off_pass_yds_per_game": self._val(result[20], "off_pass_yds_per_game"),
+            "off_rush_yds_per_game": self._val(result[21], "off_rush_yds_per_game"),
+            "off_scoring_drives_pct": self._val(result[22], "off_scoring_drives_pct"),
             # Variance metrics (simplified - full version needs per-game iteration)
             "off_time_of_possession": self.DEFAULTS["off_time_of_possession"],
             "off_epa_std_4wk": self.DEFAULTS["off_epa_std_4wk"],
@@ -393,13 +409,15 @@ class PlayFeatureExtractor:
             AVG(yards_gained) FILTER (WHERE "pass" = 1) as avg_yds_per_pass,
             AVG(CASE WHEN complete_pass = 1 THEN 1.0 ELSE 0.0 END)
                 FILTER (WHERE "pass" = 1) as completion_pct,
-            AVG(CASE WHEN success = 1 THEN 1.0 ELSE 0.0 END) FILTER (WHERE "pass" = 1) as pass_success_rate,
+            AVG(CASE WHEN success = 1 THEN 1.0 ELSE 0.0 END)
+                FILTER (WHERE "pass" = 1) as pass_success_rate,
             SUM(CASE WHEN sack = 1 THEN 1 ELSE 0 END)::float
                 / NULLIF(COUNT(*) FILTER (WHERE "pass" = 1), 0) as sack_rate,
             SUM(CASE WHEN sack = 1 OR qb_hit = 1 THEN 1 ELSE 0 END)::float
                 / NULLIF(COUNT(*) FILTER (WHERE "pass" = 1), 0) as pressure_rate,
             AVG(yards_gained) FILTER (WHERE rush = 1) as avg_yds_per_rush,
-            AVG(CASE WHEN success = 1 THEN 1.0 ELSE 0.0 END) FILTER (WHERE rush = 1) as rush_success_rate,
+            AVG(CASE WHEN success = 1 THEN 1.0 ELSE 0.0 END)
+                FILTER (WHERE rush = 1) as rush_success_rate,
             AVG(CASE WHEN penalty = 1 THEN 1.0 ELSE 0.0 END) as penalty_rate,
             AVG(CASE WHEN sack = 1 OR qb_hit = 1 THEN 1.0 ELSE 0.0 END) as blitz_proxy
         FROM plays
@@ -444,64 +462,46 @@ class PlayFeatureExtractor:
         points_result = self.db.fetch_one(points_query, (team, team, team, game_ids))
 
         features = {
-            "def_epa_allowed_per_play": float(result[0] or self.DEFAULTS["def_epa_allowed_per_play"]),
-            "def_success_rate_allowed": float(result[1] or self.DEFAULTS["def_success_rate_allowed"]),
-            "def_pass_epa_allowed_per_play": float(
-                result[2] or self.DEFAULTS["def_pass_epa_allowed_per_play"]
+            "def_epa_allowed_per_play": self._val(result[0], "def_epa_allowed_per_play"),
+            "def_success_rate_allowed": self._val(result[1], "def_success_rate_allowed"),
+            "def_pass_epa_allowed_per_play": self._val(result[2], "def_pass_epa_allowed_per_play"),
+            "def_rush_epa_allowed_per_play": self._val(result[3], "def_rush_epa_allowed_per_play"),
+            "def_turnover_rate": self._val(result[4], "def_turnover_rate"),
+            "def_explosive_play_rate_allowed": self._val(
+                result[5], "def_explosive_play_rate_allowed"
             ),
-            "def_rush_epa_allowed_per_play": float(
-                result[3] or self.DEFAULTS["def_rush_epa_allowed_per_play"]
+            "def_stuff_rate": self._val(result[6], "def_stuff_rate"),
+            "def_first_down_rate_allowed": self._val(result[7], "def_first_down_rate_allowed"),
+            "def_third_down_conv_rate_allowed": self._val(
+                result[8], "def_third_down_conv_rate_allowed"
             ),
-            "def_turnover_rate": float(result[4] or self.DEFAULTS["def_turnover_rate"]),
-            "def_explosive_play_rate_allowed": float(
-                result[5] or self.DEFAULTS["def_explosive_play_rate_allowed"]
-            ),
-            "def_stuff_rate": float(result[6] or self.DEFAULTS["def_stuff_rate"]),
-            "def_first_down_rate_allowed": float(
-                result[7] or self.DEFAULTS["def_first_down_rate_allowed"]
-            ),
-            "def_third_down_conv_rate_allowed": float(
-                result[8] or self.DEFAULTS["def_third_down_conv_rate_allowed"]
-            ),
-            "def_red_zone_td_rate_allowed": float(
-                result[9] or self.DEFAULTS["def_red_zone_td_rate_allowed"]
-            ),
-            "def_avg_yds_per_pass_allowed": float(
-                result[10] or self.DEFAULTS["def_avg_yds_per_pass_allowed"]
-            ),
-            "def_completion_pct_allowed": float(
-                result[11] or self.DEFAULTS["def_completion_pct_allowed"]
-            ),
-            "def_pass_success_rate_allowed": float(
-                result[12] or self.DEFAULTS["def_pass_success_rate_allowed"]
-            ),
-            "def_sack_rate": float(result[13] or self.DEFAULTS["def_sack_rate"]),
-            "def_pressure_rate": float(result[14] or self.DEFAULTS["def_pressure_rate"]),
-            "def_avg_yds_per_rush_allowed": float(
-                result[15] or self.DEFAULTS["def_avg_yds_per_rush_allowed"]
-            ),
-            "def_rush_success_rate_allowed": float(
-                result[16] or self.DEFAULTS["def_rush_success_rate_allowed"]
-            ),
-            "def_penalty_rate": float(result[17] or self.DEFAULTS["def_penalty_rate"]),
-            "def_blitz_rate": float(result[18] or self.DEFAULTS["def_blitz_rate"]),
+            "def_red_zone_td_rate_allowed": self._val(result[9], "def_red_zone_td_rate_allowed"),
+            "def_avg_yds_per_pass_allowed": self._val(result[10], "def_avg_yds_per_pass_allowed"),
+            "def_completion_pct_allowed": self._val(result[11], "def_completion_pct_allowed"),
+            "def_pass_success_rate_allowed": self._val(result[12], "def_pass_success_rate_allowed"),
+            "def_sack_rate": self._val(result[13], "def_sack_rate"),
+            "def_pressure_rate": self._val(result[14], "def_pressure_rate"),
+            "def_avg_yds_per_rush_allowed": self._val(result[15], "def_avg_yds_per_rush_allowed"),
+            "def_rush_success_rate_allowed": self._val(result[16], "def_rush_success_rate_allowed"),
+            "def_penalty_rate": self._val(result[17], "def_penalty_rate"),
+            "def_blitz_rate": self._val(result[18], "def_blitz_rate"),
         }
 
         # Add points allowed
         if points_result and points_result[0] is not None:
             features.update(
                 {
-                    "def_points_allowed_per_game": float(
-                        points_result[0] or self.DEFAULTS["def_points_allowed_per_game"]
+                    "def_points_allowed_per_game": self._val(
+                        points_result[0], "def_points_allowed_per_game"
                     ),
-                    "def_yds_allowed_per_game": float(
-                        points_result[1] or self.DEFAULTS["def_yds_allowed_per_game"]
+                    "def_yds_allowed_per_game": self._val(
+                        points_result[1], "def_yds_allowed_per_game"
                     ),
-                    "def_pass_yds_allowed_per_game": float(
-                        points_result[2] or self.DEFAULTS["def_pass_yds_allowed_per_game"]
+                    "def_pass_yds_allowed_per_game": self._val(
+                        points_result[2], "def_pass_yds_allowed_per_game"
                     ),
-                    "def_rush_yds_allowed_per_game": float(
-                        points_result[3] or self.DEFAULTS["def_rush_yds_allowed_per_game"]
+                    "def_rush_yds_allowed_per_game": self._val(
+                        points_result[3], "def_rush_yds_allowed_per_game"
                     ),
                 }
             )
@@ -570,7 +570,11 @@ class PlayFeatureExtractor:
             return {
                 k: v
                 for k, v in self.DEFAULTS.items()
-                if k.startswith(("fourth_down", "deep_pass", "air_yards", "q4", "high_leverage", "clutch", "trailing", "leading", "wpa", "motion"))
+                if k.startswith((
+                    "fourth_down", "deep_pass", "air_yards", "q4",
+                    "high_leverage", "clutch", "trailing", "leading",
+                    "wpa", "motion",
+                ))
             }
 
         # Query playcalling stats
@@ -626,7 +630,9 @@ class PlayFeatureExtractor:
                 0.55
             ) as fourth_down_conversion_rate,
             COALESCE(
-                (fds.fourth_down_attempts::float / NULLIF(fds.fourth_down_opportunities, 0)) / NULLIF(0.32, 0),
+                (fds.fourth_down_attempts::float
+                    / NULLIF(fds.fourth_down_opportunities, 0))
+                    / NULLIF(0.32, 0),
                 1.0
             ) as fourth_down_aggressiveness_index,
             COALESCE(
@@ -662,7 +668,11 @@ class PlayFeatureExtractor:
             return {
                 k: v
                 for k, v in self.DEFAULTS.items()
-                if k.startswith(("fourth_down", "deep_pass", "air_yards", "q4", "high_leverage", "clutch", "trailing", "leading", "wpa", "motion"))
+                if k.startswith((
+                    "fourth_down", "deep_pass", "air_yards", "q4",
+                    "high_leverage", "clutch", "trailing", "leading",
+                    "wpa", "motion",
+                ))
             }
 
         features = {
@@ -726,7 +736,9 @@ class PlayFeatureExtractor:
         """
 
         def get_team_luck(team: str) -> dict[str, Any]:
-            rows = self.db.fetch_all(query, (team, team, team, team, season - 2, season, season, week))
+            rows = self.db.fetch_all(
+                query, (team, team, team, team, season - 2, season, season, week),
+            )
 
             if len(rows) < 3:
                 return {
@@ -797,8 +809,12 @@ class PlayFeatureExtractor:
             features[f"away_{key}"] = value
 
         # Differential features (home - away)
-        features["turnover_luck_diff"] = home_luck["turnover_luck_last_3"] - away_luck["turnover_luck_last_3"]
-        features["turnover_margin_diff"] = home_luck["turnover_margin_l3"] - away_luck["turnover_margin_l3"]
+        features["turnover_luck_diff"] = (
+            home_luck["turnover_luck_last_3"] - away_luck["turnover_luck_last_3"]
+        )
+        features["turnover_margin_diff"] = (
+            home_luck["turnover_margin_l3"] - away_luck["turnover_margin_l3"]
+        )
         features["fumble_recovery_luck_diff"] = (
             home_luck["fumble_recovery_luck"] - away_luck["fumble_recovery_luck"]
         )

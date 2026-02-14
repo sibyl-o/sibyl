@@ -17,12 +17,13 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from enum import Enum
+from enum import StrEnum
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
 
-class AlertLevel(str, Enum):
+class AlertLevel(StrEnum):
     """Alert severity levels."""
 
     INFO = "info"
@@ -183,7 +184,7 @@ class AlertManager:
         try:
             import httpx
 
-            payload = {
+            payload: dict[str, Any] = {
                 "level": alert.level.value,
                 "title": alert.title,
                 "message": alert.message,

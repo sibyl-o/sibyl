@@ -6,12 +6,6 @@ Monitors prediction calibration and reliability diagrams.
 Tracks whether confidence intervals are properly calibrated.
 """
 
-import sys
-from pathlib import Path
-
-_PROJECT_ROOT = next(p for p in Path(__file__).resolve().parents if (p / "pyproject.toml").exists())
-sys.path.insert(0, str(_PROJECT_ROOT))
-
 import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -66,54 +60,58 @@ class CalibrationTracker:
     ) -> pd.DataFrame:
         """Load predictions with actual outcomes"""
         conn = psycopg2.connect(**self.db_config)
-
-        query = """
-        WITH predictions_with_outcomes AS (
-            SELECT
-                pr.player_id,
-                pr.season,
-                pr.week,
-                pr.model_version,
-                pr.stat_type as prop_type,
-                pr.rating_mean as prediction,
-                pr.rating_sd as uncertainty,
-                pr.rating_q05 as q05,
-                pr.rating_q25 as q25,
-                pr.rating_q50 as q50,
-                pr.rating_q75 as q75,
-                pr.rating_q95 as q95,
-                pgs.stat_yards as actual,
-                pr.updated_at as prediction_date
-            FROM mart.bayesian_player_ratings pr
-            LEFT JOIN mart.player_game_stats pgs
-                ON pr.player_id = pgs.player_id
-                AND pr.season = pgs.season
-                AND pr.week = pgs.week
-                AND pr.stat_type = pgs.stat_type
-            WHERE pr.updated_at BETWEEN %s AND %s
-              AND pgs.stat_yards IS NOT NULL
-        )
-        SELECT *
-        FROM predictions_with_outcomes
-        WHERE actual IS NOT NULL
-        """
-
-        params = [start_date, end_date]
-
-        if model_version:
-            query = query.replace(
-                "WHERE pr.updated_at", "AND pr.model_version = %s\nWHERE pr.updated_at"
+        try:
+            query = """
+            WITH predictions_with_outcomes AS (
+                SELECT
+                    pr.player_id,
+                    pr.season,
+                    pr.week,
+                    pr.model_version,
+                    pr.stat_type as prop_type,
+                    pr.rating_mean as prediction,
+                    pr.rating_sd as uncertainty,
+                    pr.rating_q05 as q05,
+                    pr.rating_q25 as q25,
+                    pr.rating_q50 as q50,
+                    pr.rating_q75 as q75,
+                    pr.rating_q95 as q95,
+                    pgs.stat_yards as actual,
+                    pr.updated_at as prediction_date
+                FROM mart.bayesian_player_ratings pr
+                LEFT JOIN mart.player_game_stats pgs
+                    ON pr.player_id = pgs.player_id
+                    AND pr.season = pgs.season
+                    AND pr.week = pgs.week
+                    AND pr.stat_type = pgs.stat_type
+                WHERE pr.updated_at BETWEEN %s AND %s
+                  AND pgs.stat_yards IS NOT NULL
             )
-            params.insert(0, model_version)
+            SELECT *
+            FROM predictions_with_outcomes
+            WHERE actual IS NOT NULL
+            """
 
-        if prop_type:
-            query = query.replace("WHERE actual", "AND prop_type = %s\nWHERE actual")
-            params.append(prop_type)
+            params: list[datetime | str] = [start_date, end_date]
 
-        query += " ORDER BY prediction_date DESC"
+            if model_version:
+                query = query.replace(
+                    "WHERE pr.updated_at",
+                    "AND pr.model_version = %s\nWHERE pr.updated_at",
+                )
+                params.insert(0, model_version)
 
-        df = pd.read_sql(query, conn, params=params)
-        conn.close()
+            if prop_type:
+                query = query.replace(
+                    "WHERE actual", "AND prop_type = %s\nWHERE actual"
+                )
+                params.append(prop_type)
+
+            query += " ORDER BY prediction_date DESC"
+
+            df = pd.read_sql(query, conn, params=params)
+        finally:
+            conn.close()
 
         return df
 
@@ -337,40 +335,42 @@ class CalibrationTracker:
     ):
         """Save calibration metrics to database"""
         conn = psycopg2.connect(**self.db_config)
-        cur = conn.cursor()
+        try:
+            cur = conn.cursor()
 
-        for conf_level, metric in metrics.items():
-            query = """
-            INSERT INTO predictions.calibration_metrics (
-                model_version,
-                confidence_level,
-                expected_coverage,
-                observed_coverage,
-                calibration_error,
-                n_predictions,
-                created_at
-            ) VALUES (%s, %s, %s, %s, %s, %s, %s)
-            ON CONFLICT DO NOTHING
-            """
+            for conf_level, metric in metrics.items():
+                query = """
+                INSERT INTO predictions.calibration_metrics (
+                    model_version,
+                    confidence_level,
+                    expected_coverage,
+                    observed_coverage,
+                    calibration_error,
+                    n_predictions,
+                    created_at
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s)
+                ON CONFLICT DO NOTHING
+                """
 
-            try:
-                cur.execute(
-                    query,
-                    (
-                        model_version,
-                        metric.confidence_level,
-                        metric.expected_confidence,
-                        metric.observed_coverage,
-                        metric.calibration_error,
-                        metric.n_predictions,
-                        datetime.now(),
-                    ),
-                )
-            except Exception as e:
-                logger.warning(f"Could not save calibration metrics: {e}")
+                try:
+                    cur.execute(
+                        query,
+                        (
+                            model_version,
+                            metric.confidence_level,
+                            metric.expected_confidence,
+                            metric.observed_coverage,
+                            metric.calibration_error,
+                            metric.n_predictions,
+                            datetime.now(),
+                        ),
+                    )
+                except Exception as e:
+                    logger.warning(f"Could not save calibration metrics: {e}")
 
-        conn.commit()
-        conn.close()
+            conn.commit()
+        finally:
+            conn.close()
 
     def generate_report(
         self, start_date: datetime, end_date: datetime, model_version: str | None = None

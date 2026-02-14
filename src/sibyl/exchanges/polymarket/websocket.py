@@ -28,18 +28,18 @@ import asyncio
 import json
 import logging
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Callable
 
 import websockets
 import websockets.asyncio.client
 
-from sibyl.markets.base import Fill, MarketData, OrderBook, OrderBookLevel
 from sibyl.exchanges.polymarket.schemas import (
     _dollars_to_cents,
     parse_fill,
     parse_ticker_message,
 )
+from sibyl.markets.base import Fill, MarketData, OrderBook, OrderBookLevel
 
 logger = logging.getLogger(__name__)
 
@@ -185,6 +185,8 @@ class PolymarketWebSocket:
                     await self._resubscribe()
                     reconnect_count = 0
 
+                if self._ws is None:
+                    raise RuntimeError("WebSocket connection failed")
                 async for raw_msg in self._ws:
                     if not self._running:
                         break

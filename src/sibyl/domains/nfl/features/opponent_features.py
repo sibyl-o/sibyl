@@ -16,7 +16,6 @@ import logging
 from typing import Any
 
 import numpy as np
-import pandas as pd
 
 logger = logging.getLogger(__name__)
 
@@ -91,7 +90,8 @@ class OpponentFeatureExtractor:
         home_sov = self._compute_strength_of_victory(home_team, season, week)
 
         # Away team features
-        away_dvoa = self._compute_dvoa_adjustments(
+        # away_dvoa computed but only home_dvoa used (home team as primary)
+        self._compute_dvoa_adjustments(
             away_team, home_team, season, week, league_stats
         )
         away_sov = self._compute_strength_of_victory(away_team, season, week)
@@ -111,20 +111,20 @@ class OpponentFeatureExtractor:
 
         # SoV/SoS features (24 = 12 per team + 3 differentials)
         # Home team (6 base features)
-        features[f"sov_home"] = home_sov["strength_of_victory"]
-        features[f"sos_home"] = home_sov["strength_of_schedule"]
-        features[f"win_rate_l6_home"] = home_sov["win_rate_l6"]
-        features[f"avg_margin_l6_home"] = home_sov["avg_margin_l6"]
-        features[f"sov_indicator_home"] = home_sov["sov_indicator"]
-        features[f"games_played_home"] = home_sov["games_played"]
+        features["sov_home"] = home_sov["strength_of_victory"]
+        features["sos_home"] = home_sov["strength_of_schedule"]
+        features["win_rate_l6_home"] = home_sov["win_rate_l6"]
+        features["avg_margin_l6_home"] = home_sov["avg_margin_l6"]
+        features["sov_indicator_home"] = home_sov["sov_indicator"]
+        features["games_played_home"] = home_sov["games_played"]
 
         # Away team (6 base features)
-        features[f"sov_away"] = away_sov["strength_of_victory"]
-        features[f"sos_away"] = away_sov["strength_of_schedule"]
-        features[f"win_rate_l6_away"] = away_sov["win_rate_l6"]
-        features[f"avg_margin_l6_away"] = away_sov["avg_margin_l6"]
-        features[f"sov_indicator_away"] = away_sov["sov_indicator"]
-        features[f"games_played_away"] = away_sov["games_played"]
+        features["sov_away"] = away_sov["strength_of_victory"]
+        features["sos_away"] = away_sov["strength_of_schedule"]
+        features["win_rate_l6_away"] = away_sov["win_rate_l6"]
+        features["avg_margin_l6_away"] = away_sov["avg_margin_l6"]
+        features["sov_indicator_away"] = away_sov["sov_indicator"]
+        features["games_played_away"] = away_sov["games_played"]
 
         # Differentials (3)
         features["sov_diff"] = home_sov["strength_of_victory"] - away_sov[
@@ -340,7 +340,8 @@ class OpponentFeatureExtractor:
         - Third down: 4 features (conv_rate, epa, pass_rate, rush_rate)
         - Early/late down splits: 6 features (early/late × off/pass/rush EPA)
         - Scoring efficiency: 4 features (pts_per_drive, td_rate, fg_rate, turnover_rate)
-        - Pass/rush ratio adjustments: 4 features (pass_rate, neutral_pass, pass_over_expected, rush_eff)
+        - Pass/rush ratio adjustments: 4 features
+          (pass_rate, neutral_pass, pass_over_expected, rush_eff)
         - Home/away differentials: 8 features (key splits × home-away delta)
 
         All adjusted by opponent defensive performance with exponential decay.
@@ -1215,7 +1216,7 @@ class OpponentFeatureExtractor:
         # Normalize to sum to 1.0
         weights = weights / weights.sum()
 
-        return weights
+        return np.asarray(weights)
 
     def _compute_dvoa_approximation(
         self, team_epa_adj: float, league_avg_epa: float, league_std_epa: float

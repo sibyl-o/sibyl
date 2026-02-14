@@ -47,10 +47,11 @@ import math
 import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from typing import Any
 
 from sibyl.markets.base import MarketData, OrderBook, Side
-from sibyl.trading.strategy import StrategyConfig, TradingStrategy
 from sibyl.trading.signal import Signal
+from sibyl.trading.strategy import StrategyConfig, TradingStrategy
 
 logger = logging.getLogger(__name__)
 
@@ -231,9 +232,9 @@ class DirectionalStrategy(TradingStrategy):
         self,
         config: DirectionalConfig | None = None,
         # Allow dependency injection for testing
-        model: object | None = None,
-        meta_classifier: object | None = None,
-        kelly_sizer: object | None = None,
+        model: Any | None = None,
+        meta_classifier: Any | None = None,
+        kelly_sizer: Any | None = None,
     ):
         cfg = config or DirectionalConfig()
         super().__init__(cfg)
@@ -452,7 +453,7 @@ class DirectionalStrategy(TradingStrategy):
                 home_team=parsed.home_team,
                 away_team=parsed.away_team,
                 season=parsed.season,
-                week=self._current_week,
+                week=self._current_week or 0,
                 home_spread=result["home_spread"],
                 total_points=result["total_points"],
                 home_win_probability=result["home_win_probability"],
@@ -563,7 +564,7 @@ class DirectionalStrategy(TradingStrategy):
                 prediction=prediction_dict,
                 game_features=pred.features,
             )
-            return self._meta_classifier.predict_probability(meta_features)
+            return float(self._meta_classifier.predict_probability(meta_features))
         except Exception:
             logger.debug("Meta-labeling failed, using default 1.0")
             return 1.0

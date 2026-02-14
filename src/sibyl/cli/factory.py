@@ -66,8 +66,8 @@ def create_market_client(config: SibylConfig, exchange: str, paper: bool) -> Mar
         from sibyl.exchanges.polymarket.auth import PolymarketAuth
         from sibyl.exchanges.polymarket.client import PolymarketClient
 
-        auth = PolymarketAuth.from_env()
-        return PolymarketClient(auth=auth)
+        poly_auth = PolymarketAuth.from_env()
+        return PolymarketClient(auth=poly_auth)
 
     raise ValueError(f"Unknown exchange: {exchange!r}. Valid: kalshi, polymarket")
 
@@ -142,7 +142,7 @@ def create_strategy(name: str, config: SibylConfig) -> TradingStrategy:
         return MarketMaker(config=mc)
 
     if name == "arbitrage":
-        from sibyl.trading.arbitrage import ArbitrageStrategy, ArbitrageConfig
+        from sibyl.trading.arbitrage import ArbitrageConfig, ArbitrageStrategy
 
         arb_cfg = config.strategies.arbitrage
         ac = ArbitrageConfig(
@@ -153,7 +153,7 @@ def create_strategy(name: str, config: SibylConfig) -> TradingStrategy:
         return ArbitrageStrategy(config=ac)
 
     if name == "stat_arb":
-        from sibyl.trading.stat_arb import StatArbStrategy, StatArbConfig
+        from sibyl.trading.stat_arb import StatArbConfig, StatArbStrategy
 
         sa_cfg = config.strategies.stat_arb
         sc = StatArbConfig(
@@ -164,8 +164,35 @@ def create_strategy(name: str, config: SibylConfig) -> TradingStrategy:
         )
         return StatArbStrategy(config=sc)
 
+    if name == "hybrid":
+        from sibyl.trading.hybrid import HybridConfig, HybridStrategy
+        from sibyl.trading.market_maker import MarketMakerConfig
+
+        strat_cfg = config.strategies.directional
+        mm_cfg = config.strategies.market_maker
+        domain_cfg = config.domains.get("nfl")
+        model_dir = domain_cfg.model_dir if domain_cfg else ""
+        hc = HybridConfig(
+            directional_edge_cents=strat_cfg.min_edge_cents,
+            mm_config=MarketMakerConfig(
+                base_spread_cents=mm_cfg.base_spread_cents,
+                max_inventory=mm_cfg.max_inventory,
+                quote_size=mm_cfg.quote_size,
+                uncertainty_multiplier=mm_cfg.uncertainty_multiplier,
+            ),
+            kelly_fraction_cap=strat_cfg.kelly_fraction_cap,
+            max_directional_contracts=strat_cfg.max_contracts_per_signal,
+            use_meta_labeling=strat_cfg.use_meta_labeling,
+            min_meta_prob=strat_cfg.min_meta_prob,
+            model_dir=model_dir,
+            prediction_cache_seconds=strat_cfg.prediction_cache_seconds,
+            bankroll_cents=config.risk.bankroll_cents,
+        )
+        return HybridStrategy(config=hc)
+
     raise ValueError(
-        f"Unknown strategy: {name!r}. Valid: directional, market_maker, arbitrage, stat_arb"
+        f"Unknown strategy: {name!r}. "
+        "Valid: directional, market_maker, arbitrage, stat_arb, hybrid"
     )
 
 

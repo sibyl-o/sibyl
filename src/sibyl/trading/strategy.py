@@ -24,7 +24,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
-from sibyl.markets.base import MarketClient, MarketData, OrderBook
+from sibyl.markets.base import MarketData, OrderBook
 from sibyl.trading.signal import Signal
 
 logger = logging.getLogger(__name__)

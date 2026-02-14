@@ -143,15 +143,19 @@ class ArbitrageStrategy(TradingStrategy):
         edge = pair.edge_cents
         self._stats["total_edge_cents"] += edge * quantity
 
+        # Prices guaranteed non-None since edge_cents is not None
+        yes_price = pair.yes_price_cents or 0
+        no_price = pair.no_price_cents or 0
+
         # Generate both sides
         signals = [
             Signal(
                 contract_id=contract_id,
                 side=Side.YES,
                 quantity=quantity,
-                price_cents=pair.yes_price_cents,
+                price_cents=yes_price,
                 edge_cents=edge,
-                model_prob=pair.yes_price_cents / 100.0,  # Implied prob
+                model_prob=yes_price / 100.0,  # Implied prob
                 confidence=1.0,  # Arbitrage is certain
                 strategy=self.name,
             ),
@@ -159,9 +163,9 @@ class ArbitrageStrategy(TradingStrategy):
                 contract_id=contract_id,
                 side=Side.NO,
                 quantity=quantity,
-                price_cents=pair.no_price_cents,
+                price_cents=no_price,
                 edge_cents=edge,
-                model_prob=pair.no_price_cents / 100.0,
+                model_prob=no_price / 100.0,
                 confidence=1.0,
                 strategy=self.name,
             ),

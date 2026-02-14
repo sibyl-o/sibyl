@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import logging
 import re
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 import feedparser
@@ -66,7 +66,7 @@ def compute_sentiment(text: str) -> float:
     is bullish.
     """
     blob = TextBlob(text)
-    return round(blob.sentiment.polarity, 4)
+    return float(round(blob.sentiment.polarity, 4))
 
 
 def count_injury_mentions(text: str) -> int:
@@ -112,9 +112,13 @@ class NewsIngester:
         for entry in feed.get("entries", []):
             published = entry.get("published_parsed")
             if published:
-                pub_dt = datetime(*published[:6], tzinfo=timezone.utc)
+                pub_dt = datetime(
+                    published[0], published[1], published[2],
+                    published[3], published[4], published[5],
+                    tzinfo=UTC,
+                )
             else:
-                pub_dt = datetime.now(timezone.utc)
+                pub_dt = datetime.now(UTC)
 
             headline = entry.get("title", "")
             # RSS summary is often HTML; strip tags for plain text
@@ -283,7 +287,9 @@ class NewsIngester:
         if self.db is not None:
             schedule = self.db.fetch_all(
                 """
-                SELECT week, MIN(gameday) as start_date, MAX(gameday) as end_date
+                SELECT week,
+                       MIN(kickoff::date) as start_date,
+                       MAX(kickoff::date) as end_date
                 FROM games
                 WHERE season = %s AND game_type = 'REG'
                 GROUP BY week ORDER BY week
@@ -293,10 +299,10 @@ class NewsIngester:
             for row in schedule:
                 week_num = row[0]
                 start = datetime.strptime(str(row[1]), "%Y-%m-%d").replace(
-                    tzinfo=timezone.utc,
+                    tzinfo=UTC,
                 )
                 end = datetime.strptime(str(row[2]), "%Y-%m-%d").replace(
-                    tzinfo=timezone.utc,
+                    tzinfo=UTC,
                 )
                 week_dates[week_num] = (start, end)
 

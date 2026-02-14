@@ -33,7 +33,7 @@ from __future__ import annotations
 import logging
 import math
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -176,7 +176,7 @@ class SemanticFeatureExtractor:
                 return features
 
             # Process news articles
-            now = datetime.now(timezone.utc)
+            now = datetime.now(UTC)
             sentiments: list[tuple[datetime, float]] = []
             injury_count = 0
             coaching_count = 0

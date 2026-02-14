@@ -36,13 +36,13 @@ from dataclasses import dataclass, field
 
 from sibyl.execution.trade_executor import TradeExecutor
 from sibyl.markets.base import MarketClient, MarketData, MarketError, Order, OrderBook
-from sibyl.monitoring.alert_manager import AlertLevel, AlertManager
+from sibyl.monitoring.alert_manager import AlertManager
 from sibyl.monitoring.pnl_tracker import PnLTracker
 from sibyl.monitoring.trade_logger import TradeLogger
 from sibyl.risk.drawdown_monitor import DrawdownMonitor
 from sibyl.risk.risk_manager import RiskManager
-from sibyl.trading.strategy import TradingStrategy
 from sibyl.trading.signal import Signal
+from sibyl.trading.strategy import TradingStrategy
 
 logger = logging.getLogger(__name__)
 
@@ -266,7 +266,7 @@ class LiveTrader:
         # Notify strategy (fire-and-forget async)
         try:
             loop = asyncio.get_running_loop()
-            loop.create_task(
+            task = loop.create_task(
                 self._strategy.on_fill(
                     order.contract_id,
                     order.side.value,
@@ -274,6 +274,7 @@ class LiveTrader:
                     order.filled_quantity,
                 )
             )
+            task.add_done_callback(self._on_fill_task_done)
         except RuntimeError:
             pass  # No running loop (in tests)
 
@@ -286,6 +287,15 @@ class LiveTrader:
                     ks_event.reason, ks_event.equity_at_trigger_cents
                 )
             self._running = False
+
+    @staticmethod
+    def _on_fill_task_done(task: asyncio.Task) -> None:  # type: ignore[type-arg]
+        """Log exceptions from fire-and-forget on_fill tasks."""
+        if task.cancelled():
+            return
+        exc = task.exception()
+        if exc is not None:
+            logger.error("Strategy on_fill callback failed", exc_info=exc)
 
     # ------------------------------------------------------------------
     # Background tasks

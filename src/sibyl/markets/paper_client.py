@@ -30,7 +30,7 @@ from __future__ import annotations
 import logging
 import uuid
 from collections import defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from sibyl.markets.base import (
@@ -408,7 +408,7 @@ class PaperMarketClient(MarketClient):
         - NO buy fills at (100 - bid) when limit >= (100 - bid)
         - Partial fills when order qty > depth at price level
         """
-        fills = []
+        fills: list[Fill] = []
 
         if order.side == Side.YES:
             fill_price = market.best_ask_cents

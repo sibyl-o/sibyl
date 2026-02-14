@@ -15,7 +15,7 @@ import asyncio
 import logging
 import os
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -103,7 +103,7 @@ class OddsIngester:
             response = await client.get(url, params=params)
             response.raise_for_status()
 
-            events = response.json()
+            events: list[dict[str, Any]] = response.json()
             logger.info("Fetched %d upcoming NFL events", len(events))
 
             # Track API quota
@@ -258,7 +258,7 @@ class OddsIngester:
             Count of odds_history records stored.
         """
         self._validate_api_key()
-        captured_at = datetime.now(timezone.utc)
+        captured_at = datetime.now(UTC)
 
         events = await self.fetch_events()
         if not events:
@@ -364,7 +364,7 @@ class OddsIngester:
                     remaining,
                     response.headers.get("x-requests-used"),
                 )
-            return payload.get("data", [])
+            return list(payload.get("data", []))
 
         except httpx.HTTPStatusError as exc:
             logger.warning(
@@ -487,12 +487,12 @@ class OddsIngester:
 
         if games_df is None and self.db is not None:
             query = """
-                SELECT game_id, gameday, season
+                SELECT game_id, kickoff::date as gameday, season
                 FROM games
                 WHERE season = ANY(%s)
                   AND game_type = 'REG'
-                  AND gameday IS NOT NULL
-                ORDER BY gameday
+                  AND kickoff IS NOT NULL
+                ORDER BY kickoff
             """
             games_df = self.db.fetch_dataframe(query, (seasons,))
         elif games_df is None:

@@ -12,9 +12,7 @@ Commands:
 from __future__ import annotations
 
 import json
-import logging
 from pathlib import Path
-from typing import Optional
 
 import typer
 from rich.console import Console
@@ -30,11 +28,14 @@ console = Console()
 
 @app.command()
 def run(
-    strategy: str = typer.Option("directional", help="Strategy: directional, arbitrage, stat_arb, market_maker, hybrid"),
+    strategy: str = typer.Option(
+        "directional",
+        help="Strategy: directional, arbitrage, stat_arb, market_maker, hybrid",
+    ),
     domain: str = typer.Option("nfl", help="Domain plugin to use"),
     exchange: str = typer.Option("kalshi", help="Exchange to trade on"),
     paper: bool = typer.Option(True, help="Paper trading mode (simulated)"),
-    config: Optional[str] = typer.Option(None, help="Path to config file"),
+    config: str | None = typer.Option(None, help="Path to config file"),
 ) -> None:
     """Run a trading strategy."""
     from sibyl.config.loader import load_config
@@ -93,7 +94,7 @@ def run(
 @app.command()
 def monitor(
     dashboard: bool = typer.Option(False, help="Show live dashboard"),
-    config: Optional[str] = typer.Option(None, help="Path to config file"),
+    config: str | None = typer.Option(None, help="Path to config file"),
 ) -> None:
     """Monitor trading activity and P&L."""
     console.print("[bold green]Sibyl Monitor[/]")
@@ -106,7 +107,7 @@ def monitor(
 @app.command()
 def validate(
     signal_json: str = typer.Argument(help="Signal as JSON string"),
-    config: Optional[str] = typer.Option(None, help="Path to config file"),
+    config: str | None = typer.Option(None, help="Path to config file"),
 ) -> None:
     """Validate a trading signal through the risk pipeline."""
     from sibyl.cli.factory import create_risk_manager
@@ -174,7 +175,7 @@ def validate(
 @app.command("config")
 def show_config(
     show: bool = typer.Option(True, help="Show current configuration"),
-    path: Optional[str] = typer.Option(None, help="Path to config file"),
+    path: str | None = typer.Option(None, help="Path to config file"),
 ) -> None:
     """Show current configuration."""
     from sibyl.config.loader import load_config
@@ -210,12 +211,18 @@ def show_config(
 @app.command()
 def ingest(
     domain: str = typer.Argument(help="Domain (nfl)"),
-    source: str = typer.Argument(help="Data source: pbp, schedule, injuries, tracking, bulk, odds, odds-backfill, scores, qbr, qbr-history, coaching, coaching-staff, news, all"),
-    season: Optional[int] = typer.Option(None, help="Season year (default: current)"),
-    week: Optional[int] = typer.Option(None, help="Week number (for odds/scores/qbr)"),
-    seasons: Optional[str] = typer.Option(None, help="Comma-separated seasons (for bulk ingesters)"),
-    start_season: Optional[int] = typer.Option(None, help="Start season (for backfill/coaching-staff)"),
-    end_season: Optional[int] = typer.Option(None, help="End season (for backfill/coaching-staff)"),
+    source: str = typer.Argument(
+        help="Data source: pbp, schedule, injuries, tracking, bulk, "
+        "odds, odds-backfill, scores, qbr, qbr-history, "
+        "coaching, coaching-staff, news, all",
+    ),
+    season: int | None = typer.Option(None, help="Season year (default: current)"),
+    week: int | None = typer.Option(None, help="Week number (for odds/scores/qbr)"),
+    seasons: str | None = typer.Option(None, help="Comma-separated seasons (for bulk ingesters)"),
+    start_season: int | None = typer.Option(
+        None, help="Start season (for backfill/coaching-staff)",
+    ),
+    end_season: int | None = typer.Option(None, help="End season (for backfill/coaching-staff)"),
     backfill: bool = typer.Option(False, help="Backfill mode for QBR/news (all weeks in range)"),
 ) -> None:
     """Ingest data for a domain."""
@@ -296,19 +303,28 @@ def ingest(
                 console.print("[red]ODDS_API_KEY environment variable is required[/]")
                 raise typer.Exit(1)
             ingester = OddsIngester(config=config)
-            count = asyncio.run(ingester.ingest(season=season, week=week))
+            try:
+                count = asyncio.run(ingester.ingest(season=season, week=week))
+            finally:
+                asyncio.run(ingester.close())
 
         elif source == "scores":
             from sibyl.domains.nfl.ingestion.scores_ingest import ScoresIngester
 
-            ingester = ScoresIngester()
-            count = asyncio.run(ingester.ingest(season=season, week=week))
+            scores_ing = ScoresIngester()
+            try:
+                count = asyncio.run(scores_ing.ingest(season=season, week=week))
+            finally:
+                asyncio.run(scores_ing.close())
 
         elif source == "qbr":
             from sibyl.domains.nfl.ingestion.qbr_ingest import QBRIngester
 
-            ingester = QBRIngester()
-            count = asyncio.run(ingester.ingest(season=season, week=week))
+            qbr_ing = QBRIngester()
+            try:
+                count = asyncio.run(qbr_ing.ingest(season=season, week=week))
+            finally:
+                asyncio.run(qbr_ing.close())
 
         console.print(f"[green]Done.[/] {count} records processed.")
 
@@ -423,13 +439,15 @@ def _ingest_all(ingestion_dir: Path, season: int | None, console: Console) -> No
         today = date.today()
         yr = today.year if today.month >= 9 else today.year - 1
 
+    rscript = "Rscript"
+    s = str(yr)
     steps = [
-        ("schedule", ["Rscript", str(ingestion_dir / "ingest_current_season.R"), "--season", str(yr)]),
-        ("injuries", ["Rscript", str(ingestion_dir / "ingest_injuries.R"), "--season", str(yr)]),
-        ("tracking", ["Rscript", str(ingestion_dir / "ingest_tracking.R"), "--season", str(yr)]),
-        ("coaching (HC)", ["Rscript", str(ingestion_dir / "ingest_coaching.R"), "--season", str(yr)]),
-        ("qbr-history", ["Rscript", str(ingestion_dir / "ingest_qbr.R"), "--season", str(yr)]),
-        ("bulk (rosters+)", ["Rscript", str(ingestion_dir / "ingest_bulk.R"), "--seasons", str(yr)]),
+        ("schedule", [rscript, str(ingestion_dir / "ingest_current_season.R"), "--season", s]),
+        ("injuries", [rscript, str(ingestion_dir / "ingest_injuries.R"), "--season", s]),
+        ("tracking", [rscript, str(ingestion_dir / "ingest_tracking.R"), "--season", s]),
+        ("coaching (HC)", [rscript, str(ingestion_dir / "ingest_coaching.R"), "--season", s]),
+        ("qbr-history", [rscript, str(ingestion_dir / "ingest_qbr.R"), "--season", s]),
+        ("bulk (rosters+)", [rscript, str(ingestion_dir / "ingest_bulk.R"), "--seasons", s]),
     ]
 
     console.print(f"[bold green]Sibyl Ingest All[/] for season {yr}")
@@ -498,7 +516,15 @@ def db(
 
             for tbl in tables:
                 try:
-                    row = database.fetch_one(f"SELECT COUNT(*) FROM {tbl}")
+                    from psycopg2 import sql
+
+                    q = sql.SQL("SELECT COUNT(*) FROM {}").format(
+                        sql.Identifier(tbl)
+                    )
+                    with database.get_connection() as conn:
+                        with conn.cursor() as cur:
+                            cur.execute(q)
+                            row = cur.fetchone()
                     count = row[0] if row else "N/A"
                 except Exception:
                     count = "[red]missing[/]"
@@ -519,7 +545,7 @@ def train(
     domain: str = typer.Argument("nfl", help="Domain to train (nfl)"),
     seasons: str = typer.Option("2022,2023,2024", help="Comma-separated training seasons"),
     val_season: int = typer.Option(2025, help="Validation season (temporal holdout)"),
-    output: Optional[str] = typer.Option(None, help="Output directory for model artifacts"),
+    output: str | None = typer.Option(None, help="Output directory for model artifacts"),
 ) -> None:
     """Train prediction models for a domain."""
     if domain != "nfl":

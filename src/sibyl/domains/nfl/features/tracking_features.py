@@ -11,7 +11,6 @@ Features:
 
 from __future__ import annotations
 
-import math
 from typing import Any
 
 from sibyl.domains.nfl.db import NFLDatabase

@@ -30,8 +30,8 @@ from __future__ import annotations
 import json
 import logging
 import time
-from dataclasses import dataclass, field
-from enum import Enum
+from dataclasses import dataclass
+from enum import StrEnum
 from typing import Any
 
 from sibyl.trading.signal import Signal
@@ -65,7 +65,7 @@ class ClaudeValidatorConfig:
 # ---------------------------------------------------------------------------
 
 
-class ValidationDecision(str, Enum):
+class ValidationDecision(StrEnum):
     """Possible validator decisions."""
 
     APPROVE = "approve"

@@ -29,21 +29,19 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import time
-from collections import defaultdict
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Callable
 
 import websockets
 import websockets.asyncio.client
 
-from sibyl.markets.base import Fill, MarketData, OrderBook, OrderBookLevel
 from sibyl.exchanges.kalshi.auth import KalshiAuth
 from sibyl.exchanges.kalshi.schemas import (
     parse_fill,
     parse_orderbook_snapshot,
     parse_ticker_message,
 )
+from sibyl.markets.base import Fill, MarketData, OrderBook, OrderBookLevel
 
 logger = logging.getLogger(__name__)
 
@@ -226,6 +224,8 @@ class KalshiWebSocket:
                     await self._resubscribe()
                     reconnect_count = 0
 
+                if self._ws is None:
+                    raise RuntimeError("WebSocket connection failed")
                 async for raw_msg in self._ws:
                     if not self._running:
                         break
@@ -251,7 +251,10 @@ class KalshiWebSocket:
             if self.on_disconnect:
                 self.on_disconnect()
 
-            logger.info("Reconnecting in %.1fs (attempt %d/%d)", self._reconnect_delay, reconnect_count, self._max_reconnects)
+            logger.info(
+                "Reconnecting in %.1fs (attempt %d/%d)",
+                self._reconnect_delay, reconnect_count, self._max_reconnects,
+            )
             await asyncio.sleep(self._reconnect_delay)
 
     # -------------------------------------------------------------------

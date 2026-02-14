@@ -250,12 +250,12 @@ class TestNFLDatabase:
         # First call should create pool
         mock_pool = MagicMock()
         mock_pool_class.return_value = mock_pool
-        db._ensure_pool()
+        db._get_pool()
         assert db._pool == mock_pool
         mock_pool_class.assert_called_once()
 
         # Second call should reuse existing pool
-        db._ensure_pool()
+        db._get_pool()
         mock_pool_class.assert_called_once()  # Still only called once
 
     @patch("sibyl.domains.nfl.db.psycopg2.pool.ThreadedConnectionPool")
@@ -271,7 +271,7 @@ class TestNFLDatabase:
             max_connections=20,
         )
         db = NFLDatabase(config)
-        db._ensure_pool()
+        db._get_pool()
 
         expected_dsn = "host=testhost port=5432 dbname=testdb user=testuser password=testpass"
         mock_pool_class.assert_called_once_with(2, 20, expected_dsn)
@@ -283,7 +283,7 @@ class TestNFLDatabase:
         mock_pool_class.return_value = mock_pool
 
         db = NFLDatabase()
-        db._ensure_pool()
+        db._get_pool()
         db.close()
 
         mock_pool.closeall.assert_called_once()

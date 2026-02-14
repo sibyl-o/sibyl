@@ -38,12 +38,11 @@ Usage:
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from dataclasses import dataclass
 
 from sibyl.markets.base import MarketData, OrderBook, Side
-from sibyl.trading.strategy import StrategyConfig, TradingStrategy
 from sibyl.trading.signal import Signal
+from sibyl.trading.strategy import StrategyConfig, TradingStrategy
 
 logger = logging.getLogger(__name__)
 
@@ -306,7 +305,10 @@ class MarketMaker(TradingStrategy):
         # Spread: base + uncertainty premium
         uncertainty_premium = (1.0 - confidence) * self._config.uncertainty_multiplier
         total_spread = self._config.base_spread_cents + uncertainty_premium
-        total_spread = max(self._config.min_spread_cents, min(self._config.max_spread_cents, total_spread))
+        total_spread = max(
+            self._config.min_spread_cents,
+            min(self._config.max_spread_cents, total_spread),
+        )
         half_spread = total_spread / 2.0
 
         # Inventory skew: pushes quotes toward reducing inventory

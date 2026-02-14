@@ -29,12 +29,25 @@ import asyncio
 import json
 import logging
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 import httpx
 
+from sibyl.exchanges.polymarket.auth import PolymarketAuth
+from sibyl.exchanges.polymarket.schemas import (
+    build_batch_create_body,
+    build_create_order_body,
+    parse_contract,
+    parse_fill,
+    parse_market_data,
+    parse_order,
+    parse_orderbook,
+    parse_position,
+)
 from sibyl.markets.base import (
     ConnectionError as MarketConnectionError,
+)
+from sibyl.markets.base import (
     Contract,
     ContractNotFoundError,
     Fill,
@@ -49,17 +62,6 @@ from sibyl.markets.base import (
     Position,
     RateLimitError,
     Side,
-)
-from sibyl.exchanges.polymarket.auth import PolymarketAuth
-from sibyl.exchanges.polymarket.schemas import (
-    build_batch_create_body,
-    build_create_order_body,
-    parse_contract,
-    parse_fill,
-    parse_market_data,
-    parse_order,
-    parse_orderbook,
-    parse_position,
 )
 
 logger = logging.getLogger(__name__)
@@ -296,7 +298,7 @@ class PolymarketClient(MarketClient):
         base = base_ms or self._config.initial_backoff_ms
         delay = base * (2 ** attempt)
         jitter = random.randint(0, delay // 2)
-        return delay + jitter
+        return int(delay + jitter)
 
     # -------------------------------------------------------------------
     # MarketClient ABC — Orders
@@ -498,7 +500,10 @@ class PolymarketClient(MarketClient):
         for i, item in enumerate(items):
             if isinstance(item, dict):
                 if item.get("success") is False:
-                    logger.warning("Batch order %d/%d failed: %s", i + 1, len(orders), item.get("errorMsg"))
+                    logger.warning(
+                        "Batch order %d/%d failed: %s",
+                        i + 1, len(orders), item.get("errorMsg"),
+                    )
                     order = orders[i] if i < len(orders) else orders[-1]
                     order.status = OrderStatus.REJECTED
                     results.append(order)

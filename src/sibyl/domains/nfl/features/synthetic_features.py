@@ -4,7 +4,8 @@ Creates 42 derived features from base feature outputs. This module computes
 interaction, momentum, and research-driven features WITHOUT direct database access.
 
 Features are organized into three groups:
-1. Interaction Features (10): QB-OL synergy, defensive balance, explosive mismatch, coaching confidence
+1. Interaction Features (10): QB-OL synergy, defensive balance,
+   explosive mismatch, coaching confidence
 2. Momentum Features (13): Form intensity, pressure consistency, turnover momentum, RZ efficiency
 3. Research-Driven Features (19): nfelo EPA weighting, coaching rationality, rookie adjustments
 
@@ -36,7 +37,8 @@ class SyntheticFeatureExtractor:
     features that capture complex relationships. No database access is required.
 
     Features:
-        - Interaction (10): QB-OL synergy, defensive balance, explosive mismatch, coaching confidence
+        - Interaction (10): QB-OL synergy, defensive balance,
+          explosive mismatch, coaching confidence
         - Momentum (13): Form intensity, pressure consistency, turnover momentum, RZ efficiency
         - Research-Driven (19): nfelo EPA weighting, coaching rationality, rookie adjustments
     """
@@ -95,8 +97,8 @@ class SyntheticFeatureExtractor:
         # Defensive Balance Index (home and away)
         # Formula: abs(pass_epa_allowed - rush_epa_allowed) * consistency_score
         for side in ["home", "away"]:
-            pass_epa = f.get(f"{side}_def_pass_epa_allowed", 0.0)
-            rush_epa = f.get(f"{side}_def_rush_epa_allowed", 0.0)
+            pass_epa = f.get(f"{side}_def_pass_epa_allowed_per_play", 0.0)
+            rush_epa = f.get(f"{side}_def_rush_epa_allowed_per_play", 0.0)
             consistency = f.get(f"{side}_def_epa_consistency_score", 0.5)
 
             imbalance = abs(pass_epa - rush_epa)

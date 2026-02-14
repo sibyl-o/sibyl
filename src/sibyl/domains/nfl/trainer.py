@@ -122,7 +122,7 @@ class NFLModelTrainer:
                     int(row["season"]), int(row["week"]),
                 )
                 features["game_id"] = row["game_id"]
-                return features
+                return dict(features)
             except Exception:
                 logger.warning(
                     "Feature extraction failed for %s, skipping",
@@ -258,7 +258,7 @@ class NFLModelTrainer:
             weights.min(), seasons[weights.idxmin()],
             weights.max(), seasons[weights.idxmax()],
         )
-        return weights.values
+        return np.asarray(weights.values)
 
     def train(
         self,

@@ -29,7 +29,7 @@ import logging
 import math
 from collections import deque
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import datetime
 
 from sibyl.markets.base import MarketData, OrderBook, Side
 from sibyl.trading.signal import Signal
@@ -82,7 +82,7 @@ class PairState:
         """Mean of historical spread observations."""
         if len(self.spread_history) < 2:
             return None
-        return sum(self.spread_history) / len(self.spread_history)
+        return float(sum(self.spread_history)) / len(self.spread_history)
 
     @property
     def std_spread(self) -> float | None:
@@ -218,6 +218,8 @@ class StatArbStrategy(TradingStrategy):
             return []
 
         spread = pair.current_spread
+        if spread is None:
+            return []
 
         # Z-score beyond threshold → spread has diverged
         if abs(z) < self._config.z_score_threshold:

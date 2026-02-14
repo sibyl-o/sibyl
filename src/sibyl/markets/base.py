@@ -26,11 +26,11 @@ import logging
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from enum import Enum
+from enum import StrEnum
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    pass
 
 logger = logging.getLogger(__name__)
 
@@ -40,20 +40,20 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 
 
-class Side(str, Enum):
+class Side(StrEnum):
     """Order side. YES = event happens, NO = event doesn't happen."""
 
     YES = "yes"
     NO = "no"
 
 
-class OrderType(str, Enum):
+class OrderType(StrEnum):
     """Order type. Kalshi supports limit orders only (no market orders)."""
 
     LIMIT = "limit"
 
 
-class OrderStatus(str, Enum):
+class OrderStatus(StrEnum):
     """Lifecycle of an order on the exchange."""
 
     PENDING = "pending"  # Submitted, not yet on book
@@ -64,7 +64,7 @@ class OrderStatus(str, Enum):
     REJECTED = "rejected"  # Rejected by exchange
 
 
-class ContractType(str, Enum):
+class ContractType(StrEnum):
     """Types of prediction market contracts."""
 
     SPREAD = "spread"
@@ -368,7 +368,6 @@ class MarketClient(ABC):
         # Default: get all orders and cancel individually
         # Override for exchanges with bulk cancel API
         cancelled = 0
-        positions = await self.get_positions()
         # Subclasses should override with exchange-specific bulk cancel
         return cancelled
 

@@ -28,10 +28,10 @@ class TestSyntheticFeatureExtractor:
             "home_ngs_time_to_throw": 2.9,
             "away_ngs_time_to_throw": 2.5,
             # Defensive EPA
-            "home_def_pass_epa_allowed": 0.08,
-            "home_def_rush_epa_allowed": -0.02,
-            "away_def_pass_epa_allowed": 0.12,
-            "away_def_rush_epa_allowed": 0.10,
+            "home_def_pass_epa_allowed_per_play": 0.08,
+            "home_def_rush_epa_allowed_per_play": -0.02,
+            "away_def_pass_epa_allowed_per_play": 0.12,
+            "away_def_rush_epa_allowed_per_play": 0.10,
             # Defensive consistency
             "home_def_epa_consistency_score": 0.85,
             "away_def_epa_consistency_score": 0.60,

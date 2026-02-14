@@ -6,12 +6,6 @@ Real-time tracking of model performance, ROI, and key metrics.
 Supports multiple model versions and A/B test monitoring.
 """
 
-import sys
-from pathlib import Path
-
-_PROJECT_ROOT = next(p for p in Path(__file__).resolve().parents if (p / "pyproject.toml").exists())
-sys.path.insert(0, str(_PROJECT_ROOT))
-
 import logging
 from datetime import datetime, timedelta
 
@@ -52,40 +46,43 @@ class PerformanceDashboard:
     ) -> pd.DataFrame:
         """Load performance data from database"""
         conn = psycopg2.connect(**self.db_config)
+        try:
+            query = """
+            SELECT
+                p.prediction_date,
+                p.player_id,
+                p.model_version,
+                p.stat_type,
+                p.predicted_value,
+                p.actual_value,
+                p.predicted_line,
+                p.odds,
+                p.bet_amount,
+                p.profit,
+                ABS(p.predicted_value - p.actual_value) as abs_error,
+                CASE
+                    WHEN p.predicted_value > p.predicted_line
+                        AND p.actual_value > p.predicted_line THEN 1
+                    WHEN p.predicted_value < p.predicted_line
+                        AND p.actual_value < p.predicted_line THEN 1
+                    ELSE 0
+                END as win,
+                p.created_at
+            FROM predictions.performance_tracking p
+            WHERE p.prediction_date BETWEEN %s AND %s
+            """
 
-        query = """
-        SELECT
-            p.prediction_date,
-            p.player_id,
-            p.model_version,
-            p.stat_type,
-            p.predicted_value,
-            p.actual_value,
-            p.predicted_line,
-            p.odds,
-            p.bet_amount,
-            p.profit,
-            ABS(p.predicted_value - p.actual_value) as abs_error,
-            CASE
-                WHEN p.predicted_value > p.predicted_line AND p.actual_value > p.predicted_line THEN 1
-                WHEN p.predicted_value < p.predicted_line AND p.actual_value < p.predicted_line THEN 1
-                ELSE 0
-            END as win,
-            p.created_at
-        FROM predictions.performance_tracking p
-        WHERE p.prediction_date BETWEEN %s AND %s
-        """
+            params: list[datetime | str] = [start_date, end_date]
 
-        params = [start_date, end_date]
+            if model_version:
+                query += " AND p.model_version = %s"
+                params.append(model_version)
 
-        if model_version:
-            query += " AND p.model_version = %s"
-            params.append(model_version)
+            query += " ORDER BY p.prediction_date DESC"
 
-        query += " ORDER BY p.prediction_date DESC"
-
-        df = pd.read_sql(query, conn, params=params)
-        conn.close()
+            df = pd.read_sql(query, conn, params=params)
+        finally:
+            conn.close()
 
         # Calculate additional metrics
         if not df.empty:

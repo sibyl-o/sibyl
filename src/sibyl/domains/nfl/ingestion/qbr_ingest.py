@@ -212,6 +212,24 @@ class QBRIngester:
         )
         return stored
 
+    async def backfill(self, start_season: int, end_season: int) -> int:
+        """Backfill QBR data across multiple seasons and weeks.
+
+        Args:
+            start_season: First season to backfill.
+            end_season: Last season to backfill (inclusive).
+
+        Returns:
+            Total count of QBR records stored.
+        """
+        total = 0
+        for season in range(start_season, end_season + 1):
+            max_week = 18 if season >= 2021 else 17
+            for week in range(1, max_week + 1):
+                count = await self.ingest(season, week)
+                total += count
+        return total
+
     def _upsert_qbr(self, row: dict[str, Any]) -> None:
         """Upsert a single QBR row into espn_qbr."""
         if self.db is None:

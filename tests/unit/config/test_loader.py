@@ -163,10 +163,9 @@ base_url = "https://demo-api.kalshi.co"
         assert config.risk.bankroll_cents == 200_000
         assert config.exchange_kalshi.base_url == "https://demo-api.kalshi.co"
 
-    def test_load_missing_file_returns_defaults(self):
-        config = load_config("/nonexistent/path.toml")
-        assert isinstance(config, SibylConfig)
-        assert config.paper_mode is True
+    def test_load_missing_file_raises(self):
+        with pytest.raises(FileNotFoundError, match="Config file not found"):
+            load_config("/nonexistent/path.toml")
 
     def test_env_var_override(self, monkeypatch, tmp_path):
         monkeypatch.setenv("KALSHI_API_KEY", "test-key-123")

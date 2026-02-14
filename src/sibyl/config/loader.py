@@ -26,7 +26,6 @@ from __future__ import annotations
 import logging
 import os
 import re
-import sys
 from pathlib import Path
 from typing import Any
 
@@ -81,11 +80,10 @@ def load_config(path: str | Path | None = None) -> SibylConfig:
     # Load explicit path (highest priority)
     if path is not None:
         p = Path(path)
-        if p.exists():
-            raw = _deep_merge(raw, _load_toml(p))
-            logger.debug("Loaded config from %s", p)
-        else:
-            logger.warning("Config file not found: %s", p)
+        if not p.exists():
+            raise FileNotFoundError(f"Config file not found: {p}")
+        raw = _deep_merge(raw, _load_toml(p))
+        logger.debug("Loaded config from %s", p)
 
     # Interpolate env vars
     raw = _interpolate_env(raw)
@@ -99,10 +97,7 @@ def load_config(path: str | Path | None = None) -> SibylConfig:
 
 def _load_toml(path: Path) -> dict[str, Any]:
     """Load a TOML file."""
-    if sys.version_info >= (3, 11):
-        import tomllib
-    else:
-        import tomli as tomllib
+    import tomllib
 
     with open(path, "rb") as f:
         return tomllib.load(f)

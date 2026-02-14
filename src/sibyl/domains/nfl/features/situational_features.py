@@ -15,7 +15,6 @@ Based on nfl-analytics reference:
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timezone
 
 from sibyl.domains.nfl.db import NFLDatabase
 
@@ -421,7 +420,7 @@ class SituationalFeatureExtractor:
         # Query injuries for this team-week
         injury_query = """
         SELECT
-            player_name,
+            full_name,
             position,
             report_status,
             report_primary_injury

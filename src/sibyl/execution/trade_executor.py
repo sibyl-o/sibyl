@@ -25,14 +25,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Callable
 
 from sibyl.markets.base import (
     ConnectionError as MarketConnectionError,
-    Fill,
+)
+from sibyl.markets.base import (
     MarketClient,
     MarketError,
     Order,
@@ -207,7 +207,10 @@ class TradeExecutor:
                 except RateLimitError:
                     if attempt < self._config.max_retries:
                         backoff = self._backoff_ms(attempt, base_ms=500)
-                        logger.warning("Rate limited on batch (attempt %d), backing off %dms", attempt + 1, backoff)
+                        logger.warning(
+                            "Rate limited on batch (attempt %d), backing off %dms",
+                            attempt + 1, backoff,
+                        )
                         await asyncio.sleep(backoff / 1000)
                     else:
                         # Mark all as rejected
@@ -218,7 +221,10 @@ class TradeExecutor:
                 except MarketConnectionError:
                     if attempt < self._config.max_retries:
                         backoff = self._backoff_ms(attempt)
-                        logger.warning("Connection error on batch (attempt %d), retrying in %dms", attempt + 1, backoff)
+                        logger.warning(
+                            "Connection error on batch (attempt %d), retrying in %dms",
+                            attempt + 1, backoff,
+                        )
                         await asyncio.sleep(backoff / 1000)
                     else:
                         for order, sig in zip(chunk_orders, chunk_signals):
@@ -253,7 +259,10 @@ class TradeExecutor:
             except RateLimitError:
                 if attempt < self._config.max_retries:
                     backoff = self._backoff_ms(attempt, base_ms=500)
-                    logger.warning("Rate limited (attempt %d), backing off %dms", attempt + 1, backoff)
+                    logger.warning(
+                        "Rate limited (attempt %d), backing off %dms",
+                        attempt + 1, backoff,
+                    )
                     await asyncio.sleep(backoff / 1000)
                 else:
                     order.status = OrderStatus.REJECTED
@@ -338,7 +347,7 @@ class TradeExecutor:
         base = base_ms or self._config.initial_backoff_ms
         delay = base * (2 ** attempt)
         jitter = random.randint(0, delay // 2)
-        return delay + jitter
+        return int(delay + jitter)
 
     # -------------------------------------------------------------------
     # Diagnostics

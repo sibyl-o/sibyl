@@ -22,7 +22,7 @@ import logging
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
-from sibyl.markets.base import Fill, MarketClient, Position, Side
+from sibyl.markets.base import Fill, MarketClient, Position
 
 logger = logging.getLogger(__name__)
 
@@ -242,8 +242,9 @@ class Reconciler:
         """Compare local balance against exchange."""
         report.balance_checked = True
         exchange_balance = await self._client.get_balance_cents()
+        local = self._local_balance if self._local_balance is not None else 0
 
-        diff = abs(self._local_balance - exchange_balance)
+        diff = abs(local - exchange_balance)
 
         if diff > self._balance_tolerance:
             severity = "critical" if diff > 1000 else "warning"  # >$10 is critical

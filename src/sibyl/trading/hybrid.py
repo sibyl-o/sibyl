@@ -31,11 +31,10 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from typing import Any
 
 from sibyl.markets.base import MarketData, OrderBook, Side
-from sibyl.trading.strategy import StrategyConfig, TradingStrategy
 from sibyl.trading.directional import (
-    DirectionalConfig,
     GamePrediction,
     ParsedContract,
     _normal_cdf,
@@ -43,6 +42,7 @@ from sibyl.trading.directional import (
 )
 from sibyl.trading.market_maker import MarketMaker, MarketMakerConfig
 from sibyl.trading.signal import Signal
+from sibyl.trading.strategy import StrategyConfig, TradingStrategy
 
 logger = logging.getLogger(__name__)
 
@@ -92,8 +92,8 @@ class HybridStrategy(TradingStrategy):
     def __init__(
         self,
         config: HybridConfig | None = None,
-        model: object | None = None,
-        meta_classifier: object | None = None,
+        model: Any | None = None,
+        meta_classifier: Any | None = None,
     ):
         cfg = config or HybridConfig()
         super().__init__(cfg)
@@ -233,7 +233,9 @@ class HybridStrategy(TradingStrategy):
         await self._mm.on_fill(contract_id, side, price_cents, quantity)
 
         if side == "yes":
-            self._stats["directional_fills" if quantity > self._config.mm_config.quote_size else "mm_fills"] += 1
+            is_directional = quantity > self._config.mm_config.quote_size
+            key = "directional_fills" if is_directional else "mm_fills"
+            self._stats[key] += 1
         else:
             self._stats["mm_fills"] += 1
 
@@ -378,7 +380,7 @@ class HybridStrategy(TradingStrategy):
                 home_team=parsed.home_team,
                 away_team=parsed.away_team,
                 season=parsed.season,
-                week=self._current_week,
+                week=self._current_week or 0,
                 home_spread=result["home_spread"],
                 total_points=result["total_points"],
                 home_win_probability=result["home_win_probability"],
@@ -453,7 +455,7 @@ class HybridStrategy(TradingStrategy):
                 prediction=prediction_dict,
                 game_features=pred.features,
             )
-            return self._meta_classifier.predict_probability(meta_features)
+            return float(self._meta_classifier.predict_probability(meta_features))
         except Exception:
             return 1.0
 
