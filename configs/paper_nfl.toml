@@ -1,0 +1,41 @@
+# Sibyl — Paper Trading Config for NFL Domain
+# Usage: uv run sibyl run --paper --config configs/paper_nfl.toml
+
+paper_mode = true
+
+[risk]
+bankroll_cents = 100_000        # $1,000 paper bankroll
+max_daily_loss_pct = 0.05
+max_drawdown_pct = 0.10
+max_consecutive_errors = 10
+max_total_exposure_pct = 0.50
+enforce_feature_health = false  # Disable for paper (no live data pipeline)
+enforce_kill_switch = true
+enforce_position_limits = true
+
+[strategy.directional]
+enabled = true
+min_edge_cents = 5
+max_contracts_per_signal = 50
+kelly_fraction_cap = 0.25
+use_meta_labeling = true
+min_meta_prob = 0.40
+
+[monitoring]
+log_trades = true
+log_dir = ""
+
+[domains.nfl]
+enabled = true
+model_dir = "src/sibyl/domains/nfl/models/game_outcome_v2"
+
+[trader]
+mode = "paper"
+poll_interval_seconds = 5.0
+contract_ids = [
+    "KXNFL-26-WIN-KC",
+    "KXNFL-26-WIN-BUF",
+    "KXNFL-26-WIN-DET",
+    "KXNFL-26-WIN-PHI",
+    "KXNFL-26-WIN-BAL",
+]

@@ -43,6 +43,7 @@ from sibyl.config.schema import (
     SibylConfig,
     StatArbStrategyConfig,
     StrategyConfigs,
+    TraderConfig,
 )
 
 logger = logging.getLogger(__name__)
@@ -187,6 +188,7 @@ def _build_config(raw: dict[str, Any]) -> SibylConfig:
     risk = _build_dataclass(RiskConfig, raw.get("risk", {}))
     monitoring = _build_dataclass(MonitoringConfig, raw.get("monitoring", {}))
     claude = _build_dataclass(ClaudeValidatorConfig, raw.get("claude_validator", {}))
+    trader = _build_dataclass(TraderConfig, raw.get("trader", {}))
 
     # Strategies
     strat_raw = raw.get("strategy", {})
@@ -211,6 +213,7 @@ def _build_config(raw: dict[str, Any]) -> SibylConfig:
         monitoring=monitoring,
         domains=domains,
         claude_validator=claude,
+        trader=trader,
         paper_mode=raw.get("paper_mode", True),
     )
 

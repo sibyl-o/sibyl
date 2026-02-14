@@ -52,8 +52,42 @@ def run(
         if not confirm:
             raise typer.Abort()
 
-    # TODO: Wire up LiveTrader with strategy, domain, and exchange
-    console.print("[yellow]LiveTrader integration coming soon[/]")
+    import asyncio
+
+    from sibyl.cli.factory import create_live_trader
+
+    is_paper = mode == "PAPER"
+    try:
+        trader = create_live_trader(
+            cfg,
+            strategy=strategy,
+            domain=domain,
+            exchange=exchange,
+            paper=is_paper,
+        )
+    except Exception as e:
+        console.print(f"[red]Failed to create trader: {e}[/]")
+        raise typer.Exit(1) from e
+
+    n_contracts = len(trader._config.contract_ids)
+    console.print(f"  Contracts: [cyan]{n_contracts}[/]")
+    console.print()
+
+    async def _run() -> None:
+        await trader.start()
+        console.print("[green]Trader started. Press Ctrl+C to stop.[/]")
+        try:
+            await trader.run()
+        except (KeyboardInterrupt, asyncio.CancelledError):
+            pass
+        finally:
+            await trader.stop()
+            console.print("[yellow]Trader stopped.[/]")
+
+    try:
+        asyncio.run(_run())
+    except KeyboardInterrupt:
+        console.print("\n[yellow]Interrupted.[/]")
 
 
 @app.command()
@@ -72,22 +106,69 @@ def monitor(
 @app.command()
 def validate(
     signal_json: str = typer.Argument(help="Signal as JSON string"),
+    config: Optional[str] = typer.Option(None, help="Path to config file"),
 ) -> None:
     """Validate a trading signal through the risk pipeline."""
+    from sibyl.cli.factory import create_risk_manager
+    from sibyl.config.loader import load_config
+    from sibyl.markets.base import Side
+    from sibyl.trading.signal import Signal
+
     try:
         data = json.loads(signal_json)
     except json.JSONDecodeError as e:
         console.print(f"[red]Invalid JSON: {e}[/]")
         raise typer.Exit(1) from e
 
+    # Display input signal
     console.print("[bold]Signal Validation[/]")
-    table = Table()
-    table.add_column("Field", style="cyan")
-    table.add_column("Value")
+    input_table = Table(title="Input Signal")
+    input_table.add_column("Field", style="cyan")
+    input_table.add_column("Value")
     for k, v in data.items():
-        table.add_row(k, str(v))
-    console.print(table)
-    # TODO: Run through RiskManager
+        input_table.add_row(k, str(v))
+    console.print(input_table)
+
+    # Parse signal
+    try:
+        side_str = data.get("side", "yes").lower()
+        side = Side.YES if side_str == "yes" else Side.NO
+        signal = Signal(
+            contract_id=data["contract_id"],
+            side=side,
+            quantity=int(data.get("quantity", 10)),
+            price_cents=int(data.get("price_cents", 50)),
+            edge_cents=int(data.get("edge_cents", 5)),
+            model_prob=float(data.get("model_prob", 0.55)),
+            confidence=float(data.get("confidence", 0.7)),
+            strategy=data.get("strategy", "directional"),
+        )
+    except (KeyError, TypeError) as e:
+        console.print(f"[red]Invalid signal fields: {e}[/]")
+        raise typer.Exit(1) from e
+
+    # Create risk manager from config and check signal
+    cfg = load_config(config)
+    risk_mgr = create_risk_manager(cfg)
+    result = risk_mgr.check_signal(signal)
+
+    # Display result
+    console.print()
+    result_table = Table(title="Risk Check Result")
+    result_table.add_column("Field", style="cyan")
+    result_table.add_column("Value")
+
+    status = "[green]APPROVED[/]" if result.approved else "[red]BLOCKED[/]"
+    result_table.add_row("Status", status)
+    result_table.add_row("Layer", result.layer or "all_passed")
+    if result.reason:
+        result_table.add_row("Reason", result.reason)
+    result_table.add_row("Original Qty", str(result.original_quantity))
+    result_table.add_row("Final Qty", str(result.signal.quantity))
+    if result.reduced:
+        result_table.add_row("Reduced", "[yellow]Yes[/]")
+
+    console.print(result_table)
 
 
 @app.command("config")
@@ -118,6 +199,10 @@ def show_config(
 
     for name, domain_cfg in cfg.domains.items():
         table.add_row("Domain", f"{name}.enabled", str(domain_cfg.enabled))
+
+    table.add_row("Trader", "mode", cfg.trader.mode)
+    table.add_row("Trader", "poll_interval_seconds", str(cfg.trader.poll_interval_seconds))
+    table.add_row("Trader", "contract_ids", str(len(cfg.trader.contract_ids)))
 
     console.print(table)
 

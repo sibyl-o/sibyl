@@ -45,8 +45,8 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | `src/sibyl/exchanges/polymarket/` | Polymarket auth, CLOB client, schemas, websocket |
 | `src/sibyl/domains/` | Domain plugin ABCs and registry |
 | `src/sibyl/domains/nfl/` | NFL domain plugin (first implementation) |
-| `src/sibyl/config/` | TOML config loader and schema |
-| `src/sibyl/cli/` | Typer CLI entry point |
+| `src/sibyl/config/` | TOML config loader, schema (incl. TraderConfig) |
+| `src/sibyl/cli/` | Typer CLI entry point, component factory |
 
 ## Key Classes
 
@@ -124,10 +124,10 @@ Optional: anthropic (Claude signal validator), pytest/ruff/mypy (dev)
 - nflfastR writes R `logical` → PostgreSQL `boolean` (not int) — UNION queries must match types
 - All R scripts use delete-season-then-insert pattern for idempotent loads
 
-## Stats (Phase 3 + Session 1)
+## Stats (Phase 3 + Sessions 1-4)
 
-- ~75 source files, ~19K LOC src, ~15K LOC tests
-- 950 unit tests passing, 18 integration tests (skipped without devdb01)
+- ~76 source files, ~19K LOC src, ~15K LOC tests
+- 986 tests passing, 2 pre-existing integration failures
 - 19 DB tables + 1 view (rosters → rosters_weekly)
 
 ## Documentation Sync

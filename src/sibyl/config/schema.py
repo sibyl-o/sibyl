@@ -142,6 +142,18 @@ class ClaudeValidatorConfig:
 
 
 @dataclass
+class TraderConfig:
+    """Live trader runtime configuration (maps to [trader] in TOML)."""
+
+    mode: str = "paper"
+    poll_interval_seconds: float = 5.0
+    equity_snapshot_interval_seconds: float = 60.0
+    max_contracts_per_cycle: int = 50
+    reconciliation_interval_seconds: float = 3600.0
+    contract_ids: list[str] = field(default_factory=list)
+
+
+@dataclass
 class SibylConfig:
     """Top-level configuration for the Sibyl trading system.
 
@@ -155,4 +167,5 @@ class SibylConfig:
     monitoring: MonitoringConfig = field(default_factory=MonitoringConfig)
     domains: dict[str, DomainConfig] = field(default_factory=dict)
     claude_validator: ClaudeValidatorConfig = field(default_factory=ClaudeValidatorConfig)
+    trader: TraderConfig = field(default_factory=TraderConfig)
     paper_mode: bool = True  # Default to paper trading (safe)

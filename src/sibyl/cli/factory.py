@@ -1,0 +1,282 @@
+"""
+Component factory — instantiates pipeline components from configuration.
+
+Provides factory functions that compose all Sibyl pipeline objects
+(client, strategy, risk, execution, monitoring) from a SibylConfig.
+The CLI commands call these instead of doing manual wiring.
+
+Usage:
+    from sibyl.cli.factory import create_live_trader
+    from sibyl.config.loader import load_config
+
+    cfg = load_config("configs/paper_nfl.toml")
+    trader = create_live_trader(cfg, strategy="directional", domain="nfl",
+                                exchange="kalshi", paper=True)
+    await trader.start()
+"""
+
+from __future__ import annotations
+
+import logging
+
+from sibyl.config.schema import SibylConfig
+from sibyl.domains.base import DomainPlugin
+from sibyl.execution.live_trader import LiveTrader, LiveTraderConfig
+from sibyl.execution.trade_executor import TradeExecutor
+from sibyl.markets.base import MarketClient
+from sibyl.monitoring.alert_manager import AlertManager
+from sibyl.monitoring.pnl_tracker import PnLTracker
+from sibyl.monitoring.trade_logger import TradeLogger, TradeLoggerConfig
+from sibyl.risk.drawdown_monitor import DrawdownMonitor
+from sibyl.risk.kill_switch import KillSwitchConfig
+from sibyl.risk.position_limits import LimitConfig
+from sibyl.risk.risk_manager import RiskManager, RiskManagerConfig
+from sibyl.trading.strategy import TradingStrategy
+
+logger = logging.getLogger(__name__)
+
+
+def create_market_client(config: SibylConfig, exchange: str, paper: bool) -> MarketClient:
+    """Create a market client (paper or live exchange).
+
+    Args:
+        config: Sibyl configuration.
+        exchange: Exchange name ("kalshi" or "polymarket").
+        paper: If True, return a PaperMarketClient.
+
+    Returns:
+        A MarketClient implementation.
+
+    Raises:
+        ValueError: Unknown exchange name.
+    """
+    if paper:
+        from sibyl.markets.paper_client import PaperMarketClient
+
+        return PaperMarketClient(initial_balance_cents=config.risk.bankroll_cents)
+
+    if exchange == "kalshi":
+        from sibyl.exchanges.kalshi.auth import KalshiAuth
+        from sibyl.exchanges.kalshi.client import KalshiClient
+
+        auth = KalshiAuth.from_env()
+        return KalshiClient(auth=auth)
+
+    if exchange == "polymarket":
+        from sibyl.exchanges.polymarket.auth import PolymarketAuth
+        from sibyl.exchanges.polymarket.client import PolymarketClient
+
+        auth = PolymarketAuth.from_env()
+        return PolymarketClient(auth=auth)
+
+    raise ValueError(f"Unknown exchange: {exchange!r}. Valid: kalshi, polymarket")
+
+
+def create_domain_plugin(domain: str, config: SibylConfig) -> DomainPlugin:
+    """Create and configure a domain plugin.
+
+    Args:
+        domain: Domain name ("nfl").
+        config: Sibyl configuration.
+
+    Returns:
+        A configured DomainPlugin.
+
+    Raises:
+        ValueError: Unknown domain name.
+    """
+    if domain == "nfl":
+        from sibyl.domains.nfl.plugin import NFLDomainPlugin
+
+        domain_cfg = config.domains.get("nfl")
+        model_dir = domain_cfg.model_dir if domain_cfg else ""
+        plugin = NFLDomainPlugin(model_dir=model_dir)
+        if domain_cfg:
+            plugin.configure({"model_dir": domain_cfg.model_dir, **domain_cfg.extra})
+        return plugin
+
+    raise ValueError(f"Unknown domain: {domain!r}. Valid: nfl")
+
+
+def create_strategy(name: str, config: SibylConfig) -> TradingStrategy:
+    """Create a trading strategy from config.
+
+    Args:
+        name: Strategy name ("directional", "market_maker", "arbitrage", "stat_arb").
+        config: Sibyl configuration.
+
+    Returns:
+        A TradingStrategy instance.
+
+    Raises:
+        ValueError: Unknown strategy name.
+    """
+    if name == "directional":
+        from sibyl.trading.directional import DirectionalConfig, DirectionalStrategy
+
+        strat_cfg = config.strategies.directional
+        domain_cfg = config.domains.get("nfl")
+        model_dir = domain_cfg.model_dir if domain_cfg else ""
+        dc = DirectionalConfig(
+            min_edge_cents=strat_cfg.min_edge_cents,
+            max_contracts_per_signal=strat_cfg.max_contracts_per_signal,
+            kelly_fraction_cap=strat_cfg.kelly_fraction_cap,
+            use_meta_labeling=strat_cfg.use_meta_labeling,
+            min_meta_prob=strat_cfg.min_meta_prob,
+            prediction_cache_seconds=strat_cfg.prediction_cache_seconds,
+            model_dir=model_dir,
+            bankroll_cents=config.risk.bankroll_cents,
+        )
+        return DirectionalStrategy(config=dc)
+
+    if name == "market_maker":
+        from sibyl.trading.market_maker import MarketMaker, MarketMakerConfig
+
+        mm_cfg = config.strategies.market_maker
+        mc = MarketMakerConfig(
+            base_spread_cents=mm_cfg.base_spread_cents,
+            max_inventory=mm_cfg.max_inventory,
+            quote_size=mm_cfg.quote_size,
+            uncertainty_multiplier=mm_cfg.uncertainty_multiplier,
+        )
+        return MarketMaker(config=mc)
+
+    if name == "arbitrage":
+        from sibyl.trading.arbitrage import ArbitrageStrategy, ArbitrageConfig
+
+        arb_cfg = config.strategies.arbitrage
+        ac = ArbitrageConfig(
+            min_edge_cents=arb_cfg.min_edge_cents,
+            max_contracts_per_signal=arb_cfg.max_contracts_per_signal,
+            cooldown_seconds=arb_cfg.cooldown_seconds,
+        )
+        return ArbitrageStrategy(config=ac)
+
+    if name == "stat_arb":
+        from sibyl.trading.stat_arb import StatArbStrategy, StatArbConfig
+
+        sa_cfg = config.strategies.stat_arb
+        sc = StatArbConfig(
+            z_score_threshold=sa_cfg.z_score_threshold,
+            lookback_window=sa_cfg.lookback_window,
+            min_observations=sa_cfg.min_observations,
+            max_contracts_per_signal=sa_cfg.max_contracts_per_signal,
+        )
+        return StatArbStrategy(config=sc)
+
+    raise ValueError(
+        f"Unknown strategy: {name!r}. Valid: directional, market_maker, arbitrage, stat_arb"
+    )
+
+
+def create_risk_manager(
+    config: SibylConfig,
+    feature_groups: dict[str, dict] | None = None,
+) -> RiskManager:
+    """Create a risk manager from config.
+
+    Args:
+        config: Sibyl configuration.
+        feature_groups: Domain-specific feature groups for health checking.
+
+    Returns:
+        A configured RiskManager.
+    """
+    risk = config.risk
+    rm_config = RiskManagerConfig(
+        limit_config=LimitConfig(
+            max_position_pct=risk.max_total_exposure_pct / 10,
+            max_exposure_pct=risk.max_total_exposure_pct,
+        ),
+        kill_switch_config=KillSwitchConfig(
+            max_daily_loss_pct=risk.max_daily_loss_pct,
+            max_drawdown_pct=risk.max_drawdown_pct,
+            max_consecutive_errors=risk.max_consecutive_errors,
+        ),
+        enforce_feature_health=risk.enforce_feature_health,
+        enforce_kill_switch=risk.enforce_kill_switch,
+        enforce_position_limits=risk.enforce_position_limits,
+    )
+    return RiskManager(
+        bankroll_cents=risk.bankroll_cents,
+        config=rm_config,
+        feature_groups=feature_groups,
+    )
+
+
+def create_live_trader(
+    config: SibylConfig,
+    *,
+    strategy: str = "directional",
+    domain: str = "nfl",
+    exchange: str = "kalshi",
+    paper: bool = True,
+) -> LiveTrader:
+    """Create a fully wired LiveTrader from configuration.
+
+    This is the top-level factory that composes all pipeline components.
+
+    Args:
+        config: Sibyl configuration.
+        strategy: Strategy name.
+        domain: Domain plugin name.
+        exchange: Exchange name (ignored when paper=True).
+        paper: If True, use PaperMarketClient.
+
+    Returns:
+        A LiveTrader ready for start() → run() → stop().
+    """
+    # Client
+    client = create_market_client(config, exchange, paper)
+
+    # Domain + feature groups (for risk health checking)
+    plugin = create_domain_plugin(domain, config)
+    feature_groups = getattr(plugin, "feature_groups", None)
+
+    # Strategy
+    strat = create_strategy(strategy, config)
+
+    # Risk
+    risk_mgr = create_risk_manager(config, feature_groups)
+
+    # Execution
+    executor = TradeExecutor(client)
+
+    # Monitoring
+    bankroll = config.risk.bankroll_cents
+    pnl_tracker = PnLTracker(initial_equity_cents=bankroll)
+    drawdown_monitor = DrawdownMonitor(initial_equity_cents=bankroll)
+    trade_logger = TradeLogger(TradeLoggerConfig(log_dir=config.monitoring.log_dir))
+    alert_manager = AlertManager()
+
+    # Trader config from [trader] section
+    tc = config.trader
+    mode = "paper" if paper else tc.mode
+    trader_config = LiveTraderConfig(
+        mode=mode,
+        poll_interval_seconds=tc.poll_interval_seconds,
+        equity_snapshot_interval_seconds=tc.equity_snapshot_interval_seconds,
+        max_contracts_per_cycle=tc.max_contracts_per_cycle,
+        reconciliation_interval_seconds=tc.reconciliation_interval_seconds,
+        contract_ids=tc.contract_ids,
+    )
+
+    # Seed paper contracts
+    if paper and trader_config.contract_ids:
+        from sibyl.markets.paper_client import PaperMarketClient
+
+        if isinstance(client, PaperMarketClient):
+            for cid in trader_config.contract_ids:
+                client.register_contract(cid, mid_price_cents=50)
+
+    return LiveTrader(
+        config=trader_config,
+        client=client,
+        strategy=strat,
+        risk_manager=risk_mgr,
+        executor=executor,
+        pnl_tracker=pnl_tracker,
+        drawdown_monitor=drawdown_monitor,
+        trade_logger=trade_logger,
+        alert_manager=alert_manager,
+    )
