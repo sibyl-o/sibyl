@@ -38,6 +38,7 @@ from sibyl.config.schema import (
     KalshiExchangeConfig,
     MarketMakerStrategyConfig,
     MonitoringConfig,
+    PolymarketExchangeConfig,
     RiskConfig,
     SibylConfig,
     StatArbStrategyConfig,
@@ -129,6 +130,10 @@ def _apply_env_overrides(raw: dict[str, Any]) -> None:
         "KALSHI_API_KEY": ("exchange", "kalshi", "api_key"),
         "KALSHI_USER_ID": ("exchange", "kalshi", "user_id"),
         "KALSHI_PRIVATE_KEY_PATH": ("exchange", "kalshi", "private_key_path"),
+        "POLYMARKET_API_KEY": ("exchange", "polymarket", "api_key"),
+        "POLYMARKET_API_SECRET": ("exchange", "polymarket", "api_secret"),
+        "POLYMARKET_PASSPHRASE": ("exchange", "polymarket", "passphrase"),
+        "POLYMARKET_ADDRESS": ("exchange", "polymarket", "address"),
         "SIBYL_BANKROLL_CENTS": ("risk", "bankroll_cents"),
         "SIBYL_PAPER_MODE": ("paper_mode",),
         "ANTHROPIC_API_KEY": ("claude_validator", "api_key"),
@@ -172,8 +177,12 @@ def _deep_merge(base: dict, override: dict) -> dict:
 
 def _build_config(raw: dict[str, Any]) -> SibylConfig:
     """Build typed SibylConfig from raw dict."""
+    exchange_raw = raw.get("exchange", {})
     exchange_kalshi = _build_dataclass(
-        KalshiExchangeConfig, raw.get("exchange", {}).get("kalshi", {})
+        KalshiExchangeConfig, exchange_raw.get("kalshi", {})
+    )
+    exchange_polymarket = _build_dataclass(
+        PolymarketExchangeConfig, exchange_raw.get("polymarket", {})
     )
     risk = _build_dataclass(RiskConfig, raw.get("risk", {}))
     monitoring = _build_dataclass(MonitoringConfig, raw.get("monitoring", {}))
@@ -196,6 +205,7 @@ def _build_config(raw: dict[str, Any]) -> SibylConfig:
 
     return SibylConfig(
         exchange_kalshi=exchange_kalshi,
+        exchange_polymarket=exchange_polymarket,
         risk=risk,
         strategies=strategies,
         monitoring=monitoring,

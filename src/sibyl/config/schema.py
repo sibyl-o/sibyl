@@ -6,6 +6,7 @@ structure. Supports environment variable interpolation for secrets.
 
 Sections:
     [exchange.kalshi] — Kalshi API credentials and endpoints
+    [exchange.polymarket] — Polymarket API credentials and endpoints
     [risk] — Risk management parameters
     [strategy.*] — Per-strategy configuration
     [monitoring] — Alerting and logging
@@ -26,6 +27,18 @@ class KalshiExchangeConfig:
     private_key_path: str = ""
     base_url: str = "https://trading-api.kalshi.com"
     ws_url: str = "wss://trading-api.kalshi.com/trade-api/ws/v2"
+
+
+@dataclass
+class PolymarketExchangeConfig:
+    """Polymarket CLOB exchange connection settings."""
+
+    api_key: str = ""
+    api_secret: str = ""
+    passphrase: str = ""
+    address: str = ""
+    clob_url: str = "https://clob.polymarket.com"
+    ws_url: str = "wss://ws-subscriptions-clob.polymarket.com/ws/market"
 
 
 @dataclass
@@ -136,6 +149,7 @@ class SibylConfig:
     """
 
     exchange_kalshi: KalshiExchangeConfig = field(default_factory=KalshiExchangeConfig)
+    exchange_polymarket: PolymarketExchangeConfig = field(default_factory=PolymarketExchangeConfig)
     risk: RiskConfig = field(default_factory=RiskConfig)
     strategies: StrategyConfigs = field(default_factory=StrategyConfigs)
     monitoring: MonitoringConfig = field(default_factory=MonitoringConfig)

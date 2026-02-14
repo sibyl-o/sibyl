@@ -15,6 +15,17 @@ base_url = "https://trading-api.kalshi.com"
 ws_url = "wss://trading-api.kalshi.com/trade-api/ws/v2"
 
 # ─────────────────────────────────────────────
+# Exchange: Polymarket
+# ─────────────────────────────────────────────
+[exchange.polymarket]
+api_key = "${POLYMARKET_API_KEY}"
+api_secret = "${POLYMARKET_API_SECRET}"
+passphrase = "${POLYMARKET_PASSPHRASE}"
+address = "${POLYMARKET_ADDRESS}"
+clob_url = "https://clob.polymarket.com"
+ws_url = "wss://ws-subscriptions-clob.polymarket.com/ws/market"
+
+# ─────────────────────────────────────────────
 # Risk Management
 # ─────────────────────────────────────────────
 [risk]
