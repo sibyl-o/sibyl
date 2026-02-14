@@ -1,0 +1,50 @@
+# Sibyl production config — /etc/sibyl/config.toml
+# Secrets come from /etc/sibyl/env (EnvironmentFile in systemd).
+
+paper_mode = false
+
+[risk]
+bankroll_cents = 100_000          # $1000 starting bankroll
+max_daily_loss_pct = 0.05         # 5% daily stop
+max_drawdown_pct = 0.15           # 15% max drawdown triggers kill switch
+max_position_size_cents = 10_000  # $100 max per position
+max_open_positions = 20
+
+[strategy.directional]
+enabled = true
+min_edge_cents = 5                # Minimum 5¢ edge to trade
+min_confidence = 0.65
+
+[strategy.arbitrage]
+enabled = false
+
+[strategy.stat_arb]
+enabled = false
+
+[strategy.market_maker]
+enabled = false
+
+[exchange.kalshi]
+api_key = "${KALSHI_API_KEY}"
+user_id = "${KALSHI_USER_ID}"
+private_key_path = "${KALSHI_PRIVATE_KEY_PATH}"
+
+[claude_validator]
+enabled = false                   # Enable after initial paper testing
+api_key = "${ANTHROPIC_API_KEY}"
+
+[trader]
+mode = "live"
+poll_interval_seconds = 10.0
+equity_snapshot_interval_seconds = 60.0
+reconciliation_interval_seconds = 1800.0
+contract_ids = []                 # Populated per-season
+
+[domains.nfl]
+enabled = true
+model_dir = "/opt/sibyl/shared/models/game_outcome_v2"
+
+[monitoring]
+log_dir = "/opt/sibyl/shared/logs"
+log_trades = true
+log_signals = true

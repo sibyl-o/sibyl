@@ -31,8 +31,11 @@ Usage:
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
+import signal as _signal
 from dataclasses import dataclass, field
+from typing import Any
 
 from sibyl.execution.trade_executor import TradeExecutor
 from sibyl.markets.base import MarketClient, MarketData, MarketError, Order, OrderBook
@@ -93,6 +96,15 @@ class LiveTrader:
         self._running = False
         self._tasks: list[asyncio.Task] = []
 
+        # systemd notify support (optional — graceful degradation)
+        self._sd_notify: Any = None
+        try:
+            from systemd.daemon import notify  # type: ignore[import-not-found]
+
+            self._sd_notify = notify
+        except ImportError:
+            pass
+
         # Stats
         self._cycles = 0
         self._signals_generated = 0
@@ -112,6 +124,12 @@ class LiveTrader:
         self._executor.on_fill = self._on_fill_callback
 
         self._running = True
+        self._setup_signal_handlers()
+
+        # Tell systemd we're ready (Type=notify)
+        if self._sd_notify:
+            self._sd_notify("READY=1")
+
         logger.info("LiveTrader started (mode=%s)", self._config.mode)
 
     async def stop(self) -> None:
@@ -125,6 +143,10 @@ class LiveTrader:
         self._tasks.clear()
 
         await self._strategy.on_stop()
+
+        if self._sd_notify:
+            self._sd_notify("STOPPING=1")
+
         logger.info("LiveTrader stopped")
 
     async def run(self) -> None:
@@ -140,6 +162,9 @@ class LiveTrader:
         while self._running:
             try:
                 await self._poll_cycle()
+                # Tell systemd watchdog we're alive
+                if self._sd_notify:
+                    self._sd_notify("WATCHDOG=1")
             except asyncio.CancelledError:
                 break
             except Exception:
@@ -378,3 +403,41 @@ class LiveTrader:
             "signals_blocked": self._signals_blocked,
             "api_errors": self._api_errors,
         }
+
+    # ------------------------------------------------------------------
+    # Signal handlers
+    # ------------------------------------------------------------------
+
+    def _setup_signal_handlers(self) -> None:
+        """Register SIGTERM for graceful shutdown and SIGUSR1 for stats dump."""
+        loop = asyncio.get_running_loop()
+
+        loop.add_signal_handler(
+            _signal.SIGTERM,
+            functools.partial(self._handle_sigterm),
+        )
+        loop.add_signal_handler(
+            _signal.SIGUSR1,
+            functools.partial(self._handle_sigusr1),
+        )
+        logger.debug("Signal handlers registered (SIGTERM, SIGUSR1)")
+
+    def _handle_sigterm(self) -> None:
+        """SIGTERM → graceful shutdown."""
+        logger.info("Received SIGTERM, initiating graceful shutdown")
+        self._running = False
+
+    def _handle_sigusr1(self) -> None:
+        """SIGUSR1 → dump stats to log for remote health checks."""
+        s = self.stats
+        pnl = self._pnl_tracker.total_equity_cents
+        logger.info(
+            "SIGUSR1 stats dump: cycles=%d approved=%d blocked=%d "
+            "errors=%d equity=%d¢ kill_switch=%s",
+            s["cycles"],
+            s["signals_approved"],
+            s["signals_blocked"],
+            s["api_errors"],
+            pnl,
+            self._risk_manager.kill_switch.is_triggered,
+        )

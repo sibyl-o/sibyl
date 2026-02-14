@@ -50,7 +50,8 @@ logger = logging.getLogger(__name__)
 # Environment variable pattern: ${VAR_NAME}
 _ENV_PATTERN = re.compile(r"\$\{([^}]+)\}")
 
-# Default config file locations
+# Default config file locations (loaded in ascending priority order)
+_SYSTEM_CONFIG = Path("/etc/sibyl/config.toml")
 _USER_CONFIG = Path.home() / ".config" / "sibyl" / "config.toml"
 _PROJECT_CONFIG = Path("sibyl.toml")
 
@@ -67,6 +68,11 @@ def load_config(path: str | Path | None = None) -> SibylConfig:
     """
     raw: dict[str, Any] = {}
 
+    # Load system config (lowest file priority)
+    if _SYSTEM_CONFIG.exists():
+        raw = _deep_merge(raw, _load_toml(_SYSTEM_CONFIG))
+        logger.debug("Loaded system config from %s", _SYSTEM_CONFIG)
+
     # Load user config
     if _USER_CONFIG.exists():
         raw = _deep_merge(raw, _load_toml(_USER_CONFIG))
@@ -77,13 +83,21 @@ def load_config(path: str | Path | None = None) -> SibylConfig:
         raw = _deep_merge(raw, _load_toml(_PROJECT_CONFIG))
         logger.debug("Loaded project config from %s", _PROJECT_CONFIG)
 
-    # Load explicit path (highest priority)
+    # Load explicit path
     if path is not None:
         p = Path(path)
         if not p.exists():
             raise FileNotFoundError(f"Config file not found: {p}")
         raw = _deep_merge(raw, _load_toml(p))
         logger.debug("Loaded config from %s", p)
+
+    # SIBYL_CONFIG env var (highest file priority)
+    env_config = os.environ.get("SIBYL_CONFIG")
+    if env_config:
+        env_config_path = Path(env_config)
+        if env_config_path.exists():
+            raw = _deep_merge(raw, _load_toml(env_config_path))
+            logger.debug("Loaded config from SIBYL_CONFIG=%s", env_config)
 
     # Interpolate env vars
     raw = _interpolate_env(raw)

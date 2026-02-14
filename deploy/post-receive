@@ -1,0 +1,102 @@
+#!/usr/bin/env bash
+# post-receive hook for /opt/sibyl/repo.git
+# Triggered by: git push prod main
+# Deploys to /opt/sibyl/releases/<timestamp>/, runs smoke tests,
+# atomically swaps the /opt/sibyl/current symlink, restarts the trader.
+set -euo pipefail
+
+DEPLOY_ROOT="/opt/sibyl"
+RELEASES_DIR="$DEPLOY_ROOT/releases"
+SHARED_DIR="$DEPLOY_ROOT/shared"
+CURRENT_LINK="$DEPLOY_ROOT/current"
+DEPLOY_LOG="$DEPLOY_ROOT/deploy.log"
+MAX_RELEASES=5
+
+log() { echo "[deploy] $(date '+%Y-%m-%d %H:%M:%S') $*" | tee -a "$DEPLOY_LOG"; }
+fail() { log "FAILED: $*"; exit 1; }
+
+# Only deploy pushes to main
+while read -r oldrev newrev refname; do
+    if [ "$refname" != "refs/heads/main" ]; then
+        echo "Ignoring push to $refname (only main triggers deploy)"
+        exit 0
+    fi
+done
+
+TIMESTAMP=$(date '+%Y%m%d-%H%M%S')
+RELEASE_DIR="$RELEASES_DIR/$TIMESTAMP"
+PREV_RELEASE=$(readlink -f "$CURRENT_LINK" 2>/dev/null || echo "")
+
+log "Starting deploy $TIMESTAMP"
+
+# --- Step 1: Checkout into release dir ---
+mkdir -p "$RELEASE_DIR"
+GIT_WORK_TREE="$RELEASE_DIR" git checkout -f main
+log "Checked out main to $RELEASE_DIR"
+
+# --- Step 2: Install dependencies ---
+cd "$RELEASE_DIR"
+if ! uv sync --frozen --extra nfl --extra claude 2>&1 | tail -5; then
+    rm -rf "$RELEASE_DIR"
+    fail "uv sync failed — release dir removed, service untouched"
+fi
+log "Dependencies installed"
+
+# --- Step 3: Symlink shared directories ---
+ln -sfn "$SHARED_DIR/models" "$RELEASE_DIR/models"
+ln -sfn "$SHARED_DIR/logs" "$RELEASE_DIR/logs"
+log "Shared dirs symlinked"
+
+# --- Step 4: Smoke tests ---
+if ! "$RELEASE_DIR/.venv/bin/python" -m pytest \
+    tests/unit/markets/ \
+    tests/unit/risk/test_kill_switch.py \
+    tests/unit/config/ \
+    -o "addopts=" -q --tb=short 2>&1 | tail -10; then
+    rm -rf "$RELEASE_DIR"
+    fail "Smoke tests failed — release dir removed, service untouched"
+fi
+log "Smoke tests passed"
+
+# --- Step 5: Atomic symlink swap ---
+ln -sfn "$RELEASE_DIR" "$CURRENT_LINK.new"
+mv -T "$CURRENT_LINK.new" "$CURRENT_LINK"
+log "Symlink swapped: current -> $RELEASE_DIR"
+
+# --- Step 6: Restart trader ---
+if ! sudo systemctl restart sibyl-trader.service; then
+    # Auto-rollback
+    if [ -n "$PREV_RELEASE" ] && [ -d "$PREV_RELEASE" ]; then
+        log "Service restart failed — rolling back to $PREV_RELEASE"
+        ln -sfn "$PREV_RELEASE" "$CURRENT_LINK.new"
+        mv -T "$CURRENT_LINK.new" "$CURRENT_LINK"
+        sudo systemctl restart sibyl-trader.service || true
+        fail "Rolled back after failed restart"
+    fi
+    fail "Service restart failed and no previous release to rollback to"
+fi
+
+# --- Step 7: Verify service started ---
+sleep 3
+if ! systemctl is-active --quiet sibyl-trader.service; then
+    # Auto-rollback
+    if [ -n "$PREV_RELEASE" ] && [ -d "$PREV_RELEASE" ]; then
+        log "Service not active after restart — rolling back to $PREV_RELEASE"
+        ln -sfn "$PREV_RELEASE" "$CURRENT_LINK.new"
+        mv -T "$CURRENT_LINK.new" "$CURRENT_LINK"
+        sudo systemctl restart sibyl-trader.service || true
+        fail "Rolled back after service failed to start"
+    fi
+    fail "Service not active and no previous release to rollback to"
+fi
+log "Service is active"
+
+# --- Step 8: Prune old releases ---
+cd "$RELEASES_DIR"
+# shellcheck disable=SC2012
+ls -1dt */ | tail -n +$((MAX_RELEASES + 1)) | while read -r old; do
+    log "Pruning old release: $old"
+    rm -rf "${RELEASES_DIR:?}/$old"
+done
+
+log "Deploy $TIMESTAMP complete"

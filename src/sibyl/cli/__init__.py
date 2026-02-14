@@ -36,7 +36,9 @@ def run(
     exchange: str = typer.Option("kalshi", help="Exchange to trade on"),
     paper: bool = typer.Option(True, help="Paper trading mode (simulated)"),
     config: str | None = typer.Option(None, help="Path to config file"),
-    yes: bool = typer.Option(False, "--yes", "-y", help="Skip confirmation prompt (for headless/systemd)"),
+    yes: bool = typer.Option(
+        False, "--yes", "-y", help="Skip confirmation prompt (for headless/systemd)",
+    ),
 ) -> None:
     """Run a trading strategy."""
     from sibyl.config.loader import load_config

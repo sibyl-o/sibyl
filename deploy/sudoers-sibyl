@@ -1,0 +1,3 @@
+# Allow sibyl user to restart its own service without password
+sibyl ALL=(root) NOPASSWD: /usr/bin/systemctl restart sibyl-trader.service
+sibyl ALL=(root) NOPASSWD: /usr/bin/systemctl status sibyl-trader.service

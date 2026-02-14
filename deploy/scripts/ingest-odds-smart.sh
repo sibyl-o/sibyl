@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+# Smart odds ingestion wrapper — runs every 15 minutes via systemd timer.
+#
+# Game-day logic:
+#   In-season (Sep-Feb) + game day (Thu/Sun/Mon) → always run
+#   In-season + non-game day → run at 2-hour boundaries only
+#   Off-season (Mar-Aug) → skip entirely
+#
+# Exits 0 on skip (systemd sees success).
+set -euo pipefail
+
+SIBYL_BIN="/opt/sibyl/current/.venv/bin/sibyl"
+LOG_PREFIX="[odds-smart]"
+
+log() { echo "$LOG_PREFIX $(date '+%H:%M:%S') $*"; }
+
+# --- Determine current month and day-of-week ---
+MONTH=$(date '+%-m')   # 1-12, no leading zero
+DOW=$(date '+%u')      # 1=Mon ... 7=Sun
+HOUR=$(date '+%-H')    # 0-23
+MINUTE=$(date '+%-M')  # 0-59
+
+# --- Off-season check (Mar-Aug = months 3-8) ---
+if [ "$MONTH" -ge 3 ] && [ "$MONTH" -le 8 ]; then
+    log "Off-season (month=$MONTH) — skipping"
+    exit 0
+fi
+
+# --- Game day detection ---
+# NFL primary game days: Thursday (4), Sunday (7), Monday (1)
+# Saturday games happen in weeks 15-18 (Dec-Jan)
+IS_GAME_DAY=false
+case $DOW in
+    1|4|7) IS_GAME_DAY=true ;;                      # Mon/Thu/Sun
+    6)     [ "$MONTH" -eq 12 ] || [ "$MONTH" -eq 1 ] && IS_GAME_DAY=true ;;  # Sat in Dec/Jan
+esac
+
+# --- Frequency gating ---
+if [ "$IS_GAME_DAY" = true ]; then
+    log "Game day (dow=$DOW) — running odds ingestion"
+else
+    # Non-game day: only run at even-hour boundaries (every 2 hours)
+    if [ $((HOUR % 2)) -ne 0 ] || [ "$MINUTE" -gt 20 ]; then
+        log "Non-game day, off-cycle (hour=$HOUR) — skipping"
+        exit 0
+    fi
+    log "Non-game day, 2h cycle (hour=$HOUR) — running odds ingestion"
+fi
+
+# --- Determine current season/week ---
+# Season year: Sep-Dec = current year, Jan-Feb = previous year
+if [ "$MONTH" -ge 9 ]; then
+    SEASON=$(($(date '+%Y')))
+else
+    SEASON=$(($(date '+%Y') - 1))
+fi
+
+# Approximate current week from date (rough — exact week comes from DB schedule)
+# Week 1 starts first Thursday of September
+# This is a rough heuristic; the ingester handles edge cases
+if [ "$MONTH" -ge 9 ]; then
+    DAY_OF_SEPT=$(( ($(date '+%-m') - 9) * 30 + $(date '+%-d') ))
+    WEEK=$(( (DAY_OF_SEPT / 7) + 1 ))
+else
+    # Jan-Feb: weeks 18-22 (playoffs + Super Bowl)
+    DAY_OF_JAN=$(( ($(date '+%-m') - 1) * 30 + $(date '+%-d') ))
+    WEEK=$(( 18 + (DAY_OF_JAN / 7) ))
+fi
+
+# Clamp to valid range
+[ "$WEEK" -lt 1 ] && WEEK=1
+[ "$WEEK" -gt 22 ] && WEEK=22
+
+log "Ingesting odds: season=$SEASON week=$WEEK"
+exec "$SIBYL_BIN" ingest nfl odds --season "$SEASON" --week "$WEEK"

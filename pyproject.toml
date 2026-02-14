@@ -29,6 +29,9 @@ nfl = [
     "numpy>=1.24",
     "pandas>=2.0",
 ]
+prod = [
+    "sibyl[nfl,claude]",
+]
 dev = [
     "pytest>=8.0",
     "pytest-asyncio>=0.24",

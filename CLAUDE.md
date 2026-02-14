@@ -47,13 +47,14 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | `src/sibyl/domains/nfl/` | NFL domain plugin (first implementation) |
 | `src/sibyl/config/` | TOML config loader, schema (incl. TraderConfig) |
 | `src/sibyl/cli/` | Typer CLI entry point, component factory |
+| `deploy/` | Production deploy: systemd units, post-receive hook, bootstrap, PG tuning |
 
 ## Key Classes
 
 - `TradingStrategy` (ABC) → `DirectionalStrategy`, `MarketMaker`, `HybridStrategy`, `ArbitrageStrategy`, `StatArbStrategy`
 - `MarketClient` (ABC) → `KalshiClient`, `PolymarketClient` (live), `PaperMarketClient` (sim)
 - `RiskManager.check_signal()` — gates ALL signals through risk hierarchy
-- `LiveTrader.run()` — main async orchestration loop
+- `LiveTrader.run()` — main async orchestration loop (systemd watchdog, SIGTERM/SIGUSR1 handlers)
 - `DomainPlugin` (ABC) → `NFLDomainPlugin`
 - `PredictionModel` (ABC) — domain-specific model interface
 - `ContractParser` (ABC) — maps contract IDs to domains
@@ -124,12 +125,13 @@ Optional: anthropic (Claude signal validator), pytest/ruff/mypy (dev)
 - nflfastR writes R `logical` → PostgreSQL `boolean` (not int) — UNION queries must match types
 - All R scripts use delete-season-then-insert pattern for idempotent loads
 
-## Stats (Phase 3 + Sessions 1-5)
+## Stats (Phase 3 + Sessions 1-7)
 
-- 85 source files (77 Python + 7 R + 1 SQL), ~20K LOC src, ~15K LOC tests
+- 85 source files (77 Python + 7 R + 1 SQL) + 16 deploy files, ~20.6K LOC src, ~15.6K LOC tests
 - 988 tests passing, 0 failures
 - mypy: 0 errors, ruff: 0 errors
 - 19 DB tables + 1 view (rosters → rosters_weekly)
+- Production infra: 8 systemd units, deploy hook, bootstrap script, PG tuning
 
 ## Documentation Sync
 
