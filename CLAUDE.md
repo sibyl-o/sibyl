@@ -27,7 +27,8 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 ### Exchange Abstraction
 
 - `markets/` — ABCs (`MarketClient`, `Order`, `Position`, etc.)
-- `exchanges/kalshi/` — Kalshi-specific implementation (auth, client, schemas, websocket)
+- `exchanges/kalshi/` — Kalshi implementation (RSA-PSS auth, REST client, schemas, websocket)
+- `exchanges/polymarket/` — Polymarket implementation (HMAC-SHA256 auth, CLOB REST client, schemas, websocket)
 - `markets/paper_client.py` — Paper trading (exchange-agnostic)
 
 ## Module Map
@@ -41,6 +42,7 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | `src/sibyl/monitoring/` | PnL tracker, trade logger, alert manager, calibration |
 | `src/sibyl/agents/` | Trading validator, portfolio monitor, execution auditor |
 | `src/sibyl/exchanges/kalshi/` | Kalshi auth, client, schemas, websocket |
+| `src/sibyl/exchanges/polymarket/` | Polymarket auth, CLOB client, schemas, websocket |
 | `src/sibyl/domains/` | Domain plugin ABCs and registry |
 | `src/sibyl/domains/nfl/` | NFL domain plugin (first implementation) |
 | `src/sibyl/config/` | TOML config loader and schema |
@@ -49,7 +51,7 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 ## Key Classes
 
 - `TradingStrategy` (ABC) → `DirectionalStrategy`, `MarketMaker`, `HybridStrategy`, `ArbitrageStrategy`, `StatArbStrategy`
-- `MarketClient` (ABC) → `KalshiClient` (live), `PaperMarketClient` (sim)
+- `MarketClient` (ABC) → `KalshiClient`, `PolymarketClient` (live), `PaperMarketClient` (sim)
 - `RiskManager.check_signal()` — gates ALL signals through risk hierarchy
 - `LiveTrader.run()` — main async orchestration loop
 - `DomainPlugin` (ABC) → `NFLDomainPlugin`
@@ -77,6 +79,10 @@ uv run pytest tests/unit/trading/ -o "addopts=" -q
 Environment variables: `KALSHI_USER_ID`, `KALSHI_API_KEY`, `KALSHI_PRIVATE_KEY_PATH`
 Fallback: `~/.kalshi/private_key.pem` (RSA-PSS)
 
+### Polymarket
+Environment variables: `POLYMARKET_API_KEY`, `POLYMARKET_API_SECRET`, `POLYMARKET_PASSPHRASE`, `POLYMARKET_ADDRESS`
+Auth: HMAC-SHA256 (base64url-encoded secret)
+
 ## Domain Plugin Development
 
 To add a new domain (e.g., crypto):
@@ -94,5 +100,11 @@ Simple commit messages. NEVER add Co-Authored-By or AI attribution headers.
 
 ## Dependencies
 
-Core (6 packages): httpx, websockets, cryptography, typer, rich, tomli
+Core: httpx, websockets, cryptography, typer, rich, tomli
+ML/Data: xgboost, pandas, numpy, scikit-learn
 Optional: anthropic (Claude signal validator), pytest/ruff/mypy (dev)
+
+## Stats (Phase 2 + Session 1)
+
+- 74 source files, ~19K LOC src, ~15K LOC tests
+- 950 unit tests passing, 18 integration tests (skipped without devdb01)

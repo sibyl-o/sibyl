@@ -13,13 +13,17 @@ uv pip install -e ".[dev]"
 ```bash
 sibyl run --strategy directional --domain nfl --paper
 sibyl run --strategy arbitrage --exchange kalshi
+sibyl train nfl --seasons 2022,2023,2024 --val-season 2025
+sibyl validate '{"contract_id":"KXNFL-26-WIN-KC","price_cents":55}'
 sibyl monitor --dashboard
 sibyl config --show
+sibyl ingest nfl pbp --season 2024
+sibyl db status
 ```
 
 ## Architecture
 
-Sibyl supports multiple prediction domains (NFL, crypto, politics) via a plugin system, and multiple exchanges (Kalshi, with Polymarket planned) via an exchange abstraction layer.
+Sibyl supports multiple prediction domains (NFL, crypto, politics) via a plugin system, and multiple exchanges (Kalshi, Polymarket) via an exchange abstraction layer.
 
 ```
 Contract → DomainRegistry → PredictionModel → Strategy → RiskManager → Exchange
