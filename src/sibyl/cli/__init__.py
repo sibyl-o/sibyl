@@ -269,6 +269,80 @@ def db(
 
 
 @app.command()
+def train(
+    domain: str = typer.Argument("nfl", help="Domain to train (nfl)"),
+    seasons: str = typer.Option("2022,2023,2024", help="Comma-separated training seasons"),
+    val_season: int = typer.Option(2025, help="Validation season (temporal holdout)"),
+    output: Optional[str] = typer.Option(None, help="Output directory for model artifacts"),
+) -> None:
+    """Train prediction models for a domain."""
+    if domain != "nfl":
+        console.print(f"[red]Unknown domain: {domain}[/]")
+        raise typer.Exit(1)
+
+    season_list = [int(s.strip()) for s in seasons.split(",")]
+
+    from sibyl.domains.nfl.db import NFLDatabase, NFLDatabaseConfig
+    from sibyl.domains.nfl.trainer import NFLModelTrainer
+
+    db_config = NFLDatabaseConfig.from_env()
+    database = NFLDatabase(db_config)
+
+    if output:
+        output_dir = output
+    else:
+        output_dir = str(
+            Path(__file__).resolve().parent.parent
+            / "domains" / "nfl" / "models" / "game_outcome_v2"
+        )
+
+    console.print(f"[bold green]Sibyl Train[/] — {domain.upper()} domain")
+    console.print(f"  Seasons:    [cyan]{season_list}[/]")
+    console.print(f"  Validation: [cyan]{val_season}[/]")
+    console.print(f"  Output:     [cyan]{output_dir}[/]")
+    console.print()
+
+    trainer = NFLModelTrainer(db=database, output_dir=output_dir)
+
+    from rich.progress import Progress
+
+    with Progress(console=console) as progress:
+        task = progress.add_task("Training...", total=None)
+
+        def progress_cb(current: int, total: int) -> None:
+            progress.update(task, total=total, completed=current,
+                            description=f"Extracting features ({current}/{total})")
+
+        try:
+            metrics = trainer.train(
+                seasons=season_list, val_season=val_season,
+                progress_cb=progress_cb,
+            )
+        except Exception as e:
+            console.print(f"[red]Training failed: {e}[/]")
+            raise typer.Exit(1) from e
+        finally:
+            database.close()
+
+    # Display metrics
+    console.print()
+    table = Table(title="Training Results")
+    table.add_column("Metric", style="cyan")
+    table.add_column("Value", justify="right")
+
+    table.add_row("Spread MAE", f"{metrics['spread_mae']:.2f}")
+    table.add_row("Spread RMSE", f"{metrics['spread_rmse']:.2f}")
+    table.add_row("Total MAE", f"{metrics['total_mae']:.2f}")
+    table.add_row("Total RMSE", f"{metrics['total_rmse']:.2f}")
+    table.add_row("Win Accuracy", f"{metrics['win_accuracy']:.1%}")
+    table.add_row("Win AUC", f"{metrics['win_auc']:.4f}")
+    table.add_row("Win Brier", f"{metrics['win_brier']:.4f}")
+
+    console.print(table)
+    console.print(f"\n[green]Artifacts saved to {output_dir}[/]")
+
+
+@app.command()
 def version() -> None:
     """Show version information."""
     from sibyl import __version__
