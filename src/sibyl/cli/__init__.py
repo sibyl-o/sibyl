@@ -123,6 +123,152 @@ def show_config(
 
 
 @app.command()
+def ingest(
+    domain: str = typer.Argument(help="Domain (nfl)"),
+    source: str = typer.Argument(help="Data source: pbp, schedule, injuries, tracking, odds, scores, qbr"),
+    season: Optional[int] = typer.Option(None, help="Season year (default: current)"),
+    week: Optional[int] = typer.Option(None, help="Week number (for odds/scores/qbr)"),
+) -> None:
+    """Ingest data for a domain."""
+    import asyncio
+    import subprocess
+    import sys
+
+    if domain != "nfl":
+        console.print(f"[red]Unknown domain: {domain}[/]")
+        raise typer.Exit(1)
+
+    # R-based ingestion sources
+    r_sources = {
+        "pbp": "ingest_pbp.R",
+        "schedule": "ingest_current_season.R",
+        "injuries": "ingest_injuries.R",
+        "tracking": "ingest_tracking.R",
+    }
+
+    # Python-based ingestion sources
+    py_sources = {"odds", "scores", "qbr"}
+
+    ingestion_dir = Path(__file__).resolve().parent.parent / "domains" / "nfl" / "ingestion"
+
+    if source in r_sources:
+        script = ingestion_dir / r_sources[source]
+        if not script.exists():
+            console.print(f"[red]R script not found: {script}[/]")
+            raise typer.Exit(1)
+
+        cmd = ["Rscript", str(script)]
+        if season is not None:
+            cmd.extend(["--season", str(season)])
+
+        console.print(f"[bold green]Ingesting[/] {source} via [cyan]{r_sources[source]}[/]")
+        result = subprocess.run(cmd, capture_output=False)
+        if result.returncode != 0:
+            console.print(f"[red]Ingestion failed with exit code {result.returncode}[/]")
+            raise typer.Exit(result.returncode)
+
+    elif source in py_sources:
+        if season is None or week is None:
+            console.print("[red]--season and --week are required for Python ingesters[/]")
+            raise typer.Exit(1)
+
+        console.print(f"[bold green]Ingesting[/] {source} for season={season} week={week}")
+
+        if source == "odds":
+            from sibyl.domains.nfl.ingestion.odds_ingest import OddsConfig, OddsIngester
+
+            config = OddsConfig.from_env()
+            if not config.api_key:
+                console.print("[red]ODDS_API_KEY environment variable is required[/]")
+                raise typer.Exit(1)
+            ingester = OddsIngester(config=config)
+            count = asyncio.run(ingester.ingest(season=season, week=week))
+
+        elif source == "scores":
+            from sibyl.domains.nfl.ingestion.scores_ingest import ScoresIngester
+
+            ingester = ScoresIngester()
+            count = asyncio.run(ingester.ingest(season=season, week=week))
+
+        elif source == "qbr":
+            from sibyl.domains.nfl.ingestion.qbr_ingest import QBRIngester
+
+            ingester = QBRIngester()
+            count = asyncio.run(ingester.ingest(season=season, week=week))
+
+        console.print(f"[green]Done.[/] {count} records processed.")
+
+    else:
+        valid = sorted(list(r_sources.keys()) + list(py_sources))
+        console.print(f"[red]Unknown source: {source}[/]")
+        console.print(f"Valid sources: {', '.join(valid)}")
+        raise typer.Exit(1)
+
+
+@app.command()
+def db(
+    action: str = typer.Argument(help="Action: init, status"),
+) -> None:
+    """Database management for NFL domain."""
+    if action == "init":
+        schema_path = (
+            Path(__file__).resolve().parent.parent
+            / "domains" / "nfl" / "ingestion" / "schema.sql"
+        )
+        if not schema_path.exists():
+            console.print(f"[red]Schema file not found: {schema_path}[/]")
+            raise typer.Exit(1)
+
+        console.print(f"[bold green]Initializing NFL database[/] from {schema_path.name}")
+
+        from sibyl.domains.nfl.db import NFLDatabase, NFLDatabaseConfig
+
+        db_config = NFLDatabaseConfig.from_env()
+        database = NFLDatabase(db_config)
+        try:
+            schema_sql = schema_path.read_text()
+            database.execute(schema_sql)
+            console.print("[green]Schema applied successfully.[/]")
+        except Exception as e:
+            console.print(f"[red]Error applying schema: {e}[/]")
+            raise typer.Exit(1) from e
+        finally:
+            database.close()
+
+    elif action == "status":
+        from sibyl.domains.nfl.db import NFLDatabase, NFLDatabaseConfig
+
+        db_config = NFLDatabaseConfig.from_env()
+        database = NFLDatabase(db_config)
+        try:
+            tables = [
+                "games", "plays", "team_injury_load",
+                "nextgen_passing", "nextgen_rushing", "nextgen_receiving",
+                "odds_history", "espn_qbr",
+            ]
+            table = Table(title="NFL Database Status")
+            table.add_column("Table", style="cyan")
+            table.add_column("Rows", justify="right")
+
+            for tbl in tables:
+                try:
+                    row = database.fetch_one(f"SELECT COUNT(*) FROM {tbl}")
+                    count = row[0] if row else "N/A"
+                except Exception:
+                    count = "[red]missing[/]"
+                table.add_row(tbl, str(count))
+
+            console.print(table)
+        finally:
+            database.close()
+
+    else:
+        console.print(f"[red]Unknown action: {action}[/]")
+        console.print("Valid actions: init, status")
+        raise typer.Exit(1)
+
+
+@app.command()
 def version() -> None:
     """Show version information."""
     from sibyl import __version__
