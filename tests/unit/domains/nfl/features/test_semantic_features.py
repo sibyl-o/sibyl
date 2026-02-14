@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from datetime import datetime, timedelta, timezone
 from unittest.mock import Mock, patch
 
@@ -234,3 +235,130 @@ class TestSemanticFeatureExtractor:
 
         assert math.isnan(features["sem_home_injury_ner_count"])
         assert math.isnan(features["sem_home_injury_mentions"])
+
+
+class TestHeuristicFallbacks:
+    """Test non-LLM heuristic feature computations (Task 4)."""
+
+    @pytest.fixture
+    def mock_db(self):
+        db = Mock()
+        db.fetch_all.return_value = []
+        db.fetch_one.return_value = None
+        return db
+
+    def test_media_buzz_trend_with_data(self, mock_db):
+        """media_buzz_trend = (count_24h / daily_avg) - 1."""
+        now = datetime.now(timezone.utc)
+        # 5 articles in last 24h, 10 total in 7 days → daily_avg = 10/7 ≈ 1.43
+        # trend = 5 / 1.43 - 1 ≈ 2.5
+        articles = [
+            (f"Article {i}", "body", 0.5, 0, now - timedelta(hours=i))
+            for i in range(5)
+        ] + [
+            (f"Old {i}", "body", 0.3, 0, now - timedelta(days=i + 1))
+            for i in range(5)
+        ]
+        mock_db.fetch_all.return_value = articles
+
+        extractor = SemanticFeatureExtractor(db=mock_db, llm_backend="ollama")
+        features = extractor._extract_team_features("KC", 2025, 16)
+
+        assert features["media_buzz_trend"] > 1.0  # Above average coverage
+
+    def test_injury_severity_keyword_weighting(self, mock_db):
+        """injury_severity scores based on status keywords."""
+        now = datetime.now(timezone.utc)
+        mock_db.fetch_all.return_value = [
+            ("Star player out", "Player is officially out for the game", 0.0, 1, now),
+            ("Player questionable", "Listed as questionable with knee", 0.0, 1, now),
+        ]
+
+        extractor = SemanticFeatureExtractor(db=mock_db, llm_backend="ollama")
+        features = extractor._extract_team_features("KC", 2025, 16)
+
+        # "out" = 3.0, "questionable" = 1.0 → total 4.0
+        # normalized: 4.0 / (2 articles × 3.0) = 0.667
+        assert 0.0 < features["injury_severity"] <= 1.0
+        assert features["injury_severity"] > 0.5
+
+    def test_injury_ner_count_regex_matching(self, mock_db):
+        """injury_ner_count counts injury keyword regex matches."""
+        now = datetime.now(timezone.utc)
+        mock_db.fetch_all.return_value = [
+            ("Knee injury", "ACL tear, knee surgery expected", 0.0, 1, now),
+            ("Good news", "Team looking healthy", 0.5, 0, now),
+        ]
+
+        extractor = SemanticFeatureExtractor(db=mock_db, llm_backend="ollama")
+        features = extractor._extract_team_features("KC", 2025, 16)
+
+        # First article: "injur" + "ACL" + "knee" = 3 matches
+        assert features["injury_ner_count"] >= 3
+
+    def test_key_player_risk_qb_detection(self, mock_db):
+        """key_player_risk detects QB injury articles."""
+        now = datetime.now(timezone.utc)
+        mock_db.fetch_all.return_value = [
+            ("QB injury update", "Quarterback suffered knee injury", -0.5, 1, now),
+            ("Defense news", "Defensive line rotation", 0.0, 0, now),
+            ("RB update", "Running back returns", 0.3, 0, now),
+        ]
+
+        extractor = SemanticFeatureExtractor(db=mock_db, llm_backend="ollama")
+        features = extractor._extract_team_features("KC", 2025, 16)
+
+        # 1 QB injury article / 3 total = 0.333
+        assert 0.0 < features["key_player_risk"] <= 1.0
+        assert abs(features["key_player_risk"] - 1.0 / 3.0) < 0.01
+
+    def test_overreaction_indicator(self, mock_db):
+        """overreaction_indicator measures sentiment divergence."""
+        now = datetime.now(timezone.utc)
+        # Strong positive 24h sentiment vs weak 7d → overreaction
+        mock_db.fetch_all.return_value = [
+            ("Great game", "Amazing win", 0.9, 0, now - timedelta(hours=1)),
+            ("Decent week", "Steady performance", 0.2, 0, now - timedelta(days=3)),
+            ("Average", "Nothing special", 0.1, 0, now - timedelta(days=5)),
+        ]
+
+        extractor = SemanticFeatureExtractor(db=mock_db, llm_backend="ollama")
+        features = extractor._extract_team_features("KC", 2025, 16)
+
+        # Should show some overreaction (sentiment_24h much higher than 7d)
+        assert features["overreaction_indicator"] >= 0.0
+
+    def test_narrative_momentum(self, mock_db):
+        """narrative_momentum = sentiment_trend × media_buzz_volume."""
+        now = datetime.now(timezone.utc)
+        mock_db.fetch_all.return_value = [
+            ("Hot streak", "Third win in a row", 0.8, 0, now - timedelta(hours=2)),
+            ("Winning", "Team dominates", 0.7, 0, now - timedelta(hours=6)),
+            ("Slowly building", "Early struggles", 0.2, 0, now - timedelta(days=4)),
+        ]
+
+        extractor = SemanticFeatureExtractor(db=mock_db, llm_backend="ollama")
+        features = extractor._extract_team_features("KC", 2025, 16)
+
+        assert isinstance(features["narrative_momentum"], float)
+        assert not math.isnan(features["narrative_momentum"])
+
+    def test_no_nan_for_heuristic_features_with_data(self, mock_db):
+        """All 6 heuristic features should be non-NaN when data is present."""
+        now = datetime.now(timezone.utc)
+        mock_db.fetch_all.return_value = [
+            ("Game preview", "QB is questionable with ankle injury", 0.3, 1, now),
+            ("Injury report", "Player is doubtful for Sunday", -0.2, 1,
+             now - timedelta(days=2)),
+        ]
+
+        extractor = SemanticFeatureExtractor(db=mock_db, llm_backend="ollama")
+        features = extractor._extract_team_features("KC", 2025, 16)
+
+        heuristic_keys = [
+            "media_buzz_trend", "injury_severity", "injury_ner_count",
+            "injury_ner_severity", "key_player_risk", "overreaction_indicator",
+            "narrative_momentum",
+        ]
+        for key in heuristic_keys:
+            assert not math.isnan(features[key]), f"{key} is still NaN"

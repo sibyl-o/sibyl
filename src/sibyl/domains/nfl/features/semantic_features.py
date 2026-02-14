@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import logging
 import math
+import re
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -205,16 +206,90 @@ class SemanticFeatureExtractor:
             features["coaching_mentions"] = float(coaching_count)
             features["media_buzz_volume"] = min(1.0, len(rows) / 20.0)  # Normalize to 0-1
 
-            # Placeholder for NER-derived features (would need actual NER inference)
-            # In production, this would call LLM NER extraction
-            features["injury_ner_count"] = float("nan")
-            features["injury_ner_severity"] = float("nan")
+            # --- Heuristic fallbacks (non-LLM) ---
+            # Group articles by time window
+            count_24h = 0
+            count_7d = 0
+            for _, _, _, _, published_at in rows:
+                if published_at is not None:
+                    age = (now - published_at).total_seconds()
+                    if age < 24 * 3600:
+                        count_24h += 1
+                    if age < 7 * 86400:
+                        count_7d += 1
 
-            # Placeholder for advanced features
-            features["key_player_risk"] = float("nan")
-            features["media_buzz_trend"] = float("nan")
-            features["overreaction_indicator"] = float("nan")
-            features["narrative_momentum"] = float("nan")
+            # media_buzz_trend: rate of coverage relative to average
+            daily_avg = max(1, count_7d) / 7.0
+            features["media_buzz_trend"] = (count_24h / max(1.0, daily_avg)) - 1.0
+
+            # injury_severity: keyword-weighted severity from article text
+            total_severity = 0.0
+            injury_articles = 0
+            injury_ner_count = 0
+            injury_ner_severity = 0.0
+            qb_injury_articles = 0
+
+            status_weights = {"out": 3.0, "doubtful": 2.0, "questionable": 1.0, "probable": 0.5}
+            # Pattern for player names near injury keywords
+            injury_pattern = re.compile(
+                r"(injur|hurt|sideline|hamstring|ankle|knee|concuss|ACL|MCL|shoulder|fracture)",
+                re.IGNORECASE,
+            )
+            qb_pattern = re.compile(
+                r"\b(quarterback|QB|qb)\b", re.IGNORECASE
+            )
+
+            for headline, body, _, inj_mentions, _ in rows:
+                text = ((headline or "") + " " + (body or "")).lower()
+
+                # Keyword-weighted injury severity
+                for status, weight in status_weights.items():
+                    if status in text:
+                        total_severity += weight
+                        injury_articles += 1
+
+                # NER heuristic: count injury-keyword matches
+                matches = injury_pattern.findall(text)
+                if matches:
+                    injury_ner_count += len(matches)
+                    # Severity ~ number of injury keywords per article
+                    injury_ner_severity += min(3.0, len(matches))
+
+                # QB risk heuristic
+                if qb_pattern.search(text) and injury_pattern.search(text):
+                    qb_injury_articles += 1
+
+            # Normalize injury_severity to 0-1 (cap at 10 max articles)
+            features["injury_severity"] = min(
+                1.0, total_severity / max(1.0, min(len(rows), 10) * 3.0)
+            )
+
+            # NER heuristic features
+            features["injury_ner_count"] = float(injury_ner_count)
+            features["injury_ner_severity"] = min(
+                1.0, injury_ner_severity / max(1.0, len(rows))
+            )
+
+            # key_player_risk: QB injury mentions / total articles
+            features["key_player_risk"] = min(
+                1.0, qb_injury_articles / max(1.0, len(rows))
+            )
+
+            # overreaction_indicator: |sentiment_24h - sentiment_7d| / max(0.01, |sentiment_7d|)
+            s24 = features.get("sentiment_24h", float("nan"))
+            s7d = features.get("sentiment_7d", float("nan"))
+            if not math.isnan(s24) and not math.isnan(s7d):
+                features["overreaction_indicator"] = abs(s24 - s7d) / max(0.01, abs(s7d))
+            else:
+                features["overreaction_indicator"] = 0.0
+
+            # narrative_momentum: sentiment_trend × media_buzz_volume
+            trend = features.get("sentiment_trend", float("nan"))
+            buzz = features.get("media_buzz_volume", 0.0)
+            if not math.isnan(trend):
+                features["narrative_momentum"] = trend * buzz
+            else:
+                features["narrative_momentum"] = 0.0
 
         except Exception as e:
             logger.warning(f"Failed to extract features for {team}: {e}")

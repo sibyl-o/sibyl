@@ -70,6 +70,12 @@ NFL_FEATURE_GROUPS = {
         "critical": False,
         "source": "derived from games",
     },
+    "opponent_splits": {
+        "prefixes": ["opp_adj_"],
+        "min_count": 30,
+        "critical": False,
+        "source": "derived from plays (opponent-adjusted)",
+    },
     "rest": {
         "prefixes": ["rest_", "is_home_", "is_away_", "home_days_", "away_days_"],
         "min_count": 4,

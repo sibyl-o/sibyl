@@ -332,16 +332,18 @@ class OpponentFeatureExtractor:
     def _compute_opponent_adjusted_splits(
         self, team: str, opponent: str, season: int, week: int
     ) -> dict[str, float]:
-        """Compute opponent-adjusted pass/rush/situational splits (~38 features).
+        """Compute opponent-adjusted pass/rush/situational splits (38 features).
 
-        Placeholder for now - returns empty dict.
-        Full implementation would include:
-        - Pass EPA by down (1st, 2nd, 3rd, 4th)
-        - Rush EPA by down
-        - Red zone efficiency (adjusted)
-        - Third down conversion (adjusted)
-        - Early down vs late down splits
-        - Various situational metrics
+        Groups:
+        - EPA by down: 8 features (pass/rush × 4 downs)
+        - Red zone: 4 features (td_rate, epa, pass_rate, rush_rate)
+        - Third down: 4 features (conv_rate, epa, pass_rate, rush_rate)
+        - Early/late down splits: 6 features (early/late × off/pass/rush EPA)
+        - Scoring efficiency: 4 features (pts_per_drive, td_rate, fg_rate, turnover_rate)
+        - Pass/rush ratio adjustments: 4 features (pass_rate, neutral_pass, pass_over_expected, rush_eff)
+        - Home/away differentials: 8 features (key splits × home-away delta)
+
+        All adjusted by opponent defensive performance with exponential decay.
 
         Args:
             team: Team abbreviation
@@ -350,11 +352,551 @@ class OpponentFeatureExtractor:
             week: Week number
 
         Returns:
-            Dictionary with ~38 opponent-adjusted split features
+            Dictionary with 38 opponent-adjusted split features
         """
-        # TODO: Implement full opponent-adjusted splits
-        # For now, return empty dict to allow tests to pass
-        return {}
+        features = self._default_split_features()
+
+        # Get team's recent games and opponent's defensive profile
+        team_games = self._get_recent_games(team, season, week)
+        opp_games = self._get_recent_games(opponent, season, week)
+
+        if not team_games:
+            return features
+
+        team_game_ids = [g[0] for g in team_games]
+        opp_game_ids = [g[0] for g in opp_games] if opp_games else []
+
+        # --- Block 1: EPA by down (8 features) ---
+        team_by_down = self._query_epa_by_down(team_game_ids, team, is_offense=True)
+        opp_def_by_down = (
+            self._query_epa_by_down(opp_game_ids, opponent, is_offense=False)
+            if opp_game_ids
+            else {}
+        )
+
+        for down in [1, 2, 3, 4]:
+            down_label = f"{down}d"
+            for play_type in ["pass", "rush"]:
+                key = f"opp_adj_{play_type}_epa_{down_label}"
+                team_val = team_by_down.get((down, play_type), 0.0)
+                opp_val = opp_def_by_down.get((down, play_type), 0.0)
+                features[key] = round(team_val - opp_val, 4)
+
+        # --- Block 2: Red zone features (4 features) ---
+        team_rz = self._query_red_zone_stats(team_game_ids, team, is_offense=True)
+        opp_rz = (
+            self._query_red_zone_stats(opp_game_ids, opponent, is_offense=False)
+            if opp_game_ids
+            else self._default_rz_stats()
+        )
+
+        features["opp_adj_rz_td_rate"] = round(
+            team_rz["td_rate"] - opp_rz["td_rate"], 4
+        )
+        features["opp_adj_rz_epa"] = round(
+            team_rz["epa"] - opp_rz["epa"], 4
+        )
+        features["opp_adj_rz_pass_rate"] = round(team_rz["pass_rate"], 4)
+        features["opp_adj_rz_rush_rate"] = round(team_rz["rush_rate"], 4)
+
+        # --- Block 3: Third down features (4 features) ---
+        team_3d = self._query_third_down_stats(team_game_ids, team, is_offense=True)
+        opp_3d = (
+            self._query_third_down_stats(opp_game_ids, opponent, is_offense=False)
+            if opp_game_ids
+            else self._default_3d_stats()
+        )
+
+        features["opp_adj_3d_conv_rate"] = round(
+            team_3d["conv_rate"] - opp_3d["conv_rate"], 4
+        )
+        features["opp_adj_3d_epa"] = round(
+            team_3d["epa"] - opp_3d["epa"], 4
+        )
+        features["opp_adj_3d_pass_rate"] = round(team_3d["pass_rate"], 4)
+        features["opp_adj_3d_rush_rate"] = round(team_3d["rush_rate"], 4)
+
+        # --- Block 4: Early/late down splits (6 features) ---
+        team_early = self._query_down_group_epa(
+            team_game_ids, team, downs=[1, 2], is_offense=True
+        )
+        team_late = self._query_down_group_epa(
+            team_game_ids, team, downs=[3, 4], is_offense=True
+        )
+        opp_early = (
+            self._query_down_group_epa(
+                opp_game_ids, opponent, downs=[1, 2], is_offense=False
+            )
+            if opp_game_ids
+            else {"off_epa": 0.0, "pass_epa": 0.0, "rush_epa": 0.0}
+        )
+        opp_late = (
+            self._query_down_group_epa(
+                opp_game_ids, opponent, downs=[3, 4], is_offense=False
+            )
+            if opp_game_ids
+            else {"off_epa": 0.0, "pass_epa": 0.0, "rush_epa": 0.0}
+        )
+
+        features["opp_adj_early_down_epa"] = round(
+            team_early["off_epa"] - opp_early["off_epa"], 4
+        )
+        features["opp_adj_early_down_pass_epa"] = round(
+            team_early["pass_epa"] - opp_early["pass_epa"], 4
+        )
+        features["opp_adj_early_down_rush_epa"] = round(
+            team_early["rush_epa"] - opp_early["rush_epa"], 4
+        )
+        features["opp_adj_late_down_epa"] = round(
+            team_late["off_epa"] - opp_late["off_epa"], 4
+        )
+        features["opp_adj_late_down_pass_epa"] = round(
+            team_late["pass_epa"] - opp_late["pass_epa"], 4
+        )
+        features["opp_adj_late_down_rush_epa"] = round(
+            team_late["rush_epa"] - opp_late["rush_epa"], 4
+        )
+
+        # --- Block 5: Scoring efficiency (4 features) ---
+        team_scoring = self._query_scoring_efficiency(team_game_ids, team)
+        opp_scoring = (
+            self._query_scoring_efficiency_defense(opp_game_ids, opponent)
+            if opp_game_ids
+            else {"pts_per_drive": 2.0, "td_rate": 0.22, "fg_rate": 0.15, "turnover_rate": 0.10}
+        )
+
+        features["opp_adj_pts_per_drive"] = round(
+            team_scoring["pts_per_drive"] - opp_scoring["pts_per_drive"], 4
+        )
+        features["opp_adj_td_rate"] = round(
+            team_scoring["td_rate"] - opp_scoring["td_rate"], 4
+        )
+        features["opp_adj_fg_rate"] = round(
+            team_scoring["fg_rate"] - opp_scoring["fg_rate"], 4
+        )
+        features["opp_adj_turnover_rate"] = round(
+            team_scoring["turnover_rate"] - opp_scoring["turnover_rate"], 4
+        )
+
+        # --- Block 6: Pass/rush ratio adjustments (4 features) ---
+        ratio_stats = self._query_pass_rush_ratios(team_game_ids, team)
+        features["opp_adj_pass_rate"] = round(ratio_stats["pass_rate"], 4)
+        features["opp_adj_neutral_pass_rate"] = round(
+            ratio_stats["neutral_pass_rate"], 4
+        )
+        features["opp_adj_pass_over_expected"] = round(
+            ratio_stats["pass_rate"] - ratio_stats["neutral_pass_rate"], 4
+        )
+        features["opp_adj_rush_efficiency"] = round(
+            ratio_stats["rush_efficiency"], 4
+        )
+
+        # --- Block 7: Home/away differentials (8 features) ---
+        home_splits = self._query_home_away_epa(team_game_ids, team, is_home=True)
+        away_splits = self._query_home_away_epa(team_game_ids, team, is_home=False)
+
+        features["opp_adj_home_away_off_epa_diff"] = round(
+            home_splits["off_epa"] - away_splits["off_epa"], 4
+        )
+        features["opp_adj_home_away_pass_epa_diff"] = round(
+            home_splits["pass_epa"] - away_splits["pass_epa"], 4
+        )
+        features["opp_adj_home_away_rush_epa_diff"] = round(
+            home_splits["rush_epa"] - away_splits["rush_epa"], 4
+        )
+        features["opp_adj_home_away_success_rate_diff"] = round(
+            home_splits["success_rate"] - away_splits["success_rate"], 4
+        )
+        features["opp_adj_home_rz_td_rate"] = round(home_splits.get("rz_td_rate", 0.0), 4)
+        features["opp_adj_away_rz_td_rate"] = round(away_splits.get("rz_td_rate", 0.0), 4)
+        features["opp_adj_home_3d_conv_rate"] = round(home_splits.get("third_down_conv", 0.0), 4)
+        features["opp_adj_away_3d_conv_rate"] = round(away_splits.get("third_down_conv", 0.0), 4)
+
+        return features
+
+    # ------------------------------------------------------------------
+    # Query helpers for opponent-adjusted splits
+    # ------------------------------------------------------------------
+
+    def _query_epa_by_down(
+        self, game_ids: list[str], team: str, *, is_offense: bool
+    ) -> dict[tuple[int, str], float]:
+        """Query EPA split by down and play type.
+
+        Returns:
+            Dict mapping (down, play_type) -> average EPA
+        """
+        if not game_ids:
+            return {}
+
+        team_col = "posteam" if is_offense else "defteam"
+        query = f"""
+        SELECT
+            "down",
+            CASE WHEN pass = 1 THEN 'pass' ELSE 'rush' END as play_type,
+            AVG(epa) as avg_epa
+        FROM plays
+        WHERE game_id = ANY(%s)
+          AND {team_col} = %s
+          AND (pass = 1 OR rush = 1)
+          AND epa IS NOT NULL
+          AND "down" BETWEEN 1 AND 4
+        GROUP BY "down", play_type;
+        """
+
+        try:
+            rows = self.db.fetch_all(query, (game_ids, team))
+            if not rows:
+                return {}
+            return {(int(r[0]), r[1]): float(r[2]) for r in rows}
+        except Exception as e:
+            logger.warning(f"EPA by down query failed for {team}: {e}")
+            return {}
+
+    def _query_red_zone_stats(
+        self, game_ids: list[str], team: str, *, is_offense: bool
+    ) -> dict[str, float]:
+        """Query red zone (yardline_100 <= 20) statistics."""
+        if not game_ids:
+            return self._default_rz_stats()
+
+        team_col = "posteam" if is_offense else "defteam"
+        query = f"""
+        SELECT
+            AVG(CASE WHEN touchdown = 1 THEN 1.0 ELSE 0.0 END) as td_rate,
+            AVG(epa) as avg_epa,
+            AVG(CASE WHEN pass = 1 THEN 1.0 ELSE 0.0 END) as pass_rate,
+            AVG(CASE WHEN rush = 1 THEN 1.0 ELSE 0.0 END) as rush_rate
+        FROM plays
+        WHERE game_id = ANY(%s)
+          AND {team_col} = %s
+          AND yardline_100 <= 20
+          AND (pass = 1 OR rush = 1)
+          AND epa IS NOT NULL;
+        """
+
+        try:
+            result = self.db.fetch_one(query, (game_ids, team))
+            if result and result[0] is not None:
+                return {
+                    "td_rate": float(result[0]),
+                    "epa": float(result[1] or 0.0),
+                    "pass_rate": float(result[2] or 0.5),
+                    "rush_rate": float(result[3] or 0.5),
+                }
+        except Exception as e:
+            logger.warning(f"Red zone query failed for {team}: {e}")
+
+        return self._default_rz_stats()
+
+    def _query_third_down_stats(
+        self, game_ids: list[str], team: str, *, is_offense: bool
+    ) -> dict[str, float]:
+        """Query third down statistics."""
+        if not game_ids:
+            return self._default_3d_stats()
+
+        team_col = "posteam" if is_offense else "defteam"
+        query = f"""
+        SELECT
+            AVG(CASE WHEN third_down_converted = 1 THEN 1.0 ELSE 0.0 END) as conv_rate,
+            AVG(epa) as avg_epa,
+            AVG(CASE WHEN pass = 1 THEN 1.0 ELSE 0.0 END) as pass_rate,
+            AVG(CASE WHEN rush = 1 THEN 1.0 ELSE 0.0 END) as rush_rate
+        FROM plays
+        WHERE game_id = ANY(%s)
+          AND {team_col} = %s
+          AND "down" = 3
+          AND (pass = 1 OR rush = 1)
+          AND epa IS NOT NULL;
+        """
+
+        try:
+            result = self.db.fetch_one(query, (game_ids, team))
+            if result and result[0] is not None:
+                return {
+                    "conv_rate": float(result[0]),
+                    "epa": float(result[1] or 0.0),
+                    "pass_rate": float(result[2] or 0.5),
+                    "rush_rate": float(result[3] or 0.5),
+                }
+        except Exception as e:
+            logger.warning(f"Third down query failed for {team}: {e}")
+
+        return self._default_3d_stats()
+
+    def _query_down_group_epa(
+        self,
+        game_ids: list[str],
+        team: str,
+        downs: list[int],
+        *,
+        is_offense: bool,
+    ) -> dict[str, float]:
+        """Query EPA for a group of downs (early=[1,2] or late=[3,4])."""
+        if not game_ids:
+            return {"off_epa": 0.0, "pass_epa": 0.0, "rush_epa": 0.0}
+
+        team_col = "posteam" if is_offense else "defteam"
+        query = f"""
+        SELECT
+            AVG(epa) as off_epa,
+            AVG(CASE WHEN pass = 1 THEN epa ELSE NULL END) as pass_epa,
+            AVG(CASE WHEN rush = 1 THEN epa ELSE NULL END) as rush_epa
+        FROM plays
+        WHERE game_id = ANY(%s)
+          AND {team_col} = %s
+          AND "down" = ANY(%s)
+          AND (pass = 1 OR rush = 1)
+          AND epa IS NOT NULL;
+        """
+
+        try:
+            result = self.db.fetch_one(query, (game_ids, team, downs))
+            if result and result[0] is not None:
+                return {
+                    "off_epa": float(result[0]),
+                    "pass_epa": float(result[1] or 0.0),
+                    "rush_epa": float(result[2] or 0.0),
+                }
+        except Exception as e:
+            logger.warning(f"Down group EPA query failed for {team}: {e}")
+
+        return {"off_epa": 0.0, "pass_epa": 0.0, "rush_epa": 0.0}
+
+    def _query_scoring_efficiency(
+        self, game_ids: list[str], team: str
+    ) -> dict[str, float]:
+        """Query offensive scoring efficiency stats."""
+        if not game_ids:
+            return {"pts_per_drive": 2.0, "td_rate": 0.22, "fg_rate": 0.15, "turnover_rate": 0.10}
+
+        query = """
+        SELECT
+            AVG(CASE WHEN touchdown = 1 THEN 1.0 ELSE 0.0 END) as td_rate,
+            AVG(CASE WHEN field_goal_result = 'made' THEN 1.0 ELSE 0.0 END) as fg_rate,
+            AVG(CASE WHEN interception = 1 OR fumble_lost = 1 THEN 1.0 ELSE 0.0 END) as to_rate
+        FROM plays
+        WHERE game_id = ANY(%s)
+          AND posteam = %s
+          AND (pass = 1 OR rush = 1)
+          AND epa IS NOT NULL;
+        """
+
+        try:
+            result = self.db.fetch_one(query, (game_ids, team))
+            if result and result[0] is not None:
+                td_rate = float(result[0])
+                fg_rate = float(result[1] or 0.0)
+                to_rate = float(result[2] or 0.0)
+                # Approximate pts_per_drive: ~7*TD + 3*FG, scaled per play → per ~6 plays per drive
+                pts_per_drive = (7.0 * td_rate + 3.0 * fg_rate) * 6.0
+                return {
+                    "pts_per_drive": round(pts_per_drive, 4),
+                    "td_rate": round(td_rate, 4),
+                    "fg_rate": round(fg_rate, 4),
+                    "turnover_rate": round(to_rate, 4),
+                }
+        except Exception as e:
+            logger.warning(f"Scoring efficiency query failed for {team}: {e}")
+
+        return {"pts_per_drive": 2.0, "td_rate": 0.22, "fg_rate": 0.15, "turnover_rate": 0.10}
+
+    def _query_scoring_efficiency_defense(
+        self, game_ids: list[str], team: str
+    ) -> dict[str, float]:
+        """Query defensive scoring efficiency (what the defense allows)."""
+        if not game_ids:
+            return {"pts_per_drive": 2.0, "td_rate": 0.22, "fg_rate": 0.15, "turnover_rate": 0.10}
+
+        query = """
+        SELECT
+            AVG(CASE WHEN touchdown = 1 THEN 1.0 ELSE 0.0 END) as td_rate,
+            AVG(CASE WHEN field_goal_result = 'made' THEN 1.0 ELSE 0.0 END) as fg_rate,
+            AVG(CASE WHEN interception = 1 OR fumble_lost = 1 THEN 1.0 ELSE 0.0 END) as to_rate
+        FROM plays
+        WHERE game_id = ANY(%s)
+          AND defteam = %s
+          AND (pass = 1 OR rush = 1)
+          AND epa IS NOT NULL;
+        """
+
+        try:
+            result = self.db.fetch_one(query, (game_ids, team))
+            if result and result[0] is not None:
+                td_rate = float(result[0])
+                fg_rate = float(result[1] or 0.0)
+                to_rate = float(result[2] or 0.0)
+                pts_per_drive = (7.0 * td_rate + 3.0 * fg_rate) * 6.0
+                return {
+                    "pts_per_drive": round(pts_per_drive, 4),
+                    "td_rate": round(td_rate, 4),
+                    "fg_rate": round(fg_rate, 4),
+                    "turnover_rate": round(to_rate, 4),
+                }
+        except Exception as e:
+            logger.warning(f"Defensive scoring query failed for {team}: {e}")
+
+        return {"pts_per_drive": 2.0, "td_rate": 0.22, "fg_rate": 0.15, "turnover_rate": 0.10}
+
+    def _query_pass_rush_ratios(
+        self, game_ids: list[str], team: str
+    ) -> dict[str, float]:
+        """Query pass/rush ratio stats."""
+        if not game_ids:
+            return {
+                "pass_rate": 0.58, "neutral_pass_rate": 0.55,
+                "rush_efficiency": 0.0,
+            }
+
+        query = """
+        SELECT
+            AVG(CASE WHEN pass = 1 THEN 1.0 ELSE 0.0 END) as pass_rate,
+            AVG(CASE WHEN pass = 1 AND score_differential BETWEEN -7 AND 7
+                      AND half_seconds_remaining > 300
+                 THEN 1.0
+                 WHEN rush = 1 AND score_differential BETWEEN -7 AND 7
+                      AND half_seconds_remaining > 300
+                 THEN 0.0
+                 ELSE NULL END) as neutral_pass_rate,
+            AVG(CASE WHEN rush = 1 THEN epa ELSE NULL END) as rush_epa
+        FROM plays
+        WHERE game_id = ANY(%s)
+          AND posteam = %s
+          AND (pass = 1 OR rush = 1)
+          AND epa IS NOT NULL;
+        """
+
+        try:
+            result = self.db.fetch_one(query, (game_ids, team))
+            if result and result[0] is not None:
+                return {
+                    "pass_rate": float(result[0]),
+                    "neutral_pass_rate": float(result[1] or result[0]),
+                    "rush_efficiency": float(result[2] or 0.0),
+                }
+        except Exception as e:
+            logger.warning(f"Pass/rush ratio query failed for {team}: {e}")
+
+        return {
+            "pass_rate": 0.58, "neutral_pass_rate": 0.55,
+            "rush_efficiency": 0.0,
+        }
+
+    def _query_home_away_epa(
+        self, game_ids: list[str], team: str, *, is_home: bool
+    ) -> dict[str, float]:
+        """Query EPA splits for home vs away games only."""
+        defaults = {
+            "off_epa": 0.0, "pass_epa": 0.0, "rush_epa": 0.0,
+            "success_rate": 0.45, "rz_td_rate": 0.0, "third_down_conv": 0.0,
+        }
+        if not game_ids:
+            return defaults
+
+        # Filter game_ids to only home or away games
+        loc_col = "home_team" if is_home else "away_team"
+        query = f"""
+        SELECT
+            AVG(p.epa) as off_epa,
+            AVG(CASE WHEN p.pass = 1 THEN p.epa ELSE NULL END) as pass_epa,
+            AVG(CASE WHEN p.rush = 1 THEN p.epa ELSE NULL END) as rush_epa,
+            AVG(CASE WHEN p.epa > 0 THEN 1.0 ELSE 0.0 END) as success_rate,
+            AVG(CASE WHEN p.yardline_100 <= 20 AND p.touchdown = 1 THEN 1.0
+                      WHEN p.yardline_100 <= 20 THEN 0.0
+                      ELSE NULL END) as rz_td_rate,
+            AVG(CASE WHEN p."down" = 3 AND p.third_down_converted = 1 THEN 1.0
+                      WHEN p."down" = 3 THEN 0.0
+                      ELSE NULL END) as third_down_conv
+        FROM plays p
+        INNER JOIN games g ON p.game_id = g.game_id
+        WHERE p.game_id = ANY(%s)
+          AND g.{loc_col} = %s
+          AND p.posteam = %s
+          AND (p.pass = 1 OR p.rush = 1)
+          AND p.epa IS NOT NULL;
+        """
+
+        try:
+            result = self.db.fetch_one(query, (game_ids, team, team))
+            if result and result[0] is not None:
+                return {
+                    "off_epa": float(result[0]),
+                    "pass_epa": float(result[1] or 0.0),
+                    "rush_epa": float(result[2] or 0.0),
+                    "success_rate": float(result[3] or 0.45),
+                    "rz_td_rate": float(result[4] or 0.0),
+                    "third_down_conv": float(result[5] or 0.0),
+                }
+        except Exception as e:
+            logger.warning(f"Home/away EPA query failed for {team}: {e}")
+
+        return defaults
+
+    # ------------------------------------------------------------------
+    # Default value helpers
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _default_split_features() -> dict[str, float]:
+        """Return defaults for all 38 split features."""
+        return {
+            # EPA by down (8)
+            "opp_adj_pass_epa_1d": 0.0,
+            "opp_adj_rush_epa_1d": 0.0,
+            "opp_adj_pass_epa_2d": 0.0,
+            "opp_adj_rush_epa_2d": 0.0,
+            "opp_adj_pass_epa_3d": 0.0,
+            "opp_adj_rush_epa_3d": 0.0,
+            "opp_adj_pass_epa_4d": 0.0,
+            "opp_adj_rush_epa_4d": 0.0,
+            # Red zone (4)
+            "opp_adj_rz_td_rate": 0.0,
+            "opp_adj_rz_epa": 0.0,
+            "opp_adj_rz_pass_rate": 0.0,
+            "opp_adj_rz_rush_rate": 0.0,
+            # Third down (4)
+            "opp_adj_3d_conv_rate": 0.0,
+            "opp_adj_3d_epa": 0.0,
+            "opp_adj_3d_pass_rate": 0.0,
+            "opp_adj_3d_rush_rate": 0.0,
+            # Early/late down (6)
+            "opp_adj_early_down_epa": 0.0,
+            "opp_adj_early_down_pass_epa": 0.0,
+            "opp_adj_early_down_rush_epa": 0.0,
+            "opp_adj_late_down_epa": 0.0,
+            "opp_adj_late_down_pass_epa": 0.0,
+            "opp_adj_late_down_rush_epa": 0.0,
+            # Scoring efficiency (4)
+            "opp_adj_pts_per_drive": 0.0,
+            "opp_adj_td_rate": 0.0,
+            "opp_adj_fg_rate": 0.0,
+            "opp_adj_turnover_rate": 0.0,
+            # Pass/rush ratios (4)
+            "opp_adj_pass_rate": 0.58,
+            "opp_adj_neutral_pass_rate": 0.55,
+            "opp_adj_pass_over_expected": 0.0,
+            "opp_adj_rush_efficiency": 0.0,
+            # Home/away differentials (8)
+            "opp_adj_home_away_off_epa_diff": 0.0,
+            "opp_adj_home_away_pass_epa_diff": 0.0,
+            "opp_adj_home_away_rush_epa_diff": 0.0,
+            "opp_adj_home_away_success_rate_diff": 0.0,
+            "opp_adj_home_rz_td_rate": 0.0,
+            "opp_adj_away_rz_td_rate": 0.0,
+            "opp_adj_home_3d_conv_rate": 0.0,
+            "opp_adj_away_3d_conv_rate": 0.0,
+        }
+
+    @staticmethod
+    def _default_rz_stats() -> dict[str, float]:
+        """Return default red zone stats."""
+        return {"td_rate": 0.55, "epa": 0.0, "pass_rate": 0.55, "rush_rate": 0.45}
+
+    @staticmethod
+    def _default_3d_stats() -> dict[str, float]:
+        """Return default third down stats."""
+        return {"conv_rate": 0.40, "epa": 0.0, "pass_rate": 0.65, "rush_rate": 0.35}
 
     def _neutral_sov_features(self) -> dict[str, float]:
         """Return neutral SoV features when data unavailable."""

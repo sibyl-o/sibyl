@@ -201,4 +201,8 @@ class NFLFeatureExtractor:
             defaults[f"{prefix}_off_points_per_game"] = 22.0
             defaults[f"{prefix}_def_epa_allowed_per_play"] = 0.0
             defaults[f"{prefix}_def_points_allowed_per_game"] = 22.0
+
+        # Opponent-adjusted split defaults (38 features)
+        defaults.update(OpponentFeatureExtractor._default_split_features())
+
         return defaults
