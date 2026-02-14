@@ -94,14 +94,16 @@ NFL_FEATURE_GROUPS = {
 class NFLDomainPlugin(DomainPlugin):
     """NFL domain plugin — the reference implementation.
 
-    Provides NFL-specific contract parsing (KXNFL-* IDs) and prediction
-    model adaptation (wraps GameOutcomeModel from nfl-analytics).
+    Provides NFL-specific contract parsing (KXNFL-* IDs) and XGBoost
+    prediction model with 386-feature extraction pipeline.
     """
 
-    def __init__(self, model_dir: str = "") -> None:
+    def __init__(self, model_dir: str = "", config: dict[str, Any] | None = None) -> None:
         self._model_dir = model_dir
+        self._config = config or {}
         self._parser = NFLContractParser()
         self._model: NFLPredictionModel | None = None
+        self._db: Any = None
 
     @property
     def name(self) -> str:
@@ -109,17 +111,29 @@ class NFLDomainPlugin(DomainPlugin):
 
     def get_model(self) -> PredictionModel:
         if self._model is None:
-            self._model = NFLPredictionModel(model_dir=self._model_dir)
+            self._model = NFLPredictionModel(
+                model_dir=self._model_dir,
+                db=self._db,
+            )
         return self._model
 
     def get_parser(self) -> ContractParser:
         return self._parser
 
     def configure(self, config: dict[str, Any]) -> None:
+        self._config = config
+
         if "model_dir" in config:
             self._model_dir = config["model_dir"]
-            # Reset model so it's re-created with new config
-            self._model = None
+
+        # Set up database connection if config provided
+        db_config = config.get("database")
+        if db_config:
+            from sibyl.domains.nfl.db import NFLDatabase, NFLDatabaseConfig
+            self._db = NFLDatabase(NFLDatabaseConfig.from_dict(db_config))
+
+        # Reset model so it's re-created with new config + db
+        self._model = None
 
     @property
     def feature_groups(self) -> dict[str, dict]:
