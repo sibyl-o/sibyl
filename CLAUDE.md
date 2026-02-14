@@ -104,7 +104,38 @@ Core: httpx, websockets, cryptography, typer, rich, tomli
 ML/Data: xgboost, pandas, numpy, scikit-learn
 Optional: anthropic (Claude signal validator), pytest/ruff/mypy (dev)
 
-## Stats (Phase 2 + Session 1)
+## Data Ingestion
 
-- 74 source files, ~19K LOC src, ~15K LOC tests
+### R Scripts (`src/sibyl/domains/nfl/ingestion/`)
+
+| Script | Tables | Source |
+|--------|--------|--------|
+| `ingest_pbp.R` | games, plays | nflreadr play-by-play |
+| `ingest_current_season.R` | games | nflreadr schedules |
+| `ingest_tracking.R` | nextgen_passing/rushing/receiving | nflreadr NextGen Stats |
+| `ingest_injuries.R` | injuries, team_injury_load | nflreadr injuries |
+| `ingest_coaching.R` | coaching_staff (HC) | nflreadr |
+| `ingest_qbr.R` | espn_qbr | nflreadr |
+| `ingest_bulk.R` | rosters_weekly, snap_counts, pfr_passing, pfr_defense, combine, depth_charts, ftn_charting, participation | nflreadr bulk |
+
+### Database Notes
+
+- `rosters_weekly` is the storage table; `rosters` is a VIEW aliasing `gsis_id` → `player_id`
+- nflfastR writes R `logical` → PostgreSQL `boolean` (not int) — UNION queries must match types
+- All R scripts use delete-season-then-insert pattern for idempotent loads
+
+## Stats (Phase 3 + Session 1)
+
+- ~75 source files, ~19K LOC src, ~15K LOC tests
 - 950 unit tests passing, 18 integration tests (skipped without devdb01)
+- 19 DB tables + 1 view (rosters → rosters_weekly)
+
+## Documentation Sync
+
+When making code changes, keep these in sync:
+- This `CLAUDE.md` — module map, key classes, exchange auth, dependencies, stats
+- `~/.claude/projects/-home-dro/memory/MEMORY.md` — Sibyl status, test counts, key patterns
+- MCP knowledge graph — entities, relations, paths (via `mcp__memory__*` tools)
+- `README.md` — CLI commands, architecture description, usage examples
+
+A `Stop` hook automatically reminds you to check at session end. Run `/sync` for a thorough manual audit.

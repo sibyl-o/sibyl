@@ -18,6 +18,8 @@ sibyl validate '{"contract_id":"KXNFL-26-WIN-KC","price_cents":55}'
 sibyl monitor --dashboard
 sibyl config --show
 sibyl ingest nfl pbp --season 2024
+sibyl ingest nfl bulk --seasons 2022,2023,2024  # rosters, snap counts, PFR stats, combine, etc.
+sibyl ingest nfl injuries --seasons 2021,2022,2023,2024,2025
 sibyl db status
 ```
 

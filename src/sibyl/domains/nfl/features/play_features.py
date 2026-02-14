@@ -209,11 +209,11 @@ class PlayFeatureExtractor:
             AVG(CASE WHEN first_down = 1 THEN 1.0 ELSE 0.0 END) as first_down_rate,
             AVG(CASE WHEN down = 3 AND first_down = 1 THEN 1.0 ELSE 0.0 END)
                 FILTER (WHERE down = 3) as third_down_conv_rate,
-            AVG(epa) FILTER (WHERE pass = 1) as pass_epa_per_play,
-            AVG(CASE WHEN success = 1 THEN 1.0 ELSE 0.0 END) FILTER (WHERE pass = 1) as pass_success_rate,
-            AVG(yards_gained) FILTER (WHERE pass = 1) as avg_yds_per_pass,
+            AVG(epa) FILTER (WHERE "pass" = 1) as pass_epa_per_play,
+            AVG(CASE WHEN success = 1 THEN 1.0 ELSE 0.0 END) FILTER (WHERE "pass" = 1) as pass_success_rate,
+            AVG(yards_gained) FILTER (WHERE "pass" = 1) as avg_yds_per_pass,
             AVG(CASE WHEN complete_pass = 1 THEN 1.0 ELSE 0.0 END)
-                FILTER (WHERE pass = 1) as completion_pct,
+                FILTER (WHERE "pass" = 1) as completion_pct,
             AVG(CASE WHEN sack = 1 THEN 1.0 ELSE 0.0 END)
                 FILTER (WHERE qb_dropback = 1) as sack_rate,
             AVG(epa) FILTER (WHERE rush = 1) as rush_epa_per_play,
@@ -242,7 +242,11 @@ class PlayFeatureExtractor:
         FROM (
             -- Per-play metrics
             SELECT
-                p.*,
+                p.game_id, p.play_id, p.play_type, p."down", p.yardline_100,
+                p.yards_gained, p.epa, p.success, p."pass", p.rush,
+                p.qb_dropback, p.complete_pass, p.sack, p.first_down,
+                p.touchdown, p.interception, p.fumble_lost, p.penalty,
+                p.posteam,
                 NULL::float as total_plays,
                 NULL::float as points_scored,
                 NULL::float as total_yards,
@@ -262,21 +266,21 @@ class PlayFeatureExtractor:
                 p.game_id,
                 NULL::int as play_id,
                 NULL::text as play_type,
-                NULL::int as down,
+                NULL::int as "down",
                 NULL::int as yardline_100,
                 NULL::int as yards_gained,
                 NULL::float as epa,
-                NULL::int as success,
-                NULL::int as pass,
-                NULL::int as rush,
-                NULL::int as qb_dropback,
-                NULL::int as complete_pass,
-                NULL::int as sack,
-                NULL::int as first_down,
-                NULL::int as touchdown,
-                NULL::int as interception,
-                NULL::int as fumble_lost,
-                NULL::int as penalty,
+                NULL::boolean as success,
+                NULL::boolean as "pass",
+                NULL::boolean as rush,
+                NULL::boolean as qb_dropback,
+                NULL::boolean as complete_pass,
+                NULL::boolean as sack,
+                NULL::boolean as first_down,
+                NULL::boolean as touchdown,
+                NULL::boolean as interception,
+                NULL::boolean as fumble_lost,
+                NULL::boolean as penalty,
                 NULL::text as posteam,
                 COUNT(*) FILTER (WHERE p.posteam = %s)::float as total_plays,
                 MAX(CASE
@@ -285,7 +289,7 @@ class PlayFeatureExtractor:
                     ELSE NULL
                 END)::float as points_scored,
                 SUM(p.yards_gained) FILTER (WHERE p.posteam = %s)::float as total_yards,
-                SUM(p.yards_gained) FILTER (WHERE p.posteam = %s AND p.pass = 1)::float as pass_yards,
+                SUM(p.yards_gained) FILTER (WHERE p.posteam = %s AND p."pass" = 1)::float as pass_yards,
                 SUM(p.yards_gained) FILTER (WHERE p.posteam = %s AND p.rush = 1)::float as rush_yards,
                 SUM(CASE WHEN p.posteam = %s AND p.touchdown = 1 THEN 1 ELSE 0 END) as touchdowns
             FROM plays p
@@ -373,7 +377,7 @@ class PlayFeatureExtractor:
         SELECT
             AVG(epa) as avg_epa,
             AVG(CASE WHEN success = 1 THEN 1.0 ELSE 0.0 END) as success_rate,
-            AVG(epa) FILTER (WHERE pass = 1) as pass_epa,
+            AVG(epa) FILTER (WHERE "pass" = 1) as pass_epa,
             AVG(epa) FILTER (WHERE rush = 1) as rush_epa,
             SUM(CASE WHEN interception = 1 OR fumble_lost = 1 THEN 1 ELSE 0 END)::float
                 / NULLIF(COUNT(*), 0) as turnover_rate,
@@ -386,14 +390,14 @@ class PlayFeatureExtractor:
             AVG(CASE WHEN yardline_100 <= 20 AND touchdown = 1 THEN 1.0
                      WHEN yardline_100 <= 20 THEN 0.0
                      ELSE NULL END) as red_zone_td_rate,
-            AVG(yards_gained) FILTER (WHERE pass = 1) as avg_yds_per_pass,
+            AVG(yards_gained) FILTER (WHERE "pass" = 1) as avg_yds_per_pass,
             AVG(CASE WHEN complete_pass = 1 THEN 1.0 ELSE 0.0 END)
-                FILTER (WHERE pass = 1) as completion_pct,
-            AVG(CASE WHEN success = 1 THEN 1.0 ELSE 0.0 END) FILTER (WHERE pass = 1) as pass_success_rate,
+                FILTER (WHERE "pass" = 1) as completion_pct,
+            AVG(CASE WHEN success = 1 THEN 1.0 ELSE 0.0 END) FILTER (WHERE "pass" = 1) as pass_success_rate,
             SUM(CASE WHEN sack = 1 THEN 1 ELSE 0 END)::float
-                / NULLIF(COUNT(*) FILTER (WHERE pass = 1), 0) as sack_rate,
+                / NULLIF(COUNT(*) FILTER (WHERE "pass" = 1), 0) as sack_rate,
             SUM(CASE WHEN sack = 1 OR qb_hit = 1 THEN 1 ELSE 0 END)::float
-                / NULLIF(COUNT(*) FILTER (WHERE pass = 1), 0) as pressure_rate,
+                / NULLIF(COUNT(*) FILTER (WHERE "pass" = 1), 0) as pressure_rate,
             AVG(yards_gained) FILTER (WHERE rush = 1) as avg_yds_per_rush,
             AVG(CASE WHEN success = 1 THEN 1.0 ELSE 0.0 END) FILTER (WHERE rush = 1) as rush_success_rate,
             AVG(CASE WHEN penalty = 1 THEN 1.0 ELSE 0.0 END) as penalty_rate,
@@ -401,7 +405,7 @@ class PlayFeatureExtractor:
         FROM plays
         WHERE game_id = ANY(%s)
           AND defteam = %s
-          AND (pass = 1 OR rush = 1);
+          AND ("pass" = 1 OR rush = 1);
         """
 
         result = self.db.fetch_one(query, (game_ids, team))
@@ -428,7 +432,7 @@ class PlayFeatureExtractor:
                 g.home_score,
                 g.away_score,
                 SUM(p.yards_gained) as total_yards,
-                SUM(CASE WHEN p.pass = 1 THEN p.yards_gained ELSE 0 END) as pass_yards,
+                SUM(CASE WHEN p."pass" = 1 THEN p.yards_gained ELSE 0 END) as pass_yards,
                 SUM(CASE WHEN p.rush = 1 THEN p.yards_gained ELSE 0 END) as rush_yards
             FROM games g
             LEFT JOIN plays p ON g.game_id = p.game_id AND p.defteam = %s
@@ -594,7 +598,7 @@ class PlayFeatureExtractor:
             FROM plays
             WHERE game_id = ANY(%s)
               AND posteam = %s
-              AND pass = 1
+              AND "pass" = 1
               AND air_yards IS NOT NULL
         ),
         situational_wpa AS (

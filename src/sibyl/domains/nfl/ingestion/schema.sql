@@ -559,6 +559,260 @@ CREATE INDEX IF NOT EXISTS rosters_gsis_id_idx ON rosters_weekly(gsis_id);
 COMMENT ON TABLE rosters_weekly IS 'Weekly NFL rosters (source: nflreadr load_rosters)';
 
 -- ============================================================
+-- ROSTERS VIEW (tracking_features.py expects 'rosters' with player_id)
+-- gsis_id IS the player_id used by nextgen stats tables
+-- ============================================================
+
+CREATE OR REPLACE VIEW rosters AS
+SELECT
+  season,
+  week,
+  team,
+  gsis_id AS player_id,
+  position,
+  depth_chart_position,
+  jersey_number,
+  status,
+  full_name,
+  first_name,
+  last_name,
+  years_exp,
+  ngs_position,
+  game_type
+FROM rosters_weekly;
+
+-- ============================================================
+-- SNAP COUNTS TABLE (weekly player snap counts, 2012+)
+-- ============================================================
+
+CREATE TABLE IF NOT EXISTS snap_counts (
+  season INTEGER NOT NULL,
+  week INTEGER NOT NULL,
+  game_id TEXT,
+  team TEXT NOT NULL,
+  player TEXT,
+  position TEXT,
+  pfr_player_id TEXT,
+
+  -- Snap count metrics
+  offense_snaps INTEGER,
+  offense_pct REAL,
+  defense_snaps INTEGER,
+  defense_pct REAL,
+  st_snaps INTEGER,
+  st_pct REAL,
+
+  PRIMARY KEY (season, week, team, pfr_player_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_snap_counts_season ON snap_counts(season);
+CREATE INDEX IF NOT EXISTS idx_snap_counts_team ON snap_counts(team);
+
+COMMENT ON TABLE snap_counts IS 'Weekly player snap counts (source: nflreadr load_snap_counts)';
+
+-- ============================================================
+-- PFR ADVANCED PASSING TABLE (2018+)
+-- ============================================================
+
+CREATE TABLE IF NOT EXISTS pfr_passing (
+  season INTEGER NOT NULL,
+  week INTEGER NOT NULL,
+  team TEXT,
+  player TEXT,
+  pfr_player_id TEXT NOT NULL,
+
+  -- Passing metrics
+  pass_attempts INTEGER,
+  throwaways INTEGER,
+  spikes INTEGER,
+  drops INTEGER,
+  drop_pct REAL,
+  bad_throws INTEGER,
+  bad_throw_pct REAL,
+  pocket_time REAL,
+  times_blitzed INTEGER,
+  times_hurried INTEGER,
+  times_hit INTEGER,
+  times_pressured INTEGER,
+  times_pressured_pct REAL,
+  batted_balls INTEGER,
+  on_tgt_throws INTEGER,
+  on_tgt_pct REAL,
+  rpo_plays INTEGER,
+  rpo_yards INTEGER,
+  rpo_pass_att INTEGER,
+  rpo_pass_yards INTEGER,
+  rpo_rush_att INTEGER,
+  rpo_rush_yards INTEGER,
+  pa_pass_att INTEGER,
+  pa_pass_yards INTEGER,
+
+  PRIMARY KEY (season, week, pfr_player_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_pfr_passing_season ON pfr_passing(season);
+CREATE INDEX IF NOT EXISTS idx_pfr_passing_team ON pfr_passing(team);
+
+COMMENT ON TABLE pfr_passing IS 'PFR advanced passing stats (source: nflreadr load_pfr_advstats pass)';
+
+-- ============================================================
+-- PFR ADVANCED DEFENSE TABLE (2018+)
+-- ============================================================
+
+CREATE TABLE IF NOT EXISTS pfr_defense (
+  season INTEGER NOT NULL,
+  week INTEGER NOT NULL,
+  team TEXT,
+  player TEXT,
+  pfr_player_id TEXT NOT NULL,
+
+  -- Defense metrics
+  def_targets INTEGER,
+  def_completions_allowed INTEGER,
+  def_completion_pct REAL,
+  def_yards_allowed INTEGER,
+  def_yards_allowed_per_cmp REAL,
+  def_yards_allowed_per_tgt REAL,
+  def_receiving_td_allowed INTEGER,
+  def_passer_rating_allowed REAL,
+  def_adot REAL,
+  def_air_yards_completed REAL,
+  def_yards_after_catch REAL,
+  def_blitzes INTEGER,
+  def_hurries INTEGER,
+  def_qbkd INTEGER,
+  def_sacks REAL,
+  def_pressures INTEGER,
+  def_tackles_combined INTEGER,
+  def_missed_tackles INTEGER,
+  def_missed_tackle_pct REAL,
+  def_interceptions INTEGER,
+  def_pass_breakups INTEGER,
+
+  PRIMARY KEY (season, week, pfr_player_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_pfr_defense_season ON pfr_defense(season);
+CREATE INDEX IF NOT EXISTS idx_pfr_defense_team ON pfr_defense(team);
+
+COMMENT ON TABLE pfr_defense IS 'PFR advanced defense stats (source: nflreadr load_pfr_advstats def)';
+
+-- ============================================================
+-- NFL COMBINE TABLE (2000+)
+-- ============================================================
+
+CREATE TABLE IF NOT EXISTS combine (
+  season INTEGER NOT NULL,
+  pfr_id TEXT,
+  cfb_id TEXT,
+  player_name TEXT,
+  pos TEXT,
+  school TEXT,
+  ht TEXT,
+  wt REAL,
+  forty REAL,
+  bench REAL,
+  vertical REAL,
+  broad_jump REAL,
+  cone REAL,
+  shuttle REAL,
+  draft_ovr INTEGER,
+  draft_round INTEGER,
+  draft_pick INTEGER,
+  draft_team TEXT,
+
+  PRIMARY KEY (season, COALESCE(pfr_id, player_name || pos))
+);
+
+CREATE INDEX IF NOT EXISTS idx_combine_season ON combine(season);
+CREATE INDEX IF NOT EXISTS idx_combine_pfr_id ON combine(pfr_id);
+
+COMMENT ON TABLE combine IS 'NFL Scouting Combine results (source: nflreadr load_combine)';
+
+-- ============================================================
+-- DEPTH CHARTS TABLE (2018+)
+-- ============================================================
+
+CREATE TABLE IF NOT EXISTS depth_charts (
+  season INTEGER NOT NULL,
+  week INTEGER NOT NULL,
+  club_code TEXT NOT NULL,
+  position TEXT,
+  depth_team INTEGER,
+  full_name TEXT,
+  gsis_id TEXT,
+  jersey_number INTEGER,
+  formation TEXT,
+
+  PRIMARY KEY (season, week, club_code, position, COALESCE(gsis_id, full_name))
+);
+
+CREATE INDEX IF NOT EXISTS idx_depth_charts_season ON depth_charts(season);
+CREATE INDEX IF NOT EXISTS idx_depth_charts_team ON depth_charts(club_code);
+
+COMMENT ON TABLE depth_charts IS 'Weekly NFL depth charts (source: nflreadr load_depth_charts)';
+
+-- ============================================================
+-- FTN CHARTING TABLE (2022+)
+-- ============================================================
+
+CREATE TABLE IF NOT EXISTS ftn_charting (
+  nflverse_game_id TEXT NOT NULL,
+  nflverse_play_id INTEGER NOT NULL,
+  season INTEGER,
+  week INTEGER,
+  game_id TEXT,
+  is_no_huddle BOOLEAN,
+  is_motion BOOLEAN,
+  is_play_action BOOLEAN,
+  is_screen BOOLEAN,
+  is_rpo BOOLEAN,
+  is_trick_play BOOLEAN,
+  n_pass_rushers INTEGER,
+  is_qb_out_of_pocket BOOLEAN,
+  is_interception_worthy BOOLEAN,
+  is_throw_away BOOLEAN,
+  is_catchable BOOLEAN,
+  is_contested_ball BOOLEAN,
+  is_created_reception BOOLEAN,
+  is_drop BOOLEAN,
+  is_turnover_worthy BOOLEAN,
+  is_qb_sneak BOOLEAN,
+
+  PRIMARY KEY (nflverse_game_id, nflverse_play_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_ftn_charting_season ON ftn_charting(season);
+CREATE INDEX IF NOT EXISTS idx_ftn_charting_game ON ftn_charting(game_id);
+
+COMMENT ON TABLE ftn_charting IS 'FTN Charting play-level data (source: nflreadr load_ftn_charting)';
+
+-- ============================================================
+-- PARTICIPATION TABLE (play-level player participation, 2016+)
+-- ============================================================
+
+CREATE TABLE IF NOT EXISTS participation (
+  nflverse_game_id TEXT NOT NULL,
+  play_id INTEGER NOT NULL,
+  possession_team TEXT,
+  offense_formation TEXT,
+  offense_personnel TEXT,
+  defenders_in_box INTEGER,
+  defense_personnel TEXT,
+  number_of_pass_rushers INTEGER,
+  offense_players TEXT,   -- Semicolon-separated list of gsis_ids
+  defense_players TEXT,   -- Semicolon-separated list of gsis_ids
+  n_offense INTEGER,
+  n_defense INTEGER,
+
+  PRIMARY KEY (nflverse_game_id, play_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_participation_game ON participation(nflverse_game_id);
+
+COMMENT ON TABLE participation IS 'Play-level player participation (source: nflreadr load_participation)';
+
+-- ============================================================
 -- SUMMARY
 -- ============================================================
 
@@ -571,7 +825,9 @@ FROM pg_tables
 WHERE schemaname IN ('public')
   AND tablename IN ('games', 'plays', 'nextgen_passing', 'nextgen_rushing', 'nextgen_receiving',
                     'espn_qbr', 'odds_history', 'coaching_staff', 'team_injury_load',
-                    'semantic_news', 'injuries', 'rosters_weekly')
+                    'semantic_news', 'injuries', 'rosters_weekly',
+                    'snap_counts', 'pfr_passing', 'pfr_defense', 'combine',
+                    'depth_charts', 'ftn_charting', 'participation')
 ORDER BY tablename;
 
 -- Success message
@@ -580,9 +836,11 @@ BEGIN
   RAISE NOTICE '';
   RAISE NOTICE '✅ NFL Database Schema Initialized';
   RAISE NOTICE '=========================================';
-  RAISE NOTICE 'Core Tables: games, plays, injuries, rosters_weekly';
+  RAISE NOTICE 'Core Tables: games, plays, injuries, rosters_weekly (+rosters view)';
   RAISE NOTICE 'NextGen Stats: nextgen_passing, nextgen_rushing, nextgen_receiving';
   RAISE NOTICE 'Advanced: espn_qbr, odds_history, coaching_staff';
+  RAISE NOTICE 'PFR Stats: pfr_passing, pfr_defense, snap_counts';
+  RAISE NOTICE 'Scouting: combine, depth_charts, ftn_charting, participation';
   RAISE NOTICE 'Features: team_injury_load, semantic_news';
   RAISE NOTICE 'TimescaleDB: Hypertable on odds_history';
   RAISE NOTICE '';
