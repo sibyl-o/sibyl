@@ -36,6 +36,7 @@ def run(
     exchange: str = typer.Option("kalshi", help="Exchange to trade on"),
     paper: bool = typer.Option(True, help="Paper trading mode (simulated)"),
     config: str | None = typer.Option(None, help="Path to config file"),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Skip confirmation prompt (for headless/systemd)"),
 ) -> None:
     """Run a trading strategy."""
     from sibyl.config.loader import load_config
@@ -48,7 +49,7 @@ def run(
     console.print(f"  Domain:   [cyan]{domain}[/]")
     console.print(f"  Exchange: [cyan]{exchange}[/]")
 
-    if mode == "LIVE":
+    if mode == "LIVE" and not yes:
         confirm = typer.confirm("You are about to trade with REAL money. Continue?")
         if not confirm:
             raise typer.Abort()
@@ -409,6 +410,14 @@ def _ingest_news(
     db = NFLDatabase(NFLDatabaseConfig.from_env())
     ingester = NewsIngester(db=db)
 
+    async def _run() -> int:
+        try:
+            if backfill:
+                return await ingester.backfill(season)
+            return await ingester.ingest_all_teams(season, week)
+        finally:
+            await ingester.close()
+
     try:
         if backfill:
             if season is None:
@@ -416,16 +425,14 @@ def _ingest_news(
                 today = date.today()
                 season = today.year if today.month >= 9 else today.year - 1
             console.print(f"[bold green]Backfilling[/] news for season {season}")
-            count = asyncio.run(ingester.backfill(season))
         elif season is not None and week is not None:
             console.print(f"[bold green]Ingesting[/] news for all teams S{season}W{week}")
-            count = asyncio.run(ingester.ingest_all_teams(season, week))
         else:
             console.print("[red]--season and --week required (or use --backfill)[/]")
             raise typer.Exit(1)
+        count = asyncio.run(_run())
         console.print(f"[green]Done.[/] {count} news articles stored.")
     finally:
-        asyncio.run(ingester.close())
         db.close()
 
 

@@ -168,41 +168,38 @@ ingest_snap_counts <- function(seasons) {
 # ============================================================
 
 ingest_pfr_passing <- function(seasons) {
+  # Actual DB schema matches nflreadr column names directly:
+  # pfr_player_id, game_id, season, week, game_type, pfr_game_id, team, opponent,
+  # pfr_player_name, passing_drops, passing_drop_pct, receiving_drop, receiving_drop_pct,
+  # passing_bad_throws, passing_bad_throw_pct, times_sacked, times_blitzed,
+  # times_hurried, times_hit, times_pressured, times_pressured_pct
   safe_ingest("pfr_passing",
     load_fn = function(yr) nflreadr::load_pfr_advstats(seasons = yr, stat_type = "pass"),
     seasons = seasons[seasons >= 2018],
     transform_fn = function(data, yr) {
       data |>
         transmute(
+          pfr_player_id       = as.character(pfr_player_id),
+          game_id             = as.character(game_id),
           season              = as.integer(season),
           week                = as.integer(week),
+          game_type           = as.character(game_type),
+          pfr_game_id         = as.character(pfr_game_id),
           team                = as.character(team),
-          player              = as.character(pfr_player_name),
-          pfr_player_id       = as.character(pfr_player_id),
-          pass_attempts       = as.integer(pass_attempts),
-          throwaways          = as.integer(throwaways),
-          spikes              = as.integer(spikes),
-          drops               = as.integer(drops),
-          drop_pct            = as.numeric(drop_pct),
-          bad_throws          = as.integer(bad_throws),
-          bad_throw_pct       = as.numeric(bad_throw_pct),
-          pocket_time         = as.numeric(pocket_time),
+          opponent            = as.character(opponent),
+          pfr_player_name     = as.character(pfr_player_name),
+          passing_drops       = as.integer(passing_drops),
+          passing_drop_pct    = as.numeric(passing_drop_pct),
+          receiving_drop      = as.integer(receiving_drop),
+          receiving_drop_pct  = as.numeric(receiving_drop_pct),
+          passing_bad_throws  = as.integer(passing_bad_throws),
+          passing_bad_throw_pct = as.numeric(passing_bad_throw_pct),
+          times_sacked        = as.integer(times_sacked),
           times_blitzed       = as.integer(times_blitzed),
           times_hurried       = as.integer(times_hurried),
           times_hit           = as.integer(times_hit),
           times_pressured     = as.integer(times_pressured),
-          times_pressured_pct = as.numeric(times_pressured_pct),
-          batted_balls        = as.integer(batted_balls),
-          on_tgt_throws       = as.integer(on_tgt_throws),
-          on_tgt_pct          = as.numeric(on_tgt_pct),
-          rpo_plays           = as.integer(rpo_plays),
-          rpo_yards           = as.integer(rpo_yards),
-          rpo_pass_att        = as.integer(rpo_pass_att),
-          rpo_pass_yards      = as.integer(rpo_pass_yards),
-          rpo_rush_att        = as.integer(rpo_rush_att),
-          rpo_rush_yards      = as.integer(rpo_rush_yards),
-          pa_pass_att         = as.integer(pa_pass_att),
-          pa_pass_yards       = as.integer(pa_pass_yards)
+          times_pressured_pct = as.numeric(times_pressured_pct)
         ) |>
         filter(!is.na(pfr_player_id), week > 0)
     }
@@ -215,17 +212,22 @@ ingest_pfr_passing <- function(seasons) {
 # ============================================================
 
 ingest_pfr_defense <- function(seasons) {
+  # Actual DB schema matches nflreadr column names directly:
+  # def_times_blitzed, def_times_hurried, def_times_hitqb, def_ints
   safe_ingest("pfr_defense",
     load_fn = function(yr) nflreadr::load_pfr_advstats(seasons = yr, stat_type = "def"),
     seasons = seasons[seasons >= 2018],
     transform_fn = function(data, yr) {
       data |>
         transmute(
+          pfr_player_id              = as.character(pfr_player_id),
+          game_id                    = as.character(game_id),
           season                     = as.integer(season),
           week                       = as.integer(week),
+          game_type                  = as.character(game_type),
+          pfr_player_name            = as.character(pfr_player_name),
           team                       = as.character(team),
-          player                     = as.character(pfr_player_name),
-          pfr_player_id              = as.character(pfr_player_id),
+          opponent                   = as.character(opponent),
           def_targets                = as.integer(def_targets),
           def_completions_allowed    = as.integer(def_completions_allowed),
           def_completion_pct         = as.numeric(def_completion_pct),
@@ -235,18 +237,17 @@ ingest_pfr_defense <- function(seasons) {
           def_receiving_td_allowed   = as.integer(def_receiving_td_allowed),
           def_passer_rating_allowed  = as.numeric(def_passer_rating_allowed),
           def_adot                   = as.numeric(def_adot),
-          def_air_yards_completed    = as.numeric(def_air_yards_completed),
-          def_yards_after_catch      = as.numeric(def_yards_after_catch),
-          def_blitzes                = as.integer(def_blitzes),
-          def_hurries                = as.integer(def_hurries),
-          def_qbkd                   = as.integer(def_qbkd),
+          def_air_yards_completed    = as.integer(def_air_yards_completed),
+          def_yards_after_catch      = as.integer(def_yards_after_catch),
+          def_times_blitzed          = as.integer(def_times_blitzed),
+          def_times_hurried          = as.integer(def_times_hurried),
+          def_times_hitqb            = as.integer(def_times_hitqb),
           def_sacks                  = as.numeric(def_sacks),
           def_pressures              = as.integer(def_pressures),
           def_tackles_combined       = as.integer(def_tackles_combined),
           def_missed_tackles         = as.integer(def_missed_tackles),
           def_missed_tackle_pct      = as.numeric(def_missed_tackle_pct),
-          def_interceptions          = as.integer(def_interceptions),
-          def_pass_breakups          = as.integer(def_pass_breakups)
+          def_ints                   = as.integer(def_ints)
         ) |>
         filter(!is.na(pfr_player_id), week > 0)
     }
@@ -275,26 +276,30 @@ ingest_combine <- function(seasons) {
     return()
   }
 
+  # Actual DB: combine_id (serial, auto), season, draft_year, draft_team,
+  # draft_round, draft_ovr, pfr_id, cfb_id, player_name, pos, school,
+  # ht (text), wt (int), forty (numeric), bench (int), vertical (int),
+  # broad_jump (int), cone (numeric), shuttle (numeric)
   data <- data |>
     transmute(
       season       = as.integer(season),
+      draft_year   = as.integer(draft_year),
+      draft_team   = as.character(draft_team),
+      draft_round  = as.integer(draft_round),
+      draft_ovr    = as.integer(draft_ovr),
       pfr_id       = as.character(pfr_id),
       cfb_id       = as.character(cfb_id),
       player_name  = as.character(player_name),
       pos          = as.character(pos),
       school       = as.character(school),
       ht           = as.character(ht),
-      wt           = as.numeric(wt),
+      wt           = as.integer(wt),
       forty        = as.numeric(forty),
-      bench        = as.numeric(bench),
-      vertical     = as.numeric(vertical),
-      broad_jump   = as.numeric(broad_jump),
+      bench        = as.integer(bench),
+      vertical     = as.integer(vertical),
+      broad_jump   = as.integer(broad_jump),
       cone         = as.numeric(cone),
-      shuttle      = as.numeric(shuttle),
-      draft_ovr    = as.integer(draft_ovr),
-      draft_round  = as.integer(draft_round),
-      draft_pick   = as.integer(draft_pick),
-      draft_team   = as.character(draft_team)
+      shuttle      = as.numeric(shuttle)
     ) |>
     filter(season %in% seasons) |>
     as.data.frame()
@@ -303,6 +308,12 @@ ingest_combine <- function(seasons) {
     cat("  No combine data for requested seasons.\n")
     return()
   }
+
+  # Deduplicate: keep first occurrence per (season, player_name) to avoid
+  # unique constraint violation (e.g. two "Byron Young" in 2023 draft)
+  data <- data |>
+    distinct(season, player_name, .keep_all = TRUE) |>
+    as.data.frame()
 
   for (yr in unique(data$season)) {
     dbExecute(con, sprintf("DELETE FROM combine WHERE season = %d", yr))
@@ -317,24 +328,35 @@ ingest_combine <- function(seasons) {
 # ============================================================
 
 ingest_depth_charts <- function(seasons) {
+  # Actual DB: season, season_type, week, club_code, gsis_id, position,
+  # depth_team (text), jersey_number, last_name, first_name, full_name,
+  # formation, depth_position
+  # nflreadr provides: season, club_code, week, game_type, depth_team,
+  # last_name, first_name, football_name, formation, gsis_id, jersey_number,
+  # position, elias_id, depth_position, full_name
   safe_ingest("depth_charts",
     load_fn = function(yr) nflreadr::load_depth_charts(seasons = yr),
     seasons = seasons[seasons >= 2018],
     transform_fn = function(data, yr) {
       data |>
         transmute(
-          season        = as.integer(season),
-          week          = as.integer(week),
-          club_code     = as.character(club_code),
-          position      = as.character(position),
-          depth_team    = as.integer(depth_team),
-          full_name     = as.character(full_name),
-          gsis_id       = as.character(gsis_id),
-          jersey_number = as.integer(jersey_number),
-          formation     = as.character(formation)
+          season         = as.integer(season),
+          season_type    = as.character(game_type),
+          week           = as.integer(week),
+          club_code      = as.character(club_code),
+          gsis_id        = as.character(gsis_id),
+          position       = as.character(position),
+          depth_team     = as.character(depth_team),
+          jersey_number  = as.integer(jersey_number),
+          last_name      = as.character(last_name),
+          first_name     = as.character(first_name),
+          full_name      = as.character(full_name),
+          formation      = as.character(formation),
+          depth_position = as.integer(depth_position)
         ) |>
-        filter(!is.na(club_code)) |>
-        distinct(season, week, club_code, position, gsis_id, full_name, .keep_all = TRUE)
+        filter(!is.na(club_code), !is.na(gsis_id), !is.na(week)) |>
+        distinct(gsis_id, club_code, season, season_type, week,
+                 depth_team, formation, position, .keep_all = TRUE)
     }
   )
 }
@@ -346,6 +368,12 @@ ingest_depth_charts <- function(seasons) {
 
 ingest_ftn_charting <- function(seasons) {
   # FTN charting loads all available data at once
+  # Actual DB columns: nflverse_game_id, nflverse_play_id, ftn_game_id, season, week,
+  # ftn_play_id, starting_hash, qb_location, n_offense_backfield, n_defense_box,
+  # is_no_huddle, is_motion, is_play_action, is_screen_pass, is_rpo, is_trick_play,
+  # is_qb_out_of_pocket, is_interception_worthy, is_throw_away, read_thrown,
+  # is_catchable_ball, is_contested_ball, is_created_reception, is_drop,
+  # is_qb_sneak, n_blitzers, n_pass_rushers, is_qb_fault_sack, date_pulled
   cat("\n=== ftn_charting ===\n")
   cat("  Loading FTN charting data...\n")
 
@@ -365,25 +393,33 @@ ingest_ftn_charting <- function(seasons) {
     transmute(
       nflverse_game_id        = as.character(nflverse_game_id),
       nflverse_play_id        = as.integer(nflverse_play_id),
+      ftn_game_id             = as.character(ftn_game_id),
       season                  = as.integer(season),
       week                    = as.integer(week),
-      game_id                 = as.character(game_id),
+      ftn_play_id             = as.character(ftn_play_id),
+      starting_hash           = as.character(starting_hash),
+      qb_location             = as.character(qb_location),
+      n_offense_backfield     = as.integer(n_offense_backfield),
+      n_defense_box           = as.integer(n_defense_box),
       is_no_huddle            = as.logical(is_no_huddle),
       is_motion               = as.logical(is_motion),
       is_play_action          = as.logical(is_play_action),
-      is_screen               = as.logical(is_screen),
+      is_screen_pass          = as.logical(is_screen_pass),
       is_rpo                  = as.logical(is_rpo),
       is_trick_play           = as.logical(is_trick_play),
-      n_pass_rushers           = as.integer(n_pass_rushers),
       is_qb_out_of_pocket     = as.logical(is_qb_out_of_pocket),
       is_interception_worthy  = as.logical(is_interception_worthy),
       is_throw_away           = as.logical(is_throw_away),
-      is_catchable            = as.logical(is_catchable),
+      read_thrown             = as.character(read_thrown),
+      is_catchable_ball       = as.logical(is_catchable_ball),
       is_contested_ball       = as.logical(is_contested_ball),
       is_created_reception    = as.logical(is_created_reception),
       is_drop                 = as.logical(is_drop),
-      is_turnover_worthy      = as.logical(is_turnover_worthy),
-      is_qb_sneak             = as.logical(is_qb_sneak)
+      is_qb_sneak             = as.logical(is_qb_sneak),
+      n_blitzers              = as.integer(n_blitzers),
+      n_pass_rushers          = as.integer(n_pass_rushers),
+      is_qb_fault_sack        = as.logical(is_qb_fault_sack),
+      date_pulled             = as.Date(date_pulled)
     ) |>
     as.data.frame()
 
