@@ -16,7 +16,9 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any
 
@@ -48,6 +50,8 @@ class NFLModelTrainer:
         "reg_alpha": 0.1,
         "reg_lambda": 1.0,
     }
+
+    MAX_WORKERS = 8
 
     def __init__(self, db: Any, output_dir: str | Path = "./models") -> None:
         """Initialize trainer.
@@ -91,7 +95,10 @@ class NFLModelTrainer:
     def _extract_features_batch(
         self, games_df: pd.DataFrame, *, progress_cb: Any = None
     ) -> pd.DataFrame:
-        """Extract features for all games in the DataFrame.
+        """Extract features for all games in the DataFrame (parallel).
+
+        Uses ThreadPoolExecutor with thread-local NFLFeatureExtractor instances
+        to parallelise feature extraction across games.
 
         Args:
             games_df: DataFrame with game_id, season, week, home_team, away_team
@@ -100,30 +107,42 @@ class NFLModelTrainer:
         Returns:
             DataFrame with game_id as index and feature columns
         """
-        extractor = NFLFeatureExtractor(self.db)
         all_features: list[dict[str, Any]] = []
         total = len(games_df)
+        lock = threading.Lock()
+        thread_local = threading.local()
 
-        for idx, row in games_df.iterrows():
+        def _extract_one(row: pd.Series) -> dict[str, Any] | None:
+            # One extractor per thread — avoid cross-thread cache issues
+            if not hasattr(thread_local, "extractor"):
+                thread_local.extractor = NFLFeatureExtractor(self.db)
             try:
-                features = extractor.extract(
+                features = thread_local.extractor.extract(
                     row["home_team"], row["away_team"],
                     int(row["season"]), int(row["week"]),
                 )
                 features["game_id"] = row["game_id"]
-                all_features.append(features)
+                return features
             except Exception:
                 logger.warning(
                     "Feature extraction failed for %s, skipping",
                     row["game_id"], exc_info=True,
                 )
+                return None
 
-            if progress_cb:
-                progress_cb(len(all_features), total)
+        with ThreadPoolExecutor(max_workers=self.MAX_WORKERS) as executor:
+            futures = {
+                executor.submit(_extract_one, row): row["game_id"]
+                for _, row in games_df.iterrows()
+            }
 
-            # Clear cache periodically to manage memory
-            if len(all_features) % 50 == 0:
-                extractor.clear_cache()
+            for future in as_completed(futures):
+                result = future.result()
+                with lock:
+                    if result is not None:
+                        all_features.append(result)
+                    if progress_cb:
+                        progress_cb(len(all_features), total)
 
         skipped = total - len(all_features)
         if skipped > 0:
@@ -216,6 +235,31 @@ class NFLModelTrainer:
 
         return X_train, X_val, y_train, y_val
 
+    def _compute_sample_weights(
+        self, games_df: pd.DataFrame, X_train: pd.DataFrame, val_season: int,
+        *, halflife: float = 1.5,
+    ) -> np.ndarray:
+        """Compute exponential-decay sample weights so recent seasons matter more.
+
+        Args:
+            games_df: Games metadata (for season lookup)
+            X_train: Training feature matrix (game_id index)
+            val_season: Validation season (anchor for decay)
+            halflife: Decay half-life in seasons
+
+        Returns:
+            1-D array of sample weights aligned with X_train rows
+        """
+        game_seasons = games_df.set_index("game_id")["season"]
+        seasons = game_seasons.loc[X_train.index]
+        weights = 2.0 ** (-(val_season - seasons) / halflife)
+        logger.info(
+            "Sample weights: min=%.3f (season %d), max=%.3f (season %d)",
+            weights.min(), seasons[weights.idxmin()],
+            weights.max(), seasons[weights.idxmax()],
+        )
+        return weights.values
+
     def train(
         self,
         seasons: list[int],
@@ -267,17 +311,22 @@ class NFLModelTrainer:
         X_val = X_val.replace([np.inf, -np.inf], np.nan).fillna(0.0)
 
         feature_names = list(X_train.columns)
+        sample_weights = self._compute_sample_weights(games_df, X_train, val_season)
 
         # Step 5: Train 3 models
         logger.info("Step 5/5: Training models...")
         metrics: dict[str, Any] = {}
 
-        def _fit_with_early_stopping(model, X_tr, y_tr, X_v, y_v, label: str):
+        def _fit_with_early_stopping(
+            model, X_tr, y_tr, X_v, y_v, label: str,
+            *, sample_weight: np.ndarray | None = None,
+        ):
             """Try fitting with early stopping; fall back to plain fit on failure."""
             try:
                 model.fit(
                     X_tr, y_tr,
                     eval_set=[(X_v, y_v)],
+                    sample_weight=sample_weight,
                     verbose=False,
                 )
             except Exception as e:
@@ -287,7 +336,7 @@ class NFLModelTrainer:
                 )
                 # Remove early_stopping_rounds and refit
                 model.set_params(early_stopping_rounds=None)
-                model.fit(X_tr, y_tr, verbose=False)
+                model.fit(X_tr, y_tr, sample_weight=sample_weight, verbose=False)
 
         # --- Spread model (regression) ---
         spread_model = xgb.XGBRegressor(
@@ -295,6 +344,7 @@ class NFLModelTrainer:
         )
         _fit_with_early_stopping(
             spread_model, X_train, y_train["spread"], X_val, y_val["spread"], "spread",
+            sample_weight=sample_weights,
         )
         spread_pred = spread_model.predict(X_val)
         spread_mae = float(np.mean(np.abs(spread_pred - y_val["spread"])))
@@ -308,6 +358,7 @@ class NFLModelTrainer:
         )
         _fit_with_early_stopping(
             total_model, X_train, y_train["total"], X_val, y_val["total"], "total",
+            sample_weight=sample_weights,
         )
         total_pred = total_model.predict(X_val)
         total_mae = float(np.mean(np.abs(total_pred - y_val["total"])))
@@ -324,6 +375,7 @@ class NFLModelTrainer:
         )
         _fit_with_early_stopping(
             win_prob_model, X_train, y_train["home_win"], X_val, y_val["home_win"], "win_prob",
+            sample_weight=sample_weights,
         )
         win_probs = win_prob_model.predict_proba(X_val)[:, 1]
         win_preds = (win_probs >= 0.5).astype(int)

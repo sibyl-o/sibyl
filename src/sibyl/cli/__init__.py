@@ -125,14 +125,17 @@ def show_config(
 @app.command()
 def ingest(
     domain: str = typer.Argument(help="Domain (nfl)"),
-    source: str = typer.Argument(help="Data source: pbp, schedule, injuries, tracking, odds, scores, qbr"),
+    source: str = typer.Argument(help="Data source: pbp, schedule, injuries, tracking, bulk, odds, odds-backfill, scores, qbr, qbr-history, coaching, coaching-staff, news, all"),
     season: Optional[int] = typer.Option(None, help="Season year (default: current)"),
     week: Optional[int] = typer.Option(None, help="Week number (for odds/scores/qbr)"),
+    seasons: Optional[str] = typer.Option(None, help="Comma-separated seasons (for bulk ingesters)"),
+    start_season: Optional[int] = typer.Option(None, help="Start season (for backfill/coaching-staff)"),
+    end_season: Optional[int] = typer.Option(None, help="End season (for backfill/coaching-staff)"),
+    backfill: bool = typer.Option(False, help="Backfill mode for QBR/news (all weeks in range)"),
 ) -> None:
     """Ingest data for a domain."""
     import asyncio
     import subprocess
-    import sys
 
     if domain != "nfl":
         console.print(f"[red]Unknown domain: {domain}[/]")
@@ -144,12 +147,20 @@ def ingest(
         "schedule": "ingest_current_season.R",
         "injuries": "ingest_injuries.R",
         "tracking": "ingest_tracking.R",
+        "qbr-history": "ingest_qbr.R",
+        "coaching": "ingest_coaching.R",
+        "bulk": "ingest_bulk.R",
     }
 
     # Python-based ingestion sources
-    py_sources = {"odds", "scores", "qbr"}
+    py_sources = {"odds", "odds-backfill", "scores", "qbr", "coaching-staff", "news"}
 
     ingestion_dir = Path(__file__).resolve().parent.parent / "domains" / "nfl" / "ingestion"
+
+    # Handle "all" orchestrator
+    if source == "all":
+        _ingest_all(ingestion_dir, season, console)
+        return
 
     if source in r_sources:
         script = ingestion_dir / r_sources[source]
@@ -158,7 +169,9 @@ def ingest(
             raise typer.Exit(1)
 
         cmd = ["Rscript", str(script)]
-        if season is not None:
+        if seasons is not None:
+            cmd.extend(["--seasons", seasons])
+        elif season is not None:
             cmd.extend(["--season", str(season)])
 
         console.print(f"[bold green]Ingesting[/] {source} via [cyan]{r_sources[source]}[/]")
@@ -168,6 +181,22 @@ def ingest(
             raise typer.Exit(result.returncode)
 
     elif source in py_sources:
+        if source == "coaching-staff":
+            _ingest_coaching_staff(start_season or 2018, end_season or 2024, console)
+            return
+
+        if source == "qbr" and backfill:
+            _ingest_qbr_backfill(start_season or 2006, end_season or 2025, console)
+            return
+
+        if source == "odds-backfill":
+            _ingest_odds_backfill(start_season or 2022, end_season or 2024, console)
+            return
+
+        if source == "news":
+            _ingest_news(season, week, backfill, console)
+            return
+
         if season is None or week is None:
             console.print("[red]--season and --week are required for Python ingesters[/]")
             raise typer.Exit(1)
@@ -199,10 +228,139 @@ def ingest(
         console.print(f"[green]Done.[/] {count} records processed.")
 
     else:
-        valid = sorted(list(r_sources.keys()) + list(py_sources))
+        valid = sorted(list(r_sources.keys()) + list(py_sources) + ["all"])
         console.print(f"[red]Unknown source: {source}[/]")
         console.print(f"Valid sources: {', '.join(valid)}")
         raise typer.Exit(1)
+
+
+def _ingest_coaching_staff(start_season: int, end_season: int, console: Console) -> None:
+    """Run PFR coaching scraper for OC/DC data."""
+    console.print(f"[bold green]Scraping[/] coaching staff from PFR ({start_season}-{end_season})")
+
+    from sibyl.domains.nfl.db import NFLDatabase, NFLDatabaseConfig
+    from sibyl.domains.nfl.ingestion.scrape_coaching import CoachingScraper, load_into_db
+
+    scraper = CoachingScraper()
+    records = scraper.scrape_all(start_season, end_season)
+
+    db = NFLDatabase(NFLDatabaseConfig.from_env())
+    try:
+        stored = load_into_db(records, db)
+        console.print(f"[green]Done.[/] {stored} coaching records stored.")
+    finally:
+        db.close()
+
+
+def _ingest_qbr_backfill(start_season: int, end_season: int, console: Console) -> None:
+    """Backfill QBR via ESPN API across all seasons/weeks."""
+    import asyncio
+
+    console.print(f"[bold green]Backfilling[/] QBR via ESPN API ({start_season}-{end_season})")
+
+    from sibyl.domains.nfl.db import NFLDatabase, NFLDatabaseConfig
+    from sibyl.domains.nfl.ingestion.qbr_ingest import QBRIngester
+
+    db = NFLDatabase(NFLDatabaseConfig.from_env())
+    ingester = QBRIngester(db=db)
+    try:
+        count = asyncio.run(ingester.backfill(start_season, end_season))
+        console.print(f"[green]Done.[/] {count} QBR records backfilled.")
+    finally:
+        asyncio.run(ingester.close())
+        db.close()
+
+
+def _ingest_odds_backfill(start_season: int, end_season: int, console: Console) -> None:
+    """Backfill historical odds via The Odds API."""
+    import asyncio
+
+    console.print(f"[bold green]Backfilling[/] historical odds ({start_season}-{end_season})")
+
+    from sibyl.domains.nfl.db import NFLDatabase, NFLDatabaseConfig
+    from sibyl.domains.nfl.ingestion.odds_ingest import OddsConfig, OddsIngester
+
+    config = OddsConfig.from_env()
+    if not config.api_key:
+        console.print("[red]ODDS_API_KEY environment variable is required[/]")
+        raise typer.Exit(1)
+
+    db = NFLDatabase(NFLDatabaseConfig.from_env())
+    ingester = OddsIngester(config=config, db=db)
+    try:
+        seasons = list(range(start_season, end_season + 1))
+        count = asyncio.run(ingester.backfill_historical(seasons))
+        console.print(f"[green]Done.[/] {count} odds records backfilled.")
+    finally:
+        asyncio.run(ingester.close())
+        db.close()
+
+
+def _ingest_news(
+    season: int | None, week: int | None, backfill: bool, console: Console,
+) -> None:
+    """Ingest NFL news articles into semantic_news."""
+    import asyncio
+
+    from sibyl.domains.nfl.db import NFLDatabase, NFLDatabaseConfig
+    from sibyl.domains.nfl.ingestion.ingest_news import NewsIngester
+
+    db = NFLDatabase(NFLDatabaseConfig.from_env())
+    ingester = NewsIngester(db=db)
+
+    try:
+        if backfill:
+            if season is None:
+                from datetime import date
+                today = date.today()
+                season = today.year if today.month >= 9 else today.year - 1
+            console.print(f"[bold green]Backfilling[/] news for season {season}")
+            count = asyncio.run(ingester.backfill(season))
+        elif season is not None and week is not None:
+            console.print(f"[bold green]Ingesting[/] news for all teams S{season}W{week}")
+            count = asyncio.run(ingester.ingest_all_teams(season, week))
+        else:
+            console.print("[red]--season and --week required (or use --backfill)[/]")
+            raise typer.Exit(1)
+        console.print(f"[green]Done.[/] {count} news articles stored.")
+    finally:
+        asyncio.run(ingester.close())
+        db.close()
+
+
+def _ingest_all(ingestion_dir: Path, season: int | None, console: Console) -> None:
+    """Run all NFL ingestion in correct order."""
+    import subprocess
+
+    yr = season
+    if yr is None:
+        from datetime import date
+        today = date.today()
+        yr = today.year if today.month >= 9 else today.year - 1
+
+    steps = [
+        ("schedule", ["Rscript", str(ingestion_dir / "ingest_current_season.R"), "--season", str(yr)]),
+        ("injuries", ["Rscript", str(ingestion_dir / "ingest_injuries.R"), "--season", str(yr)]),
+        ("tracking", ["Rscript", str(ingestion_dir / "ingest_tracking.R"), "--season", str(yr)]),
+        ("coaching (HC)", ["Rscript", str(ingestion_dir / "ingest_coaching.R"), "--season", str(yr)]),
+        ("qbr-history", ["Rscript", str(ingestion_dir / "ingest_qbr.R"), "--season", str(yr)]),
+        ("bulk (rosters+)", ["Rscript", str(ingestion_dir / "ingest_bulk.R"), "--seasons", str(yr)]),
+    ]
+
+    console.print(f"[bold green]Sibyl Ingest All[/] for season {yr}")
+    console.print(f"Running {len(steps)} ingestion steps...\n")
+
+    for name, cmd in steps:
+        console.print(f"  [{name}] ", end="")
+        result = subprocess.run(cmd, capture_output=True, text=True)
+        if result.returncode == 0:
+            console.print("[green]OK[/]")
+        else:
+            console.print(f"[red]FAILED[/] (exit {result.returncode})")
+            if result.stderr:
+                console.print(f"    {result.stderr[:200]}")
+
+    console.print(f"\n[green]All ingestion steps complete for season {yr}[/]")
 
 
 @app.command()
@@ -242,9 +400,12 @@ def db(
         database = NFLDatabase(db_config)
         try:
             tables = [
-                "games", "plays", "team_injury_load",
+                "games", "plays", "injuries", "team_injury_load",
                 "nextgen_passing", "nextgen_rushing", "nextgen_receiving",
-                "odds_history", "espn_qbr",
+                "odds_history", "espn_qbr", "coaching_staff",
+                "rosters_weekly", "snap_counts", "pfr_passing", "pfr_defense",
+                "combine", "depth_charts", "ftn_charting", "participation",
+                "semantic_news",
             ]
             table = Table(title="NFL Database Status")
             table.add_column("Table", style="cyan")

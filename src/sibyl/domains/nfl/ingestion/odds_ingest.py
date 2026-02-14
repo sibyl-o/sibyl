@@ -11,10 +11,11 @@ Environment:
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import httpx
@@ -25,6 +26,13 @@ ODDS_API_BASE = "https://api.the-odds-api.com/v4"
 SPORT = "americanfootball_nfl"
 DEFAULT_BOOKMAKERS = ["draftkings", "fanduel", "betmgm", "caesars", "pinnacle"]
 DEFAULT_MARKETS = ["spreads", "totals", "h2h"]
+
+# NFL regular season approximate start dates (Week 1 Thursday)
+NFL_SEASON_START = {
+    2018: "2018-09-06", 2019: "2019-09-05", 2020: "2020-09-10",
+    2021: "2021-09-09", 2022: "2022-09-08", 2023: "2023-09-07",
+    2024: "2024-09-05", 2025: "2025-09-04",
+}
 
 
 @dataclass
@@ -317,3 +325,225 @@ class OddsIngester:
                 self.db.execute(query, row)
         except Exception:
             logger.exception("Error storing odds rows")
+
+    async def fetch_historical_odds(self, date: str) -> list[dict[str, Any]]:
+        """Fetch historical odds snapshot for a given date.
+
+        Args:
+            date: ISO date string (YYYY-MM-DD) for the historical snapshot.
+
+        Returns:
+            List of event dicts from the historical endpoint, or empty list
+            on error.
+        """
+        self._validate_api_key()
+        client = await self._get_client()
+
+        url = (
+            f"{self.config.base_url}/historical/sports/{self.config.sport}/odds"
+        )
+        params: dict[str, str] = {
+            "apiKey": self.config.api_key,
+            "regions": "us",
+            "markets": ",".join(self.config.markets),
+            "bookmakers": ",".join(self.config.bookmakers),
+            "oddsFormat": "american",
+            "dateFormat": "iso",
+            "date": f"{date}T12:00:00Z",
+        }
+
+        try:
+            response = await client.get(url, params=params)
+            response.raise_for_status()
+
+            payload: dict[str, Any] = response.json()
+            remaining = response.headers.get("x-requests-remaining")
+            if remaining is not None:
+                logger.debug(
+                    "Historical API requests remaining: %s (used: %s)",
+                    remaining,
+                    response.headers.get("x-requests-used"),
+                )
+            return payload.get("data", [])
+
+        except httpx.HTTPStatusError as exc:
+            logger.warning(
+                "HTTP %d fetching historical odds for %s: %s",
+                exc.response.status_code,
+                date,
+                exc.response.text[:200],
+            )
+            return []
+        except httpx.RequestError as exc:
+            logger.warning(
+                "Request error fetching historical odds for %s: %s", date, exc
+            )
+            return []
+
+    def _parse_historical_rows(
+        self,
+        events: list[dict[str, Any]],
+        market_type_label: str,
+        captured_at: datetime,
+    ) -> list[dict[str, Any]]:
+        """Parse historical API events into rows matching odds_history schema.
+
+        Unlike ``_parse_odds_rows`` which creates one row per market, this
+        method consolidates all market types (spreads, totals, h2h) into a
+        single row per bookmaker per event.
+
+        Args:
+            events: List of event dicts from the historical endpoint.
+            market_type_label: Label for this snapshot ('opening' or 'closing').
+            captured_at: Timestamp for the captured_at column.
+
+        Returns:
+            List of dicts ready for ``_store_odds_rows``.
+        """
+        rows: list[dict[str, Any]] = []
+
+        for event in events:
+            game_id = event.get("id", "")
+            home_team = event.get("home_team", "")
+            away_team = event.get("away_team", "")
+
+            for book in event.get("bookmakers", []):
+                bookmaker_key = book.get("key", "")
+                last_update = book.get("last_update")
+
+                row: dict[str, Any] = {
+                    "captured_at": captured_at,
+                    "game_id": game_id,
+                    "bookmaker": bookmaker_key,
+                    "market_type": market_type_label,
+                    "last_update": last_update,
+                    "home_spread": None,
+                    "away_spread": None,
+                    "home_spread_price": None,
+                    "away_spread_price": None,
+                    "over_under": None,
+                    "over_price": None,
+                    "under_price": None,
+                    "home_moneyline": None,
+                    "away_moneyline": None,
+                }
+
+                for market in book.get("markets", []):
+                    market_key = market.get("key", "")
+                    outcomes = {
+                        o["name"]: o for o in market.get("outcomes", [])
+                    }
+
+                    if market_key == "spreads":
+                        home_out = outcomes.get(home_team, {})
+                        away_out = outcomes.get(away_team, {})
+                        row["home_spread"] = home_out.get("point")
+                        row["away_spread"] = away_out.get("point")
+                        row["home_spread_price"] = home_out.get("price")
+                        row["away_spread_price"] = away_out.get("price")
+
+                    elif market_key == "totals":
+                        over_out = outcomes.get("Over", {})
+                        under_out = outcomes.get("Under", {})
+                        row["over_under"] = over_out.get("point")
+                        row["over_price"] = over_out.get("price")
+                        row["under_price"] = under_out.get("price")
+
+                    elif market_key == "h2h":
+                        home_out = outcomes.get(home_team, {})
+                        away_out = outcomes.get(away_team, {})
+                        row["home_moneyline"] = home_out.get("price")
+                        row["away_moneyline"] = away_out.get("price")
+
+                rows.append(row)
+
+        return rows
+
+    async def backfill_historical(
+        self,
+        seasons: list[int],
+        *,
+        games_df: Any = None,
+    ) -> int:
+        """Backfill opening and closing odds for historical games.
+
+        For each game, fetches two snapshots:
+        - **Opening**: 7 days before kickoff
+        - **Closing**: 1 day before kickoff
+
+        Uses a ``dates_fetched`` set to avoid duplicate API calls for dates
+        that cover multiple games (e.g., same-week matchups).
+
+        Args:
+            seasons: List of NFL season years to backfill.
+            games_df: Optional DataFrame with columns ``game_id``,
+                ``gameday`` (date-like). If *None*, games are queried
+                from the database.
+
+        Returns:
+            Total count of odds_history records stored.
+        """
+        import pandas as pd
+
+        if games_df is None and self.db is not None:
+            query = """
+                SELECT game_id, gameday, season
+                FROM games
+                WHERE season = ANY(%s)
+                  AND game_type = 'REG'
+                  AND gameday IS NOT NULL
+                ORDER BY gameday
+            """
+            games_df = self.db.fetch_dataframe(query, (seasons,))
+        elif games_df is None:
+            logger.warning("No games_df provided and no DB connection")
+            return 0
+
+        dates_fetched: set[str] = set()
+        total_rows = 0
+
+        for _, game in games_df.iterrows():
+            kickoff = pd.Timestamp(game["gameday"])
+
+            for label, delta_days in [("opening", 7), ("closing", 1)]:
+                snapshot_date = (kickoff - timedelta(days=delta_days)).strftime(
+                    "%Y-%m-%d"
+                )
+
+                if snapshot_date in dates_fetched:
+                    continue
+                dates_fetched.add(snapshot_date)
+
+                captured_at = datetime.fromisoformat(
+                    f"{snapshot_date}T12:00:00+00:00"
+                )
+
+                events = await self.fetch_historical_odds(snapshot_date)
+                if not events:
+                    await asyncio.sleep(1.0)
+                    continue
+
+                rows = self._parse_historical_rows(
+                    events, label, captured_at
+                )
+                total_rows += len(rows)
+
+                if self.db is not None and rows:
+                    self._store_odds_rows(rows)
+
+                logger.debug(
+                    "Backfilled %d %s odds rows for %s",
+                    len(rows),
+                    label,
+                    snapshot_date,
+                )
+
+                # Rate-limit between requests
+                await asyncio.sleep(1.0)
+
+        logger.info(
+            "Historical backfill complete: %d total rows across seasons %s",
+            total_rows,
+            seasons,
+        )
+        return total_rows
