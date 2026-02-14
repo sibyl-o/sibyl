@@ -129,11 +129,10 @@ class TestTemporalSplit:
         )
         targets_df.index.name = "game_id"
 
-        X_train, X_val, _, _ = trainer._temporal_split(
-            features_df, targets_df, games_df, val_season=2025
-        )
-        assert len(X_train) == 2
-        assert len(X_val) == 0
+        with pytest.raises(ValueError, match="Validation set is empty"):
+            trainer._temporal_split(
+                features_df, targets_df, games_df, val_season=2025
+            )
 
 
 class TestTrainPipeline:

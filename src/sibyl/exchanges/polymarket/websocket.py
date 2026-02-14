@@ -253,11 +253,22 @@ class PolymarketWebSocket:
         await self._ws.send(json.dumps(msg))
 
     async def _resubscribe(self) -> None:
-        """Resubscribe to all channels after reconnect."""
-        if self._ticker_tokens:
-            await self.subscribe_tickers(self._ticker_tokens)
-        if self._orderbook_tokens:
-            await self.subscribe_orderbooks(self._orderbook_tokens)
+        """Resubscribe to all channels after reconnect.
+
+        If the connection is dead by the time we resubscribe, raises
+        ConnectionError to trigger the reconnect loop in run_forever().
+        """
+        if not self._ws:
+            raise ConnectionError("Cannot resubscribe — connection lost before resubscription")
+
+        try:
+            if self._ticker_tokens:
+                await self.subscribe_tickers(self._ticker_tokens)
+            if self._orderbook_tokens:
+                await self.subscribe_orderbooks(self._orderbook_tokens)
+        except Exception as e:
+            logger.warning("Resubscription failed: %s", e)
+            raise ConnectionError(f"Resubscription failed: {e}") from e
 
     # -------------------------------------------------------------------
     # Message handling

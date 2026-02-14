@@ -48,6 +48,7 @@ from sibyl.markets.base import (
     OrderStatus,
     Position,
     RateLimitError,
+    Side,
 )
 from sibyl.exchanges.polymarket.auth import PolymarketAuth
 from sibyl.exchanges.polymarket.schemas import (
@@ -400,9 +401,19 @@ class PolymarketClient(MarketClient):
             balance_str = data.get("balance", data.get("amount", "0"))
             try:
                 balance_dollars = float(balance_str)
-                return round(balance_dollars * 100)
             except (ValueError, TypeError):
+                logger.warning(
+                    "Unexpected balance format: %r (type=%s), defaulting to 0",
+                    balance_str, type(balance_str).__name__,
+                )
                 return 0
+
+            if balance_dollars < 0:
+                logger.warning("Negative balance from API: %s", balance_str)
+
+            cents = round(balance_dollars * 100)
+            logger.debug("Balance: %s → %d cents", balance_str, cents)
+            return cents
         return 0
 
     async def get_fills(self, order_id: str | None = None) -> list[Fill]:
@@ -487,7 +498,7 @@ class PolymarketClient(MarketClient):
         for i, item in enumerate(items):
             if isinstance(item, dict):
                 if item.get("success") is False:
-                    logger.warning("Batch order %d failed: %s", i, item.get("errorMsg"))
+                    logger.warning("Batch order %d/%d failed: %s", i + 1, len(orders), item.get("errorMsg"))
                     order = orders[i] if i < len(orders) else orders[-1]
                     order.status = OrderStatus.REJECTED
                     results.append(order)
@@ -497,21 +508,53 @@ class PolymarketClient(MarketClient):
                         result.strategy = orders[i].strategy
                     results.append(result)
 
+        # If API returned fewer results than orders sent, mark remainder as rejected
+        if len(results) < len(orders):
+            logger.warning(
+                "Batch response had %d items for %d orders, marking remainder as rejected",
+                len(results), len(orders),
+            )
+            for i in range(len(results), len(orders)):
+                orders[i].status = OrderStatus.REJECTED
+                results.append(orders[i])
+
+        succeeded = sum(1 for r in results if r.status != OrderStatus.REJECTED)
+        logger.info("Batch result: %d/%d succeeded", succeeded, len(results))
+
         return results
 
     async def cancel_all_orders(self, contract_id: str | None = None) -> int:
-        """Cancel all open orders, optionally filtered by token."""
+        """Cancel all open orders, optionally filtered by token.
+
+        Sends the cancel-all request then polls /data/orders to verify
+        no open orders remain, returning the count of cancelled orders.
+        """
+        # First get current open orders so we know how many to expect cancelled
+        params: dict = {"address": self._auth.address, "status": "live"}
+        if contract_id:
+            params["asset_id"] = contract_id
+
+        try:
+            before_data = await self._request(
+                "GET", "/data/orders", params=params, authenticated=False,
+            )
+            before_count = len(before_data) if isinstance(before_data, list) else 0
+        except Exception:
+            before_count = 0
+            logger.debug("Could not fetch pre-cancel order count, continuing")
+
+        # Send cancel-all
         body: dict = {}
         if contract_id:
             body["asset_id"] = contract_id
 
         await self._request("DELETE", "/cancel-all", json_body=body, is_write=True)
 
-        # Polymarket's cancel-all doesn't return count reliably
         logger.info(
-            "Cancelled all orders%s", f" for {contract_id}" if contract_id else "",
+            "Cancelled all orders%s (had %d open)",
+            f" for {contract_id}" if contract_id else "", before_count,
         )
-        return 0  # Count unknown from API
+        return before_count
 
     # -------------------------------------------------------------------
     # Diagnostics

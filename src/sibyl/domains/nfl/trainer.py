@@ -125,6 +125,19 @@ class NFLModelTrainer:
             if len(all_features) % 50 == 0:
                 extractor.clear_cache()
 
+        skipped = total - len(all_features)
+        if skipped > 0:
+            skip_pct = (skipped / total) * 100 if total > 0 else 0
+            logger.warning(
+                "Skipped %d/%d games (%.1f%%) during feature extraction",
+                skipped, total, skip_pct,
+            )
+            if skip_pct > 25:
+                logger.warning(
+                    "High skip rate (%.1f%%) — check data quality for missing stats",
+                    skip_pct,
+                )
+
         if not all_features:
             return pd.DataFrame()
 
@@ -188,6 +201,19 @@ class NFLModelTrainer:
             "Temporal split: train=%d (<%d), val=%d (>=%d)",
             len(X_train), val_season, len(X_val), val_season,
         )
+
+        if len(X_val) == 0:
+            raise ValueError(
+                f"Validation set is empty — no games found for season >= {val_season}. "
+                f"Check that val_season={val_season} is included in the seasons list "
+                f"and has completed games with extracted features."
+            )
+
+        if len(X_train) == 0:
+            raise ValueError(
+                f"Training set is empty — no games found for seasons < {val_season}."
+            )
+
         return X_train, X_val, y_train, y_val
 
     def train(
@@ -246,14 +272,29 @@ class NFLModelTrainer:
         logger.info("Step 5/5: Training models...")
         metrics: dict[str, Any] = {}
 
+        def _fit_with_early_stopping(model, X_tr, y_tr, X_v, y_v, label: str):
+            """Try fitting with early stopping; fall back to plain fit on failure."""
+            try:
+                model.fit(
+                    X_tr, y_tr,
+                    eval_set=[(X_v, y_v)],
+                    verbose=False,
+                )
+            except Exception as e:
+                logger.warning(
+                    "%s: early stopping failed (%s), retraining without eval_set",
+                    label, e,
+                )
+                # Remove early_stopping_rounds and refit
+                model.set_params(early_stopping_rounds=None)
+                model.fit(X_tr, y_tr, verbose=False)
+
         # --- Spread model (regression) ---
         spread_model = xgb.XGBRegressor(
             **params, early_stopping_rounds=50, random_state=42,
         )
-        spread_model.fit(
-            X_train, y_train["spread"],
-            eval_set=[(X_val, y_val["spread"])],
-            verbose=False,
+        _fit_with_early_stopping(
+            spread_model, X_train, y_train["spread"], X_val, y_val["spread"], "spread",
         )
         spread_pred = spread_model.predict(X_val)
         spread_mae = float(np.mean(np.abs(spread_pred - y_val["spread"])))
@@ -265,10 +306,8 @@ class NFLModelTrainer:
         total_model = xgb.XGBRegressor(
             **params, early_stopping_rounds=50, random_state=42,
         )
-        total_model.fit(
-            X_train, y_train["total"],
-            eval_set=[(X_val, y_val["total"])],
-            verbose=False,
+        _fit_with_early_stopping(
+            total_model, X_train, y_train["total"], X_val, y_val["total"], "total",
         )
         total_pred = total_model.predict(X_val)
         total_mae = float(np.mean(np.abs(total_pred - y_val["total"])))
@@ -283,10 +322,8 @@ class NFLModelTrainer:
             random_state=42,
             eval_metric="logloss",
         )
-        win_prob_model.fit(
-            X_train, y_train["home_win"],
-            eval_set=[(X_val, y_val["home_win"])],
-            verbose=False,
+        _fit_with_early_stopping(
+            win_prob_model, X_train, y_train["home_win"], X_val, y_val["home_win"], "win_prob",
         )
         win_probs = win_prob_model.predict_proba(X_val)[:, 1]
         win_preds = (win_probs >= 0.5).astype(int)

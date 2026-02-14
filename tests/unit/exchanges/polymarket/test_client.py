@@ -204,6 +204,97 @@ class TestGetBalance:
         assert balance == 15000  # $150.00 = 15000 cents
 
 
+    @pytest.mark.asyncio
+    async def test_get_balance_invalid_format(self, client: PolymarketClient) -> None:
+        """Non-numeric balance returns 0 and logs warning."""
+        response_data = {"balance": "not-a-number"}
+
+        client._data_http = AsyncMock()
+        client._data_http.request = AsyncMock(return_value=_mock_response(200, response_data))
+
+        balance = await client.get_balance_cents()
+        assert balance == 0
+
+    @pytest.mark.asyncio
+    async def test_get_balance_none(self, client: PolymarketClient) -> None:
+        """None balance returns 0."""
+        response_data = {"balance": None}
+
+        client._data_http = AsyncMock()
+        client._data_http.request = AsyncMock(return_value=_mock_response(200, response_data))
+
+        balance = await client.get_balance_cents()
+        assert balance == 0
+
+
+class TestCancelAllOrders:
+    """Test cancel-all order flow."""
+
+    @pytest.mark.asyncio
+    async def test_cancel_all_returns_count(self, client: PolymarketClient) -> None:
+        """cancel_all_orders returns count of orders that were open."""
+        open_orders = [
+            {"id": "o1", "status": "live"},
+            {"id": "o2", "status": "live"},
+        ]
+
+        # First call: GET open orders, Second call: DELETE cancel-all
+        client._clob_http = AsyncMock()
+        client._clob_http.request = AsyncMock(
+            side_effect=[
+                _mock_response(200, open_orders),  # GET /data/orders
+                _mock_response(200, {}),            # DELETE /cancel-all
+            ]
+        )
+
+        count = await client.cancel_all_orders()
+        assert count == 2
+
+    @pytest.mark.asyncio
+    async def test_cancel_all_pre_count_fails(self, client: PolymarketClient) -> None:
+        """If pre-cancel query fails, still cancels and returns 0."""
+        from sibyl.markets.base import MarketError
+
+        client._clob_http = AsyncMock()
+        client._clob_http.request = AsyncMock(
+            side_effect=[
+                _mock_response(500, text="error"),  # GET /data/orders fails
+                _mock_response(200, {}),             # DELETE /cancel-all
+            ]
+        )
+
+        # max_retries=0 means the 500 raises immediately, but cancel_all catches it
+        count = await client.cancel_all_orders()
+        assert count == 0
+
+
+class TestBatchPlaceOrdersHardened:
+    """Test batch order hardening — partial results."""
+
+    @pytest.mark.asyncio
+    async def test_batch_partial_response(self, client: PolymarketClient) -> None:
+        """If API returns fewer items than submitted, remainder marked REJECTED."""
+        orders = [
+            Order(order_id=f"o{i}", contract_id="token-abc", side=Side.YES, price_cents=55, quantity=10)
+            for i in range(5)
+        ]
+        # API only returns 3 results
+        response_data = [
+            {"id": f"eo{i}", "asset_id": "token-abc", "side": "BUY",
+             "price": "0.55", "original_size": "10", "size_matched": "0", "status": "live"}
+            for i in range(3)
+        ]
+
+        client._clob_http = AsyncMock()
+        client._clob_http.request = AsyncMock(return_value=_mock_response(200, response_data))
+
+        results = await client.batch_place_orders(orders)
+        assert len(results) == 5
+        # First 3 succeed, last 2 rejected
+        assert results[3].status == OrderStatus.REJECTED
+        assert results[4].status == OrderStatus.REJECTED
+
+
 class TestGetOrderbook:
     """Test orderbook retrieval."""
 
