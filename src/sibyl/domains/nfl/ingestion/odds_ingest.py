@@ -1,0 +1,319 @@
+"""NFL odds ingestion from The Odds API.
+
+Fetches spreads, totals, and moneyline odds for upcoming NFL games,
+stores them in the odds_history table with full bookmaker tracking.
+
+API Documentation: https://the-odds-api.com/liveapi/guides/v4/
+
+Environment:
+    ODDS_API_KEY - API key from https://the-odds-api.com
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from typing import Any
+
+import httpx
+
+logger = logging.getLogger(__name__)
+
+ODDS_API_BASE = "https://api.the-odds-api.com/v4"
+SPORT = "americanfootball_nfl"
+DEFAULT_BOOKMAKERS = ["draftkings", "fanduel", "betmgm", "caesars", "pinnacle"]
+DEFAULT_MARKETS = ["spreads", "totals", "h2h"]
+
+
+@dataclass
+class OddsConfig:
+    """Configuration for The Odds API client."""
+
+    api_key: str = ""
+    base_url: str = ODDS_API_BASE
+    sport: str = SPORT
+    bookmakers: list[str] = field(default_factory=lambda: list(DEFAULT_BOOKMAKERS))
+    markets: list[str] = field(default_factory=lambda: list(DEFAULT_MARKETS))
+    timeout: float = 30.0
+
+    @classmethod
+    def from_env(cls) -> OddsConfig:
+        """Create config from environment variables."""
+        return cls(api_key=os.getenv("ODDS_API_KEY", ""))
+
+
+class OddsIngester:
+    """Fetch NFL odds from The Odds API and store in odds_history."""
+
+    def __init__(self, config: OddsConfig | None = None, db: Any = None) -> None:
+        self.config = config or OddsConfig.from_env()
+        self.db = db
+        self._client: httpx.AsyncClient | None = None
+
+    def _validate_api_key(self) -> None:
+        """Raise ValueError if API key is not configured."""
+        if not self.config.api_key:
+            raise ValueError(
+                "ODDS_API_KEY is required. Set the ODDS_API_KEY environment "
+                "variable or pass api_key to OddsConfig."
+            )
+
+    async def _get_client(self) -> httpx.AsyncClient:
+        """Return a shared async HTTP client."""
+        if self._client is None or self._client.is_closed:
+            self._client = httpx.AsyncClient(
+                headers={"User-Agent": "Sibyl-NFL/1.0"},
+                timeout=httpx.Timeout(self.config.timeout),
+            )
+        return self._client
+
+    async def close(self) -> None:
+        """Close the underlying HTTP client."""
+        if self._client is not None and not self._client.is_closed:
+            await self._client.aclose()
+            self._client = None
+
+    async def fetch_events(self) -> list[dict[str, Any]]:
+        """Fetch upcoming NFL events.
+
+        Returns:
+            List of event dicts with keys: id, sport_key, commence_time,
+            home_team, away_team.
+        """
+        self._validate_api_key()
+        client = await self._get_client()
+
+        url = f"{self.config.base_url}/sports/{self.config.sport}/events"
+        params: dict[str, str] = {
+            "apiKey": self.config.api_key,
+            "dateFormat": "iso",
+        }
+
+        try:
+            response = await client.get(url, params=params)
+            response.raise_for_status()
+
+            events = response.json()
+            logger.info("Fetched %d upcoming NFL events", len(events))
+
+            # Track API quota
+            remaining = response.headers.get("x-requests-remaining")
+            if remaining is not None:
+                logger.debug(
+                    "API requests remaining: %s (used: %s)",
+                    remaining,
+                    response.headers.get("x-requests-used"),
+                )
+
+            return events
+
+        except httpx.HTTPStatusError as exc:
+            logger.warning(
+                "HTTP %d fetching events: %s",
+                exc.response.status_code,
+                exc.response.text[:200],
+            )
+            return []
+        except httpx.RequestError as exc:
+            logger.warning("Request error fetching events: %s", exc)
+            return []
+
+    async def fetch_odds(self, event_id: str) -> dict[str, Any]:
+        """Fetch odds for a specific event.
+
+        Args:
+            event_id: The Odds API event identifier.
+
+        Returns:
+            Event dict with nested bookmakers and markets, or empty dict
+            on error.
+        """
+        self._validate_api_key()
+        client = await self._get_client()
+
+        url = (
+            f"{self.config.base_url}/sports/{self.config.sport}"
+            f"/events/{event_id}/odds"
+        )
+        params: dict[str, str] = {
+            "apiKey": self.config.api_key,
+            "regions": "us",
+            "markets": ",".join(self.config.markets),
+            "bookmakers": ",".join(self.config.bookmakers),
+            "oddsFormat": "american",
+            "dateFormat": "iso",
+        }
+
+        try:
+            response = await client.get(url, params=params)
+            response.raise_for_status()
+
+            data: dict[str, Any] = response.json()
+            logger.debug(
+                "Fetched odds for event %s (%d bookmakers)",
+                event_id,
+                len(data.get("bookmakers", [])),
+            )
+            return data
+
+        except httpx.HTTPStatusError as exc:
+            logger.warning(
+                "HTTP %d fetching odds for %s: %s",
+                exc.response.status_code,
+                event_id,
+                exc.response.text[:200],
+            )
+            return {}
+        except httpx.RequestError as exc:
+            logger.warning("Request error fetching odds for %s: %s", event_id, exc)
+            return {}
+
+    def _parse_odds_rows(
+        self,
+        event: dict[str, Any],
+        odds_data: dict[str, Any],
+        captured_at: datetime,
+    ) -> list[dict[str, Any]]:
+        """Parse API response into rows matching the odds_history schema.
+
+        Each row corresponds to one (captured_at, game_id, bookmaker, market_type)
+        combination.
+        """
+        rows: list[dict[str, Any]] = []
+        game_id = event.get("id", "")
+        bookmakers = odds_data.get("bookmakers", [])
+
+        for book in bookmakers:
+            bookmaker_key = book.get("key", "")
+            last_update = book.get("last_update")
+
+            for market in book.get("markets", []):
+                market_key = market.get("key", "")
+                outcomes = {o["name"]: o for o in market.get("outcomes", [])}
+
+                row: dict[str, Any] = {
+                    "captured_at": captured_at,
+                    "game_id": game_id,
+                    "bookmaker": bookmaker_key,
+                    "market_type": market_key,
+                    "last_update": last_update,
+                    # Defaults
+                    "home_spread": None,
+                    "away_spread": None,
+                    "home_spread_price": None,
+                    "away_spread_price": None,
+                    "over_under": None,
+                    "over_price": None,
+                    "under_price": None,
+                    "home_moneyline": None,
+                    "away_moneyline": None,
+                }
+
+                home_team = event.get("home_team", "")
+                away_team = event.get("away_team", "")
+
+                if market_key == "spreads":
+                    home_out = outcomes.get(home_team, {})
+                    away_out = outcomes.get(away_team, {})
+                    row["home_spread"] = home_out.get("point")
+                    row["away_spread"] = away_out.get("point")
+                    row["home_spread_price"] = home_out.get("price")
+                    row["away_spread_price"] = away_out.get("price")
+
+                elif market_key == "totals":
+                    over_out = outcomes.get("Over", {})
+                    under_out = outcomes.get("Under", {})
+                    row["over_under"] = over_out.get("point")
+                    row["over_price"] = over_out.get("price")
+                    row["under_price"] = under_out.get("price")
+
+                elif market_key == "h2h":
+                    home_out = outcomes.get(home_team, {})
+                    away_out = outcomes.get(away_team, {})
+                    row["home_moneyline"] = home_out.get("price")
+                    row["away_moneyline"] = away_out.get("price")
+
+                rows.append(row)
+
+        return rows
+
+    async def ingest(self, season: int, week: int) -> int:
+        """Fetch and store odds for all upcoming events.
+
+        Args:
+            season: NFL season year (for logging/filtering).
+            week: NFL week number (for logging/filtering).
+
+        Returns:
+            Count of odds_history records stored.
+        """
+        self._validate_api_key()
+        captured_at = datetime.now(timezone.utc)
+
+        events = await self.fetch_events()
+        if not events:
+            logger.info("No events found for season=%d week=%d", season, week)
+            return 0
+
+        total_rows = 0
+        for event in events:
+            event_id = event.get("id", "")
+            if not event_id:
+                continue
+
+            odds_data = await self.fetch_odds(event_id)
+            if not odds_data:
+                continue
+
+            rows = self._parse_odds_rows(event, odds_data, captured_at)
+            total_rows += len(rows)
+
+            if self.db is not None and rows:
+                self._store_odds_rows(rows)
+
+        logger.info(
+            "Ingested %d odds records for season=%d week=%d",
+            total_rows,
+            season,
+            week,
+        )
+        return total_rows
+
+    def _store_odds_rows(self, rows: list[dict[str, Any]]) -> None:
+        """Upsert odds rows into odds_history via the DB handle."""
+        if self.db is None:
+            return
+
+        query = """
+            INSERT INTO odds_history (
+                captured_at, game_id, bookmaker, market_type,
+                home_spread, away_spread, home_spread_price, away_spread_price,
+                over_under, over_price, under_price,
+                home_moneyline, away_moneyline, last_update
+            ) VALUES (
+                %(captured_at)s, %(game_id)s, %(bookmaker)s, %(market_type)s,
+                %(home_spread)s, %(away_spread)s,
+                %(home_spread_price)s, %(away_spread_price)s,
+                %(over_under)s, %(over_price)s, %(under_price)s,
+                %(home_moneyline)s, %(away_moneyline)s, %(last_update)s
+            )
+            ON CONFLICT (captured_at, game_id, bookmaker, market_type)
+            DO UPDATE SET
+                home_spread = EXCLUDED.home_spread,
+                away_spread = EXCLUDED.away_spread,
+                home_spread_price = EXCLUDED.home_spread_price,
+                away_spread_price = EXCLUDED.away_spread_price,
+                over_under = EXCLUDED.over_under,
+                over_price = EXCLUDED.over_price,
+                under_price = EXCLUDED.under_price,
+                home_moneyline = EXCLUDED.home_moneyline,
+                away_moneyline = EXCLUDED.away_moneyline,
+                last_update = EXCLUDED.last_update
+        """
+        try:
+            for row in rows:
+                self.db.execute(query, row)
+        except Exception:
+            logger.exception("Error storing odds rows")
