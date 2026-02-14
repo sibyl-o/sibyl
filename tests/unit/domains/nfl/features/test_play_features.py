@@ -152,39 +152,41 @@ class TestDefensiveFeatures:
     ) -> None:
         """Test defensive features returns expected structure."""
         extractor._get_recent_game_ids = MagicMock(
-            return_value=make_game_rows(
-                ("2024_01_KC_BUF", 2024, 1),
-                ("2023_18_KC_LAC", 2023, 18),
-            )
+            return_value=["2024_01_KC_BUF", "2023_18_KC_LAC"]
         )
 
-        # Mock defensive stats (from defteam perspective)
-        mock_db.fetch_one.return_value = {
-            "avg_epa": -0.05,
-            "success_rate": 0.42,
-            "pass_epa": -0.03,
-            "rush_epa": -0.07,
-            "turnover_rate": 0.03,
-            "explosive_rate": 0.15,
-            "stuff_rate": 0.22,
-            "first_down_rate": 0.32,
-            "third_down_conv_rate": 0.37,
-            "red_zone_td_rate": 0.50,
-            "avg_yds_per_pass": 6.2,
-            "completion_pct": 0.62,
-            "pass_success_rate": 0.44,
-            "sack_rate": 0.08,
-            "pressure_rate": 0.28,
-            "avg_yds_per_rush": 4.0,
-            "rush_success_rate": 0.40,
-            "points_allowed": 20.0,
-            "total_yards": 320.0,
-            "pass_yards": 210.0,
-            "rush_yards": 110.0,
-            "scoring_drives_pct": 0.32,
-            "penalty_rate": 0.03,
-            "blitz_proxy": 0.32,
-        }
+        # Mock defensive stats (from defteam perspective) - 19 fields
+        # First call: play-level stats
+        # Second call: game-level points allowed
+        mock_db.fetch_one.side_effect = [
+            (
+                -0.05,  # avg_epa
+                0.42,   # success_rate
+                -0.03,  # pass_epa
+                -0.07,  # rush_epa
+                0.03,   # turnover_rate
+                0.15,   # explosive_rate
+                0.22,   # stuff_rate
+                0.32,   # first_down_rate
+                0.37,   # third_down_conv_rate
+                0.50,   # red_zone_td_rate
+                6.2,    # avg_yds_per_pass
+                0.62,   # completion_pct
+                0.44,   # pass_success_rate
+                0.08,   # sack_rate
+                0.28,   # pressure_rate
+                4.0,    # avg_yds_per_rush
+                0.40,   # rush_success_rate
+                0.03,   # penalty_rate
+                0.32,   # blitz_proxy
+            ),
+            (
+                20.0,   # avg_points_allowed
+                320.0,  # avg_yds_allowed
+                210.0,  # avg_pass_yds_allowed
+                110.0,  # avg_rush_yds_allowed
+            ),
+        ]
 
         features = extractor.extract_defensive("KC", 2024, 2)
 
@@ -265,29 +267,26 @@ class TestPlaycalling:
     ) -> None:
         """Test playcalling features returns expected structure."""
         extractor._get_recent_game_ids = MagicMock(
-            return_value=make_game_rows(
-                ("2024_01_KC_BUF", 2024, 1),
-                ("2023_18_KC_LAC", 2023, 18),
-            )
+            return_value=["2024_01_KC_BUF", "2023_18_KC_LAC"]
         )
 
-        # Mock playcalling stats
-        mock_db.fetch_one.return_value = {
-            "fourth_down_go_rate": 0.42,
-            "fourth_down_conversion_rate": 0.60,
-            "fourth_down_aggressiveness_index": 1.31,
-            "fourth_down_attempts_per_game": 1.2,
-            "deep_pass_rate": 0.15,
-            "deep_pass_epa": 0.25,
-            "deep_pass_success_rate": 0.45,
-            "air_yards_per_attempt": 9.2,
-            "q4_wpa_sum": 0.15,
-            "high_leverage_wpa": 0.08,
-            "clutch_performance": 0.58,
-            "trailing_wpa": 0.02,
-            "leading_wpa": 0.10,
-            "wpa_per_play": 0.002,
-        }
+        # Mock playcalling stats - 14 fields (tuple)
+        mock_db.fetch_one.return_value = (
+            0.42,   # fourth_down_go_rate
+            0.60,   # fourth_down_conversion_rate
+            1.31,   # fourth_down_aggressiveness_index
+            1.2,    # fourth_down_attempts_per_game
+            0.15,   # deep_pass_rate
+            0.25,   # deep_pass_epa
+            0.45,   # deep_pass_success_rate
+            9.2,    # air_yards_per_attempt
+            0.15,   # q4_wpa_sum
+            0.08,   # high_leverage_wpa
+            0.58,   # clutch_performance
+            0.02,   # trailing_wpa
+            0.10,   # leading_wpa
+            0.002,  # wpa_per_play
+        )
 
         features = extractor.extract_playcalling("KC", 2024, 2)
 

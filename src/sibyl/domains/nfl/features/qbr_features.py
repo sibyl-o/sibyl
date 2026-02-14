@@ -198,20 +198,16 @@ class QBRFeatureExtractor:
         """
         result = self.db.fetch_one(query, (player_id, season, week))
 
-        # Handle both tuple and None
-        if result:
-            season_qbr = result[0] if isinstance(result, tuple) else result
-            season_pts = result[1] if isinstance(result, tuple) else 0.0
-            if season_qbr is not None:
-                return {
-                    "qbr_season_avg": float(season_qbr),
-                    "qbr_season_pts_added": float(season_pts or self.DEFAULT_PTS_ADDED),
-                }
-
-        return {
-            "qbr_season_avg": self.DEFAULT_QBR,
-            "qbr_season_pts_added": self.DEFAULT_PTS_ADDED,
-        }
+        if result and result[0] is not None:
+            return {
+                "qbr_season_avg": float(result[0]),
+                "qbr_season_pts_added": float(result[1] or self.DEFAULT_PTS_ADDED),
+            }
+        else:
+            return {
+                "qbr_season_avg": self.DEFAULT_QBR,
+                "qbr_season_pts_added": self.DEFAULT_PTS_ADDED,
+            }
 
     def _compute_component_features(
         self, player_id: str, season: int, week: int

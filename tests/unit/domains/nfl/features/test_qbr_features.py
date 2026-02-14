@@ -275,9 +275,9 @@ class TestFullExtraction:
         mock_db.fetch_one.side_effect = [
             ("00-0033873", "Patrick Mahomes", 78.5, 10),
             # Season averages
-            {"season_qbr_avg": 76.2, "season_pts_added_avg": 14.5},
+            (76.2, 14.5),
             # Component averages
-            {"pass_component_avg": 74.0, "run_component_avg": 62.0, "sack_component_avg": 48.0},
+            (74.0, 62.0, 48.0),
             # Qualified
             (True,),
             # ANY/A: 2500 yds, 20 TD, 8 INT, 100 sack yds, 320 att, 25 sacks
