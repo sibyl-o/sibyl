@@ -35,8 +35,10 @@ from sibyl.exchanges.kalshi.schemas import (
     build_batch_create_body,
     build_create_order_body,
     parse_contract,
+    parse_event,
     parse_fill,
     parse_market_data,
+    parse_market_listing,
     parse_order,
     parse_orderbook,
     parse_position,
@@ -471,6 +473,117 @@ class KalshiClient(MarketClient):
             cancelled, f" for {contract_id}" if contract_id else "",
         )
         return cancelled
+
+    # -------------------------------------------------------------------
+    # Market discovery
+    # -------------------------------------------------------------------
+
+    async def get_events(
+        self,
+        *,
+        series_ticker: str | None = None,
+        status: str | None = None,
+        limit: int = 100,
+    ) -> list[dict]:
+        """List events, optionally filtered by series_ticker or status.
+
+        Args:
+            series_ticker: Filter by series (e.g., "KXNFL")
+            status: Filter by status ("open", "closed", etc.)
+            limit: Max results per page (Kalshi max 200)
+
+        Returns:
+            List of parsed event dicts.
+        """
+        events: list[dict] = []
+        cursor: str | None = None
+
+        while True:
+            params: dict = {"limit": min(limit, 200)}
+            if series_ticker:
+                params["series_ticker"] = series_ticker
+            if status:
+                params["status"] = status
+            if cursor:
+                params["cursor"] = cursor
+
+            data = await self._request("GET", "/events", params=params)
+
+            for evt in data.get("events", []):
+                events.append(parse_event(evt))
+
+            cursor = data.get("cursor")
+            if not cursor or not data.get("events"):
+                break
+
+        return events
+
+    async def get_event(self, event_ticker: str) -> dict:
+        """Get a single event by ticker.
+
+        Args:
+            event_ticker: The event ticker (e.g., "KXNFL-26-SB")
+
+        Returns:
+            Parsed event dict with markets list.
+        """
+        data = await self._request("GET", f"/events/{event_ticker}")
+        event = data.get("event", data)
+        result = parse_event(event)
+        # Include inline markets if present
+        result["markets"] = [
+            parse_market_listing(m)
+            for m in event.get("markets", [])
+        ]
+        return result
+
+    async def get_markets(
+        self,
+        *,
+        event_ticker: str | None = None,
+        series_ticker: str | None = None,
+        status: str | None = None,
+        tickers: list[str] | None = None,
+        limit: int = 100,
+    ) -> list[dict]:
+        """List markets with optional filters.
+
+        Args:
+            event_ticker: Filter by event
+            series_ticker: Filter by series (e.g., "KXNFL")
+            status: Filter by status ("active", "closed", etc.)
+            tickers: Specific market tickers to fetch
+            limit: Max results per page (Kalshi max 200)
+
+        Returns:
+            List of parsed market listing dicts.
+        """
+        markets: list[dict] = []
+        cursor: str | None = None
+
+        while True:
+            params: dict = {"limit": min(limit, 200)}
+            if event_ticker:
+                params["event_ticker"] = event_ticker
+            if series_ticker:
+                params["series_ticker"] = series_ticker
+            if status:
+                params["status"] = status
+            if tickers:
+                params["tickers"] = ",".join(tickers)
+            if cursor:
+                params["cursor"] = cursor
+
+            data = await self._request("GET", "/markets", params=params)
+
+            for mkt in data.get("markets", []):
+                markets.append(parse_market_listing(mkt))
+
+            cursor = data.get("cursor")
+            if not cursor or not data.get("markets"):
+                break
+
+        return markets
 
     # -------------------------------------------------------------------
     # Exchange status

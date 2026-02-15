@@ -366,6 +366,50 @@ def parse_contract(data: dict) -> Contract:
 
 
 # ---------------------------------------------------------------------------
+# Event parsing
+# ---------------------------------------------------------------------------
+
+
+def parse_event(data: dict) -> dict:
+    """Convert Kalshi event JSON to a lightweight dict.
+
+    Returns:
+        Dict with keys: event_ticker, series_ticker, title, category,
+        market_count, status.
+    """
+    return {
+        "event_ticker": data.get("event_ticker", ""),
+        "series_ticker": data.get("series_ticker", ""),
+        "title": data.get("title", ""),
+        "category": data.get("category", ""),
+        "market_count": len(data.get("markets", [])),
+        "status": data.get("status", ""),
+    }
+
+
+def parse_market_listing(data: dict) -> dict:
+    """Convert Kalshi market JSON to a lightweight dict for scanning.
+
+    Includes key fields for contract discovery without full Contract parsing.
+    """
+    ticker = data.get("ticker", "")
+    return {
+        "ticker": ticker,
+        "event_ticker": data.get("event_ticker", ""),
+        "title": data.get("title", data.get("subtitle", "")),
+        "status": data.get("status", ""),
+        "market_type": data.get("market_type", ""),
+        "yes_bid": data.get("yes_bid", 0),
+        "yes_ask": data.get("yes_ask", 0),
+        "last_price": data.get("last_price", 0),
+        "volume": data.get("volume", 0),
+        "open_interest": data.get("open_interest", 0),
+        "expiry": data.get("expected_expiration_time"),
+        "domain": _infer_domain(ticker),
+    }
+
+
+# ---------------------------------------------------------------------------
 # Request builders (internal → Kalshi JSON)
 # ---------------------------------------------------------------------------
 
