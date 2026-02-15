@@ -76,6 +76,25 @@ class TestPlayFeatures:
         )
         assert len(features) > 0
 
+    def test_epa_values_in_range(self, db: NFLDatabase) -> None:
+        """EPA features are in physically reasonable range [-10, 10].
+
+        NFL EPA per play typically ranges from -4 to +4. Values outside
+        [-10, 10] indicate a broken aggregation or missing WHERE clause.
+        """
+        extractor = PlayFeatureExtractor(db)
+        features = extractor.extract_offensive(TEST_HOME, TEST_SEASON, TEST_WEEK)
+
+        epa_keys = [k for k in features if "epa" in k.lower()]
+        assert len(epa_keys) > 0, "No EPA features found"
+
+        for key in epa_keys:
+            val = features[key]
+            if not math.isnan(val):
+                assert -10.0 <= val <= 10.0, (
+                    f"{key}={val} is outside reasonable EPA range [-10, 10]"
+                )
+
 
 @pytest.mark.integration
 class TestTrackingFeatures:
@@ -87,6 +106,34 @@ class TestTrackingFeatures:
         features = extractor.extract(TEST_HOME, TEST_SEASON, TEST_WEEK)
         assert isinstance(features, dict)
         assert len(features) > 0
+
+    def test_ngs_not_constants(self, db: NFLDatabase) -> None:
+        """Tracking features have variance across teams (not all same value).
+
+        Catches the session-9 bug where NGS queries returned constants
+        because player_id matching was wrong.
+        """
+        extractor = TrackingFeatureExtractor(db)
+        features_home = extractor.extract(TEST_HOME, TEST_SEASON, TEST_WEEK)
+        features_away = extractor.extract(TEST_AWAY, TEST_SEASON, TEST_WEEK)
+
+        # Compare non-NaN values between the two teams
+        differing = 0
+        comparable = 0
+        for key in features_home:
+            h = features_home.get(key, float("nan"))
+            a = features_away.get(key, float("nan"))
+            if not math.isnan(h) and not math.isnan(a):
+                comparable += 1
+                if abs(h - a) > 1e-6:
+                    differing += 1
+
+        if comparable > 0:
+            diff_rate = differing / comparable
+            assert diff_rate > 0.2, (
+                f"Only {diff_rate:.0%} of NGS features differ between "
+                f"{TEST_HOME} and {TEST_AWAY} — likely returning constants"
+            )
 
 
 @pytest.mark.integration
@@ -126,6 +173,24 @@ class TestOpponentFeatures:
             assert isinstance(v, (int, float)), f"{k} is {type(v)}"
             assert not math.isnan(v), f"{k} is NaN"
 
+    def test_dvoa_not_all_zeros(self, db: NFLDatabase) -> None:
+        """DVOA adjustment features have variance (not all 0.0).
+
+        If DVOA features are all zero, the opponent-quality adjustment
+        has no effect on predictions — a silent regression.
+        """
+        extractor = OpponentFeatureExtractor(db)
+        features = extractor.extract(
+            TEST_HOME, TEST_AWAY, TEST_SEASON, TEST_WEEK
+        )
+        dvoa_keys = [k for k in features if "dvoa" in k.lower() or "adj" in k.lower()]
+        if dvoa_keys:
+            non_zero = sum(1 for k in dvoa_keys if features[k] != 0.0)
+            assert non_zero > 0, (
+                f"All {len(dvoa_keys)} DVOA/adjustment features are 0.0 — "
+                "opponent-quality adjustment is broken"
+            )
+
 
 @pytest.mark.integration
 class TestSituationalFeatures:
@@ -153,3 +218,26 @@ class TestMarketFeatures:
         )
         assert isinstance(features, dict)
         assert len(features) > 0
+
+    def test_odds_features_populated(self, db: NFLDatabase) -> None:
+        """Market features return real values now that odds_history has 117K rows.
+
+        Before the session-9 backfill, market features were mostly NaN.
+        Now they should have actual spread/total/moneyline data.
+        """
+        extractor = MarketFeatureExtractor(db)
+        features = extractor.extract(
+            TEST_HOME, TEST_AWAY, TEST_SEASON, TEST_WEEK
+        )
+
+        # Count non-NaN market features
+        non_nan = sum(
+            1 for v in features.values()
+            if isinstance(v, (int, float)) and not math.isnan(v)
+        )
+        total = len(features)
+
+        assert non_nan > total * 0.5, (
+            f"Only {non_nan}/{total} market features are non-NaN. "
+            "odds_history may not be populated or JOIN is broken."
+        )
