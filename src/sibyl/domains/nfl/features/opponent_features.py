@@ -542,7 +542,7 @@ class OpponentFeatureExtractor:
           AND ("pass" = true OR rush = true)
           AND epa IS NOT NULL
           AND "down" BETWEEN 1 AND 4
-        GROUP BY "down", play_type;
+        GROUP BY "down", 2;
         """
 
         try:

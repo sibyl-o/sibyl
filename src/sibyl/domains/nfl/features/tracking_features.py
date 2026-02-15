@@ -67,14 +67,17 @@ class TrackingFeatureExtractor:
         if season < 2016:
             return self._get_nan_features()
 
-        # Get recent weeks (temporal safety: before target week)
-        recent_weeks = self._get_recent_weeks(team, season, week)
+        # Get team's player IDs from the nearest roster snapshot
+        player_ids = self._get_team_player_ids(team, season, week)
 
-        # Extract features by category
-        passing_features = self._get_passing_features(team, recent_weeks)
-        rushing_features = self._get_rushing_features(team, recent_weeks)
-        receiving_features = self._get_receiving_features(team, recent_weeks)
-        defensive_features = self._get_defensive_features(team, recent_weeks)
+        # Build lookback window: recent weeks before this game
+        lookback = self._build_lookback(season, week)
+
+        # Extract features by category using player IDs directly
+        passing_features = self._get_passing_features(player_ids, lookback)
+        rushing_features = self._get_rushing_features(player_ids, lookback)
+        receiving_features = self._get_receiving_features(player_ids, lookback)
+        defensive_features = self._get_defensive_features(team, lookback)
 
         # Merge all features
         return {
@@ -118,103 +121,97 @@ class TrackingFeatureExtractor:
             "ngs_team_wr_count": nan,
         }
 
-    def _get_recent_weeks(
-        self, team: str, target_season: int, target_week: int
-    ) -> list[tuple[int, int]]:
-        """Get recent weeks before target week (temporal safety).
+    def _get_team_player_ids(
+        self, team: str, season: int, week: int
+    ) -> list[str]:
+        """Get player IDs for a team from the nearest roster snapshot.
+
+        rosters_weekly has sparse snapshots (4-6 per season), so we find
+        the closest snapshot at or before the target week.
 
         Args:
             team: Team abbreviation
-            target_season: Target season year
-            target_week: Target week number
+            season: Season year
+            week: Week number
 
         Returns:
-            List of (season, week) tuples, ordered by recency
+            List of gsis_id strings for players on the team
+        """
+        query = """
+        SELECT DISTINCT gsis_id
+        FROM rosters_weekly
+        WHERE team = %s
+          AND gsis_id IS NOT NULL
+          AND (
+              season = %s AND week <= %s
+              OR season = %s - 1
+          )
+        ORDER BY gsis_id
+        """
+        results = self.db.fetch_all(query, (team, season, week, season))
+        return [row[0] for row in results if row[0]]
+
+    def _build_lookback(
+        self, season: int, week: int
+    ) -> list[tuple[int, int]]:
+        """Build lookback window of (season, week) tuples before target game.
+
+        Returns recent weeks from NGS data directly (not from rosters).
         """
         query = """
         SELECT DISTINCT season, week
-        FROM rosters
-        WHERE team = %s
-          AND (
-              season < %s
-              OR (season = %s AND week < %s)
-          )
+        FROM nextgen_passing
+        WHERE (season < %s OR (season = %s AND week < %s))
+          AND week > 0
         ORDER BY season DESC, week DESC
         LIMIT %s
         """
-
         results = self.db.fetch_all(
-            query,
-            (team, target_season, target_season, target_week, self.lookback_window),
+            query, (season, season, week, self.lookback_window)
         )
-
         return [(row[0], row[1]) for row in results]
 
     def _get_passing_features(
-        self, team: str, weeks: list[tuple[int, int]]
+        self, player_ids: list[str], lookback: list[tuple[int, int]]
     ) -> dict[str, float]:
         """Extract passing NGS features (offensive).
 
         Args:
-            team: Team abbreviation
-            weeks: List of (season, week) tuples
+            player_ids: Team's player gsis_ids from roster
+            lookback: List of (season, week) tuples to aggregate
 
         Returns:
             Dictionary with 5 passing features
         """
-        if not weeks:
-            return {
-                "ngs_time_to_throw": self.DEFAULT_TIME_TO_THROW,
-                "ngs_cpoe": self.DEFAULT_CPOE,
-                "ngs_aggressiveness": self.DEFAULT_AGGRESSIVENESS,
-                "ngs_adot": self.DEFAULT_ADOT,
-                "ngs_team_qb_count": self.DEFAULT_QB_COUNT,
-            }
+        defaults = {
+            "ngs_time_to_throw": self.DEFAULT_TIME_TO_THROW,
+            "ngs_cpoe": self.DEFAULT_CPOE,
+            "ngs_aggressiveness": self.DEFAULT_AGGRESSIVENESS,
+            "ngs_adot": self.DEFAULT_ADOT,
+            "ngs_team_qb_count": self.DEFAULT_QB_COUNT,
+        }
+        if not player_ids or not lookback:
+            return defaults
 
-        # Query passing NGS data for team's QBs
         query = """
-        WITH team_qbs AS (
-            SELECT
-                r.season,
-                r.week,
-                ngp.player_id,
-                ngp.attempts,
-                ngp.avg_time_to_throw,
-                ngp.completion_percentage_above_expectation as cpoe,
-                ngp.aggressiveness,
-                ngp.avg_intended_air_yards as adot
-            FROM nextgen_passing ngp
-            INNER JOIN rosters r
-                ON ngp.player_id = r.player_id
-                AND ngp.season = r.season
-                AND ngp.week = r.week
-            WHERE r.team = %s
-              AND (r.season, r.week) = ANY(%s)
-              AND ngp.attempts > 0
-        )
         SELECT
-            -- Weighted averages by attempts
-            SUM(avg_time_to_throw * attempts) / NULLIF(SUM(attempts), 0) as time_to_throw,
-            SUM(cpoe * attempts) / NULLIF(SUM(attempts), 0) as cpoe,
-            SUM(aggressiveness * attempts) / NULLIF(SUM(attempts), 0) as aggressiveness,
-            SUM(adot * attempts) / NULLIF(SUM(attempts), 0) as adot,
-            COUNT(DISTINCT player_id) as qb_count
-        FROM team_qbs
+            SUM(avg_time_to_throw * attempts) / NULLIF(SUM(attempts), 0),
+            SUM(completion_percentage_above_expectation * attempts)
+                / NULLIF(SUM(attempts), 0),
+            SUM(aggressiveness * attempts) / NULLIF(SUM(attempts), 0),
+            SUM(avg_intended_air_yards * attempts) / NULLIF(SUM(attempts), 0),
+            COUNT(DISTINCT player_id)
+        FROM nextgen_passing
+        WHERE player_id = ANY(%s)
+          AND (season, week) = ANY(%s)
+          AND attempts > 0
         """
-
-        result = self.db.fetch_one(query, (team, weeks))
+        result = self.db.fetch_one(query, (player_ids, lookback))
 
         if not result or result[0] is None:
-            return {
-                "ngs_time_to_throw": self.DEFAULT_TIME_TO_THROW,
-                "ngs_cpoe": self.DEFAULT_CPOE,
-                "ngs_aggressiveness": self.DEFAULT_AGGRESSIVENESS,
-                "ngs_adot": self.DEFAULT_ADOT,
-                "ngs_team_qb_count": self.DEFAULT_QB_COUNT,
-            }
+            return defaults
 
         time_to_throw, cpoe, aggressiveness, adot, qb_count = result
-
         return {
             "ngs_time_to_throw": float(time_to_throw or self.DEFAULT_TIME_TO_THROW),
             "ngs_cpoe": float(cpoe or self.DEFAULT_CPOE),
@@ -224,66 +221,45 @@ class TrackingFeatureExtractor:
         }
 
     def _get_rushing_features(
-        self, team: str, weeks: list[tuple[int, int]]
+        self, player_ids: list[str], lookback: list[tuple[int, int]]
     ) -> dict[str, float]:
         """Extract rushing NGS features (offensive).
 
         Args:
-            team: Team abbreviation
-            weeks: List of (season, week) tuples
+            player_ids: Team's player gsis_ids from roster
+            lookback: List of (season, week) tuples to aggregate
 
         Returns:
             Dictionary with 4 rushing features
         """
-        if not weeks:
-            return {
-                "ngs_rb_efficiency": self.DEFAULT_RB_EFFICIENCY,
-                "ngs_ryoe": self.DEFAULT_RYOE,
-                "ngs_stacked_box_rate": self.DEFAULT_STACKED_BOX_RATE,
-                "ngs_team_rb_count": self.DEFAULT_RB_COUNT,
-            }
+        defaults = {
+            "ngs_rb_efficiency": self.DEFAULT_RB_EFFICIENCY,
+            "ngs_ryoe": self.DEFAULT_RYOE,
+            "ngs_stacked_box_rate": self.DEFAULT_STACKED_BOX_RATE,
+            "ngs_team_rb_count": self.DEFAULT_RB_COUNT,
+        }
+        if not player_ids or not lookback:
+            return defaults
 
-        # Query rushing NGS data for team's RBs
         query = """
-        WITH team_rbs AS (
-            SELECT
-                r.season,
-                r.week,
-                ngr.player_id,
-                ngr.carries,
-                ngr.efficiency,
-                ngr.rush_yards_over_expected_per_att as ryoe,
-                ngr.percent_attempts_gte_eight_defenders as stacked_box_rate
-            FROM nextgen_rushing ngr
-            INNER JOIN rosters r
-                ON ngr.player_id = r.player_id
-                AND ngr.season = r.season
-                AND ngr.week = r.week
-            WHERE r.team = %s
-              AND (r.season, r.week) = ANY(%s)
-              AND ngr.carries > 0
-        )
         SELECT
-            -- Weighted averages by carries
-            SUM(efficiency * carries) / NULLIF(SUM(carries), 0) as efficiency,
-            SUM(ryoe * carries) / NULLIF(SUM(carries), 0) as ryoe,
-            SUM(stacked_box_rate * carries) / NULLIF(SUM(carries), 0) as stacked_box_rate,
-            COUNT(DISTINCT player_id) as rb_count
-        FROM team_rbs
+            SUM(efficiency * carries) / NULLIF(SUM(carries), 0),
+            SUM(rush_yards_over_expected_per_att * carries)
+                / NULLIF(SUM(carries), 0),
+            SUM(percent_attempts_gte_eight_defenders * carries)
+                / NULLIF(SUM(carries), 0),
+            COUNT(DISTINCT player_id)
+        FROM nextgen_rushing
+        WHERE player_id = ANY(%s)
+          AND (season, week) = ANY(%s)
+          AND carries > 0
         """
-
-        result = self.db.fetch_one(query, (team, weeks))
+        result = self.db.fetch_one(query, (player_ids, lookback))
 
         if not result or result[0] is None:
-            return {
-                "ngs_rb_efficiency": self.DEFAULT_RB_EFFICIENCY,
-                "ngs_ryoe": self.DEFAULT_RYOE,
-                "ngs_stacked_box_rate": self.DEFAULT_STACKED_BOX_RATE,
-                "ngs_team_rb_count": self.DEFAULT_RB_COUNT,
-            }
+            return defaults
 
         efficiency, ryoe, stacked_box_rate, rb_count = result
-
         return {
             "ngs_rb_efficiency": float(efficiency or self.DEFAULT_RB_EFFICIENCY),
             "ngs_ryoe": float(ryoe or self.DEFAULT_RYOE),
@@ -294,66 +270,43 @@ class TrackingFeatureExtractor:
         }
 
     def _get_receiving_features(
-        self, team: str, weeks: list[tuple[int, int]]
+        self, player_ids: list[str], lookback: list[tuple[int, int]]
     ) -> dict[str, float]:
         """Extract receiving NGS features (offensive).
 
         Args:
-            team: Team abbreviation
-            weeks: List of (season, week) tuples
+            player_ids: Team's player gsis_ids from roster
+            lookback: List of (season, week) tuples to aggregate
 
         Returns:
             Dictionary with 4 receiving features
         """
-        if not weeks:
-            return {
-                "ngs_separation": self.DEFAULT_SEPARATION,
-                "ngs_yac_above_exp": self.DEFAULT_YAC_ABOVE_EXP,
-                "ngs_cushion": self.DEFAULT_CUSHION,
-                "ngs_team_wr_count": self.DEFAULT_WR_COUNT,
-            }
+        defaults = {
+            "ngs_separation": self.DEFAULT_SEPARATION,
+            "ngs_yac_above_exp": self.DEFAULT_YAC_ABOVE_EXP,
+            "ngs_cushion": self.DEFAULT_CUSHION,
+            "ngs_team_wr_count": self.DEFAULT_WR_COUNT,
+        }
+        if not player_ids or not lookback:
+            return defaults
 
-        # Query receiving NGS data for team's WRs/TEs
         query = """
-        WITH team_wrs AS (
-            SELECT
-                r.season,
-                r.week,
-                ngrc.player_id,
-                ngrc.targets,
-                ngrc.avg_separation,
-                ngrc.avg_yac_above_expectation as yac_above_exp,
-                ngrc.avg_cushion
-            FROM nextgen_receiving ngrc
-            INNER JOIN rosters r
-                ON ngrc.player_id = r.player_id
-                AND ngrc.season = r.season
-                AND ngrc.week = r.week
-            WHERE r.team = %s
-              AND (r.season, r.week) = ANY(%s)
-              AND ngrc.targets > 0
-        )
         SELECT
-            -- Weighted averages by targets
-            SUM(avg_separation * targets) / NULLIF(SUM(targets), 0) as separation,
-            SUM(yac_above_exp * targets) / NULLIF(SUM(targets), 0) as yac_above_exp,
-            SUM(avg_cushion * targets) / NULLIF(SUM(targets), 0) as cushion,
-            COUNT(DISTINCT player_id) as wr_count
-        FROM team_wrs
+            SUM(avg_separation * targets) / NULLIF(SUM(targets), 0),
+            SUM(avg_yac_above_expectation * targets) / NULLIF(SUM(targets), 0),
+            SUM(avg_cushion * targets) / NULLIF(SUM(targets), 0),
+            COUNT(DISTINCT player_id)
+        FROM nextgen_receiving
+        WHERE player_id = ANY(%s)
+          AND (season, week) = ANY(%s)
+          AND targets > 0
         """
-
-        result = self.db.fetch_one(query, (team, weeks))
+        result = self.db.fetch_one(query, (player_ids, lookback))
 
         if not result or result[0] is None:
-            return {
-                "ngs_separation": self.DEFAULT_SEPARATION,
-                "ngs_yac_above_exp": self.DEFAULT_YAC_ABOVE_EXP,
-                "ngs_cushion": self.DEFAULT_CUSHION,
-                "ngs_team_wr_count": self.DEFAULT_WR_COUNT,
-            }
+            return defaults
 
         separation, yac_above_exp, cushion, wr_count = result
-
         return {
             "ngs_separation": float(separation or self.DEFAULT_SEPARATION),
             "ngs_yac_above_exp": float(yac_above_exp or self.DEFAULT_YAC_ABOVE_EXP),
@@ -362,30 +315,32 @@ class TrackingFeatureExtractor:
         }
 
     def _get_defensive_features(
-        self, team: str, weeks: list[tuple[int, int]]
+        self, team: str, lookback: list[tuple[int, int]]
     ) -> dict[str, float]:
         """Extract defensive NGS features (opponent perspective).
 
         Computes NGS metrics ALLOWED to opponents (defense quality).
+        Finds recent games for the team, identifies opponents, then
+        queries those opponents' NGS stats from those game weeks.
 
         Args:
             team: Team abbreviation (defense being evaluated)
-            weeks: List of (season, week) tuples
+            lookback: List of (season, week) tuples for lookback window
 
         Returns:
             Dictionary with 10 defensive NGS features
         """
-        if not weeks:
+        if not lookback:
             return self._get_default_defensive_features()
 
-        # Get opponent teams for each week
+        # Get opponent teams for recent games within lookback
         opponent_query = """
         SELECT DISTINCT
             g.season,
             g.week,
             CASE
                 WHEN g.home_team = %s THEN g.away_team
-                WHEN g.away_team = %s THEN g.home_team
+                ELSE g.home_team
             END as opponent
         FROM games g
         WHERE (g.home_team = %s OR g.away_team = %s)
@@ -394,20 +349,15 @@ class TrackingFeatureExtractor:
         """
 
         opponent_weeks = self.db.fetch_all(
-            opponent_query, (team, team, team, team, weeks)
+            opponent_query, (team, team, team, lookback)
         )
 
         if not opponent_weeks:
             return self._get_default_defensive_features()
 
         # Aggregate defensive stats from opponents
-        # Query 1: Passing stats allowed
         passing_allowed = self._get_passing_allowed(opponent_weeks)
-
-        # Query 2: Rushing stats allowed
         rushing_allowed = self._get_rushing_allowed(opponent_weeks)
-
-        # Query 3: Receiving stats allowed
         receiving_allowed = self._get_receiving_allowed(opponent_weeks)
 
         return {
@@ -415,6 +365,19 @@ class TrackingFeatureExtractor:
             **rushing_allowed,
             **receiving_allowed,
         }
+
+    def _get_opponent_player_ids(
+        self, opponent: str, season: int
+    ) -> list[str]:
+        """Get player IDs for an opponent team from roster snapshots."""
+        results = self.db.fetch_all(
+            """
+            SELECT DISTINCT gsis_id FROM rosters_weekly
+            WHERE team = %s AND season = %s AND gsis_id IS NOT NULL
+            """,
+            (opponent, season),
+        )
+        return [r[0] for r in results if r[0]]
 
     def _get_passing_allowed(
         self, opponent_weeks: list[tuple[Any, ...]]
@@ -430,26 +393,23 @@ class TrackingFeatureExtractor:
 
         for row in opponent_weeks:
             season, week, opponent = row[0], row[1], row[2]
+            opp_ids = self._get_opponent_player_ids(opponent, season)
+            if not opp_ids:
+                continue
 
             query = """
             SELECT
-                SUM(ngp.avg_time_to_throw * ngp.attempts) as weighted_ttt,
-                SUM(ngp.completion_percentage_above_expectation * ngp.attempts) as weighted_cpoe,
-                SUM(ngp.aggressiveness * ngp.attempts) as weighted_agg,
-                SUM(ngp.avg_intended_air_yards * ngp.attempts) as weighted_adot,
-                SUM(ngp.attempts) as total_attempts
-            FROM nextgen_passing ngp
-            INNER JOIN rosters r
-                ON ngp.player_id = r.player_id
-                AND ngp.season = r.season
-                AND ngp.week = r.week
-            WHERE r.team = %s
-              AND r.season = %s
-              AND r.week = %s
-              AND ngp.attempts > 0
+                SUM(avg_time_to_throw * attempts),
+                SUM(completion_percentage_above_expectation * attempts),
+                SUM(aggressiveness * attempts),
+                SUM(avg_intended_air_yards * attempts),
+                SUM(attempts)
+            FROM nextgen_passing
+            WHERE player_id = ANY(%s)
+              AND season = %s AND week = %s
+              AND attempts > 0
             """
-
-            result = self.db.fetch_one(query, (opponent, season, week))
+            result = self.db.fetch_one(query, (opp_ids, season, week))
 
             if result and result[0] is not None:
                 totals["time_to_throw"] += result[0] or 0.0
@@ -488,25 +448,22 @@ class TrackingFeatureExtractor:
 
         for row in opponent_weeks:
             season, week, opponent = row[0], row[1], row[2]
+            opp_ids = self._get_opponent_player_ids(opponent, season)
+            if not opp_ids:
+                continue
 
             query = """
             SELECT
-                SUM(ngr.efficiency * ngr.carries) as weighted_eff,
-                SUM(ngr.rush_yards_over_expected_per_att * ngr.carries) as weighted_ryoe,
-                SUM(ngr.percent_attempts_gte_eight_defenders * ngr.carries) as weighted_stacked,
-                SUM(ngr.carries) as total_carries
-            FROM nextgen_rushing ngr
-            INNER JOIN rosters r
-                ON ngr.player_id = r.player_id
-                AND ngr.season = r.season
-                AND ngr.week = r.week
-            WHERE r.team = %s
-              AND r.season = %s
-              AND r.week = %s
-              AND ngr.carries > 0
+                SUM(efficiency * carries),
+                SUM(rush_yards_over_expected_per_att * carries),
+                SUM(percent_attempts_gte_eight_defenders * carries),
+                SUM(carries)
+            FROM nextgen_rushing
+            WHERE player_id = ANY(%s)
+              AND season = %s AND week = %s
+              AND carries > 0
             """
-
-            result = self.db.fetch_one(query, (opponent, season, week))
+            result = self.db.fetch_one(query, (opp_ids, season, week))
 
             if result and result[0] is not None:
                 totals["efficiency"] += result[0] or 0.0
@@ -541,25 +498,22 @@ class TrackingFeatureExtractor:
 
         for row in opponent_weeks:
             season, week, opponent = row[0], row[1], row[2]
+            opp_ids = self._get_opponent_player_ids(opponent, season)
+            if not opp_ids:
+                continue
 
             query = """
             SELECT
-                SUM(ngrc.avg_separation * ngrc.targets) as weighted_sep,
-                SUM(ngrc.avg_yac_above_expectation * ngrc.targets) as weighted_yac,
-                SUM(ngrc.avg_cushion * ngrc.targets) as weighted_cushion,
-                SUM(ngrc.targets) as total_targets
-            FROM nextgen_receiving ngrc
-            INNER JOIN rosters r
-                ON ngrc.player_id = r.player_id
-                AND ngrc.season = r.season
-                AND ngrc.week = r.week
-            WHERE r.team = %s
-              AND r.season = %s
-              AND r.week = %s
-              AND ngrc.targets > 0
+                SUM(avg_separation * targets),
+                SUM(avg_yac_above_expectation * targets),
+                SUM(avg_cushion * targets),
+                SUM(targets)
+            FROM nextgen_receiving
+            WHERE player_id = ANY(%s)
+              AND season = %s AND week = %s
+              AND targets > 0
             """
-
-            result = self.db.fetch_one(query, (opponent, season, week))
+            result = self.db.fetch_one(query, (opp_ids, season, week))
 
             if result and result[0] is not None:
                 totals["separation"] += result[0] or 0.0
