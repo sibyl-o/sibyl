@@ -95,6 +95,7 @@ class LiveTrader:
         self._alert_manager = alert_manager
         self._reconciler = reconciler
         self._price_feed = price_feed
+        self._on_cycle: Any = None  # Optional callback(trader) after each cycle
 
         # State
         self._running = False
@@ -188,6 +189,7 @@ class LiveTrader:
     async def _poll_cycle(self) -> None:
         """Iterate over contracts, get market data, feed strategy."""
         self._cycles += 1
+        self._cycle_signals: list[dict] = []
         contracts = self._config.contract_ids[: self._config.max_contracts_per_cycle]
 
         # Update paper prices from real market data
@@ -216,6 +218,13 @@ class LiveTrader:
                 if ks_event:
                     await self._handle_kill_switch(ks_event)
 
+        # Notify observer
+        if self._on_cycle is not None:
+            try:
+                self._on_cycle(self)
+            except Exception:
+                logger.debug("on_cycle callback error", exc_info=True)
+
     async def _handle_market_data(
         self,
         contract_id: str,
@@ -238,6 +247,15 @@ class LiveTrader:
             if result.approved:
                 self._signals_approved += 1
                 order = await self._executor.submit_signal(result.signal)
+                self._cycle_signals.append({
+                    "contract_id": signal.contract_id,
+                    "side": signal.side.value,
+                    "quantity": signal.quantity,
+                    "price_cents": signal.price_cents,
+                    "edge_cents": getattr(signal, "edge_cents", 0),
+                    "model_prob": getattr(signal, "model_prob", None),
+                    "approved": True,
+                })
                 if self._trade_logger:
                     self._trade_logger.log_order(
                         order.order_id,
@@ -249,6 +267,14 @@ class LiveTrader:
                     )
             else:
                 self._signals_blocked += 1
+                self._cycle_signals.append({
+                    "contract_id": signal.contract_id,
+                    "side": signal.side.value,
+                    "quantity": signal.quantity,
+                    "price_cents": signal.price_cents,
+                    "approved": False,
+                    "reason": result.reason,
+                })
                 if self._trade_logger:
                     self._trade_logger.log_risk_breach(result)
                 if self._alert_manager:
@@ -420,6 +446,7 @@ class LiveTrader:
     @property
     def stats(self) -> dict:
         """Get trader statistics."""
+        pnl = self._pnl_tracker.summary()
         return {
             "mode": self._config.mode,
             "running": self._running,
@@ -428,6 +455,12 @@ class LiveTrader:
             "signals_approved": self._signals_approved,
             "signals_blocked": self._signals_blocked,
             "api_errors": self._api_errors,
+            "equity_cents": pnl["total_equity_cents"],
+            "cash_cents": pnl["cash_cents"],
+            "realized_pnl_cents": pnl["realized_pnl_cents"],
+            "unrealized_pnl_cents": pnl["unrealized_pnl_cents"],
+            "trade_count": pnl["trade_count"],
+            "cycle_signals": getattr(self, "_cycle_signals", []),
         }
 
     # ------------------------------------------------------------------

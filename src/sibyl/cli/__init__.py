@@ -98,16 +98,82 @@ def run(
     console.print(f"  Contracts: [cyan]{n_contracts}[/]")
     console.print()
 
+    def _cycle_reporter(t: Any) -> None:
+        """Print a summary after each poll cycle."""
+        from datetime import datetime
+
+        s = t.stats
+        now = datetime.now().strftime("%H:%M:%S")
+        cycle = s["cycles"]
+        signals = s["cycle_signals"]
+        equity = s["equity_cents"]
+        initial = 100_000  # default, could read from config
+        pnl = equity - initial
+        pnl_pct = pnl / initial * 100 if initial else 0
+        pnl_color = "green" if pnl >= 0 else "red"
+
+        console.print(
+            f"[dim]{now}[/] [bold]Cycle {cycle}[/]"
+            f"  equity=[{pnl_color}]${equity / 100:.2f}[/]"
+            f"  P&L=[{pnl_color}]{pnl / 100:+.2f}[/]"
+            f" ({pnl_pct:+.1f}%)"
+            f"  trades={s['trade_count']}"
+        )
+
+        if signals:
+            for sig in signals:
+                cid = sig["contract_id"]
+                # Shorten ticker for display
+                short = cid.replace("KXBTC-", "BTC:").replace("KXETH-", "ETH:")
+                side = sig["side"].upper()
+                side_color = "green" if side == "YES" else "red"
+                qty = sig["quantity"]
+                price = sig["price_cents"]
+                edge = sig.get("edge_cents", 0)
+                prob = sig.get("model_prob")
+                approved = sig.get("approved", True)
+
+                if approved:
+                    prob_str = f" prob={prob:.1%}" if prob else ""
+                    console.print(
+                        f"  [{side_color}]{side:>3}[/] {qty:>3}x {short}"
+                        f" @{price}¢ edge={edge}¢{prob_str}"
+                    )
+                else:
+                    reason = sig.get("reason", "?")
+                    console.print(
+                        f"  [dim]{side:>3} {qty:>3}x {short}"
+                        f" @{price}¢ BLOCKED: {reason}[/]"
+                    )
+        elif cycle > 0:
+            console.print("  [dim]no edge found[/]")
+
+    trader._on_cycle = _cycle_reporter
+
     async def _run() -> None:
         await trader.start()
         console.print("[green]Trader started. Press Ctrl+C to stop.[/]")
+        console.print()
         try:
             await trader.run()
         except (KeyboardInterrupt, asyncio.CancelledError):
             pass
         finally:
             await trader.stop()
+            # Final summary
+            s = trader.stats
+            console.print()
             console.print("[yellow]Trader stopped.[/]")
+            console.print(
+                f"  Cycles: {s['cycles']}"
+                f"  Signals: {s['signals_generated']}"
+                f"  Approved: {s['signals_approved']}"
+                f"  Blocked: {s['signals_blocked']}"
+            )
+            console.print(
+                f"  Final equity: ${s['equity_cents'] / 100:.2f}"
+                f"  Trades: {s['trade_count']}"
+            )
 
     try:
         asyncio.run(_run())

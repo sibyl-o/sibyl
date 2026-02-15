@@ -399,7 +399,9 @@ class TestStats:
         trader, _ = _make_trader()
         s = trader.stats
         expected = {"mode", "running", "cycles", "signals_generated",
-                    "signals_approved", "signals_blocked", "api_errors"}
+                    "signals_approved", "signals_blocked", "api_errors",
+                    "equity_cents", "cash_cents", "realized_pnl_cents",
+                    "unrealized_pnl_cents", "trade_count", "cycle_signals"}
         assert set(s.keys()) == expected
 
     async def test_counts(self):
