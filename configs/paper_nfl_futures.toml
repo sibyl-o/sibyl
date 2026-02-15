@@ -1,0 +1,54 @@
+# Sibyl -- Paper Trading Config for NFL Futures
+# Usage: uv run sibyl run --paper --config configs/paper_nfl_futures.toml
+#
+# NFL futures contracts resolve at end of season. Active year-round on Kalshi.
+# Uses Elo + Monte Carlo futures model (not game-level XGBoost).
+
+paper_mode = true
+
+[risk]
+bankroll_cents = 100_000        # $1,000 paper bankroll
+max_daily_loss_pct = 0.05
+max_drawdown_pct = 0.10
+max_consecutive_errors = 10
+max_total_exposure_pct = 0.30   # Conservative: 30% max exposure for futures
+enforce_feature_health = false  # Futures model doesn't use NFL feature pipeline
+enforce_kill_switch = true
+enforce_position_limits = true
+
+[strategy.directional]
+enabled = true
+min_edge_cents = 5
+max_contracts_per_signal = 25   # Smaller size for futures (longer horizon)
+kelly_fraction_cap = 0.15       # More conservative for futures (high uncertainty)
+use_meta_labeling = false       # No meta-labeling for futures model
+min_meta_prob = 0.40
+prediction_cache_seconds = 3600 # Cache futures predictions for 1 hour
+
+[monitoring]
+log_trades = true
+log_dir = ""
+
+[domains.nfl]
+enabled = true
+model_dir = "models/nfl_v3"
+
+[trader]
+mode = "paper"
+poll_interval_seconds = 30.0    # Futures are slow-moving, poll less frequently
+contract_ids = [
+    # Super Bowl winner
+    "KXSB-26-KC",
+    "KXSB-26-DET",
+    "KXSB-26-BUF",
+    "KXSB-26-PHI",
+    "KXSB-26-BAL",
+    # AFC Championship
+    "KXAFC-26-KC",
+    "KXAFC-26-BUF",
+    "KXAFC-26-BAL",
+    # NFC Championship
+    "KXNFC-26-DET",
+    "KXNFC-26-PHI",
+    "KXNFC-26-SF",
+]

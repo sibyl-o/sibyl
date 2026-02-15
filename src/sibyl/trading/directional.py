@@ -1,25 +1,24 @@
 """
 Edge-based directional trading strategy for prediction markets.
 
-Wires the full NFL analytics pipeline into a trading strategy:
-    contract → parse(home, away, season, week, type)
-             → GameFeatureExtractor (382 features)
-             → GameOutcomeModel (spread, total, win_prob)
-             → edge = model_prob - contract_price
-             → MetaLabeling filter (trade quality gate)
-             → Kelly sizing (position size)
-             → Signal
+Domain-agnostic: delegates contract parsing and probability estimation to
+the DomainRegistry, which routes each contract to the correct domain plugin
+(NFL, crypto, etc.). The strategy itself handles only domain-agnostic logic:
 
-This is the primary strategy for Phase 2. It generates buy/sell signals
-when the model's probability estimate diverges from the market price by
-more than a configurable threshold (default: 5 cents = 5%).
+    contract_id
+    → DomainRegistry.parse_contract()         → ContractMetadata
+    → DomainRegistry.get_model_for_contract()  → PredictionModel
+    → model.predict_full()                     → {probability, confidence, ...}
+    → edge = model_prob - market_price
+    → meta-labeling filter (trade quality gate)
+    → Kelly sizing (position size)
+    → Signal
 
 Signal flow:
     MarketData update
-    → Extract (home_team, away_team, season, week) from contract_id
+    → Parse contract via registry (identifies domain + type)
     → Check cooldown (no spam)
-    → Load model predictions (cached per game_key)
-    → Map contract type to model output (spread/total/win)
+    → Get model prediction (cached per cache_key with TTL)
     → Calculate edge in cents
     → If |edge| >= threshold:
         → Run meta-labeling quality filter
@@ -28,45 +27,33 @@ Signal flow:
 
 Usage:
     from sibyl.trading.directional import DirectionalStrategy, DirectionalConfig
+    from sibyl.domains.registry import DomainRegistry
 
-    strategy = DirectionalStrategy(
-        model_dir="models/production/game_outcome_v2",
-    )
+    registry = DomainRegistry()
+    registry.register(NFLDomainPlugin(model_dir="models/nfl_v3"))
+
+    strategy = DirectionalStrategy(config=config, registry=registry)
     await strategy.on_start()
-
-    signals = await strategy.on_market_data(
-        contract_id="KXNFL-26-WIN-KC",
-        market_data=market_data,
-    )
+    signals = await strategy.on_market_data("KXSB-26-KC", market_data)
 """
 
 from __future__ import annotations
 
 import logging
-import math
-import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sibyl.markets.base import MarketData, OrderBook, Side
 from sibyl.trading.signal import Signal
 from sibyl.trading.strategy import StrategyConfig, TradingStrategy
 
+if TYPE_CHECKING:
+    from sibyl.domains.registry import DomainRegistry
+
 logger = logging.getLogger(__name__)
 
-
-def _normal_cdf(x: float, loc: float = 0.0, scale: float = 1.0) -> float:
-    """Standard normal CDF using Abramowitz & Stegun approximation (7.1.26).
-
-    Replaces scipy.stats.norm.cdf with a pure-Python implementation.
-    Maximum absolute error < 1.5e-7 across the entire domain.
-    """
-    z = (x - loc) / scale
-    # Use the complementary error function from math (C99, always available)
-    return 0.5 * math.erfc(-z / math.sqrt(2.0))
-
-# Default production model directory
+# Default production model directory (legacy — kept for config compat)
 DEFAULT_MODEL_DIR = "models/production/game_outcome_v2"
 
 
@@ -74,7 +61,7 @@ DEFAULT_MODEL_DIR = "models/production/game_outcome_v2"
 class DirectionalConfig(StrategyConfig):
     """Configuration specific to directional edge trading.
 
-    Extends base StrategyConfig with model paths and edge thresholds.
+    Extends base StrategyConfig with edge thresholds and sizing parameters.
     """
 
     model_dir: str = DEFAULT_MODEL_DIR
@@ -88,126 +75,18 @@ class DirectionalConfig(StrategyConfig):
 
 
 @dataclass
-class GamePrediction:
-    """Cached prediction from GameOutcomeModel.
+class CachedPrediction:
+    """Cached prediction from a PredictionModel.
 
-    Stores all model outputs for a single game, reusable across
-    multiple contract types (spread, total, win_prob) for the same matchup.
+    Stores the full prediction output, reusable across multiple market
+    data updates for the same contract key within the TTL window.
     """
 
-    home_team: str
-    away_team: str
-    season: int
-    week: int
-    home_spread: float
-    total_points: float
-    home_win_probability: float
-    spread_std: float
-    total_std: float
-    features: dict[str, float]  # Raw features for meta-labeling
+    cache_key: str
+    probability: float
+    confidence: float
+    full_output: dict[str, Any]
     predicted_at: datetime = field(default_factory=lambda: datetime.now(UTC))
-
-    @property
-    def away_win_probability(self) -> float:
-        return 1.0 - self.home_win_probability
-
-
-# ---------------------------------------------------------------------------
-# Contract ID parsing
-# ---------------------------------------------------------------------------
-
-# Expected patterns for Kalshi NFL contracts:
-#   Win:    KXNFL-{YY}-WIN-{TEAM}
-#   Spread: KXNFL-{YY}-SPREAD-{HOME}-{AWAY}-{LINE}
-#   Total:  KXNFL-{YY}-TOTAL-{HOME}-{AWAY}-{LINE}
-#   Moneyline: KXNFL-{YY}-ML-{TEAM}
-#
-# These patterns are configurable — real Kalshi IDs may differ.
-# The parser is lenient and extracts what it can.
-
-_WIN_PATTERN = re.compile(
-    r"KXNFL-(\d{2})-WIN-([A-Z]{2,3})$", re.IGNORECASE
-)
-_SPREAD_PATTERN = re.compile(
-    r"KXNFL-(\d{2})-SPREAD-([A-Z]{2,3})-([A-Z]{2,3})-([\d.+-]+)$",
-    re.IGNORECASE,
-)
-_TOTAL_PATTERN = re.compile(
-    r"KXNFL-(\d{2})-TOTAL-([A-Z]{2,3})-([A-Z]{2,3})-([\d.]+)$",
-    re.IGNORECASE,
-)
-
-
-@dataclass
-class ParsedContract:
-    """Parsed information from a Kalshi NFL contract ID."""
-
-    contract_type: str  # "win", "spread", "total"
-    season: int
-    home_team: str
-    away_team: str
-    line: float | None = None  # Spread or total line
-
-    @property
-    def game_key(self) -> str:
-        """Unique key for caching predictions per game."""
-        return f"{self.season}-{self.home_team}-{self.away_team}"
-
-
-def parse_contract_id(contract_id: str) -> ParsedContract | None:
-    """Parse a Kalshi NFL contract ID into structured data.
-
-    Returns None if the contract ID doesn't match any known pattern.
-    This allows the strategy to silently skip non-NFL or unrecognized contracts.
-    """
-    # Win market: KXNFL-26-WIN-KC → YES = KC wins
-    m = _WIN_PATTERN.match(contract_id)
-    if m:
-        year = 2000 + int(m.group(1))
-        team = m.group(2).upper()
-        return ParsedContract(
-            contract_type="win",
-            season=year,
-            home_team=team,
-            away_team="",  # Win markets are team-level, opponent unknown from ID
-        )
-
-    # Spread market: KXNFL-26-SPREAD-KC-BUF-3.5 → YES = KC covers -3.5
-    m = _SPREAD_PATTERN.match(contract_id)
-    if m:
-        year = 2000 + int(m.group(1))
-        home = m.group(2).upper()
-        away = m.group(3).upper()
-        line = float(m.group(4))
-        return ParsedContract(
-            contract_type="spread",
-            season=year,
-            home_team=home,
-            away_team=away,
-            line=line,
-        )
-
-    # Total market: KXNFL-26-TOTAL-KC-BUF-47.5 → YES = over 47.5
-    m = _TOTAL_PATTERN.match(contract_id)
-    if m:
-        year = 2000 + int(m.group(1))
-        home = m.group(2).upper()
-        away = m.group(3).upper()
-        line = float(m.group(4))
-        return ParsedContract(
-            contract_type="total",
-            season=year,
-            home_team=home,
-            away_team=away,
-            line=line,
-        )
-
-    return None
-
-
-# ---------------------------------------------------------------------------
-# Strategy
-# ---------------------------------------------------------------------------
 
 
 class DirectionalStrategy(TradingStrategy):
@@ -217,60 +96,75 @@ class DirectionalStrategy(TradingStrategy):
     the market price by more than the configured edge threshold, and sell
     signals when the market overprices an outcome.
 
+    Domain-agnostic: uses DomainRegistry to parse contracts and get
+    predictions from the appropriate domain model.
+
     The strategy:
-    1. Parses contract_id to identify the matchup and contract type
-    2. Runs the GameOutcomeModel to get spread/total/win_prob predictions
-    3. Converts predictions to probabilities (cents) for each contract type
-    4. Calculates edge = model_prob_cents - contract_price_cents
+    1. Asks the registry to parse contract_id → ContractMetadata
+    2. Gets the domain's model via registry → PredictionModel
+    3. Calls model.predict_full() for probability + confidence
+    4. Calculates edge = model_prob_cents - market_price_cents
     5. Filters through meta-labeling for trade quality
     6. Sizes positions using Kelly criterion
 
-    Thread-safe: predictions are cached per game key with a TTL.
+    Thread-safe: predictions are cached per cache_key with a TTL.
     """
 
     def __init__(
         self,
         config: DirectionalConfig | None = None,
-        # Allow dependency injection for testing
+        *,
+        registry: DomainRegistry | None = None,
+        # Allow dependency injection for testing (legacy interface)
         model: Any | None = None,
         meta_classifier: Any | None = None,
-        kelly_sizer: Any | None = None,
     ):
         cfg = config or DirectionalConfig()
         super().__init__(cfg)
         self._config: DirectionalConfig = cfg
 
-        # Lazy-loaded model components (heavy — defer until first use)
+        # Domain registry for contract routing
+        self._registry = registry
+
+        # Legacy: direct model injection (for testing without registry)
         self._model = model
         self._meta_classifier = meta_classifier
-        self._kelly_sizer = kelly_sizer
 
-        # Prediction cache: game_key → GamePrediction
-        self._prediction_cache: dict[str, GamePrediction] = {}
+        # Prediction cache: cache_key → CachedPrediction
+        self._prediction_cache: dict[str, CachedPrediction] = {}
 
-        # Track current week for cache invalidation
-        self._current_week: int | None = None
+        # Context for models that need it (e.g. NFL week)
+        self._context: dict[str, Any] = {}
 
     @property
     def name(self) -> str:
         return "directional"
 
+    def set_context(self, **kwargs: Any) -> None:
+        """Set context for model predictions (e.g., season, week).
+
+        Clears the prediction cache when context changes.
+        """
+        if kwargs != self._context:
+            self._prediction_cache.clear()
+            logger.info("Context changed to %s, cleared prediction cache", kwargs)
+        self._context = kwargs
+
     def set_week(self, season: int, week: int) -> None:
         """Set the current season/week for feature extraction.
 
-        Must be called before processing market data. Clears the
-        prediction cache when the week changes.
+        Convenience wrapper around set_context() for NFL compatibility.
         """
-        if self._current_week != week:
-            self._prediction_cache.clear()
-            logger.info("Week changed to %d/%d, cleared prediction cache", season, week)
-        self._current_week = week
-        self._current_season = season
+        self.set_context(season=season, week=week)
 
     async def on_start(self) -> None:
         """Initialize model components on strategy start."""
         await super().on_start()
-        self._ensure_model_loaded()
+        if self._registry is None and self._model is None:
+            logger.warning(
+                "DirectionalStrategy has no registry or model. "
+                "Inject a DomainRegistry or model via the constructor."
+            )
 
     async def on_market_data(
         self,
@@ -282,33 +176,18 @@ class DirectionalStrategy(TradingStrategy):
 
         Returns 0 or 1 signals per market data update. A signal is
         generated only when:
-        - Contract ID parses to a known NFL market type
+        - Contract ID is recognized by a registered domain
         - Cooldown has elapsed since last signal on this contract
         - Model edge exceeds threshold
         - Meta-labeling approves the trade quality (if enabled)
         """
-        # Parse the contract to identify the matchup
-        parsed = parse_contract_id(contract_id)
-        if parsed is None:
-            return []  # Not an NFL contract we can price
+        # Get prediction via registry or legacy model
+        prediction = self._get_prediction(contract_id)
+        if prediction is None:
+            return []
 
         # Cooldown check
         if not self._check_cooldown(contract_id):
-            return []
-
-        # Need season/week set
-        if self._current_week is None:
-            logger.debug("Week not set, skipping %s", contract_id)
-            return []
-
-        # Get or compute prediction for this game
-        prediction = self._get_prediction(parsed)
-        if prediction is None:
-            return []  # Model couldn't produce a prediction
-
-        # Convert model output to probability for this contract type
-        model_prob = self._contract_probability(parsed, prediction)
-        if model_prob is None:
             return []
 
         # Get market price (mid-point or last trade)
@@ -317,21 +196,21 @@ class DirectionalStrategy(TradingStrategy):
             return []
 
         # Calculate edge
+        model_prob = prediction.probability
         model_prob_cents = round(model_prob * 100)
         edge_cents = model_prob_cents - market_price_cents
 
         # Determine side and edge magnitude
         if edge_cents >= self._config.min_edge_cents:
-            # Model says YES is underpriced → buy YES
+            # Model says YES is underpriced -> buy YES
             side = Side.YES
-            price_cents = market_price_cents  # Bid at current market
+            price_cents = market_price_cents
             effective_edge = edge_cents
         elif edge_cents <= -self._config.min_edge_cents:
-            # Model says NO is underpriced → buy NO
+            # Model says NO is underpriced -> buy NO
             side = Side.NO
-            price_cents = 100 - market_price_cents  # NO price is complement
+            price_cents = 100 - market_price_cents
             effective_edge = abs(edge_cents)
-            # Flip model_prob for NO side
             model_prob = 1.0 - model_prob
         else:
             return []  # Edge below threshold
@@ -339,13 +218,13 @@ class DirectionalStrategy(TradingStrategy):
         # Meta-labeling quality filter
         meta_prob = 1.0
         if self._config.use_meta_labeling and self._meta_classifier is not None:
-            meta_prob = self._compute_meta_prob(prediction, market_price_cents)
+            meta_prob = self._compute_meta_prob(
+                prediction.full_output, market_price_cents,
+            )
             if meta_prob < self._config.min_meta_prob:
                 logger.debug(
                     "Meta-label rejected %s: prob=%.2f < %.2f",
-                    contract_id,
-                    meta_prob,
-                    self._config.min_meta_prob,
+                    contract_id, meta_prob, self._config.min_meta_prob,
                 )
                 return []
 
@@ -366,7 +245,7 @@ class DirectionalStrategy(TradingStrategy):
             price_cents=price_cents,
             edge_cents=effective_edge,
             model_prob=model_prob,
-            confidence=1.0 - (prediction.spread_std / 20.0),  # Normalize std to confidence
+            confidence=prediction.confidence,
             strategy=self.name,
             meta_prob=meta_prob,
         )
@@ -390,141 +269,116 @@ class DirectionalStrategy(TradingStrategy):
     # Internal methods
     # ------------------------------------------------------------------
 
-    def _ensure_model_loaded(self) -> None:
-        """Verify a prediction model is available.
+    def _get_prediction(self, contract_id: str) -> CachedPrediction | None:
+        """Get or compute a cached prediction for this contract.
 
-        Models must be injected via constructor (dependency injection).
-        In sibyl, the DomainPlugin provides the PredictionModel, not
-        a hardcoded GameOutcomeModel.
+        Routes through DomainRegistry if available, falls back to
+        legacy direct model injection.
         """
-        if self._model is not None:
-            return
-
-        logger.warning(
-            "No prediction model injected into DirectionalStrategy. "
-            "Inject a PredictionModel via the constructor or use DomainRegistry."
-        )
-
-    def _get_prediction(self, parsed: ParsedContract) -> GamePrediction | None:
-        """Get or compute a cached prediction for this game.
-
-        Predictions are cached per game_key because multiple contracts
-        (spread, total, win) can reference the same matchup. The cache
-        has a TTL to pick up model updates during a session.
-        """
-        if not parsed.away_team:
-            # Win markets don't have opponent in the ID — can't predict
-            logger.debug("Win contract without opponent, skipping")
-            return None
-
-        game_key = parsed.game_key
-        cached = self._prediction_cache.get(game_key)
+        # Check cache first
+        # Use contract_id directly as cache key; the model handles
+        # game-level dedup internally (e.g. same game, different contract types
+        # may share underlying predictions, but we cache at contract level
+        # for simplicity — TTL keeps it fresh)
+        cache_key = contract_id
+        cached = self._prediction_cache.get(cache_key)
         if cached is not None:
             age = (datetime.now(UTC) - cached.predicted_at).total_seconds()
             if age < self._config.prediction_cache_seconds:
                 return cached
 
-        # Run model prediction
-        if self._model is None:
-            self._ensure_model_loaded()
-        if self._model is None:
+        # Try registry path first
+        if self._registry is not None:
+            metadata = self._registry.parse_contract(contract_id)
+            if metadata is None:
+                return None  # No domain handles this contract
+
+            model = self._registry.get_model_for_contract(contract_id)
+            if model is None:
+                return None
+
+            try:
+                result = model.predict_full(contract_id, metadata, **self._context)
+                prob = float(result.get("probability", 0.5))
+                conf = float(result.get("confidence", 0.0))
+
+                pred = CachedPrediction(
+                    cache_key=cache_key,
+                    probability=prob,
+                    confidence=conf,
+                    full_output=result,
+                )
+                self._prediction_cache[cache_key] = pred
+                logger.debug(
+                    "Predicted %s: prob=%.3f conf=%.2f",
+                    contract_id, prob, conf,
+                )
+                return pred
+
+            except Exception:
+                logger.exception("Prediction failed for %s", contract_id)
+                return None
+
+        # Legacy path: direct model injection (for testing)
+        if self._model is not None:
+            return self._get_prediction_legacy(contract_id)
+
+        return None
+
+    def _get_prediction_legacy(self, contract_id: str) -> CachedPrediction | None:
+        """Legacy prediction path using directly injected model.
+
+        Supports the old interface where model.predict() returns a dict
+        with home_spread, total_points, home_win_probability keys.
+        Used only when no registry is configured (testing).
+        """
+        assert self._model is not None  # Caller checks this
+
+        # Use the old NFL-style parsing for legacy compatibility
+        from sibyl.trading._legacy_parsing import parse_contract_id
+
+        parsed = parse_contract_id(contract_id)
+        if parsed is None:
             return None
 
+        if not parsed.away_team:
+            return None
+
+        season = self._context.get("season", parsed.season)
+        week = self._context.get("week")
+        if week is None:
+            return None
+
+        cache_key = contract_id
         try:
             result = self._model.predict(
                 home_team=parsed.home_team,
                 away_team=parsed.away_team,
-                season=parsed.season,
-                week=self._current_week,
+                season=season,
+                week=week,
             )
 
-            # Also get raw features for meta-labeling
-            features = {}
-            if hasattr(self._model, "feature_extractor"):
-                try:
-                    features = self._model.feature_extractor.extract_game_features(
-                        parsed.home_team, parsed.away_team,
-                        parsed.season, self._current_week,
-                    )
-                except Exception:
-                    logger.debug("Feature extraction for meta-labeling failed")
+            # Convert legacy dict to probability
+            from sibyl.trading._legacy_parsing import contract_probability
 
-            pred = GamePrediction(
-                home_team=parsed.home_team,
-                away_team=parsed.away_team,
-                season=parsed.season,
-                week=self._current_week or 0,
-                home_spread=result["home_spread"],
-                total_points=result["total_points"],
-                home_win_probability=result["home_win_probability"],
-                spread_std=result.get("spread_std", 3.5),
-                total_std=result.get("total_std", 5.0),
-                features=features,
-            )
+            prob = contract_probability(parsed, result)
+            if prob is None:
+                return None
 
-            self._prediction_cache[game_key] = pred
-            logger.debug(
-                "Predicted %s@%s: spread=%.1f, total=%.1f, win_prob=%.3f",
-                parsed.away_team,
-                parsed.home_team,
-                pred.home_spread,
-                pred.total_points,
-                pred.home_win_probability,
+            conf = max(0.1, 1.0 - (result.get("spread_std", 13.5) / 20.0))
+
+            pred = CachedPrediction(
+                cache_key=cache_key,
+                probability=prob,
+                confidence=conf,
+                full_output=result,
             )
+            self._prediction_cache[cache_key] = pred
             return pred
 
         except Exception:
-            logger.exception(
-                "Prediction failed for %s@%s",
-                parsed.away_team,
-                parsed.home_team,
-            )
+            logger.exception("Legacy prediction failed for %s", contract_id)
             return None
-
-    def _contract_probability(
-        self, parsed: ParsedContract, pred: GamePrediction
-    ) -> float | None:
-        """Convert model prediction to a probability for the specific contract type.
-
-        Each contract type maps to a different model output:
-        - win: home_win_probability (direct)
-        - spread: P(home covers spread) from normal CDF
-        - total: P(total > line) from normal CDF
-        """
-        if parsed.contract_type == "win":
-            return pred.home_win_probability
-
-        if parsed.contract_type == "spread":
-            if parsed.line is None:
-                return None
-            # P(home margin > -line) = P(home covers)
-            # Model predicts home_spread (positive = home favored)
-            # Contract: YES = home covers the line
-            # If line=-3.5 and model says home_spread=-2.0, then
-            # home margin expected = -2.0, need margin > 3.5 → unlikely
-            #
-            # Use normal CDF: P(margin > -line) where margin ~ N(spread, std)
-            # spread is home perspective: negative = home underdog
-            # line from contract: positive means home must win by that much
-            prob = _normal_cdf(
-                pred.home_spread + parsed.line,
-                loc=0,
-                scale=pred.spread_std,
-            )
-            return max(0.01, min(0.99, prob))
-
-        if parsed.contract_type == "total":
-            if parsed.line is None:
-                return None
-            # P(total > line) using normal CDF
-            prob = 1.0 - _normal_cdf(
-                parsed.line,
-                loc=pred.total_points,
-                scale=pred.total_std,
-            )
-            return max(0.01, min(0.99, prob))
-
-        return None
 
     def _get_market_price(
         self, market_data: MarketData, orderbook: OrderBook | None
@@ -543,26 +397,22 @@ class DirectionalStrategy(TradingStrategy):
         return None
 
     def _compute_meta_prob(
-        self, pred: GamePrediction, market_price_cents: int
+        self, full_output: dict[str, Any], market_price_cents: int
     ) -> float:
-        """Run meta-labeling classifier on this trade opportunity.
-
-        Builds meta-features from the model prediction and game features,
-        then asks the meta-classifier for a quality probability.
-        """
+        """Run meta-labeling classifier on this trade opportunity."""
         if self._meta_classifier is None:
             return 1.0
 
         try:
             prediction_dict = {
-                "predicted_spread": pred.home_spread,
-                "probability": pred.home_win_probability,
-                "vegas_spread": 0.0,  # We don't have vegas in prediction market context
-                "uncertainty": pred.spread_std,
+                "predicted_spread": full_output.get("home_spread", 0.0),
+                "probability": full_output.get("home_win_probability", 0.5),
+                "vegas_spread": 0.0,
+                "uncertainty": full_output.get("spread_std", 13.5),
             }
             meta_features = self._meta_classifier.compute_meta_features_from_prediction(
                 prediction=prediction_dict,
-                game_features=pred.features,
+                game_features=full_output.get("features", {}),
             )
             return float(self._meta_classifier.predict_probability(meta_features))
         except Exception:
@@ -581,21 +431,17 @@ class DirectionalStrategy(TradingStrategy):
         where p = model_prob, q = 1-p, b = net payout per dollar risked.
 
         For binary contracts at price P cents:
-            Win: receive 100, pay P → net profit = 100-P, so b = (100-P)/P
-            Lose: pay P → net loss = P
-
-        Kelly = (p * (100-P)/P - (1-p)) / ((100-P)/P)
-             = p - P/100  (after simplification, edge in probability units)
+            Win: receive 100, pay P -> net profit = 100-P, so b = (100-P)/P
+            Lose: pay P -> net loss = P
 
         Then scale by meta-labeling multiplier and Kelly fraction cap.
         """
         if price_cents <= 0 or price_cents >= 100:
             return 0
 
-        # Binary contract Kelly
         p = model_prob
-        cost = price_cents / 100.0  # Fraction of $1
-        payout_ratio = (100 - price_cents) / price_cents  # b = (100-P)/P
+        cost = price_cents / 100.0
+        payout_ratio = (100 - price_cents) / price_cents
 
         if payout_ratio <= 0:
             return 0
@@ -605,14 +451,10 @@ class DirectionalStrategy(TradingStrategy):
         if kelly_raw <= 0:
             return 0
 
-        # Cap Kelly fraction
         kelly_capped = min(kelly_raw, self._config.kelly_fraction_cap)
 
         # Scale by meta-labeling quality
         if self._config.use_meta_labeling:
-            # meta_prob < 0.4 → 0 (already filtered above)
-            # meta_prob 0.4-0.6 → linear 0-1
-            # meta_prob > 0.6 → 1.0
             if meta_prob < 0.4:
                 meta_mult = 0.0
             elif meta_prob > 0.6:
@@ -621,14 +463,10 @@ class DirectionalStrategy(TradingStrategy):
                 meta_mult = (meta_prob - 0.4) / 0.2
             kelly_capped *= meta_mult
 
-        # Convert Kelly fraction to contract quantity
-        # Kelly fraction × bankroll = total dollars to risk
-        # At price P cents, each contract costs P cents
         bankroll_dollars = self._config.bankroll_cents / 100.0
         dollars_to_risk = kelly_capped * bankroll_dollars
         quantity = int(dollars_to_risk / cost)
 
-        # Cap
         quantity = min(quantity, self._config.max_contracts_per_signal)
 
         return max(0, quantity)

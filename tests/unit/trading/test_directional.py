@@ -1,13 +1,12 @@
 """Tests for directional trading strategy.
 
-Tests contract ID parsing, edge calculation, signal generation,
-and the full strategy pipeline with mock model components.
+Tests contract ID parsing (legacy), edge calculation, signal generation,
+the full strategy pipeline with mock model components, and
+registry-based prediction routing.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from datetime import UTC, datetime
 from unittest.mock import MagicMock
 
 import pytest
@@ -15,18 +14,19 @@ import pytest
 from sibyl.markets.base import MarketData, OrderBook, OrderBookLevel, Side
 
 pytestmark = pytest.mark.anyio
-from sibyl.trading.directional import (
-    DirectionalConfig,
-    DirectionalStrategy,
+
+from sibyl.trading._legacy_parsing import (  # noqa: E402
     GamePrediction,
-    ParsedContract,
     parse_contract_id,
 )
-from sibyl.trading.signal import Signal
-
+from sibyl.trading.directional import (  # noqa: E402
+    CachedPrediction,
+    DirectionalConfig,
+    DirectionalStrategy,
+)
 
 # ============================================================
-# Contract ID parsing
+# Contract ID parsing (legacy)
 # ============================================================
 
 
@@ -51,8 +51,6 @@ class TestParseContractId:
 
     def test_spread_negative_line(self):
         parsed = parse_contract_id("KXNFL-26-SPREAD-KC-BUF--3.5")
-        # Negative line in contract ID (double dash)
-        # Our regex expects [\d.+-]+ so this should work
         assert parsed is not None
         assert parsed.line == -3.5
 
@@ -70,7 +68,7 @@ class TestParseContractId:
     def test_case_insensitive(self):
         parsed = parse_contract_id("kxnfl-26-win-kc")
         assert parsed is not None
-        assert parsed.home_team == "KC"  # Uppercased
+        assert parsed.home_team == "KC"
 
     def test_game_key(self):
         parsed = parse_contract_id("KXNFL-26-SPREAD-KC-BUF-3.5")
@@ -88,7 +86,7 @@ class TestParseContractId:
 
 
 # ============================================================
-# GamePrediction
+# GamePrediction (legacy)
 # ============================================================
 
 
@@ -112,7 +110,7 @@ class TestGamePrediction:
 
 
 # ============================================================
-# Strategy with mock model
+# Strategy with legacy mock model
 # ============================================================
 
 
@@ -123,7 +121,7 @@ def _mock_model(
     spread_std: float = 10.0,
     total_std: float = 8.0,
 ) -> MagicMock:
-    """Create a mock GameOutcomeModel."""
+    """Create a mock model with the legacy predict() interface."""
     model = MagicMock()
     model.predict.return_value = {
         "home_spread": home_spread,
@@ -162,20 +160,16 @@ def _orderbook(bid: int = 54, ask: int = 56) -> OrderBook:
 
 
 class TestDirectionalStrategy:
-    """End-to-end strategy tests with mock model."""
+    """End-to-end strategy tests with mock model (legacy interface)."""
 
     @pytest.fixture
     def strategy(self):
         config = DirectionalConfig(
             min_edge_cents=5,
             bankroll_cents=100_000,
-            use_meta_labeling=False,  # Simplify for unit tests
+            use_meta_labeling=False,
             kelly_fraction_cap=0.25,
         )
-        # home_spread=-7.0 with line=3.5: CDF(-7+3.5, 0, 10) = CDF(-3.5, 0, 10) ≈ 0.36
-        # But use a large home advantage to get >55% coverage probability:
-        # home_spread=10.0 with line=3.5: CDF(10+3.5, 0, 10) = CDF(13.5, 0, 10) ≈ 0.91
-        # At market=55, edge = 91-55 = 36¢ (well above 5¢ threshold)
         model = _mock_model(home_spread=10.0, home_win_prob=0.70)
         strat = DirectionalStrategy(config=config, model=model)
         strat.set_week(2026, 5)
@@ -202,7 +196,7 @@ class TestDirectionalStrategy:
             use_meta_labeling=False,
             bankroll_cents=100_000,
         )
-        model = _mock_model(home_win_prob=0.56)  # 56% → market at 55, edge = 1¢
+        model = _mock_model(home_win_prob=0.56)
         strat = DirectionalStrategy(config=config, model=model)
         strat.set_week(2026, 5)
 
@@ -220,8 +214,6 @@ class TestDirectionalStrategy:
             use_meta_labeling=False,
             bankroll_cents=100_000,
         )
-        # home_spread=-15.0 with line=3.5: CDF(-15+3.5, 0, 10) = CDF(-11.5, 0, 10) ≈ 0.125
-        # At market=55, edge = 12-55 = -43¢ → buy NO
         model = _mock_model(home_spread=-15.0, home_win_prob=0.30)
         strat = DirectionalStrategy(config=config, model=model)
         strat.set_week(2026, 5)
@@ -232,7 +224,7 @@ class TestDirectionalStrategy:
             "KXNFL-26-SPREAD-KC-BUF-3.5", md, ob,
         )
         assert len(signals) == 1
-        assert signals[0].side == Side.NO  # Buy NO = bet against
+        assert signals[0].side == Side.NO
 
     async def test_unknown_contract_ignored(self, strategy):
         """Unknown contract ID produces no signal."""
@@ -258,7 +250,7 @@ class TestDirectionalStrategy:
             open_interest=0,
         )
         signals = await strategy.on_market_data("KXNFL-26-WIN-KC", md)
-        assert len(signals) == 0  # No opponent → can't predict
+        assert len(signals) == 0
 
     async def test_week_not_set_skips(self):
         """No signals before set_week is called."""
@@ -282,23 +274,22 @@ class TestDirectionalStrategy:
         )
         assert len(signals1) == 1
 
-        # Immediately try again — should be blocked by cooldown
         signals2 = await strategy.on_market_data(
             "KXNFL-26-SPREAD-KC-BUF-3.5", md, ob,
         )
         assert len(signals2) == 0
 
     async def test_prediction_cached(self, strategy):
-        """Prediction is cached and reused across contract types."""
+        """Prediction is cached and reused for same contract."""
         md = _market_data(last_price=55)
         ob = _orderbook(bid=54, ask=56)
         await strategy.on_market_data(
             "KXNFL-26-SPREAD-KC-BUF-3.5", md, ob,
         )
-        # Model should have been called once
         assert strategy._model.predict.call_count == 1
 
-        # Different contract type, same game — should use cache
+        # Same contract — should use cache (but cooldown blocks signal)
+        # Use a different contract same game
         md2 = MarketData(
             contract_id="KXNFL-26-TOTAL-KC-BUF-47.5",
             last_price_cents=50,
@@ -308,18 +299,180 @@ class TestDirectionalStrategy:
             open_interest=0,
         )
         await strategy.on_market_data("KXNFL-26-TOTAL-KC-BUF-47.5", md2)
-        assert strategy._model.predict.call_count == 1  # Still 1 — cached
+        # Legacy path caches per contract_id, so a different contract
+        # would call predict again
+        assert strategy._model.predict.call_count == 2
 
     def test_set_week_clears_cache(self, strategy):
         """Changing week clears the prediction cache."""
-        strategy._prediction_cache["2026-KC-BUF"] = GamePrediction(
-            home_team="KC", away_team="BUF", season=2026, week=5,
-            home_spread=-3.0, total_points=48.5, home_win_probability=0.65,
-            spread_std=10.0, total_std=8.0, features={},
+        strategy._prediction_cache["test"] = CachedPrediction(
+            cache_key="test",
+            probability=0.65,
+            confidence=0.5,
+            full_output={},
         )
         assert len(strategy._prediction_cache) == 1
-        strategy.set_week(2026, 6)  # New week
+        strategy.set_week(2026, 6)
         assert len(strategy._prediction_cache) == 0
+
+
+# ============================================================
+# Strategy with DomainRegistry
+# ============================================================
+
+
+class TestDirectionalWithRegistry:
+    """Tests using the DomainRegistry path instead of legacy model."""
+
+    @pytest.fixture
+    def registry(self):
+        """Create a mock DomainRegistry."""
+        from sibyl.domains.base import ContractMetadata
+
+        reg = MagicMock()
+        reg.parse_contract.return_value = ContractMetadata(
+            domain="nfl",
+            contract_type="super_bowl",
+            raw_id="KXSB-26-KC",
+            extra={"team": "KC", "season": 2026},
+        )
+        model = MagicMock()
+        model.predict_full.return_value = {
+            "probability": 0.20,
+            "confidence": 0.7,
+        }
+        reg.get_model_for_contract.return_value = model
+        return reg
+
+    @pytest.fixture
+    def strategy(self, registry):
+        config = DirectionalConfig(
+            min_edge_cents=5,
+            bankroll_cents=100_000,
+            use_meta_labeling=False,
+            kelly_fraction_cap=0.25,
+        )
+        return DirectionalStrategy(config=config, registry=registry)
+
+    async def test_registry_generates_signal(self, strategy, registry):
+        """Registry-routed prediction generates a signal."""
+        # Model says 20% prob, market at 10% -> edge = 10 cents -> YES signal
+        md = MarketData(
+            contract_id="KXSB-26-KC",
+            last_price_cents=10,
+            yes_bid_cents=9,
+            yes_ask_cents=11,
+            volume_24h=100,
+            open_interest=0,
+        )
+        ob = OrderBook(
+            contract_id="KXSB-26-KC",
+            yes_bids=[OrderBookLevel(price_cents=9, quantity=50)],
+            yes_asks=[OrderBookLevel(price_cents=11, quantity=50)],
+        )
+
+        signals = await strategy.on_market_data("KXSB-26-KC", md, ob)
+        assert len(signals) == 1
+        assert signals[0].side == Side.YES
+        assert signals[0].edge_cents >= 5
+        registry.parse_contract.assert_called_with("KXSB-26-KC")
+        registry.get_model_for_contract.assert_called_with("KXSB-26-KC")
+
+    async def test_registry_unknown_contract(self, strategy, registry):
+        """Registry returns None for unknown contract -> no signal."""
+        registry.parse_contract.return_value = None
+        md = MarketData(
+            contract_id="UNKNOWN-1",
+            last_price_cents=50,
+            yes_bid_cents=49,
+            yes_ask_cents=51,
+            volume_24h=100,
+            open_interest=0,
+        )
+        signals = await strategy.on_market_data("UNKNOWN-1", md)
+        assert len(signals) == 0
+
+    async def test_registry_no_model(self, strategy, registry):
+        """No model for contract -> no signal."""
+        registry.get_model_for_contract.return_value = None
+        md = MarketData(
+            contract_id="KXSB-26-KC",
+            last_price_cents=10,
+            yes_bid_cents=9,
+            yes_ask_cents=11,
+            volume_24h=100,
+            open_interest=0,
+        )
+        signals = await strategy.on_market_data("KXSB-26-KC", md)
+        assert len(signals) == 0
+
+    async def test_registry_no_edge(self, strategy, registry):
+        """Model prob matches market -> no edge -> no signal."""
+        registry.get_model_for_contract.return_value.predict_full.return_value = {
+            "probability": 0.50,
+            "confidence": 0.7,
+        }
+        md = MarketData(
+            contract_id="KXSB-26-KC",
+            last_price_cents=50,
+            yes_bid_cents=49,
+            yes_ask_cents=51,
+            volume_24h=100,
+            open_interest=0,
+        )
+        ob = OrderBook(
+            contract_id="KXSB-26-KC",
+            yes_bids=[OrderBookLevel(price_cents=49, quantity=50)],
+            yes_asks=[OrderBookLevel(price_cents=51, quantity=50)],
+        )
+        signals = await strategy.on_market_data("KXSB-26-KC", md, ob)
+        assert len(signals) == 0
+
+    async def test_registry_buy_no_signal(self, strategy, registry):
+        """Model says low prob, market high -> buy NO."""
+        registry.get_model_for_contract.return_value.predict_full.return_value = {
+            "probability": 0.10,
+            "confidence": 0.7,
+        }
+        md = MarketData(
+            contract_id="KXSB-26-KC",
+            last_price_cents=50,
+            yes_bid_cents=49,
+            yes_ask_cents=51,
+            volume_24h=100,
+            open_interest=0,
+        )
+        ob = OrderBook(
+            contract_id="KXSB-26-KC",
+            yes_bids=[OrderBookLevel(price_cents=49, quantity=50)],
+            yes_asks=[OrderBookLevel(price_cents=51, quantity=50)],
+        )
+        signals = await strategy.on_market_data("KXSB-26-KC", md, ob)
+        assert len(signals) == 1
+        assert signals[0].side == Side.NO
+
+    async def test_context_passed_to_model(self, strategy, registry):
+        """Context kwargs are forwarded to model.predict_full()."""
+        strategy.set_context(season=2026, week=10)
+        md = MarketData(
+            contract_id="KXSB-26-KC",
+            last_price_cents=10,
+            yes_bid_cents=9,
+            yes_ask_cents=11,
+            volume_24h=100,
+            open_interest=0,
+        )
+        ob = OrderBook(
+            contract_id="KXSB-26-KC",
+            yes_bids=[OrderBookLevel(price_cents=9, quantity=50)],
+            yes_asks=[OrderBookLevel(price_cents=11, quantity=50)],
+        )
+        await strategy.on_market_data("KXSB-26-KC", md, ob)
+        model = registry.get_model_for_contract.return_value
+        model.predict_full.assert_called_once()
+        call_kwargs = model.predict_full.call_args
+        assert call_kwargs[1]["season"] == 2026
+        assert call_kwargs[1]["week"] == 10
 
 
 # ============================================================
@@ -331,7 +484,6 @@ class TestQuantitySizing:
     """Kelly-based position sizing."""
 
     def test_kelly_sizing_basic(self):
-        """Kelly formula produces reasonable quantities."""
         config = DirectionalConfig(
             bankroll_cents=100_000,
             kelly_fraction_cap=0.25,
@@ -343,38 +495,32 @@ class TestQuantitySizing:
         assert qty <= config.max_contracts_per_signal
 
     def test_no_edge_no_quantity(self):
-        """Kelly = 0 when model_prob equals price."""
         config = DirectionalConfig(bankroll_cents=100_000, use_meta_labeling=False)
         strat = DirectionalStrategy(config=config)
         qty = strat._compute_quantity(model_prob=0.55, price_cents=55, meta_prob=1.0)
         assert qty == 0
 
     def test_negative_edge_no_quantity(self):
-        """No contracts when model says losing proposition."""
         config = DirectionalConfig(bankroll_cents=100_000, use_meta_labeling=False)
         strat = DirectionalStrategy(config=config)
         qty = strat._compute_quantity(model_prob=0.40, price_cents=55, meta_prob=1.0)
         assert qty == 0
 
     def test_meta_labeling_scales_quantity(self):
-        """Meta-labeling probability scales Kelly fraction."""
         config = DirectionalConfig(
-            bankroll_cents=10_000,  # Small bankroll so cap isn't hit
+            bankroll_cents=10_000,
             kelly_fraction_cap=0.25,
-            max_contracts_per_signal=1000,  # High cap to avoid hitting it
+            max_contracts_per_signal=1000,
             use_meta_labeling=True,
         )
         strat = DirectionalStrategy(config=config)
-        # Full meta confidence
         qty_full = strat._compute_quantity(model_prob=0.70, price_cents=55, meta_prob=0.8)
-        # Half meta confidence (0.5 is in the linear zone: 0.4-0.6)
         qty_half = strat._compute_quantity(model_prob=0.70, price_cents=55, meta_prob=0.5)
         assert qty_full > qty_half
 
     def test_quantity_capped(self):
-        """Quantity never exceeds max_contracts_per_signal."""
         config = DirectionalConfig(
-            bankroll_cents=10_000_000,  # Huge bankroll
+            bankroll_cents=10_000_000,
             max_contracts_per_signal=50,
             kelly_fraction_cap=0.25,
             use_meta_labeling=False,
@@ -384,13 +530,10 @@ class TestQuantitySizing:
         assert qty <= 50
 
     def test_extreme_prices(self):
-        """Edge cases: very high and very low prices."""
         config = DirectionalConfig(bankroll_cents=100_000, use_meta_labeling=False)
         strat = DirectionalStrategy(config=config)
-        # Very cheap contract (high payout ratio)
         qty_cheap = strat._compute_quantity(model_prob=0.15, price_cents=5, meta_prob=1.0)
         assert qty_cheap >= 0
-        # Very expensive contract
         qty_expensive = strat._compute_quantity(model_prob=0.98, price_cents=95, meta_prob=1.0)
         assert qty_expensive >= 0
 

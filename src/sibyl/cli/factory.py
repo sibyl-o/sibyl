@@ -1,5 +1,5 @@
 """
-Component factory — instantiates pipeline components from configuration.
+Component factory -- instantiates pipeline components from configuration.
 
 Provides factory functions that compose all Sibyl pipeline objects
 (client, strategy, risk, execution, monitoring) from a SibylConfig.
@@ -21,6 +21,7 @@ import logging
 
 from sibyl.config.schema import SibylConfig
 from sibyl.domains.base import DomainPlugin
+from sibyl.domains.registry import DomainRegistry
 from sibyl.execution.live_trader import LiveTrader, LiveTraderConfig
 from sibyl.execution.trade_executor import TradeExecutor
 from sibyl.markets.base import MarketClient
@@ -76,7 +77,7 @@ def create_domain_plugin(domain: str, config: SibylConfig) -> DomainPlugin:
     """Create and configure a domain plugin.
 
     Args:
-        domain: Domain name ("nfl").
+        domain: Domain name ("nfl", "crypto").
         config: Sibyl configuration.
 
     Returns:
@@ -95,15 +96,62 @@ def create_domain_plugin(domain: str, config: SibylConfig) -> DomainPlugin:
             plugin.configure({"model_dir": domain_cfg.model_dir, **domain_cfg.extra})
         return plugin
 
-    raise ValueError(f"Unknown domain: {domain!r}. Valid: nfl")
+    if domain == "crypto":
+        from sibyl.domains.crypto.plugin import CryptoDomainPlugin
+
+        domain_cfg = config.domains.get("crypto")
+        crypto_plugin = CryptoDomainPlugin()
+        if domain_cfg:
+            crypto_plugin.configure({"model_dir": domain_cfg.model_dir, **domain_cfg.extra})
+        return crypto_plugin
+
+    raise ValueError(f"Unknown domain: {domain!r}. Valid: nfl, crypto")
 
 
-def create_strategy(name: str, config: SibylConfig) -> TradingStrategy:
+def create_domain_registry(
+    config: SibylConfig,
+    domains: list[str] | None = None,
+) -> DomainRegistry:
+    """Create a DomainRegistry with the specified domains registered.
+
+    Args:
+        config: Sibyl configuration.
+        domains: Domain names to register. If None, registers all
+                 enabled domains from config.
+
+    Returns:
+        A configured DomainRegistry.
+    """
+    registry = DomainRegistry()
+
+    if domains is None:
+        # Auto-discover from config: register all enabled domains
+        domains = [
+            name for name, dcfg in config.domains.items()
+            if dcfg.enabled
+        ]
+
+    for domain_name in domains:
+        try:
+            plugin = create_domain_plugin(domain_name, config)
+            registry.register(plugin)
+        except ValueError:
+            logger.warning("Unknown domain %r, skipping", domain_name)
+
+    return registry
+
+
+def create_strategy(
+    name: str,
+    config: SibylConfig,
+    registry: DomainRegistry | None = None,
+) -> TradingStrategy:
     """Create a trading strategy from config.
 
     Args:
         name: Strategy name ("directional", "market_maker", "arbitrage", "stat_arb").
         config: Sibyl configuration.
+        registry: DomainRegistry for contract routing (required for directional/hybrid).
 
     Returns:
         A TradingStrategy instance.
@@ -127,7 +175,7 @@ def create_strategy(name: str, config: SibylConfig) -> TradingStrategy:
             model_dir=model_dir,
             bankroll_cents=config.risk.bankroll_cents,
         )
-        return DirectionalStrategy(config=dc)
+        return DirectionalStrategy(config=dc, registry=registry)
 
     if name == "market_maker":
         from sibyl.trading.market_maker import MarketMaker, MarketMakerConfig
@@ -188,7 +236,7 @@ def create_strategy(name: str, config: SibylConfig) -> TradingStrategy:
             prediction_cache_seconds=strat_cfg.prediction_cache_seconds,
             bankroll_cents=config.risk.bankroll_cents,
         )
-        return HybridStrategy(config=hc)
+        return HybridStrategy(config=hc, registry=registry)
 
     raise ValueError(
         f"Unknown strategy: {name!r}. "
@@ -246,22 +294,31 @@ def create_live_trader(
     Args:
         config: Sibyl configuration.
         strategy: Strategy name.
-        domain: Domain plugin name.
+        domain: Primary domain plugin name (can be comma-separated for multi-domain).
         exchange: Exchange name (ignored when paper=True).
         paper: If True, use PaperMarketClient.
 
     Returns:
-        A LiveTrader ready for start() → run() → stop().
+        A LiveTrader ready for start() -> run() -> stop().
     """
     # Client
     client = create_market_client(config, exchange, paper)
 
-    # Domain + feature groups (for risk health checking)
-    plugin = create_domain_plugin(domain, config)
-    feature_groups = getattr(plugin, "feature_groups", None)
+    # Domain registry — register all requested domains
+    domain_names = [d.strip() for d in domain.split(",")]
+    registry = create_domain_registry(config, domain_names)
 
-    # Strategy
-    strat = create_strategy(strategy, config)
+    # Feature groups from first domain (for risk health checking)
+    feature_groups = None
+    for dname in domain_names:
+        plugin = registry._plugins.get(dname)
+        if plugin is not None:
+            feature_groups = getattr(plugin, "feature_groups", None)
+            if feature_groups:
+                break
+
+    # Strategy (with registry)
+    strat = create_strategy(strategy, config, registry=registry)
 
     # Risk
     risk_mgr = create_risk_manager(config, feature_groups)

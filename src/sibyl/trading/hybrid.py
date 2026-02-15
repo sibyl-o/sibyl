@@ -10,18 +10,20 @@ This captures the best of both worlds:
 - Collect spread when the model sees no strong edge (most of the time)
 - Take directional positions when the model sees a real mispricing
 
-Both modes share inventory state — a directional fill that builds YES
+Both modes share inventory state -- a directional fill that builds YES
 inventory will cause the MM to skew quotes toward selling that inventory.
 
-The hybrid owns the model interaction and injects fair values into the
-internal MarketMaker. This keeps the MM focused on quoting mechanics.
+Domain-agnostic: uses DomainRegistry for contract parsing and model
+prediction, same as DirectionalStrategy.
 
 Usage:
     from sibyl.trading.hybrid import HybridStrategy, HybridConfig
+    from sibyl.domains.registry import DomainRegistry
 
-    strategy = HybridStrategy(
-        config=HybridConfig(directional_edge_cents=5),
-    )
+    registry = DomainRegistry()
+    registry.register(NFLDomainPlugin())
+
+    strategy = HybridStrategy(config=config, registry=registry)
     strategy.set_week(2026, 1)
     signals = await strategy.on_market_data(contract_id, market_data, orderbook)
 """
@@ -31,18 +33,16 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sibyl.markets.base import MarketData, OrderBook, Side
-from sibyl.trading.directional import (
-    GamePrediction,
-    ParsedContract,
-    _normal_cdf,
-    parse_contract_id,
-)
+from sibyl.trading.directional import CachedPrediction
 from sibyl.trading.market_maker import MarketMaker, MarketMakerConfig
 from sibyl.trading.signal import Signal
 from sibyl.trading.strategy import StrategyConfig, TradingStrategy
+
+if TYPE_CHECKING:
+    from sibyl.domains.registry import DomainRegistry
 
 logger = logging.getLogger(__name__)
 
@@ -59,14 +59,14 @@ class HybridConfig(StrategyConfig):
     """
 
     # Mode switching
-    directional_edge_cents: int = 5  # Edge threshold for directional mode
+    directional_edge_cents: int = 5
 
     # Market maker sub-config
     mm_config: MarketMakerConfig = field(default_factory=MarketMakerConfig)
 
     # Directional sizing
-    kelly_fraction_cap: float = 0.25  # Max Kelly fraction for directional
-    max_directional_contracts: int = 50  # Max contracts per directional signal
+    kelly_fraction_cap: float = 0.25
+    max_directional_contracts: int = 50
     use_meta_labeling: bool = True
     min_meta_prob: float = 0.40
 
@@ -92,6 +92,8 @@ class HybridStrategy(TradingStrategy):
     def __init__(
         self,
         config: HybridConfig | None = None,
+        *,
+        registry: DomainRegistry | None = None,
         model: Any | None = None,
         meta_classifier: Any | None = None,
     ):
@@ -99,19 +101,21 @@ class HybridStrategy(TradingStrategy):
         super().__init__(cfg)
         self._config: HybridConfig = cfg
 
-        # Internal market maker (handles two-sided quoting)
+        # Internal market maker
         self._mm = MarketMaker(cfg.mm_config)
 
-        # Model components (lazy-loaded, same pattern as directional)
+        # Domain registry for contract routing
+        self._registry = registry
+
+        # Legacy: direct model injection (for testing)
         self._model = model
         self._meta_classifier = meta_classifier
 
-        # Prediction cache: game_key -> GamePrediction
-        self._prediction_cache: dict[str, GamePrediction] = {}
+        # Prediction cache: cache_key -> CachedPrediction
+        self._prediction_cache: dict[str, CachedPrediction] = {}
 
-        # Current week for feature extraction
-        self._current_week: int | None = None
-        self._current_season: int | None = None
+        # Context for models
+        self._context: dict[str, Any] = {}
 
         # Stats
         self._stats = {
@@ -127,7 +131,6 @@ class HybridStrategy(TradingStrategy):
 
     @property
     def stats(self) -> dict:
-        """Combined stats from both modes."""
         return {
             **self._stats,
             "mm_stats": self._mm.stats,
@@ -135,19 +138,18 @@ class HybridStrategy(TradingStrategy):
 
     @property
     def market_maker(self) -> MarketMaker:
-        """Access the internal market maker (for inventory inspection, etc.)."""
         return self._mm
 
-    def set_week(self, season: int, week: int) -> None:
-        """Set the current season/week for model predictions.
-
-        Clears the prediction cache when the week changes.
-        """
-        if self._current_week != week:
+    def set_context(self, **kwargs: Any) -> None:
+        """Set context for model predictions (e.g., season, week)."""
+        if kwargs != self._context:
             self._prediction_cache.clear()
-            logger.info("Week changed to %d/%d, cleared prediction cache", season, week)
-        self._current_week = week
-        self._current_season = season
+            logger.info("Context changed to %s, cleared prediction cache", kwargs)
+        self._context = kwargs
+
+    def set_week(self, season: int, week: int) -> None:
+        """Set the current season/week. Convenience for NFL compatibility."""
+        self.set_context(season=season, week=week)
 
     # ------------------------------------------------------------------
     # Strategy interface
@@ -156,7 +158,11 @@ class HybridStrategy(TradingStrategy):
     async def on_start(self) -> None:
         await super().on_start()
         await self._mm.on_start()
-        self._ensure_model_loaded()
+        if self._registry is None and self._model is None:
+            logger.warning(
+                "HybridStrategy has no registry or model. "
+                "Inject a DomainRegistry or model via the constructor."
+            )
 
     async def on_stop(self) -> None:
         await self._mm.on_stop()
@@ -168,31 +174,16 @@ class HybridStrategy(TradingStrategy):
         market_data: MarketData,
         orderbook: OrderBook | None = None,
     ) -> list[Signal]:
-        """Route to MM or directional based on edge magnitude.
-
-        Flow:
-        1. Parse contract ID to identify the matchup
-        2. Get model prediction (cached per game)
-        3. Compute edge = model_prob - market_price
-        4. |edge| >= threshold -> directional signal
-        5. |edge| < threshold -> MM two-sided quotes
-        """
-        # Parse contract
-        parsed = parse_contract_id(contract_id)
-        if parsed is None:
+        """Route to MM or directional based on edge magnitude."""
+        # Get prediction
+        prediction = self._get_prediction(contract_id)
+        if prediction is None:
             return []
 
-        if self._current_week is None:
-            return []
+        fair_value_cents = prediction.probability * 100.0
+        confidence = prediction.confidence
 
-        # Get model fair value
-        fair_value_result = self._get_fair_value(parsed)
-        if fair_value_result is None:
-            return []
-
-        fair_value_cents, confidence, model_prob, prediction = fair_value_result
-
-        # Get market price for edge computation
+        # Get market price
         market_price_cents = self._get_market_price(market_data, orderbook)
         if market_price_cents is None:
             return []
@@ -202,10 +193,9 @@ class HybridStrategy(TradingStrategy):
 
         # Route based on edge magnitude
         if abs(edge_cents) >= self._config.directional_edge_cents:
-            # Large edge -> directional
             signals = self._directional_signal(
                 contract_id, fair_value_cents, edge_cents,
-                market_price_cents, confidence, model_prob, prediction,
+                market_price_cents, confidence, prediction,
             )
             if signals:
                 self._stats["directional_signals"] += len(signals)
@@ -215,7 +205,6 @@ class HybridStrategy(TradingStrategy):
                 )
             return signals
         else:
-            # Small edge -> market make
             self._mm.set_fair_value(contract_id, fair_value_cents, confidence)
             signals = await self._mm.on_market_data(contract_id, market_data, orderbook)
             if signals:
@@ -225,11 +214,7 @@ class HybridStrategy(TradingStrategy):
     async def on_fill(
         self, contract_id: str, side: str, price_cents: int, quantity: int
     ) -> None:
-        """Forward fills to MM for inventory tracking.
-
-        Both directional and MM fills update the same inventory, so the
-        MM will properly skew after directional fills.
-        """
+        """Forward fills to MM for inventory tracking."""
         await self._mm.on_fill(contract_id, side, price_cents, quantity)
 
         if side == "yes":
@@ -238,6 +223,96 @@ class HybridStrategy(TradingStrategy):
             self._stats[key] += 1
         else:
             self._stats["mm_fills"] += 1
+
+    # ------------------------------------------------------------------
+    # Prediction
+    # ------------------------------------------------------------------
+
+    def _get_prediction(self, contract_id: str) -> CachedPrediction | None:
+        """Get or compute a cached prediction for this contract."""
+        cache_key = contract_id
+        cached = self._prediction_cache.get(cache_key)
+        if cached is not None:
+            age = (datetime.now(UTC) - cached.predicted_at).total_seconds()
+            if age < self._config.prediction_cache_seconds:
+                return cached
+
+        # Registry path
+        if self._registry is not None:
+            metadata = self._registry.parse_contract(contract_id)
+            if metadata is None:
+                return None
+
+            model = self._registry.get_model_for_contract(contract_id)
+            if model is None:
+                return None
+
+            try:
+                result = model.predict_full(contract_id, metadata, **self._context)
+                prob = float(result.get("probability", 0.5))
+                conf = float(result.get("confidence", 0.0))
+
+                pred = CachedPrediction(
+                    cache_key=cache_key,
+                    probability=prob,
+                    confidence=conf,
+                    full_output=result,
+                )
+                self._prediction_cache[cache_key] = pred
+                return pred
+            except Exception:
+                logger.exception("Prediction failed for %s", contract_id)
+                return None
+
+        # Legacy path
+        if self._model is not None:
+            return self._get_prediction_legacy(contract_id)
+
+        return None
+
+    def _get_prediction_legacy(self, contract_id: str) -> CachedPrediction | None:
+        """Legacy prediction path using directly injected model."""
+        assert self._model is not None  # Caller checks this
+        from sibyl.trading._legacy_parsing import (
+            contract_probability,
+            parse_contract_id,
+        )
+
+        parsed = parse_contract_id(contract_id)
+        if parsed is None or not parsed.away_team:
+            return None
+
+        week = self._context.get("week")
+        if week is None:
+            return None
+
+        season = self._context.get("season", parsed.season)
+
+        try:
+            result = self._model.predict(
+                home_team=parsed.home_team,
+                away_team=parsed.away_team,
+                season=season,
+                week=week,
+            )
+
+            prob = contract_probability(parsed, result)
+            if prob is None:
+                return None
+
+            conf = max(0.1, 1.0 - (result.get("spread_std", 13.5) / 20.0))
+
+            pred = CachedPrediction(
+                cache_key=contract_id,
+                probability=prob,
+                confidence=conf,
+                full_output=result,
+            )
+            self._prediction_cache[contract_id] = pred
+            return pred
+        except Exception:
+            logger.exception("Legacy prediction failed for %s", contract_id)
+            return None
 
     # ------------------------------------------------------------------
     # Directional signal generation
@@ -250,25 +325,19 @@ class HybridStrategy(TradingStrategy):
         edge_cents: int,
         market_price_cents: int,
         confidence: float,
-        model_prob: float,
-        prediction: GamePrediction | None,
+        prediction: CachedPrediction,
     ) -> list[Signal]:
-        """Generate a one-sided directional signal.
-
-        Same logic as DirectionalStrategy but inline, sharing the
-        hybrid's model and prediction cache.
-        """
+        """Generate a one-sided directional signal."""
         if not self._check_cooldown(contract_id):
             return []
 
+        model_prob = prediction.probability
         if edge_cents >= self._config.directional_edge_cents:
-            # Model says YES is underpriced -> buy YES
             side = Side.YES
             price_cents = market_price_cents
             effective_edge = edge_cents
             effective_prob = model_prob
         elif edge_cents <= -self._config.directional_edge_cents:
-            # Model says NO is underpriced -> buy NO
             side = Side.NO
             price_cents = 100 - market_price_cents
             effective_edge = abs(edge_cents)
@@ -279,7 +348,9 @@ class HybridStrategy(TradingStrategy):
         # Meta-labeling quality filter
         meta_prob = 1.0
         if self._config.use_meta_labeling and self._meta_classifier is not None:
-            meta_prob = self._compute_meta_prob(prediction, market_price_cents)
+            meta_prob = self._compute_meta_prob(
+                prediction.full_output, market_price_cents,
+            )
             if meta_prob < self._config.min_meta_prob:
                 return []
 
@@ -304,131 +375,12 @@ class HybridStrategy(TradingStrategy):
         return [signal]
 
     # ------------------------------------------------------------------
-    # Model interaction
+    # Helpers
     # ------------------------------------------------------------------
-
-    def _ensure_model_loaded(self) -> None:
-        """Verify a prediction model is available.
-
-        Models must be injected via constructor (dependency injection).
-        In sibyl, the DomainPlugin provides the PredictionModel.
-        """
-        if self._model is not None:
-            return
-
-        logger.warning(
-            "No prediction model injected into HybridStrategy. "
-            "Inject a PredictionModel via the constructor or use DomainRegistry."
-        )
-
-    def _get_fair_value(
-        self, parsed: ParsedContract
-    ) -> tuple[float, float, float, GamePrediction | None] | None:
-        """Get fair value for a contract from the model.
-
-        Returns (fair_value_cents, confidence, model_prob, prediction) or None.
-        """
-        if not parsed.away_team:
-            return None
-
-        prediction = self._get_prediction(parsed)
-        if prediction is None:
-            return None
-
-        model_prob = self._contract_probability(parsed, prediction)
-        if model_prob is None:
-            return None
-
-        fair_value_cents = model_prob * 100.0
-        confidence = max(0.1, 1.0 - (prediction.spread_std / 20.0))
-
-        return fair_value_cents, confidence, model_prob, prediction
-
-    def _get_prediction(self, parsed: ParsedContract) -> GamePrediction | None:
-        """Get or compute a cached prediction for this game."""
-        game_key = parsed.game_key
-        cached = self._prediction_cache.get(game_key)
-        if cached is not None:
-            age = (datetime.now(UTC) - cached.predicted_at).total_seconds()
-            if age < self._config.prediction_cache_seconds:
-                return cached
-
-        if self._model is None:
-            self._ensure_model_loaded()
-        if self._model is None:
-            return None
-
-        try:
-            result = self._model.predict(
-                home_team=parsed.home_team,
-                away_team=parsed.away_team,
-                season=parsed.season,
-                week=self._current_week,
-            )
-
-            features = {}
-            if hasattr(self._model, "feature_extractor"):
-                try:
-                    features = self._model.feature_extractor.extract_game_features(
-                        parsed.home_team, parsed.away_team,
-                        parsed.season, self._current_week,
-                    )
-                except Exception:
-                    pass
-
-            pred = GamePrediction(
-                home_team=parsed.home_team,
-                away_team=parsed.away_team,
-                season=parsed.season,
-                week=self._current_week or 0,
-                home_spread=result["home_spread"],
-                total_points=result["total_points"],
-                home_win_probability=result["home_win_probability"],
-                spread_std=result.get("spread_std", 3.5),
-                total_std=result.get("total_std", 5.0),
-                features=features,
-            )
-
-            self._prediction_cache[game_key] = pred
-            return pred
-
-        except Exception:
-            logger.exception("Prediction failed for %s@%s", parsed.away_team, parsed.home_team)
-            return None
-
-    def _contract_probability(
-        self, parsed: ParsedContract, pred: GamePrediction
-    ) -> float | None:
-        """Convert model prediction to probability for this contract type."""
-        if parsed.contract_type == "win":
-            return pred.home_win_probability
-
-        if parsed.contract_type == "spread":
-            if parsed.line is None:
-                return None
-            prob = _normal_cdf(
-                pred.home_spread + parsed.line,
-                loc=0,
-                scale=pred.spread_std,
-            )
-            return max(0.01, min(0.99, prob))
-
-        if parsed.contract_type == "total":
-            if parsed.line is None:
-                return None
-            prob = 1.0 - _normal_cdf(
-                parsed.line,
-                loc=pred.total_points,
-                scale=pred.total_std,
-            )
-            return max(0.01, min(0.99, prob))
-
-        return None
 
     def _get_market_price(
         self, market_data: MarketData, orderbook: OrderBook | None
     ) -> int | None:
-        """Extract market price from order book mid or last trade."""
         if orderbook is not None and orderbook.mid_price_cents is not None:
             return int(orderbook.mid_price_cents)
         if market_data.last_price_cents and 1 <= market_data.last_price_cents <= 99:
@@ -438,22 +390,21 @@ class HybridStrategy(TradingStrategy):
         return None
 
     def _compute_meta_prob(
-        self, pred: GamePrediction | None, market_price_cents: int
+        self, full_output: dict[str, Any], market_price_cents: int
     ) -> float:
-        """Run meta-labeling classifier."""
-        if self._meta_classifier is None or pred is None:
+        if self._meta_classifier is None:
             return 1.0
 
         try:
             prediction_dict = {
-                "predicted_spread": pred.home_spread,
-                "probability": pred.home_win_probability,
+                "predicted_spread": full_output.get("home_spread", 0.0),
+                "probability": full_output.get("home_win_probability", 0.5),
                 "vegas_spread": 0.0,
-                "uncertainty": pred.spread_std,
+                "uncertainty": full_output.get("spread_std", 13.5),
             }
             meta_features = self._meta_classifier.compute_meta_features_from_prediction(
                 prediction=prediction_dict,
-                game_features=pred.features,
+                game_features=full_output.get("features", {}),
             )
             return float(self._meta_classifier.predict_probability(meta_features))
         except Exception:
@@ -462,7 +413,6 @@ class HybridStrategy(TradingStrategy):
     def _compute_quantity(
         self, model_prob: float, price_cents: int, meta_prob: float
     ) -> int:
-        """Kelly-optimal position size for directional signals."""
         if price_cents <= 0 or price_cents >= 100:
             return 0
 
@@ -476,13 +426,11 @@ class HybridStrategy(TradingStrategy):
 
         kelly_capped = min(kelly_raw, self._config.kelly_fraction_cap)
 
-        # Meta-labeling scaling
         if self._config.use_meta_labeling and meta_prob < 1.0:
             if meta_prob < 0.4:
                 return 0
             elif meta_prob < 0.6:
                 kelly_capped *= (meta_prob - 0.4) / 0.2
-            # else: full Kelly
 
         bankroll_dollars = self._config.bankroll_cents / 100.0
         cost = price_cents / 100.0

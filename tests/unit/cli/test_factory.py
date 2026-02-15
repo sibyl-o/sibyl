@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from unittest.mock import patch
-
 import pytest
 
 from sibyl.cli.factory import (
@@ -82,7 +80,7 @@ class TestCreateDomainPlugin:
     def test_unknown_domain_raises(self):
         cfg = _cfg()
         with pytest.raises(ValueError, match="Unknown domain"):
-            create_domain_plugin("crypto", cfg)
+            create_domain_plugin("politics", cfg)
 
 
 class TestCreateStrategy:
