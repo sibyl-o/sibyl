@@ -605,14 +605,19 @@ def db(
 
 @app.command()
 def train(
-    domain: str = typer.Argument("nfl", help="Domain to train (nfl)"),
-    seasons: str = typer.Option("2022,2023,2024", help="Comma-separated training seasons"),
-    val_season: int = typer.Option(2025, help="Validation season (temporal holdout)"),
+    domain: str = typer.Argument("nfl", help="Domain to train (nfl, crypto)"),
+    seasons: str = typer.Option("2022,2023,2024", help="Comma-separated training seasons (NFL)"),
+    val_season: int = typer.Option(2025, help="Validation season/year (temporal holdout)"),
     output: str | None = typer.Option(None, help="Output directory for model artifacts"),
+    data_dir: str = typer.Option("data/crypto", help="Data directory (crypto)"),
 ) -> None:
     """Train prediction models for a domain."""
+    if domain == "crypto":
+        _train_crypto(val_year=val_season, output=output, data_dir=data_dir)
+        return
+
     if domain != "nfl":
-        console.print(f"[red]Unknown domain: {domain}[/]")
+        console.print(f"[red]Unknown domain: {domain}. Valid: nfl, crypto[/]")
         raise typer.Exit(1)
 
     season_list = [int(s.strip()) for s in seasons.split(",")]
@@ -675,6 +680,121 @@ def train(
 
     console.print(table)
     console.print(f"\n[green]Artifacts saved to {output_dir}[/]")
+
+
+def _train_crypto(
+    val_year: int = 2025,
+    output: str | None = None,
+    data_dir: str = "data/crypto",
+) -> None:
+    """Train crypto XGBoost model."""
+    from sibyl.domains.crypto.trainer import CryptoModelTrainer
+
+    output_dir = output or "models/crypto_v1"
+
+    console.print("[bold green]Sibyl Train[/] — CRYPTO domain")
+    console.print(f"  Data dir:   [cyan]{data_dir}[/]")
+    console.print(f"  Validation: [cyan]{val_year}[/]")
+    console.print(f"  Output:     [cyan]{output_dir}[/]")
+    console.print()
+
+    trainer = CryptoModelTrainer(data_dir=data_dir, output_dir=output_dir)
+
+    from rich.progress import Progress
+
+    with Progress(console=console) as progress:
+        task = progress.add_task("Training crypto model...", total=None)
+
+        def progress_cb(current: int, total: int) -> None:
+            progress.update(task, total=total, completed=current,
+                            description=f"Processing ({current}/{total})")
+
+        try:
+            metrics = trainer.train(val_year=val_year, progress_cb=progress_cb)
+        except Exception as e:
+            console.print(f"[red]Training failed: {e}[/]")
+            raise typer.Exit(1) from e
+
+    console.print()
+    table = Table(title="Crypto Training Results")
+    table.add_column("Metric", style="cyan")
+    table.add_column("Value", justify="right")
+
+    for key, value in metrics.items():
+        if isinstance(value, float):
+            table.add_row(key, f"{value:.4f}")
+        else:
+            table.add_row(key, str(value))
+
+    console.print(table)
+    console.print(f"\n[green]Artifacts saved to {output_dir}[/]")
+
+
+@app.command()
+def backtest(
+    domain: str = typer.Argument("crypto", help="Domain to backtest (crypto)"),
+    start_year: int = typer.Option(2022, help="Start year for backtest"),
+    end_year: int = typer.Option(2025, help="End year for backtest"),
+    data_dir: str = typer.Option("data/crypto", help="Data directory"),
+) -> None:
+    """Run backtests for a domain."""
+    if domain != "crypto":
+        console.print(f"[red]Backtest not yet available for domain: {domain}[/]")
+        raise typer.Exit(1)
+
+    from sibyl.domains.crypto.backtest import CryptoBacktester
+
+    console.print("[bold green]Sibyl Backtest[/] — CRYPTO domain")
+    console.print(f"  Period:   [cyan]{start_year}-{end_year}[/]")
+    console.print(f"  Data dir: [cyan]{data_dir}[/]")
+    console.print()
+
+    backtester = CryptoBacktester(data_dir=data_dir)
+
+    try:
+        result = backtester.run(start_year=start_year, end_year=end_year)
+    except Exception as e:
+        console.print(f"[red]Backtest failed: {e}[/]")
+        raise typer.Exit(1) from e
+
+    # Display aggregate results
+    console.print()
+    table = Table(title="Backtest Results")
+    table.add_column("Metric", style="cyan")
+    table.add_column("Value", justify="right")
+
+    table.add_row("Total samples", str(result.n_total))
+    table.add_row("ML Accuracy", f"{result.ml_accuracy:.4f}")
+    table.add_row("ML AUC", f"{result.ml_auc:.4f}")
+    table.add_row("ML Brier", f"{result.ml_brier:.4f}")
+    table.add_row("Baseline Accuracy", f"{result.baseline_accuracy:.4f}")
+    table.add_row("Baseline Brier", f"{result.baseline_brier:.4f}")
+    table.add_row("ML beats baseline", str(result.ml_beats_baseline))
+
+    if result.kelly_roi:
+        for frac, roi in sorted(result.kelly_roi.items()):
+            table.add_row(f"Kelly {frac:.0%} ROI", f"{roi:.2%}")
+
+    console.print(table)
+
+    # Period breakdown
+    if result.periods:
+        console.print()
+        period_table = Table(title="Period Breakdown")
+        period_table.add_column("Period", style="cyan")
+        period_table.add_column("Accuracy", justify="right")
+        period_table.add_column("Brier", justify="right")
+        period_table.add_column("N", justify="right")
+
+        for period in result.periods:
+            period_table.add_row(
+                f"{period.start:%Y-%m-%d} → {period.end:%Y-%m-%d}",
+                f"{period.accuracy:.3f}",
+                f"{period.brier:.4f}",
+                str(period.n_samples),
+            )
+
+        console.print(period_table)
 
 
 @app.command()

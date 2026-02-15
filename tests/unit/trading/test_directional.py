@@ -474,6 +474,67 @@ class TestDirectionalWithRegistry:
         assert call_kwargs[1]["season"] == 2026
         assert call_kwargs[1]["week"] == 10
 
+    async def test_domain_context_merged_into_prediction(self, strategy, registry):
+        """Plugin.get_prediction_context() is called and merged into predict."""
+        import pandas as pd
+
+        # Make the plugin return domain-specific context
+        plugin = MagicMock()
+        prices_df = pd.DataFrame({"close": [95000.0]})
+        plugin.get_prediction_context.return_value = {"prices": prices_df, "extra": "val"}
+        registry.get_plugin.return_value = plugin
+
+        md = MarketData(
+            contract_id="KXSB-26-KC",
+            last_price_cents=10,
+            yes_bid_cents=9,
+            yes_ask_cents=11,
+            volume_24h=100,
+            open_interest=0,
+        )
+        ob = OrderBook(
+            contract_id="KXSB-26-KC",
+            yes_bids=[OrderBookLevel(price_cents=9, quantity=50)],
+            yes_asks=[OrderBookLevel(price_cents=11, quantity=50)],
+        )
+        await strategy.on_market_data("KXSB-26-KC", md, ob)
+
+        model = registry.get_model_for_contract.return_value
+        call_kwargs = model.predict_full.call_args[1]
+        assert call_kwargs["extra"] == "val"
+        # prices should be passed through
+        assert call_kwargs["prices"] is prices_df
+
+    async def test_domain_context_overrides_strategy_context(self, strategy, registry):
+        """Domain context takes precedence over strategy context."""
+        plugin = MagicMock()
+        plugin.get_prediction_context.return_value = {"season": 2099}
+        registry.get_plugin.return_value = plugin
+
+        strategy.set_context(season=2026, week=10)
+
+        md = MarketData(
+            contract_id="KXSB-26-KC",
+            last_price_cents=10,
+            yes_bid_cents=9,
+            yes_ask_cents=11,
+            volume_24h=100,
+            open_interest=0,
+        )
+        ob = OrderBook(
+            contract_id="KXSB-26-KC",
+            yes_bids=[OrderBookLevel(price_cents=9, quantity=50)],
+            yes_asks=[OrderBookLevel(price_cents=11, quantity=50)],
+        )
+        await strategy.on_market_data("KXSB-26-KC", md, ob)
+
+        model = registry.get_model_for_contract.return_value
+        call_kwargs = model.predict_full.call_args[1]
+        # Domain context overrides
+        assert call_kwargs["season"] == 2099
+        # Strategy context still present for non-overridden keys
+        assert call_kwargs["week"] == 10
+
 
 # ============================================================
 # Quantity sizing

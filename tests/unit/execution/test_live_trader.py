@@ -327,6 +327,69 @@ class TestKillSwitch:
 
 
 # ============================================================
+# Reconciliation
+# ============================================================
+
+
+class TestReconciliation:
+    async def test_reconciler_called_in_loop(self):
+        """Reconciliation loop calls reconciler.run() when provided."""
+        trader, mocks = _make_trader()
+        reconciler = AsyncMock()
+        report = MagicMock()
+        report.clean = True
+        report.discrepancies = []
+        report.critical_count = 0
+        reconciler.run.return_value = report
+        trader._reconciler = reconciler
+
+        # Simulate one reconciliation tick
+        trader._running = True
+        trader._config.reconciliation_interval_seconds = 0.01
+        import asyncio
+        task = asyncio.create_task(trader._reconciliation_loop())
+        await asyncio.sleep(0.05)
+        trader._running = False
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+
+        reconciler.run.assert_called_with(auto_fix=False)
+
+    async def test_fallback_without_reconciler(self):
+        """Without reconciler, falls back to basic position/balance check."""
+        trader, mocks = _make_trader()
+        assert trader._reconciler is None
+
+        trader._running = True
+        trader._config.reconciliation_interval_seconds = 0.01
+        import asyncio
+        task = asyncio.create_task(trader._reconciliation_loop())
+        await asyncio.sleep(0.05)
+        trader._running = False
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+
+        mocks["client"].get_positions.assert_called()
+        mocks["client"].get_balance_cents.assert_called()
+
+    async def test_price_feed_called_in_poll(self):
+        """Price feed update() is called at start of each poll cycle."""
+        trader, mocks = _make_trader()
+        price_feed = AsyncMock()
+        trader._price_feed = price_feed
+        await trader.start()
+        await trader._poll_cycle()
+        price_feed.update.assert_called_once_with(["KXNFL-KC"])
+        await trader.stop()
+
+
+# ============================================================
 # Stats
 # ============================================================
 

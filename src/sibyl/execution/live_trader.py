@@ -81,6 +81,8 @@ class LiveTrader:
         drawdown_monitor: DrawdownMonitor | None = None,
         trade_logger: TradeLogger | None = None,
         alert_manager: AlertManager | None = None,
+        reconciler: Any | None = None,
+        price_feed: Any | None = None,
     ):
         self._config = config
         self._client = client
@@ -91,6 +93,8 @@ class LiveTrader:
         self._drawdown_monitor = drawdown_monitor
         self._trade_logger = trade_logger
         self._alert_manager = alert_manager
+        self._reconciler = reconciler
+        self._price_feed = price_feed
 
         # State
         self._running = False
@@ -185,6 +189,13 @@ class LiveTrader:
         """Iterate over contracts, get market data, feed strategy."""
         self._cycles += 1
         contracts = self._config.contract_ids[: self._config.max_contracts_per_cycle]
+
+        # Update paper prices from real market data
+        if self._price_feed is not None:
+            try:
+                await self._price_feed.update(contracts)
+            except Exception:
+                logger.debug("Price feed update error", exc_info=True)
 
         for contract_id in contracts:
             if not self._running:
@@ -357,13 +368,28 @@ class LiveTrader:
                 if not self._running:
                     break
 
-                positions = await self._client.get_positions()
-                balance = await self._client.get_balance_cents()
-                logger.info(
-                    "Reconciliation: %d positions, balance=%d¢",
-                    len(positions),
-                    balance,
-                )
+                if self._reconciler is not None:
+                    report = await self._reconciler.run(auto_fix=False)
+                    logger.info(
+                        "Reconciliation: %s (%d discrepancies)",
+                        "CLEAN" if report.clean else "ISSUES",
+                        len(report.discrepancies),
+                    )
+                    if report.critical_count > 0 and self._alert_manager:
+                        self._alert_manager.alert_risk_breach(
+                            "reconciliation",
+                            f"{report.critical_count} critical discrepancies",
+                            "",
+                        )
+                else:
+                    # Fallback: basic position/balance check
+                    positions = await self._client.get_positions()
+                    balance = await self._client.get_balance_cents()
+                    logger.info(
+                        "Reconciliation: %d positions, balance=%d¢",
+                        len(positions),
+                        balance,
+                    )
             except asyncio.CancelledError:
                 break
             except Exception:

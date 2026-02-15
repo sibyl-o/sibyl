@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+from unittest.mock import MagicMock
+
+import pandas as pd
+
+from sibyl.domains.base import ContractMetadata
 from sibyl.domains.crypto.model import CryptoPredictionModel
 from sibyl.domains.crypto.parser import CryptoContractParser
 from sibyl.domains.crypto.plugin import CryptoDomainPlugin
@@ -33,6 +38,61 @@ class TestCryptoDomainPlugin:
         _ = plugin.get_model()  # Cache model
         plugin.configure({"model_dir": "/new/path"})
         assert plugin._model is None  # Reset
+
+
+class TestCryptoPredictionContext:
+    def test_empty_without_price_service(self):
+        plugin = CryptoDomainPlugin()
+        metadata = ContractMetadata(
+            domain="crypto", contract_type="price_above", raw_id="KXBTC-260215-T95000",
+            extra={"asset": "BTC", "strike": 95000},
+        )
+        assert plugin.get_prediction_context(metadata) == {}
+
+    def test_returns_prices_from_service(self):
+        price_service = MagicMock()
+        price_service.get_prices.return_value = pd.DataFrame({
+            "timestamp": pd.to_datetime(["2026-02-14"]),
+            "open": [95000.0], "high": [96000.0], "low": [94000.0],
+            "close": [95500.0], "volume": [1000.0],
+        })
+        plugin = CryptoDomainPlugin(price_service=price_service)
+        metadata = ContractMetadata(
+            domain="crypto", contract_type="price_above", raw_id="KXBTC-260215-T95000",
+            extra={"asset": "BTC", "strike": 95000},
+        )
+        ctx = plugin.get_prediction_context(metadata)
+        assert "prices" in ctx
+        assert "as_of" in ctx
+        assert len(ctx["prices"]) == 1
+        price_service.get_prices.assert_called_once_with("BTC")
+
+    def test_empty_when_service_returns_empty(self):
+        price_service = MagicMock()
+        price_service.get_prices.return_value = pd.DataFrame(
+            columns=["timestamp", "open", "high", "low", "close", "volume"]
+        )
+        plugin = CryptoDomainPlugin(price_service=price_service)
+        metadata = ContractMetadata(
+            domain="crypto", contract_type="price_above", raw_id="KXBTC-260215-T95000",
+            extra={"asset": "BTC", "strike": 95000},
+        )
+        assert plugin.get_prediction_context(metadata) == {}
+
+    def test_uses_asset_from_metadata(self):
+        price_service = MagicMock()
+        price_service.get_prices.return_value = pd.DataFrame({
+            "timestamp": pd.to_datetime(["2026-02-14"]),
+            "close": [2700.0], "open": [2700.0], "high": [2750.0],
+            "low": [2650.0], "volume": [500.0],
+        })
+        plugin = CryptoDomainPlugin(price_service=price_service)
+        metadata = ContractMetadata(
+            domain="crypto", contract_type="price_above", raw_id="KXETH-260215-T3000",
+            extra={"asset": "ETH", "strike": 3000},
+        )
+        plugin.get_prediction_context(metadata)
+        price_service.get_prices.assert_called_once_with("ETH")
 
 
 class TestRegistryIntegration:

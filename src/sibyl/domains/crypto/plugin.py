@@ -6,20 +6,30 @@ Handles BTC/ETH binary contracts on Kalshi prediction markets.
 
 from __future__ import annotations
 
-from typing import Any
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Any
 
-from sibyl.domains.base import ContractParser, DomainPlugin, PredictionModel
+from sibyl.domains.base import ContractMetadata, ContractParser, DomainPlugin, PredictionModel
 from sibyl.domains.crypto.parser import CryptoContractParser
+
+if TYPE_CHECKING:
+    from sibyl.domains.crypto.data.price_service import CryptoPriceService
 
 
 class CryptoDomainPlugin(DomainPlugin):
     """Crypto domain plugin -- BTC/ETH binary contracts."""
 
-    def __init__(self, model_dir: str = "", config: dict[str, Any] | None = None) -> None:
+    def __init__(
+        self,
+        model_dir: str = "",
+        config: dict[str, Any] | None = None,
+        price_service: CryptoPriceService | None = None,
+    ) -> None:
         self._model_dir = model_dir
         self._config = config or {}
         self._parser = CryptoContractParser()
         self._model: PredictionModel | None = None
+        self._price_service = price_service
 
     @property
     def name(self) -> str:
@@ -33,6 +43,16 @@ class CryptoDomainPlugin(DomainPlugin):
 
     def get_parser(self) -> ContractParser:
         return self._parser
+
+    def get_prediction_context(self, metadata: ContractMetadata) -> dict[str, Any]:
+        """Return OHLCV prices for the contract's asset."""
+        if self._price_service is None:
+            return {}
+        asset = metadata.extra.get("asset", "BTC")
+        prices = self._price_service.get_prices(asset)
+        if prices.empty:
+            return {}
+        return {"prices": prices, "as_of": datetime.now(UTC)}
 
     def configure(self, config: dict[str, Any]) -> None:
         self._config = config

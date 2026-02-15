@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from sibyl.domains.base import ContractParser, DomainPlugin, PredictionModel
+from sibyl.domains.base import ContractMetadata, ContractParser, DomainPlugin, PredictionModel
 from sibyl.domains.nfl.model import NFLPredictionModel
 from sibyl.domains.nfl.parser import NFLContractParser
 
@@ -125,6 +125,15 @@ class NFLDomainPlugin(DomainPlugin):
 
     def get_parser(self) -> ContractParser:
         return self._parser
+
+    def get_prediction_context(self, metadata: ContractMetadata) -> dict[str, Any]:
+        """Return NFL season/week context from stored config."""
+        ctx: dict[str, Any] = {}
+        if "season" in self._config:
+            ctx["season"] = self._config["season"]
+        if "week" in self._config:
+            ctx["week"] = self._config["week"]
+        return ctx
 
     def configure(self, config: dict[str, Any]) -> None:
         self._config = config

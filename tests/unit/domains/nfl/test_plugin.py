@@ -85,6 +85,32 @@ class TestNFLPlugin:
         assert plugin.feature_groups is NFL_FEATURE_GROUPS
 
 
+class TestNFLPredictionContext:
+    def test_empty_when_no_config(self):
+        """Returns empty dict when no season/week configured."""
+        from sibyl.domains.base import ContractMetadata
+        plugin = NFLDomainPlugin()
+        metadata = ContractMetadata(domain="nfl", contract_type="win", raw_id="KXNFL-26-WIN-KC")
+        assert plugin.get_prediction_context(metadata) == {}
+
+    def test_returns_season_week_from_config(self):
+        from sibyl.domains.base import ContractMetadata
+        plugin = NFLDomainPlugin()
+        plugin.configure({"model_dir": "", "season": 2026, "week": 5})
+        metadata = ContractMetadata(domain="nfl", contract_type="win", raw_id="KXNFL-26-WIN-KC")
+        ctx = plugin.get_prediction_context(metadata)
+        assert ctx["season"] == 2026
+        assert ctx["week"] == 5
+
+    def test_partial_config_only_season(self):
+        from sibyl.domains.base import ContractMetadata
+        plugin = NFLDomainPlugin()
+        plugin.configure({"season": 2026})
+        metadata = ContractMetadata(domain="nfl", contract_type="win", raw_id="KXNFL-26-WIN-KC")
+        ctx = plugin.get_prediction_context(metadata)
+        assert ctx == {"season": 2026}
+
+
 class TestNFLFeatureGroups:
     def test_critical_groups_exist(self):
         critical = [k for k, v in NFL_FEATURE_GROUPS.items() if v["critical"]]

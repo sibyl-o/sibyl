@@ -298,7 +298,11 @@ class DirectionalStrategy(TradingStrategy):
                 return None
 
             try:
-                result = model.predict_full(contract_id, metadata, **self._context)
+                # Merge strategy context with domain-specific context
+                plugin = self._registry.get_plugin(contract_id)
+                domain_ctx = plugin.get_prediction_context(metadata) if plugin else {}
+                context = {**self._context, **domain_ctx}
+                result = model.predict_full(contract_id, metadata, **context)
                 prob = float(result.get("probability", 0.5))
                 conf = float(result.get("confidence", 0.0))
 

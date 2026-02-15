@@ -145,6 +145,18 @@ class DomainPlugin(ABC):
     def get_parser(self) -> ContractParser:
         """Create or return the domain's contract parser."""
 
+    def get_prediction_context(self, metadata: ContractMetadata) -> dict[str, Any]:
+        """Return domain-specific context for predict_full().
+
+        Called by the strategy layer before each model prediction.
+        Domains override this to supply data the model needs:
+        - NFL: {"season": int, "week": int}
+        - Crypto: {"prices": pd.DataFrame, "as_of": datetime}
+
+        Default: empty dict (no extra context).
+        """
+        return {}
+
     def configure(self, config: dict[str, Any]) -> None:
         """Apply configuration to this plugin.
 

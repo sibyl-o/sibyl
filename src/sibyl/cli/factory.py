@@ -18,6 +18,7 @@ Usage:
 from __future__ import annotations
 
 import logging
+from typing import Any
 
 from sibyl.config.schema import SibylConfig
 from sibyl.domains.base import DomainPlugin
@@ -73,12 +74,18 @@ def create_market_client(config: SibylConfig, exchange: str, paper: bool) -> Mar
     raise ValueError(f"Unknown exchange: {exchange!r}. Valid: kalshi, polymarket")
 
 
-def create_domain_plugin(domain: str, config: SibylConfig) -> DomainPlugin:
+def create_domain_plugin(
+    domain: str,
+    config: SibylConfig,
+    *,
+    price_service: Any | None = None,
+) -> DomainPlugin:
     """Create and configure a domain plugin.
 
     Args:
         domain: Domain name ("nfl", "crypto").
         config: Sibyl configuration.
+        price_service: Optional CryptoPriceService for crypto domain.
 
     Returns:
         A configured DomainPlugin.
@@ -100,7 +107,7 @@ def create_domain_plugin(domain: str, config: SibylConfig) -> DomainPlugin:
         from sibyl.domains.crypto.plugin import CryptoDomainPlugin
 
         domain_cfg = config.domains.get("crypto")
-        crypto_plugin = CryptoDomainPlugin()
+        crypto_plugin = CryptoDomainPlugin(price_service=price_service)
         if domain_cfg:
             crypto_plugin.configure({"model_dir": domain_cfg.model_dir, **domain_cfg.extra})
         return crypto_plugin
@@ -111,6 +118,8 @@ def create_domain_plugin(domain: str, config: SibylConfig) -> DomainPlugin:
 def create_domain_registry(
     config: SibylConfig,
     domains: list[str] | None = None,
+    *,
+    price_service: Any | None = None,
 ) -> DomainRegistry:
     """Create a DomainRegistry with the specified domains registered.
 
@@ -118,6 +127,7 @@ def create_domain_registry(
         config: Sibyl configuration.
         domains: Domain names to register. If None, registers all
                  enabled domains from config.
+        price_service: Optional CryptoPriceService for crypto domain.
 
     Returns:
         A configured DomainRegistry.
@@ -133,7 +143,9 @@ def create_domain_registry(
 
     for domain_name in domains:
         try:
-            plugin = create_domain_plugin(domain_name, config)
+            plugin = create_domain_plugin(
+                domain_name, config, price_service=price_service,
+            )
             registry.register(plugin)
         except ValueError:
             logger.warning("Unknown domain %r, skipping", domain_name)
@@ -306,7 +318,24 @@ def create_live_trader(
 
     # Domain registry — register all requested domains
     domain_names = [d.strip() for d in domain.split(",")]
-    registry = create_domain_registry(config, domain_names)
+
+    # Create price service for crypto domain (paper mode)
+    crypto_price_service = None
+    if paper and "crypto" in domain_names:
+        from sibyl.domains.crypto.data.store import CryptoDataStore
+
+        data_dir = "data/crypto"
+        crypto_cfg = config.domains.get("crypto")
+        if crypto_cfg and "data_dir" in crypto_cfg.extra:
+            data_dir = crypto_cfg.extra["data_dir"]
+        store = CryptoDataStore(data_dir)
+        from sibyl.domains.crypto.data.price_service import CryptoPriceService
+        crypto_price_service = CryptoPriceService(store)
+        crypto_price_service.preload(["BTC", "ETH"])
+
+    registry = create_domain_registry(
+        config, domain_names, price_service=crypto_price_service,
+    )
 
     # Feature groups from first domain (for risk health checking)
     feature_groups = None
@@ -333,6 +362,22 @@ def create_live_trader(
     trade_logger = TradeLogger(TradeLoggerConfig(log_dir=config.monitoring.log_dir))
     alert_manager = AlertManager()
 
+    # Reconciliation
+    from sibyl.execution.reconciliation import Reconciler
+    reconciler = Reconciler(
+        client,
+        local_balance_cents=bankroll,
+    )
+
+    # Paper price feed for crypto
+    price_feed = None
+    if paper and crypto_price_service is not None:
+        from sibyl.execution.price_feed import PaperPriceFeed
+        from sibyl.markets.paper_client import PaperMarketClient as _PaperClient
+
+        if isinstance(client, _PaperClient):
+            price_feed = PaperPriceFeed(client, crypto_price_service, registry)
+
     # Trader config from [trader] section
     tc = config.trader
     mode = "paper" if paper else tc.mode
@@ -345,13 +390,26 @@ def create_live_trader(
         contract_ids=tc.contract_ids,
     )
 
-    # Seed paper contracts
+    # Seed paper contracts with BS-derived prices where possible
     if paper and trader_config.contract_ids:
         from sibyl.markets.paper_client import PaperMarketClient
 
         if isinstance(client, PaperMarketClient):
             for cid in trader_config.contract_ids:
                 client.register_contract(cid, mid_price_cents=50)
+            # Let price feed set real prices immediately
+            if price_feed is not None:
+                import asyncio
+                try:
+                    loop = asyncio.get_event_loop()
+                    if loop.is_running():
+                        pass  # Will update on first poll cycle
+                    else:
+                        loop.run_until_complete(
+                            price_feed.update(trader_config.contract_ids)
+                        )
+                except RuntimeError:
+                    pass  # No event loop — prices update on first poll
 
     return LiveTrader(
         config=trader_config,
@@ -363,4 +421,6 @@ def create_live_trader(
         drawdown_monitor=drawdown_monitor,
         trade_logger=trade_logger,
         alert_manager=alert_manager,
+        reconciler=reconciler,
+        price_feed=price_feed,
     )
