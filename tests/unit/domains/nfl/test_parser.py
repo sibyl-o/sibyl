@@ -33,6 +33,15 @@ class TestCanHandle:
     def test_partial_prefix(self, parser):
         assert not parser.can_handle("KXNF")
 
+    def test_super_bowl_prefix(self, parser):
+        assert parser.can_handle("KXSB-25-KC")
+
+    def test_afc_prefix(self, parser):
+        assert parser.can_handle("KXAFC-25-BUF")
+
+    def test_nfc_prefix(self, parser):
+        assert parser.can_handle("KXNFC-25-PHI")
+
 
 # ============================================================
 # Win contracts
@@ -100,6 +109,136 @@ class TestTotalParsing:
 
 
 # ============================================================
+# Win total contracts
+# ============================================================
+
+
+class TestWinTotalParsing:
+    def test_over(self, parser):
+        meta = parser.parse("KXNFL-26-WINTOTAL-KC-O11.5")
+        assert meta is not None
+        assert meta.contract_type == "win_total"
+        assert meta.extra["team"] == "KC"
+        assert meta.extra["direction"] == "over"
+        assert meta.extra["line"] == 11.5
+        assert meta.extra["season"] == 2026
+
+    def test_under(self, parser):
+        meta = parser.parse("KXNFL-26-WINTOTAL-NYJ-U6.5")
+        assert meta is not None
+        assert meta.contract_type == "win_total"
+        assert meta.extra["team"] == "NYJ"
+        assert meta.extra["direction"] == "under"
+        assert meta.extra["line"] == 6.5
+
+    def test_game_key(self, parser):
+        meta = parser.parse("KXNFL-26-WINTOTAL-KC-O11.5")
+        assert meta is not None
+        assert meta.extra["game_key"] == "2026-WINTOTAL-KC-O11.5"
+
+
+# ============================================================
+# Super Bowl futures
+# ============================================================
+
+
+class TestSuperBowlParsing:
+    def test_basic(self, parser):
+        meta = parser.parse("KXSB-25-KC")
+        assert meta is not None
+        assert meta.domain == "nfl"
+        assert meta.contract_type == "super_bowl"
+        assert meta.extra["team"] == "KC"
+        assert meta.extra["season"] == 2025
+
+    def test_game_key(self, parser):
+        meta = parser.parse("KXSB-26-PHI")
+        assert meta is not None
+        assert meta.extra["game_key"] == "2026-SB-PHI"
+
+    def test_two_letter_team(self, parser):
+        meta = parser.parse("KXSB-26-KC")
+        assert meta is not None
+        assert meta.extra["team"] == "KC"
+
+    def test_three_letter_team(self, parser):
+        meta = parser.parse("KXSB-26-BUF")
+        assert meta is not None
+        assert meta.extra["team"] == "BUF"
+
+
+# ============================================================
+# Conference championship futures
+# ============================================================
+
+
+class TestConferenceParsing:
+    def test_afc(self, parser):
+        meta = parser.parse("KXAFC-25-BUF")
+        assert meta is not None
+        assert meta.contract_type == "afc_championship"
+        assert meta.extra["team"] == "BUF"
+        assert meta.extra["conference"] == "AFC"
+        assert meta.extra["season"] == 2025
+
+    def test_nfc(self, parser):
+        meta = parser.parse("KXNFC-25-DET")
+        assert meta is not None
+        assert meta.contract_type == "nfc_championship"
+        assert meta.extra["team"] == "DET"
+        assert meta.extra["conference"] == "NFC"
+
+    def test_afc_game_key(self, parser):
+        meta = parser.parse("KXAFC-26-KC")
+        assert meta is not None
+        assert meta.extra["game_key"] == "2026-AFC-KC"
+
+    def test_nfc_game_key(self, parser):
+        meta = parser.parse("KXNFC-26-SF")
+        assert meta is not None
+        assert meta.extra["game_key"] == "2026-NFC-SF"
+
+
+# ============================================================
+# Division futures
+# ============================================================
+
+
+class TestDivisionParsing:
+    def test_basic(self, parser):
+        meta = parser.parse("KXNFLDIV-26-AFCW-KC")
+        assert meta is not None
+        assert meta.contract_type == "division"
+        assert meta.extra["team"] == "KC"
+        assert meta.extra["division"] == "AFCW"
+        assert meta.extra["season"] == 2026
+
+    def test_game_key(self, parser):
+        meta = parser.parse("KXNFLDIV-26-NFCN-DET")
+        assert meta is not None
+        assert meta.extra["game_key"] == "2026-DIV-NFCN-DET"
+
+
+# ============================================================
+# MVP futures
+# ============================================================
+
+
+class TestMVPParsing:
+    def test_basic(self, parser):
+        meta = parser.parse("KXNFLMVP-26-patrick-mahomes")
+        assert meta is not None
+        assert meta.contract_type == "mvp"
+        assert meta.extra["player_slug"] == "patrick-mahomes"
+        assert meta.extra["season"] == 2026
+
+    def test_game_key(self, parser):
+        meta = parser.parse("KXNFLMVP-26-josh-allen")
+        assert meta is not None
+        assert meta.extra["game_key"] == "2026-MVP-josh-allen"
+
+
+# ============================================================
 # Edge cases
 # ============================================================
 
@@ -114,3 +253,13 @@ class TestEdgeCases:
         meta = parser.parse("KXNFL-26-WIN-KC")
         assert meta is not None
         assert meta.cache_key == "nfl:KXNFL-26-WIN-KC"
+
+    def test_sb_cache_key(self, parser):
+        meta = parser.parse("KXSB-26-KC")
+        assert meta is not None
+        assert meta.cache_key == "nfl:KXSB-26-KC"
+
+    def test_raw_id_preserved(self, parser):
+        meta = parser.parse("KXSB-26-KC")
+        assert meta is not None
+        assert meta.raw_id == "KXSB-26-KC"

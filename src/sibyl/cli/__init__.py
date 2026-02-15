@@ -14,10 +14,14 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import typer
 from rich.console import Console
 from rich.table import Table
+
+if TYPE_CHECKING:
+    from sibyl.domains.nfl.market_scanner import ScanResult, ScanSummary
 
 
 def _bootstrap_env() -> None:
@@ -634,6 +638,141 @@ def train(
 
     console.print(table)
     console.print(f"\n[green]Artifacts saved to {output_dir}[/]")
+
+
+@app.command()
+def markets(
+    action: str = typer.Argument(help="Action: scan, event"),
+    domain: str = typer.Option("nfl", help="Domain to scan"),
+    exchange: str = typer.Option("kalshi", help="Exchange to scan"),
+    event_ticker: str | None = typer.Option(
+        None, "--event", help="Event ticker (for 'event' action)",
+    ),
+    demo: bool = typer.Option(True, help="Use demo API (default True)"),
+    output: str | None = typer.Option(None, "-o", "--output", help="Write results to JSON file"),
+    show_all: bool = typer.Option(False, "--all", help="Include inactive/settled markets"),
+) -> None:
+    """Discover prediction markets on an exchange."""
+    import asyncio
+
+    if domain != "nfl":
+        console.print(f"[red]Unknown domain: {domain}[/]")
+        raise typer.Exit(1)
+    if exchange != "kalshi":
+        console.print(f"[red]Unknown exchange: {exchange}[/]")
+        raise typer.Exit(1)
+
+    async def _run_scan() -> None:
+        from sibyl.domains.nfl.market_scanner import NFLMarketScanner
+        from sibyl.exchanges.kalshi.auth import KalshiAuth
+        from sibyl.exchanges.kalshi.client import KalshiClient as KClient
+
+        auth = KalshiAuth.from_env()
+        client = KClient(auth=auth, demo=demo)
+        scanner = NFLMarketScanner(client)
+
+        try:
+            if action == "event" and event_ticker:
+                console.print(f"[bold green]Scanning event[/] [cyan]{event_ticker}[/]")
+                results = await scanner.scan_event(event_ticker)
+                _display_scan_results(results, output)
+            elif action == "scan":
+                console.print("[bold green]Scanning Kalshi[/] for NFL markets...")
+                status_filter = None if show_all else "open"
+                summary = await scanner.scan(
+                    status=status_filter, include_inactive=show_all,
+                )
+                _display_scan_summary(summary, output)
+            else:
+                console.print(
+                    "[red]Usage: sibyl markets scan"
+                    " | sibyl markets event --event KXSB-25[/]",
+                )
+                raise typer.Exit(1)
+        finally:
+            await client.close()
+
+    try:
+        asyncio.run(_run_scan())
+    except KeyboardInterrupt:
+        console.print("\n[yellow]Interrupted.[/]")
+
+
+def _display_scan_summary(summary: ScanSummary, output: str | None) -> None:
+    """Display scan summary with rich tables."""
+    console.print("\n[bold]Scan Results[/]")
+    console.print(f"  Events searched: [cyan]{summary.events_searched}[/]")
+    console.print(f"  Markets found:   [cyan]{summary.markets_found}[/]")
+    console.print(f"  Markets parsed:  [cyan]{summary.markets_parsed}[/]")
+
+    groups = summary.by_group
+    for group_name, markets in sorted(groups.items()):
+        console.print(f"\n[bold yellow]{group_name.upper()}[/] ({len(markets)} markets)")
+        table = Table()
+        table.add_column("Ticker", style="cyan", max_width=40)
+        table.add_column("Title", max_width=50)
+        table.add_column("Bid", justify="right")
+        table.add_column("Ask", justify="right")
+        table.add_column("Vol", justify="right")
+        table.add_column("Parsed", justify="center")
+
+        for mkt in sorted(markets, key=lambda m: m.volume, reverse=True):
+            parsed_icon = "[green]Y[/]" if mkt.parsed else "[dim]-[/]"
+            table.add_row(
+                mkt.ticker,
+                mkt.title[:50],
+                str(mkt.yes_bid) if mkt.yes_bid else "-",
+                str(mkt.yes_ask) if mkt.yes_ask else "-",
+                str(mkt.volume) if mkt.volume else "-",
+                parsed_icon,
+            )
+        console.print(table)
+
+    if output:
+        _write_scan_json(summary.markets, output)
+
+
+def _display_scan_results(results: list[ScanResult], output: str | None) -> None:
+    """Display a list of ScanResult items."""
+    console.print(f"\n[bold]{len(results)} markets found[/]")
+
+    table = Table()
+    table.add_column("Ticker", style="cyan", max_width=40)
+    table.add_column("Title", max_width=50)
+    table.add_column("Bid", justify="right")
+    table.add_column("Ask", justify="right")
+    table.add_column("Vol", justify="right")
+    table.add_column("Type", style="yellow")
+
+    for mkt in sorted(results, key=lambda m: m.volume, reverse=True):
+        table.add_row(
+            mkt.ticker,
+            mkt.title[:50],
+            str(mkt.yes_bid) if mkt.yes_bid else "-",
+            str(mkt.yes_ask) if mkt.yes_ask else "-",
+            str(mkt.volume) if mkt.volume else "-",
+            mkt.market_group,
+        )
+    console.print(table)
+
+    if output:
+        _write_scan_json(results, output)
+
+
+def _write_scan_json(results: list[ScanResult], path: str) -> None:
+    """Write scan results to a JSON file."""
+    from dataclasses import asdict
+
+    data = []
+    for r in results:
+        d = asdict(r)
+        # ContractMetadata is not JSON-serializable directly
+        if d.get("parsed"):
+            d["parsed"] = asdict(d["parsed"])
+        data.append(d)
+
+    Path(path).write_text(json.dumps(data, indent=2, default=str))
+    console.print(f"\n[green]Results written to {path}[/]")
 
 
 @app.command()
