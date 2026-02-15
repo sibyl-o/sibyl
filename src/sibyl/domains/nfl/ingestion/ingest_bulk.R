@@ -20,6 +20,23 @@ suppressPackageStartupMessages({
   library(RPostgres)
 })
 
+# Load .env if DB_PASSWORD not already set
+local({
+  for (d in c(".", "..", "../..", "../../..", "../../../..")) {
+    f <- file.path(d, ".env")
+    if (file.exists(f)) {
+      for (ln in readLines(f, warn = FALSE)) {
+        if (grepl("^[A-Z_]+=", ln)) {
+          kv <- regmatches(ln, regexec("^([A-Z_]+)=(.*)", ln))[[1]]
+          if (length(kv) == 3 && Sys.getenv(kv[2], "") == "")
+            do.call(Sys.setenv, setNames(list(kv[3]), kv[2]))
+        }
+      }
+      break
+    }
+  }
+})
+
 # --- Parse arguments ---
 args <- commandArgs(trailingOnly = TRUE)
 seasons_arg <- NULL
@@ -41,7 +58,11 @@ con <- dbConnect(
   port     = as.integer(Sys.getenv("DB_PORT", "5544")),
   dbname   = Sys.getenv("DB_NAME", "devdb01"),
   user     = Sys.getenv("DB_USER", "dro"),
-  password = Sys.getenv("DB_PASSWORD", "sicillionbillions")
+  password = {
+    p <- Sys.getenv("DB_PASSWORD", "")
+    if (nchar(p) == 0) stop("DB_PASSWORD environment variable is required")
+    p
+  }
 )
 on.exit(dbDisconnect(con))
 
@@ -74,9 +95,16 @@ safe_ingest <- function(table_name, load_fn, seasons, transform_fn = identity) {
       next
     }
 
-    dbExecute(con, sprintf("DELETE FROM %s WHERE season = %d", table_name, yr))
-    dbWriteTable(con, table_name, as.data.frame(data), append = TRUE, row.names = FALSE)
-    cat(sprintf("    -> %d records for %d\n", nrow(data), yr))
+    dbBegin(con)
+    tryCatch({
+      dbExecute(con, sprintf("DELETE FROM %s WHERE season = %d", table_name, yr))
+      dbWriteTable(con, table_name, as.data.frame(data), append = TRUE, row.names = FALSE)
+      dbCommit(con)
+      cat(sprintf("    Committed season %d: %d records\n", yr, nrow(data)))
+    }, error = function(e) {
+      dbRollback(con)
+      cat(sprintf("    ERROR: Rolled back season %d: %s\n", yr, e$message))
+    })
   }
 }
 
@@ -126,7 +154,7 @@ ingest_rosters <- function(seasons) {
           game_type           = as.character(game_type)
         ) |>
         filter(!is.na(gsis_id)) |>
-        distinct(season, week, team, gsis_id, .keep_all = TRUE)
+        distinct(season, week, game_type, team, gsis_id, .keep_all = TRUE)
     }
   )
 }
@@ -137,19 +165,23 @@ ingest_rosters <- function(seasons) {
 # ============================================================
 
 ingest_snap_counts <- function(seasons) {
+  # Actual DB PK: (pfr_player_id, game_id)
+  # Actual DB columns include game_type and opponent
   safe_ingest("snap_counts",
     load_fn = function(yr) nflreadr::load_snap_counts(seasons = yr),
     seasons = seasons[seasons >= 2012],
     transform_fn = function(data, yr) {
       data |>
         transmute(
+          pfr_player_id   = as.character(pfr_player_id),
+          game_id         = as.character(game_id),
           season          = as.integer(season),
           week            = as.integer(week),
-          game_id         = as.character(game_id),
-          team            = as.character(team),
+          game_type       = as.character(game_type),
           player          = as.character(player),
           position        = as.character(position),
-          pfr_player_id   = as.character(pfr_player_id),
+          team            = as.character(team),
+          opponent        = as.character(opponent),
           offense_snaps   = as.integer(offense_snaps),
           offense_pct     = as.numeric(offense_pct),
           defense_snaps   = as.integer(defense_snaps),
@@ -157,7 +189,8 @@ ingest_snap_counts <- function(seasons) {
           st_snaps        = as.integer(st_snaps),
           st_pct          = as.numeric(st_pct)
         ) |>
-        filter(!is.na(pfr_player_id))
+        filter(!is.na(pfr_player_id), !is.na(game_id)) |>
+        distinct(pfr_player_id, game_id, .keep_all = TRUE)
     }
   )
 }
@@ -315,11 +348,18 @@ ingest_combine <- function(seasons) {
     distinct(season, player_name, .keep_all = TRUE) |>
     as.data.frame()
 
-  for (yr in unique(data$season)) {
-    dbExecute(con, sprintf("DELETE FROM combine WHERE season = %d", yr))
-  }
-  dbWriteTable(con, "combine", data, append = TRUE, row.names = FALSE)
-  cat(sprintf("  -> %d combine records written\n", nrow(data)))
+  dbBegin(con)
+  tryCatch({
+    for (yr in unique(data$season)) {
+      dbExecute(con, sprintf("DELETE FROM combine WHERE season = %d", yr))
+    }
+    dbWriteTable(con, "combine", data, append = TRUE, row.names = FALSE)
+    dbCommit(con)
+    cat(sprintf("  Committed: %d combine records written\n", nrow(data)))
+  }, error = function(e) {
+    dbRollback(con)
+    cat(sprintf("  ERROR: Rolled back combine: %s\n", e$message))
+  })
 }
 
 
@@ -428,11 +468,18 @@ ingest_ftn_charting <- function(seasons) {
     return()
   }
 
-  for (yr in unique(data$season)) {
-    dbExecute(con, sprintf("DELETE FROM ftn_charting WHERE season = %d", yr))
-  }
-  dbWriteTable(con, "ftn_charting", data, append = TRUE, row.names = FALSE)
-  cat(sprintf("  -> %d FTN charting records written\n", nrow(data)))
+  dbBegin(con)
+  tryCatch({
+    for (yr in unique(data$season)) {
+      dbExecute(con, sprintf("DELETE FROM ftn_charting WHERE season = %d", yr))
+    }
+    dbWriteTable(con, "ftn_charting", data, append = TRUE, row.names = FALSE)
+    dbCommit(con)
+    cat(sprintf("  Committed: %d FTN charting records written\n", nrow(data)))
+  }, error = function(e) {
+    dbRollback(con)
+    cat(sprintf("  ERROR: Rolled back ftn_charting: %s\n", e$message))
+  })
 }
 
 
@@ -441,24 +488,40 @@ ingest_ftn_charting <- function(seasons) {
 # ============================================================
 
 ingest_participation <- function(seasons) {
+  # Actual DB has many more columns including NGS tracking data and
+  # player name/position/number lists
   safe_ingest("participation",
     load_fn = function(yr) nflreadr::load_participation(seasons = yr),
     seasons = seasons[seasons >= 2016],
     transform_fn = function(data, yr) {
       data |>
         transmute(
-          nflverse_game_id      = as.character(nflverse_game_id),
-          play_id               = as.integer(play_id),
-          possession_team       = as.character(possession_team),
-          offense_formation     = as.character(offense_formation),
-          offense_personnel     = as.character(offense_personnel),
-          defenders_in_box      = as.integer(defenders_in_box),
-          defense_personnel     = as.character(defense_personnel),
-          number_of_pass_rushers = as.integer(number_of_pass_rushers),
-          offense_players       = as.character(offense_players),
-          defense_players       = as.character(defense_players),
-          n_offense             = as.integer(n_offense),
-          n_defense             = as.integer(n_defense)
+          nflverse_game_id       = as.character(nflverse_game_id),
+          old_game_id            = as.character(old_game_id),
+          play_id                = as.integer(play_id),
+          possession_team        = as.character(possession_team),
+          offense_formation      = as.character(offense_formation),
+          offense_personnel      = as.character(offense_personnel),
+          defenders_in_box       = as.integer(defenders_in_box),
+          defense_personnel      = as.character(defense_personnel),
+          number_of_pass_rushers  = as.integer(number_of_pass_rushers),
+          players_on_play        = as.character(players_on_play),
+          offense_players        = as.character(offense_players),
+          defense_players        = as.character(defense_players),
+          n_offense              = as.integer(n_offense),
+          n_defense              = as.integer(n_defense),
+          ngs_air_yards          = as.numeric(ngs_air_yards),
+          time_to_throw          = as.numeric(time_to_throw),
+          was_pressure           = as.logical(was_pressure),
+          route                  = as.character(route),
+          defense_man_zone_type  = as.character(defense_man_zone_type),
+          defense_coverage_type  = as.character(defense_coverage_type),
+          offense_names          = as.character(offense_names),
+          defense_names          = as.character(defense_names),
+          offense_positions      = as.character(offense_positions),
+          defense_positions      = as.character(defense_positions),
+          offense_numbers        = as.character(offense_numbers),
+          defense_numbers        = as.character(defense_numbers)
         )
     }
   )

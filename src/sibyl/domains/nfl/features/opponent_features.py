@@ -534,12 +534,12 @@ class OpponentFeatureExtractor:
         query = f"""
         SELECT
             "down",
-            CASE WHEN pass = 1 THEN 'pass' ELSE 'rush' END as play_type,
+            CASE WHEN "pass" = true THEN 'pass' ELSE 'rush' END as play_type,
             AVG(epa) as avg_epa
         FROM plays
         WHERE game_id = ANY(%s)
           AND {team_col} = %s
-          AND (pass = 1 OR rush = 1)
+          AND ("pass" = true OR rush = true)
           AND epa IS NOT NULL
           AND "down" BETWEEN 1 AND 4
         GROUP BY "down", play_type;
@@ -564,15 +564,15 @@ class OpponentFeatureExtractor:
         team_col = "posteam" if is_offense else "defteam"
         query = f"""
         SELECT
-            AVG(CASE WHEN touchdown = 1 THEN 1.0 ELSE 0.0 END) as td_rate,
+            AVG(CASE WHEN touchdown = true THEN 1.0 ELSE 0.0 END) as td_rate,
             AVG(epa) as avg_epa,
-            AVG(CASE WHEN pass = 1 THEN 1.0 ELSE 0.0 END) as pass_rate,
-            AVG(CASE WHEN rush = 1 THEN 1.0 ELSE 0.0 END) as rush_rate
+            AVG(CASE WHEN "pass" = true THEN 1.0 ELSE 0.0 END) as pass_rate,
+            AVG(CASE WHEN rush = true THEN 1.0 ELSE 0.0 END) as rush_rate
         FROM plays
         WHERE game_id = ANY(%s)
           AND {team_col} = %s
           AND yardline_100 <= 20
-          AND (pass = 1 OR rush = 1)
+          AND ("pass" = true OR rush = true)
           AND epa IS NOT NULL;
         """
 
@@ -600,15 +600,15 @@ class OpponentFeatureExtractor:
         team_col = "posteam" if is_offense else "defteam"
         query = f"""
         SELECT
-            AVG(CASE WHEN third_down_converted = 1 THEN 1.0 ELSE 0.0 END) as conv_rate,
+            AVG(CASE WHEN third_down_converted = true THEN 1.0 ELSE 0.0 END) as conv_rate,
             AVG(epa) as avg_epa,
-            AVG(CASE WHEN pass = 1 THEN 1.0 ELSE 0.0 END) as pass_rate,
-            AVG(CASE WHEN rush = 1 THEN 1.0 ELSE 0.0 END) as rush_rate
+            AVG(CASE WHEN "pass" = true THEN 1.0 ELSE 0.0 END) as pass_rate,
+            AVG(CASE WHEN rush = true THEN 1.0 ELSE 0.0 END) as rush_rate
         FROM plays
         WHERE game_id = ANY(%s)
           AND {team_col} = %s
           AND "down" = 3
-          AND (pass = 1 OR rush = 1)
+          AND ("pass" = true OR rush = true)
           AND epa IS NOT NULL;
         """
 
@@ -642,13 +642,13 @@ class OpponentFeatureExtractor:
         query = f"""
         SELECT
             AVG(epa) as off_epa,
-            AVG(CASE WHEN pass = 1 THEN epa ELSE NULL END) as pass_epa,
-            AVG(CASE WHEN rush = 1 THEN epa ELSE NULL END) as rush_epa
+            AVG(CASE WHEN "pass" = true THEN epa ELSE NULL END) as pass_epa,
+            AVG(CASE WHEN rush = true THEN epa ELSE NULL END) as rush_epa
         FROM plays
         WHERE game_id = ANY(%s)
           AND {team_col} = %s
           AND "down" = ANY(%s)
-          AND (pass = 1 OR rush = 1)
+          AND ("pass" = true OR rush = true)
           AND epa IS NOT NULL;
         """
 
@@ -674,13 +674,14 @@ class OpponentFeatureExtractor:
 
         query = """
         SELECT
-            AVG(CASE WHEN touchdown = 1 THEN 1.0 ELSE 0.0 END) as td_rate,
+            AVG(CASE WHEN touchdown = true THEN 1.0 ELSE 0.0 END) as td_rate,
             AVG(CASE WHEN field_goal_result = 'made' THEN 1.0 ELSE 0.0 END) as fg_rate,
-            AVG(CASE WHEN interception = 1 OR fumble_lost = 1 THEN 1.0 ELSE 0.0 END) as to_rate
+            AVG(CASE WHEN interception = true OR fumble_lost = true
+                THEN 1.0 ELSE 0.0 END) as to_rate
         FROM plays
         WHERE game_id = ANY(%s)
           AND posteam = %s
-          AND (pass = 1 OR rush = 1)
+          AND ("pass" = true OR rush = true)
           AND epa IS NOT NULL;
         """
 
@@ -712,13 +713,14 @@ class OpponentFeatureExtractor:
 
         query = """
         SELECT
-            AVG(CASE WHEN touchdown = 1 THEN 1.0 ELSE 0.0 END) as td_rate,
+            AVG(CASE WHEN touchdown = true THEN 1.0 ELSE 0.0 END) as td_rate,
             AVG(CASE WHEN field_goal_result = 'made' THEN 1.0 ELSE 0.0 END) as fg_rate,
-            AVG(CASE WHEN interception = 1 OR fumble_lost = 1 THEN 1.0 ELSE 0.0 END) as to_rate
+            AVG(CASE WHEN interception = true OR fumble_lost = true
+                THEN 1.0 ELSE 0.0 END) as to_rate
         FROM plays
         WHERE game_id = ANY(%s)
           AND defteam = %s
-          AND (pass = 1 OR rush = 1)
+          AND ("pass" = true OR rush = true)
           AND epa IS NOT NULL;
         """
 
@@ -752,19 +754,19 @@ class OpponentFeatureExtractor:
 
         query = """
         SELECT
-            AVG(CASE WHEN pass = 1 THEN 1.0 ELSE 0.0 END) as pass_rate,
-            AVG(CASE WHEN pass = 1 AND score_differential BETWEEN -7 AND 7
+            AVG(CASE WHEN "pass" = true THEN 1.0 ELSE 0.0 END) as pass_rate,
+            AVG(CASE WHEN "pass" = true AND score_differential BETWEEN -7 AND 7
                       AND half_seconds_remaining > 300
                  THEN 1.0
-                 WHEN rush = 1 AND score_differential BETWEEN -7 AND 7
+                 WHEN rush = true AND score_differential BETWEEN -7 AND 7
                       AND half_seconds_remaining > 300
                  THEN 0.0
                  ELSE NULL END) as neutral_pass_rate,
-            AVG(CASE WHEN rush = 1 THEN epa ELSE NULL END) as rush_epa
+            AVG(CASE WHEN rush = true THEN epa ELSE NULL END) as rush_epa
         FROM plays
         WHERE game_id = ANY(%s)
           AND posteam = %s
-          AND (pass = 1 OR rush = 1)
+          AND ("pass" = true OR rush = true)
           AND epa IS NOT NULL;
         """
 
@@ -800,13 +802,13 @@ class OpponentFeatureExtractor:
         query = f"""
         SELECT
             AVG(p.epa) as off_epa,
-            AVG(CASE WHEN p.pass = 1 THEN p.epa ELSE NULL END) as pass_epa,
-            AVG(CASE WHEN p.rush = 1 THEN p.epa ELSE NULL END) as rush_epa,
+            AVG(CASE WHEN p."pass" = true THEN p.epa ELSE NULL END) as pass_epa,
+            AVG(CASE WHEN p.rush = true THEN p.epa ELSE NULL END) as rush_epa,
             AVG(CASE WHEN p.epa > 0 THEN 1.0 ELSE 0.0 END) as success_rate,
-            AVG(CASE WHEN p.yardline_100 <= 20 AND p.touchdown = 1 THEN 1.0
+            AVG(CASE WHEN p.yardline_100 <= 20 AND p.touchdown = true THEN 1.0
                       WHEN p.yardline_100 <= 20 THEN 0.0
                       ELSE NULL END) as rz_td_rate,
-            AVG(CASE WHEN p."down" = 3 AND p.third_down_converted = 1 THEN 1.0
+            AVG(CASE WHEN p."down" = 3 AND p.third_down_converted = true THEN 1.0
                       WHEN p."down" = 3 THEN 0.0
                       ELSE NULL END) as third_down_conv
         FROM plays p
@@ -814,7 +816,7 @@ class OpponentFeatureExtractor:
         WHERE p.game_id = ANY(%s)
           AND g.{loc_col} = %s
           AND p.posteam = %s
-          AND (p.pass = 1 OR p.rush = 1)
+          AND (p."pass" = true OR p.rush = true)
           AND p.epa IS NOT NULL;
         """
 
@@ -926,10 +928,10 @@ class OpponentFeatureExtractor:
         SELECT
             AVG(p.epa) as league_avg_epa,
             STDDEV(p.epa) as league_std_epa,
-            AVG(CASE WHEN p.pass = 1 THEN p.epa ELSE NULL END) as league_avg_pass_epa,
-            STDDEV(CASE WHEN p.pass = 1 THEN p.epa ELSE NULL END) as league_std_pass_epa,
-            AVG(CASE WHEN p.rush = 1 THEN p.epa ELSE NULL END) as league_avg_rush_epa,
-            STDDEV(CASE WHEN p.rush = 1 THEN p.epa ELSE NULL END) as league_std_rush_epa
+            AVG(CASE WHEN p."pass" = true THEN p.epa ELSE NULL END) as league_avg_pass_epa,
+            STDDEV(CASE WHEN p."pass" = true THEN p.epa ELSE NULL END) as league_std_pass_epa,
+            AVG(CASE WHEN p.rush = true THEN p.epa ELSE NULL END) as league_avg_rush_epa,
+            STDDEV(CASE WHEN p.rush = true THEN p.epa ELSE NULL END) as league_std_rush_epa
         FROM plays p
         INNER JOIN games g ON p.game_id = g.game_id
         WHERE (
@@ -937,7 +939,7 @@ class OpponentFeatureExtractor:
                 OR (g.season = %s AND g.week < %s)
               )
           AND g.game_type = 'REG'
-          AND (p.pass = 1 OR p.rush = 1)
+          AND (p."pass" = true OR p.rush = true)
           AND p.epa IS NOT NULL;
         """
 
@@ -1009,12 +1011,12 @@ class OpponentFeatureExtractor:
         SELECT
             game_id,
             AVG(epa) as avg_off_epa,
-            AVG(CASE WHEN pass = 1 THEN epa ELSE NULL END) as avg_pass_epa,
-            AVG(CASE WHEN rush = 1 THEN epa ELSE NULL END) as avg_rush_epa
+            AVG(CASE WHEN "pass" = true THEN epa ELSE NULL END) as avg_pass_epa,
+            AVG(CASE WHEN rush = true THEN epa ELSE NULL END) as avg_rush_epa
         FROM plays
         WHERE game_id = ANY(%s)
           AND posteam = %s
-          AND (pass = 1 OR rush = 1)
+          AND ("pass" = true OR rush = true)
           AND epa IS NOT NULL
         GROUP BY game_id;
         """
@@ -1099,12 +1101,12 @@ class OpponentFeatureExtractor:
         SELECT
             game_id,
             AVG(epa) as avg_epa_allowed,
-            AVG(CASE WHEN pass = 1 THEN epa ELSE NULL END) as avg_pass_epa_allowed,
-            AVG(CASE WHEN rush = 1 THEN epa ELSE NULL END) as avg_rush_epa_allowed
+            AVG(CASE WHEN "pass" = true THEN epa ELSE NULL END) as avg_pass_epa_allowed,
+            AVG(CASE WHEN rush = true THEN epa ELSE NULL END) as avg_rush_epa_allowed
         FROM plays
         WHERE game_id = ANY(%s)
           AND defteam = %s
-          AND (pass = 1 OR rush = 1)
+          AND ("pass" = true OR rush = true)
           AND epa IS NOT NULL
         GROUP BY game_id;
         """

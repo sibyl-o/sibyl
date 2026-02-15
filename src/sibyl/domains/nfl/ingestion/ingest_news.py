@@ -191,7 +191,7 @@ class NewsIngester:
                 %(headline)s, %(body)s, %(source)s, %(published_at)s,
                 %(sentiment_score)s, %(injury_mentions)s
             )
-            ON CONFLICT DO NOTHING
+            ON CONFLICT (team, season, week, headline) DO NOTHING
         """
         stored = 0
         for row in rows:

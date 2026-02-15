@@ -15,6 +15,23 @@ suppressPackageStartupMessages({
   library(RPostgres)
 })
 
+# Load .env if DB_PASSWORD not already set
+local({
+  for (d in c(".", "..", "../..", "../../..", "../../../..")) {
+    f <- file.path(d, ".env")
+    if (file.exists(f)) {
+      for (ln in readLines(f, warn = FALSE)) {
+        if (grepl("^[A-Z_]+=", ln)) {
+          kv <- regmatches(ln, regexec("^([A-Z_]+)=(.*)", ln))[[1]]
+          if (length(kv) == 3 && Sys.getenv(kv[2], "") == "")
+            do.call(Sys.setenv, setNames(list(kv[3]), kv[2]))
+        }
+      }
+      break
+    }
+  }
+})
+
 # --- Parse arguments ---
 args <- commandArgs(trailingOnly = TRUE)
 seasons <- NULL
@@ -43,7 +60,11 @@ con <- dbConnect(
   port     = as.integer(Sys.getenv("DB_PORT", "5544")),
   dbname   = Sys.getenv("DB_NAME", "devdb01"),
   user     = Sys.getenv("DB_USER", "dro"),
-  password = Sys.getenv("DB_PASSWORD", "sicillionbillions")
+  password = {
+    p <- Sys.getenv("DB_PASSWORD", "")
+    if (nchar(p) == 0) stop("DB_PASSWORD environment variable is required")
+    p
+  }
 )
 on.exit(dbDisconnect(con))
 
@@ -59,31 +80,65 @@ for (yr in seasons) {
   )
   if (is.null(injuries)) next
 
-  # Aggregate to team-level injury load per week
+  # Aggregate to team-level injury load per week.
+  # Must match actual DB schema for team_injury_load:
+  #   season, week, team, total_injuries, players_out, players_questionable,
+  #   players_doubtful, key_position_out (BOOLEAN), qb_out (BOOLEAN),
+  #   oline_injuries, injury_severity_index
   team_injuries <- injuries |>
     filter(!is.na(game_type)) |>
-    group_by(team, season, week) |>
+    group_by(season = as.integer(season), week = as.integer(week), team) |>
     summarise(
-      total_injuries         = n(),
-      injury_severity_index  = sum(case_when(
+      total_injuries        = n(),
+      players_out           = sum(report_status == "Out", na.rm = TRUE),
+      players_questionable  = sum(report_status == "Questionable", na.rm = TRUE),
+      players_doubtful      = sum(report_status == "Doubtful", na.rm = TRUE),
+      key_position_out      = any(
+        report_status == "Out" &
+        position %in% c("QB", "WR", "RB", "TE", "LT", "RT"),
+        na.rm = TRUE
+      ),
+      qb_out                = any(
+        report_status == "Out" & position == "QB",
+        na.rm = TRUE
+      ),
+      oline_injuries        = sum(
+        report_status %in% c("Out", "Doubtful", "Questionable") &
+        position %in% c("LT", "LG", "C", "RG", "RT", "OL", "OT", "OG", "T", "G"),
+        na.rm = TRUE
+      ),
+      injury_severity_index = sum(case_when(
         report_status == "Out" ~ 3.0,
         report_status == "Doubtful" ~ 2.0,
         report_status == "Questionable" ~ 1.0,
         TRUE ~ 0.5
       ), na.rm = TRUE),
-      qb_out            = any(report_status == "Out" & position == "QB", na.rm = TRUE),
-      key_position_out  = sum(report_status == "Out" & position %in% c("QB", "WR", "RB", "TE", "LT", "RT"), na.rm = TRUE),
-      starter_injuries  = sum(report_status %in% c("Out", "Doubtful"), na.rm = TRUE),
       .groups = "drop"
+    ) |>
+    # Ensure correct types
+    mutate(
+      players_out          = as.integer(players_out),
+      players_questionable = as.integer(players_questionable),
+      players_doubtful     = as.integer(players_doubtful),
+      key_position_out     = as.logical(key_position_out),
+      qb_out               = as.logical(qb_out),
+      oline_injuries       = as.integer(oline_injuries)
     ) |>
     as.data.frame()
 
   # Upsert
-  dbExecute(con, sprintf("DELETE FROM team_injury_load WHERE season = %d", yr))
-  if (nrow(team_injuries) > 0) {
-    dbWriteTable(con, "team_injury_load", team_injuries, append = TRUE, row.names = FALSE)
-  }
-  cat(sprintf("  -> %d team-week injury records for %d\n", nrow(team_injuries), yr))
+  dbBegin(con)
+  tryCatch({
+    dbExecute(con, sprintf("DELETE FROM team_injury_load WHERE season = %d", yr))
+    if (nrow(team_injuries) > 0) {
+      dbWriteTable(con, "team_injury_load", team_injuries, append = TRUE, row.names = FALSE)
+    }
+    dbCommit(con)
+    cat(sprintf("  Committed season %d: %d team-week injury records\n", yr, nrow(team_injuries)))
+  }, error = function(e) {
+    dbRollback(con)
+    cat(sprintf("  ERROR: Rolled back season %d: %s\n", yr, e$message))
+  })
 }
 
 cat("Done.\n")

@@ -11,6 +11,7 @@ import os
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import pandas as pd
@@ -20,13 +21,26 @@ import psycopg2.pool
 logger = logging.getLogger(__name__)
 
 
+def _load_dotenv() -> dict[str, str]:
+    """Read key=value pairs from .env in project root."""
+    env_file = Path(__file__).resolve().parents[3] / ".env"
+    vals: dict[str, str] = {}
+    if env_file.is_file():
+        for line in env_file.read_text().splitlines():
+            line = line.strip()
+            if line and not line.startswith("#") and "=" in line:
+                k, _, v = line.partition("=")
+                vals[k.strip()] = v.strip()
+    return vals
+
+
 @dataclass
 class NFLDatabaseConfig:
     host: str = "localhost"
     port: int = 5544
     dbname: str = "devdb01"
     user: str = "dro"
-    password: str = "sicillionbillions"
+    password: str = ""
     min_connections: int = 1
     max_connections: int = 10
 
@@ -36,12 +50,17 @@ class NFLDatabaseConfig:
 
     @classmethod
     def from_env(cls) -> NFLDatabaseConfig:
+        dotenv = _load_dotenv()
+
+        def _get(key: str, default: str) -> str:
+            return os.getenv(key) or dotenv.get(key) or default
+
         return cls(
-            host=os.getenv("DB_HOST", "localhost"),
-            port=int(os.getenv("DB_PORT", "5544")),
-            dbname=os.getenv("DB_NAME", "devdb01"),
-            user=os.getenv("DB_USER", "dro"),
-            password=os.getenv("DB_PASSWORD", "sicillionbillions"),
+            host=_get("DB_HOST", "localhost"),
+            port=int(_get("DB_PORT", "5544")),
+            dbname=_get("DB_NAME", "devdb01"),
+            user=_get("DB_USER", "dro"),
+            password=_get("DB_PASSWORD", ""),
         )
 
 

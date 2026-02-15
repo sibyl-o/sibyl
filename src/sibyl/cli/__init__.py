@@ -412,14 +412,6 @@ def _ingest_news(
     db = NFLDatabase(NFLDatabaseConfig.from_env())
     ingester = NewsIngester(db=db)
 
-    async def _run() -> int:
-        try:
-            if backfill:
-                return await ingester.backfill(season)
-            return await ingester.ingest_all_teams(season, week)
-        finally:
-            await ingester.close()
-
     try:
         if backfill:
             if season is None:
@@ -427,8 +419,24 @@ def _ingest_news(
                 today = date.today()
                 season = today.year if today.month >= 9 else today.year - 1
             console.print(f"[bold green]Backfilling[/] news for season {season}")
+            s = season
+
+            async def _run() -> int:
+                try:
+                    return await ingester.backfill(s)
+                finally:
+                    await ingester.close()
+
         elif season is not None and week is not None:
             console.print(f"[bold green]Ingesting[/] news for all teams S{season}W{week}")
+            s, w = season, week
+
+            async def _run() -> int:
+                try:
+                    return await ingester.ingest_all_teams(s, w)
+                finally:
+                    await ingester.close()
+
         else:
             console.print("[red]--season and --week required (or use --backfill)[/]")
             raise typer.Exit(1)

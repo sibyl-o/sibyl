@@ -311,15 +311,15 @@ class QBRFeatureExtractor:
         )
         SELECT
             SUM(passing_yards) as total_pass_yds,
-            SUM(CASE WHEN pass = 1 AND touchdown = 1 THEN 1 ELSE 0 END) as total_pass_td,
-            SUM(CASE WHEN interception = 1 THEN 1 ELSE 0 END) as total_int,
-            SUM(CASE WHEN sack = 1 THEN ABS(yards_gained) ELSE 0 END) as total_sack_yds,
-            COUNT(*) FILTER (WHERE pass_attempt = 1) as total_attempts,
-            SUM(CASE WHEN sack = 1 THEN 1 ELSE 0 END) as total_sacks
+            SUM(CASE WHEN "pass" = true AND touchdown = true THEN 1 ELSE 0 END) as total_pass_td,
+            SUM(CASE WHEN interception = true THEN 1 ELSE 0 END) as total_int,
+            SUM(CASE WHEN sack = true THEN ABS(yards_gained) ELSE 0 END) as total_sack_yds,
+            COUNT(*) FILTER (WHERE pass_attempt = true) as total_attempts,
+            SUM(CASE WHEN sack = true THEN 1 ELSE 0 END) as total_sacks
         FROM plays
         WHERE game_id IN (SELECT game_id FROM recent_games)
           AND posteam = %s
-          AND (pass_attempt = 1 OR sack = 1);
+          AND (pass_attempt = true OR sack = true);
         """
         result = self.db.fetch_one(
             query, (team, team, season, season, week, self.lookback_window, team)

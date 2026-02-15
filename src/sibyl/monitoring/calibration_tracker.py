@@ -16,6 +16,8 @@ import plotly.graph_objects as go
 import psycopg2
 from scipy import stats
 
+from sibyl.domains.nfl.db import NFLDatabaseConfig
+
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
@@ -43,12 +45,13 @@ class CalibrationTracker:
     """
 
     def __init__(self):
+        cfg = NFLDatabaseConfig.from_env()
         self.db_config = {
-            "host": "localhost",
-            "port": 5544,
-            "database": "devdb01",
-            "user": "dro",
-            "password": "sicillionbillions",
+            "host": cfg.host,
+            "port": cfg.port,
+            "database": cfg.dbname,
+            "user": cfg.user,
+            "password": cfg.password,
         }
 
     def load_predictions_with_outcomes(

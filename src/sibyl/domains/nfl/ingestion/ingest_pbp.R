@@ -10,13 +10,30 @@
 #   DB_PORT     (default: 5544)
 #   DB_NAME     (default: devdb01)
 #   DB_USER     (default: dro)
-#   DB_PASSWORD (default: sicillionbillions)
+#   DB_PASSWORD (required, no default)
 
 suppressPackageStartupMessages({
   library(nflfastR)
   library(dplyr)
   library(DBI)
   library(RPostgres)
+})
+
+# Load .env if DB_PASSWORD not already set
+local({
+  for (d in c(".", "..", "../..", "../../..", "../../../..")) {
+    f <- file.path(d, ".env")
+    if (file.exists(f)) {
+      for (ln in readLines(f, warn = FALSE)) {
+        if (grepl("^[A-Z_]+=", ln)) {
+          kv <- regmatches(ln, regexec("^([A-Z_]+)=(.*)", ln))[[1]]
+          if (length(kv) == 3 && Sys.getenv(kv[2], "") == "")
+            do.call(Sys.setenv, setNames(list(kv[3]), kv[2]))
+        }
+      }
+      break
+    }
+  }
 })
 
 # --- Parse arguments ---
@@ -48,9 +65,19 @@ con <- dbConnect(
   port     = as.integer(Sys.getenv("DB_PORT", "5544")),
   dbname   = Sys.getenv("DB_NAME", "devdb01"),
   user     = Sys.getenv("DB_USER", "dro"),
-  password = Sys.getenv("DB_PASSWORD", "sicillionbillions")
+  password = {
+    p <- Sys.getenv("DB_PASSWORD", "")
+    if (nchar(p) == 0) stop("DB_PASSWORD environment variable is required")
+    p
+  }
 )
 on.exit(dbDisconnect(con))
+
+# Helper: safely coerce to logical, keeping NAs
+safe_logical <- function(x) {
+  if (is.null(x)) return(NA)
+  as.logical(x)
+}
 
 for (yr in seasons) {
   cat(sprintf("Loading %d play-by-play...\n", yr))
@@ -64,58 +91,191 @@ for (yr in seasons) {
   )
   if (is.null(pbp_raw)) next
 
+  # Transform to match actual DB schema exactly.
+  # NOTE: plays table has NO season/week columns — those live in games table.
+  # All boolean fields use R logical (→ PostgreSQL BOOLEAN).
+  # Column names must match DB: qtr→quarter, quarter_seconds_remaining→time_seconds.
   pbp_clean <- pbp_raw |>
     transmute(
-      play_id    = as.integer(play_id),
       game_id,
-      season     = as.integer(season),
-      week       = as.integer(week),
+      play_id               = as.integer(play_id),
+
+      # Teams
       posteam,
       defteam,
+
+      # Situation
+      quarter               = as.integer(qtr),
+      time_seconds          = as.integer(quarter_seconds_remaining),
+      down                  = as.integer(down),
+      ydstogo               = as.integer(ydstogo),
+      yardline_100          = as.integer(yardline_100),
+
+      # Play outcome
       play_type,
-      quarter_seconds_remaining = as.integer(quarter_seconds_remaining),
-      half_seconds_remaining    = as.integer(half_seconds_remaining),
-      game_seconds_remaining    = as.integer(game_seconds_remaining),
-      qtr        = as.integer(qtr),
-      down       = as.integer(down),
-      ydstogo    = as.integer(ydstogo),
-      yardline_100 = as.integer(yardline_100),
-      yards_gained = as.integer(yards_gained),
-      epa,
-      wpa,
-      success    = as.integer(success),
-      first_down = as.integer(first_down_rush | first_down_pass | first_down_penalty),
-      pass       = as.integer(pass),
-      rush       = as.integer(rush),
-      interception = as.integer(interception),
-      fumble     = as.integer(fumble),
-      fumble_lost = as.integer(fumble_lost),
-      sack       = as.integer(sack),
-      penalty    = as.integer(penalty),
-      penalty_yards = as.integer(penalty_yards),
-      air_yards,
-      yards_after_catch,
+      yards_gained          = as.integer(yards_gained),
+      first_down            = as.logical(first_down),
+
+      # Play categories
+      pass                  = as.logical(pass),
+      rush                  = as.logical(rush),
+      special               = as.logical(special_teams_play),
+
+      # Scoring
+      touchdown             = as.logical(touchdown),
+      pass_touchdown        = as.logical(pass_touchdown),
+      rush_touchdown        = as.logical(rush_touchdown),
+      return_touchdown      = as.logical(return_touchdown),
+      extra_point_attempt   = as.logical(extra_point_attempt),
+      two_point_attempt     = as.logical(two_point_attempt),
+      field_goal_attempt    = as.logical(field_goal_attempt),
+      kickoff_attempt       = as.logical(kickoff_attempt),
+      punt_attempt          = as.logical(punt_attempt),
+
+      # Turnovers
+      fumble                = as.logical(fumble),
+      interception          = as.logical(interception),
+      fumble_lost           = as.logical(fumble_lost),
+
+      # Other events
+      timeout               = as.logical(timeout),
+      penalty               = as.logical(penalty),
+      penalty_yards         = as.integer(penalty_yards),
+      qb_spike              = as.logical(qb_spike),
+      qb_kneel              = as.logical(qb_kneel),
+
+      # Advanced metrics
+      epa                   = as.numeric(epa),
+      wp                    = as.numeric(wp),
+      wpa                   = as.numeric(wpa),
+      vegas_wp              = as.numeric(vegas_wp),
+      vegas_wpa             = as.numeric(vegas_wpa),
+      success               = as.logical(success),
+
+      # Passing metrics
+      air_yards             = as.integer(air_yards),
+      yards_after_catch     = as.integer(yards_after_catch),
+      cpoe                  = as.numeric(cpoe),
+      comp_air_epa          = as.numeric(comp_air_epa),
+      comp_yac_epa          = as.numeric(comp_yac_epa),
+      complete_pass         = as.logical(complete_pass),
+      incomplete_pass       = as.logical(incomplete_pass),
       pass_length,
       pass_location,
+      qb_hit                = as.logical(qb_hit),
+      qb_scramble           = as.logical(qb_scramble),
+
+      # Rushing metrics
       run_location,
       run_gap,
-      score_differential = as.integer(score_differential),
-      no_huddle  = as.integer(no_huddle),
-      shotgun    = as.integer(shotgun),
-      qb_hit     = as.integer(qb_hit),
-      touchdown  = as.integer(touchdown),
-      field_goal_attempt = as.integer(field_goal_attempt),
+
+      # Players
+      passer_player_id,
+      passer_player_name,
+      rusher_player_id,
+      rusher_player_name,
+      receiver_player_id,
+      receiver_player_name,
+
+      # Play style
+      sack                  = as.logical(sack),
+      shotgun               = as.logical(shotgun),
+      no_huddle             = as.logical(no_huddle),
+      qb_dropback           = as.logical(qb_dropback),
+
+      # Score tracking
+      posteam_score         = as.integer(posteam_score),
+      defteam_score         = as.integer(defteam_score),
+      score_differential    = as.integer(score_differential),
+      posteam_score_post    = as.integer(posteam_score_post),
+      defteam_score_post    = as.integer(defteam_score_post),
+      score_differential_post = as.integer(score_differential_post),
+
+      # Time tracking
+      game_seconds_remaining = as.integer(game_seconds_remaining),
+      half_seconds_remaining = as.integer(half_seconds_remaining),
+
+      # Drive tracking
+      drive                 = as.integer(drive),
+      fixed_drive           = as.integer(fixed_drive),
+      fixed_drive_result,
+
+      # Conversion tracking
+      third_down_converted  = as.logical(third_down_converted),
+      fourth_down_converted = as.logical(fourth_down_converted),
+      extra_point_result,
       field_goal_result,
-      passer_player_id  = passer_player_id,
-      rusher_player_id  = rusher_player_id,
-      receiver_player_id = receiver_player_id
+      kick_distance         = as.integer(kick_distance),
+      td_team,
+
+      # First down types
+      first_down_pass       = as.logical(first_down_pass),
+      first_down_rush       = as.logical(first_down_rush),
+      goal_to_go            = as.logical(goal_to_go),
+      penalty_team,
+
+      # Series tracking
+      series                = as.integer(series),
+      series_success        = as.logical(series_success),
+      series_result,
+
+      # Yardage breakdowns
+      passing_yards         = as.numeric(passing_yards),
+      receiving_yards       = as.numeric(receiving_yards),
+      rushing_yards         = as.numeric(rushing_yards),
+      pass_attempt          = as.logical(pass_attempt),
+      rush_attempt          = as.logical(rush_attempt),
+      return_yards          = as.numeric(return_yards),
+
+      # Play events
+      tackled_for_loss      = as.logical(tackled_for_loss),
+      out_of_bounds         = as.logical(out_of_bounds),
+      aborted_play          = as.logical(aborted_play),
+
+      # Drive summary
+      drive_play_count      = as.integer(drive_play_count),
+      drive_time_of_possession = as.character(drive_time_of_possession),
+      drive_first_downs     = as.integer(drive_first_downs),
+      drive_inside20        = as.logical(drive_inside20),
+      drive_ended_with_score = as.logical(drive_ended_with_score),
+      drive_yards_penalized = as.integer(drive_yards_penalized),
+
+      # Miscellaneous
+      order_sequence        = as.numeric(order_sequence),
+      temp                  = as.numeric(temp),
+      wind                  = as.numeric(wind),
+      weather               = as.character(weather),
+      no_score_prob         = as.numeric(no_score_prob),
+      def_wp                = as.numeric(def_wp),
+      game_half             = as.character(game_half),
+
+      # QB and expected metrics
+      qb_epa                = as.numeric(qb_epa),
+      xyac_epa              = as.numeric(xyac_epa),
+      xyac_fd               = as.logical(xyac_fd),
+      xyac_mean_yardage     = as.numeric(xyac_mean_yardage),
+      xyac_median_yardage   = as.numeric(xyac_median_yardage),
+      xyac_success          = as.logical(xyac_success),
+
+      # Special play results
+      two_point_conv_result,
+      play_type_nfl
     ) |>
     as.data.frame()
 
-  # Delete existing season data then insert (upsert pattern)
-  dbExecute(con, sprintf("DELETE FROM plays WHERE season = %d", yr))
-  dbWriteTable(con, "plays", pbp_clean, append = TRUE, row.names = FALSE)
-  cat(sprintf("  -> %s plays inserted for %d\n", format(nrow(pbp_clean), big.mark = ","), yr))
+  # Delete existing season data (plays has no season column, so join with games)
+  dbBegin(con)
+  tryCatch({
+    dbExecute(con, sprintf(
+      "DELETE FROM plays WHERE game_id IN (SELECT game_id FROM games WHERE season = %d)", yr
+    ))
+    dbWriteTable(con, "plays", pbp_clean, append = TRUE, row.names = FALSE)
+    dbCommit(con)
+    cat(sprintf("  Committed season %d: %s plays inserted\n", yr, format(nrow(pbp_clean), big.mark = ",")))
+  }, error = function(e) {
+    dbRollback(con)
+    cat(sprintf("  ERROR: Rolled back season %d: %s\n", yr, e$message))
+  })
 }
 
 total <- as.integer(dbGetQuery(con, "SELECT COUNT(*) FROM plays")[[1]])

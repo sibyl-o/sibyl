@@ -15,6 +15,23 @@ suppressPackageStartupMessages({
   library(RPostgres)
 })
 
+# Load .env if DB_PASSWORD not already set
+local({
+  for (d in c(".", "..", "../..", "../../..", "../../../..")) {
+    f <- file.path(d, ".env")
+    if (file.exists(f)) {
+      for (ln in readLines(f, warn = FALSE)) {
+        if (grepl("^[A-Z_]+=", ln)) {
+          kv <- regmatches(ln, regexec("^([A-Z_]+)=(.*)", ln))[[1]]
+          if (length(kv) == 3 && Sys.getenv(kv[2], "") == "")
+            do.call(Sys.setenv, setNames(list(kv[3]), kv[2]))
+        }
+      }
+      break
+    }
+  }
+})
+
 # --- Parse arguments ---
 args <- commandArgs(trailingOnly = TRUE)
 season <- NULL
@@ -40,7 +57,11 @@ con <- dbConnect(
   port     = as.integer(Sys.getenv("DB_PORT", "5544")),
   dbname   = Sys.getenv("DB_NAME", "devdb01"),
   user     = Sys.getenv("DB_USER", "dro"),
-  password = Sys.getenv("DB_PASSWORD", "sicillionbillions")
+  password = {
+    p <- Sys.getenv("DB_PASSWORD", "")
+    if (nchar(p) == 0) stop("DB_PASSWORD environment variable is required")
+    p
+  }
 )
 on.exit(dbDisconnect(con))
 
@@ -48,36 +69,72 @@ on.exit(dbDisconnect(con))
 cat("Loading schedules from nflreadr...\n")
 schedules <- nflreadr::load_schedules(seasons = season)
 
+# Transform to match actual DB schema exactly.
+# NOTE: DB has no 'result', 'total', 'weather_temperature', 'weather_wind_speed' columns.
+# NOTE: overtime is INTEGER in DB (0/1), not boolean.
+# NOTE: gameday → kickoff, spread_line → spread_close, total_line → total_close.
 games <- schedules |>
   transmute(
     game_id,
-    season     = as.integer(season),
-    week       = as.integer(week),
-    game_type,
+    season           = as.integer(season),
+    week             = as.integer(week),
     home_team,
     away_team,
-    kickoff    = gameday,
-    home_score = as.integer(home_score),
-    away_score = as.integer(away_score),
-    spread_close = spread_line,
-    total_close  = total_line,
-    home_moneyline = as.integer(home_moneyline),
-    away_moneyline = as.integer(away_moneyline),
-    result     = as.numeric(result),
-    total      = as.numeric(total),
-    overtime   = as.logical(overtime),
+    kickoff          = as.POSIXct(paste(gameday, gametime), format = "%Y-%m-%d %H:%M",
+                                  tz = "America/New_York"),
+
+    # Venue
     stadium,
-    weather_temperature = as.numeric(temp),
-    weather_wind_speed  = as.numeric(wind),
+    stadium_id,
     roof,
-    surface
+    surface,
+
+    # Betting lines (closing)
+    spread_close     = as.numeric(spread_line),
+    total_close      = as.numeric(total_line),
+    home_moneyline   = as.numeric(home_moneyline),
+    away_moneyline   = as.numeric(away_moneyline),
+    home_spread_odds = as.numeric(home_spread_odds),
+    away_spread_odds = as.numeric(away_spread_odds),
+    over_odds        = as.numeric(over_odds),
+    under_odds       = as.numeric(under_odds),
+
+    # Scores
+    home_score       = as.integer(home_score),
+    away_score       = as.integer(away_score),
+
+    # Rest days
+    away_rest        = as.integer(away_rest),
+    home_rest        = as.integer(home_rest),
+
+    # QBs
+    away_qb_id,
+    home_qb_id,
+    away_qb_name,
+    home_qb_name,
+
+    # Coaches
+    away_coach,
+    home_coach,
+    referee,
+
+    # Game metadata
+    game_type,
+    overtime         = as.integer(overtime)
   ) |>
   as.data.frame()
 
 # Upsert: delete season then reinsert
-dbExecute(con, sprintf("DELETE FROM games WHERE season = %d", season))
-dbWriteTable(con, "games", games, append = TRUE, row.names = FALSE)
-cat(sprintf("  -> %d games inserted for %d season\n", nrow(games), season))
+dbBegin(con)
+tryCatch({
+  dbExecute(con, sprintf("DELETE FROM games WHERE season = %d", season))
+  dbWriteTable(con, "games", games, append = TRUE, row.names = FALSE)
+  dbCommit(con)
+  cat(sprintf("  Committed season %d: %d games inserted\n", season, nrow(games)))
+}, error = function(e) {
+  dbRollback(con)
+  cat(sprintf("  ERROR: Rolled back season %d: %s\n", season, e$message))
+})
 
 # --- Summary ---
 completed <- sum(!is.na(games$home_score))

@@ -20,7 +20,7 @@ class TestNFLDatabaseConfig:
         assert config.port == 5544
         assert config.dbname == "devdb01"
         assert config.user == "dro"
-        assert config.password == "sicillionbillions"
+        assert config.password == ""
         assert config.min_connections == 1
         assert config.max_connections == 10
 
@@ -69,7 +69,8 @@ class TestNFLDatabaseConfig:
         assert config.user == "envuser"
         assert config.password == "envpass"
 
-    def test_from_env_uses_defaults(self) -> None:
+    @patch("sibyl.domains.nfl.db._load_dotenv", return_value={})
+    def test_from_env_uses_defaults(self, _mock_dotenv: MagicMock) -> None:
         """Test that from_env uses defaults when env vars not set."""
         # Clear any existing env vars
         for key in ["DB_HOST", "DB_PORT", "DB_NAME", "DB_USER", "DB_PASSWORD"]:
@@ -80,7 +81,7 @@ class TestNFLDatabaseConfig:
         assert config.port == 5544
         assert config.dbname == "devdb01"
         assert config.user == "dro"
-        assert config.password == "sicillionbillions"
+        assert config.password == ""
 
 
 class TestNFLDatabase:

@@ -27,6 +27,26 @@ SPORT = "americanfootball_nfl"
 DEFAULT_BOOKMAKERS = ["draftkings", "fanduel", "betmgm", "caesars", "pinnacle"]
 DEFAULT_MARKETS = ["spreads", "totals", "h2h"]
 
+# Odds API full team name → nflreadr abbreviation
+ODDS_API_TEAM_MAP: dict[str, str] = {
+    "Arizona Cardinals": "ARI", "Atlanta Falcons": "ATL",
+    "Baltimore Ravens": "BAL", "Buffalo Bills": "BUF",
+    "Carolina Panthers": "CAR", "Chicago Bears": "CHI",
+    "Cincinnati Bengals": "CIN", "Cleveland Browns": "CLE",
+    "Dallas Cowboys": "DAL", "Denver Broncos": "DEN",
+    "Detroit Lions": "DET", "Green Bay Packers": "GB",
+    "Houston Texans": "HOU", "Indianapolis Colts": "IND",
+    "Jacksonville Jaguars": "JAX", "Kansas City Chiefs": "KC",
+    "Las Vegas Raiders": "LV", "Los Angeles Chargers": "LAC",
+    "Los Angeles Rams": "LAR", "Miami Dolphins": "MIA",
+    "Minnesota Vikings": "MIN", "New England Patriots": "NE",
+    "New Orleans Saints": "NO", "New York Giants": "NYG",
+    "New York Jets": "NYJ", "Philadelphia Eagles": "PHI",
+    "Pittsburgh Steelers": "PIT", "San Francisco 49ers": "SF",
+    "Seattle Seahawks": "SEA", "Tampa Bay Buccaneers": "TB",
+    "Tennessee Titans": "TEN", "Washington Commanders": "WAS",
+}
+
 # NFL regular season approximate start dates (Week 1 Thursday)
 NFL_SEASON_START = {
     2018: "2018-09-06", 2019: "2019-09-05", 2020: "2020-09-10",
@@ -178,6 +198,53 @@ class OddsIngester:
             logger.warning("Request error fetching odds for %s: %s", event_id, exc)
             return {}
 
+    def _resolve_game_id(self, event: dict[str, Any]) -> str:
+        """Resolve Odds API event to nflreadr game_id via (home, away, date).
+
+        Falls back to the Odds API event UUID if no DB match is found.
+        """
+        fallback: str = str(event.get("id", ""))
+
+        if self.db is None:
+            return fallback
+
+        home_full = str(event.get("home_team", ""))
+        away_full = str(event.get("away_team", ""))
+        home_abbr = ODDS_API_TEAM_MAP.get(home_full)
+        away_abbr = ODDS_API_TEAM_MAP.get(away_full)
+
+        if not home_abbr or not away_abbr:
+            logger.warning(
+                "Unknown team name(s): %r / %r", home_full, away_full
+            )
+            return fallback
+
+        commence = str(event.get("commence_time", ""))
+        if not commence:
+            return fallback
+
+        # Match on team pair + kickoff date (±1 day for timezone edge cases)
+        query = """
+            SELECT game_id FROM games
+            WHERE home_team = %s AND away_team = %s
+              AND kickoff::date BETWEEN (%s::date - INTERVAL '1 day')
+                                    AND (%s::date + INTERVAL '1 day')
+            LIMIT 1
+        """
+        try:
+            result = self.db.fetch_one(
+                query, (home_abbr, away_abbr, commence, commence)
+            )
+            if result:
+                return str(result[0])
+        except Exception:
+            logger.debug("Game ID resolution query failed", exc_info=True)
+
+        logger.debug(
+            "No game_id match for %s @ %s on %s", away_abbr, home_abbr, commence
+        )
+        return fallback
+
     def _parse_odds_rows(
         self,
         event: dict[str, Any],
@@ -190,7 +257,7 @@ class OddsIngester:
         combination.
         """
         rows: list[dict[str, Any]] = []
-        game_id = event.get("id", "")
+        game_id = self._resolve_game_id(event)
         bookmakers = odds_data.get("bookmakers", [])
 
         for book in bookmakers:
@@ -403,7 +470,7 @@ class OddsIngester:
         rows: list[dict[str, Any]] = []
 
         for event in events:
-            game_id = event.get("id", "")
+            game_id = self._resolve_game_id(event)
             home_team = event.get("home_team", "")
             away_team = event.get("away_team", "")
 

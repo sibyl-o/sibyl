@@ -228,7 +228,9 @@ class TestPossessionValue:
             )
         )
 
-        # Schema doesn't have drive column, so should return league averages
+        # Mock DB returns drive stats: (avg_field_pos, avg_epa, pace, possessions)
+        mock_db.fetch_one.return_value = (30.0, 1.8, 1.1, 11.0)
+
         features = extractor.extract_possession_value("KC", 2024, 2)
 
         assert "avg_starting_field_position" in features
@@ -236,10 +238,9 @@ class TestPossessionValue:
         assert "pace_factor" in features
         assert "possessions_per_game" in features
 
-        # Defaults from reference code
-        assert features["avg_starting_field_position"] == 25.0
-        assert features["avg_possession_value"] == 1.5
-        assert features["pace_factor"] == 1.0
+        assert features["avg_starting_field_position"] == 30.0
+        assert features["avg_possession_value"] == 1.8
+        assert features["pace_factor"] == 1.1
 
     def test_possession_value_count(
         self, extractor: PlayFeatureExtractor, mock_db: MagicMock
@@ -249,8 +250,7 @@ class TestPossessionValue:
 
         features = extractor.extract_possession_value("KC", 2024, 1)
 
-        # 16 possession value features per reference code
-        # BUT reference code returns league averages (4 features) due to schema limitation
+        # 4 possession value features (defaults when no game data)
         assert len(features) == 4
 
 

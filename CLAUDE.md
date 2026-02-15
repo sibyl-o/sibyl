@@ -127,8 +127,8 @@ Optional: anthropic (Claude signal validator), pytest/ruff/mypy (dev)
 
 ## Stats (Phase 3 + Sessions 1-7)
 
-- 85 source files (77 Python + 7 R + 1 SQL) + 16 deploy files, ~20.6K LOC src, ~15.6K LOC tests
-- 988 tests passing, 0 failures
+- 85 source files (77 Python + 7 R + 1 SQL) + 16 deploy files, ~23.4K LOC src, ~15.6K LOC tests
+- 988 tests (970 passing, 18 skipped)
 - mypy: 0 errors, ruff: 0 errors
 - 19 DB tables + 1 view (rosters → rosters_weekly)
 - Production infra: 8 systemd units, deploy hook, bootstrap script, PG tuning

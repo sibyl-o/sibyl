@@ -17,6 +17,23 @@ suppressPackageStartupMessages({
   library(RPostgres)
 })
 
+# Load .env if DB_PASSWORD not already set
+local({
+  for (d in c(".", "..", "../..", "../../..", "../../../..")) {
+    f <- file.path(d, ".env")
+    if (file.exists(f)) {
+      for (ln in readLines(f, warn = FALSE)) {
+        if (grepl("^[A-Z_]+=", ln)) {
+          kv <- regmatches(ln, regexec("^([A-Z_]+)=(.*)", ln))[[1]]
+          if (length(kv) == 3 && Sys.getenv(kv[2], "") == "")
+            do.call(Sys.setenv, setNames(list(kv[3]), kv[2]))
+        }
+      }
+      break
+    }
+  }
+})
+
 # --- Parse arguments ---
 args <- commandArgs(trailingOnly = TRUE)
 seasons <- NULL
@@ -52,14 +69,48 @@ con <- dbConnect(
   port     = as.integer(Sys.getenv("DB_PORT", "5544")),
   dbname   = Sys.getenv("DB_NAME", "devdb01"),
   user     = Sys.getenv("DB_USER", "dro"),
-  password = Sys.getenv("DB_PASSWORD", "sicillionbillions")
+  password = {
+    p <- Sys.getenv("DB_PASSWORD", "")
+    if (nchar(p) == 0) stop("DB_PASSWORD environment variable is required")
+    p
+  }
 )
 on.exit(dbDisconnect(con))
+
+# Explicit column lists for each stat type — prevents breakage if nflreadr adds columns.
+# Must match actual DB table columns (minus created_at/updated_at which have defaults).
+ngs_columns <- list(
+  passing = c(
+    "player_id", "player_display_name", "player_position", "season", "week",
+    "attempts", "pass_yards", "pass_touchdowns", "interceptions",
+    "passer_rating", "completions", "completion_percentage",
+    "avg_time_to_throw", "avg_completed_air_yards", "avg_intended_air_yards",
+    "avg_air_yards_differential", "aggressiveness", "max_completed_air_distance",
+    "avg_air_yards_to_sticks", "completion_percentage_above_expectation",
+    "expected_completion_percentage"
+  ),
+  rushing = c(
+    "player_id", "player_display_name", "player_position", "season", "week",
+    "carries", "rush_yards", "rush_touchdowns", "rush_first_downs", "rush_fumbles",
+    "efficiency", "percent_attempts_gte_eight_defenders", "avg_time_to_los",
+    "rush_yards_over_expected", "avg_rush_yards",
+    "rush_yards_over_expected_per_att", "rush_pct_over_expected"
+  ),
+  receiving = c(
+    "player_id", "player_display_name", "player_position", "season", "week",
+    "targets", "receptions", "receiving_yards", "receiving_touchdowns",
+    "receiving_fumbles", "receiving_air_yards", "receiving_yards_after_catch",
+    "receiving_first_downs", "avg_cushion", "avg_separation",
+    "avg_intended_air_yards", "percent_share_of_intended_air_yards",
+    "catch_percentage", "avg_yac", "avg_expected_yac", "avg_yac_above_expectation"
+  )
+)
 
 stat_types <- c("passing", "rushing", "receiving")
 
 for (stat_type in stat_types) {
   table_name <- paste0("nextgen_", stat_type)
+  expected_cols <- ngs_columns[[stat_type]]
   cat(sprintf("\n--- %s ---\n", table_name))
 
   for (yr in seasons) {
@@ -74,17 +125,32 @@ for (stat_type in stat_types) {
     )
     if (is.null(ngs) || nrow(ngs) == 0) next
 
-    # Filter to weekly data (exclude season averages)
+    # Filter to weekly data and select only DB-matching columns
+    available_cols <- intersect(expected_cols, colnames(ngs))
+    missing_cols <- setdiff(expected_cols, colnames(ngs))
+    if (length(missing_cols) > 0) {
+      cat(sprintf("    NOTE: Missing columns from nflreadr: %s\n",
+                   paste(missing_cols, collapse = ", ")))
+    }
+
     ngs_weekly <- ngs |>
       filter(week > 0) |>
+      select(all_of(available_cols)) |>
       as.data.frame()
 
     if (nrow(ngs_weekly) == 0) next
 
     # Upsert: delete season from this table then insert
-    dbExecute(con, sprintf("DELETE FROM %s WHERE season = %d", table_name, yr))
-    dbWriteTable(con, table_name, ngs_weekly, append = TRUE, row.names = FALSE)
-    cat(sprintf("    -> %d records for %d\n", nrow(ngs_weekly), yr))
+    dbBegin(con)
+    tryCatch({
+      dbExecute(con, sprintf("DELETE FROM %s WHERE season = %d", table_name, yr))
+      dbWriteTable(con, table_name, ngs_weekly, append = TRUE, row.names = FALSE)
+      dbCommit(con)
+      cat(sprintf("    Committed season %d: %d records\n", yr, nrow(ngs_weekly)))
+    }, error = function(e) {
+      dbRollback(con)
+      cat(sprintf("    ERROR: Rolled back season %d: %s\n", yr, e$message))
+    })
   }
 }
 
