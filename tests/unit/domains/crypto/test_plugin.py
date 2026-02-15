@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import pytest
-
 from sibyl.domains.crypto.model import CryptoPredictionModel
 from sibyl.domains.crypto.parser import CryptoContractParser
 from sibyl.domains.crypto.plugin import CryptoDomainPlugin

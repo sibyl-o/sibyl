@@ -1,0 +1,373 @@
+"""Walk-forward backtesting for crypto binary contracts.
+
+Trains on months 1..N, tests on month N+1, sliding forward.
+Compares ML model vs implied-vol baseline.
+
+Usage:
+    backtester = CryptoBacktester(data_dir="data/crypto")
+    results = backtester.run(assets=["BTC"], start_year=2022, end_year=2025)
+"""
+
+from __future__ import annotations
+
+import logging
+import math
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import numpy as np
+import pandas as pd
+
+from sibyl.domains.crypto.data.store import CryptoDataStore
+from sibyl.domains.crypto.features.extractor import CryptoFeatureExtractor
+from sibyl.domains.crypto.model import _normal_cdf
+
+logger = logging.getLogger(__name__)
+
+# Default parameters
+_STRIKE_PCTS = [0.90, 0.95, 0.97, 1.03, 1.05, 1.10]
+_EXPIRY_DAYS = [1, 3, 7]
+_TRAIN_MONTHS = 12
+_KELLY_FRACTIONS = [0.05, 0.10, 0.15, 0.25]
+
+
+@dataclass
+class BacktestPeriod:
+    """Results for a single test period."""
+
+    start: datetime
+    end: datetime
+    n_samples: int = 0
+    accuracy: float = 0.0
+    brier: float = 0.0
+    log_loss_val: float = 0.0
+    kelly_roi: dict[float, float] = field(default_factory=dict)
+
+
+@dataclass
+class BacktestResult:
+    """Full backtest results."""
+
+    periods: list[BacktestPeriod] = field(default_factory=list)
+    baseline_accuracy: float = 0.0
+    baseline_brier: float = 0.0
+    ml_accuracy: float = 0.0
+    ml_brier: float = 0.0
+    ml_auc: float = 0.0
+    kelly_roi: dict[float, float] = field(default_factory=dict)
+    n_total: int = 0
+
+    @property
+    def ml_beats_baseline(self) -> bool:
+        return self.ml_brier < self.baseline_brier
+
+
+class CryptoBacktester:
+    """Walk-forward backtester for crypto binary contracts."""
+
+    def __init__(
+        self,
+        data_dir: str = "data/crypto",
+        interval: str = "1d",
+    ) -> None:
+        self._store = CryptoDataStore(data_dir)
+        self._interval = interval
+        self._extractor = CryptoFeatureExtractor()
+
+    def run(
+        self,
+        assets: list[str] | None = None,
+        start_year: int = 2022,
+        end_year: int = 2025,
+        *,
+        train_months: int = _TRAIN_MONTHS,
+        strike_pcts: list[float] | None = None,
+        expiry_days: list[int] | None = None,
+        kelly_fractions: list[float] | None = None,
+    ) -> BacktestResult:
+        """Run walk-forward backtest.
+
+        Args:
+            assets: Assets to backtest. Default: ["BTC"].
+            start_year: First year to test (train window precedes this).
+            end_year: Last year to include in test windows.
+            train_months: Number of months in training window.
+            strike_pcts: Strike grid as fractions of spot.
+            expiry_days: Expiry horizons in days.
+            kelly_fractions: Kelly fractions for ROI calculation.
+
+        Returns:
+            BacktestResult with per-period and aggregate metrics.
+        """
+        import xgboost as xgb
+        from sklearn.metrics import (
+            accuracy_score,
+            brier_score_loss,
+            log_loss,
+            roc_auc_score,
+        )
+
+        assets = assets or ["BTC"]
+        strike_pcts = strike_pcts or _STRIKE_PCTS
+        expiry_days = expiry_days or _EXPIRY_DAYS
+        kelly_fractions = kelly_fractions or _KELLY_FRACTIONS
+
+        # Load all price data
+        all_prices: dict[str, pd.DataFrame] = {}
+        for asset in assets:
+            df = self._store.load(asset, self._interval)
+            if not df.empty:
+                all_prices[asset] = df.sort_values("timestamp").reset_index(drop=True)
+
+        if not all_prices:
+            raise ValueError("No price data available for backtesting")
+
+        # Generate all labeled samples
+        all_samples = self._generate_all_samples(all_prices, strike_pcts, expiry_days)
+        if all_samples.empty:
+            raise ValueError("No samples generated for backtesting")
+
+        feature_cols = self._extractor.feature_names()
+
+        # Walk-forward: test each month
+        result = BacktestResult()
+        all_ml_preds: list[float] = []
+        all_baseline_preds: list[float] = []
+        all_labels: list[int] = []
+
+        test_start = datetime(start_year, 1, 1, tzinfo=UTC)
+        test_end = datetime(end_year + 1, 1, 1, tzinfo=UTC)
+
+        current = test_start
+        while current < test_end:
+            next_month = _add_months(current, 1)
+            train_start = _add_months(current, -train_months)
+
+            train_mask = (all_samples["as_of"] >= pd.Timestamp(train_start)) & (
+                all_samples["as_of"] < pd.Timestamp(current)
+            )
+            test_mask = (all_samples["as_of"] >= pd.Timestamp(current)) & (
+                all_samples["as_of"] < pd.Timestamp(next_month)
+            )
+
+            train_df = all_samples[train_mask]
+            test_df = all_samples[test_mask]
+
+            if len(train_df) < 50 or len(test_df) < 10:
+                current = next_month
+                continue
+
+            X_train = train_df[feature_cols].values
+            y_train = train_df["label"].values
+            X_test = test_df[feature_cols].values
+            y_test = test_df["label"].values
+
+            # Train model for this window
+            model = xgb.XGBClassifier(
+                n_estimators=200,
+                max_depth=5,
+                learning_rate=0.05,
+                subsample=0.8,
+                colsample_bytree=0.8,
+                min_child_weight=5,
+                eval_metric="logloss",
+                random_state=42,
+            )
+            model.fit(X_train, y_train, verbose=False)
+
+            # ML predictions
+            ml_probs = model.predict_proba(X_test)[:, 1]
+
+            # Baseline predictions (Black-Scholes)
+            baseline_probs = np.array([
+                self._baseline_predict(row)
+                for _, row in test_df.iterrows()
+            ])
+
+            # Period metrics
+            period = BacktestPeriod(
+                start=current,
+                end=next_month,
+                n_samples=len(test_df),
+                accuracy=float(accuracy_score(y_test, (ml_probs >= 0.5).astype(int))),
+                brier=float(brier_score_loss(y_test, ml_probs)),
+                log_loss_val=float(log_loss(y_test, ml_probs)),
+            )
+
+            # Kelly ROI for this period
+            for frac in kelly_fractions:
+                roi = self._kelly_roi(ml_probs, y_test, frac)
+                period.kelly_roi[frac] = roi
+
+            result.periods.append(period)
+
+            all_ml_preds.extend(ml_probs.tolist())
+            all_baseline_preds.extend(baseline_probs.tolist())
+            all_labels.extend(y_test.tolist())
+
+            logger.info(
+                "Period %s: %d samples, acc=%.3f, brier=%.4f",
+                current.strftime("%Y-%m"), len(test_df),
+                period.accuracy, period.brier,
+            )
+
+            current = next_month
+
+        # Aggregate metrics
+        if all_labels:
+            y_all = np.array(all_labels)
+            ml_all = np.array(all_ml_preds)
+            bl_all = np.array(all_baseline_preds)
+
+            result.n_total = len(y_all)
+            result.ml_accuracy = float(accuracy_score(y_all, (ml_all >= 0.5).astype(int)))
+            result.ml_brier = float(brier_score_loss(y_all, ml_all))
+            result.ml_auc = float(roc_auc_score(y_all, ml_all))
+            result.baseline_accuracy = float(
+                accuracy_score(y_all, (bl_all >= 0.5).astype(int))
+            )
+            result.baseline_brier = float(brier_score_loss(y_all, bl_all))
+
+            for frac in kelly_fractions:
+                result.kelly_roi[frac] = self._kelly_roi(ml_all, y_all, frac)
+
+        logger.info(
+            "Backtest complete: %d periods, %d samples, "
+            "ML brier=%.4f vs baseline=%.4f, ML beats baseline=%s",
+            len(result.periods), result.n_total,
+            result.ml_brier, result.baseline_brier, result.ml_beats_baseline,
+        )
+        return result
+
+    def _generate_all_samples(
+        self,
+        all_prices: dict[str, pd.DataFrame],
+        strike_pcts: list[float],
+        expiry_days: list[int],
+    ) -> pd.DataFrame:
+        """Generate labeled samples from all price data."""
+        from sibyl.domains.base import ContractMetadata
+
+        rows: list[dict[str, Any]] = []
+        max_expiry = max(expiry_days)
+
+        for asset, prices in all_prices.items():
+            n = len(prices)
+            for i in range(90, n - max_expiry):
+                as_of = prices.iloc[i]["timestamp"].to_pydatetime()
+                spot = float(prices.iloc[i]["close"])
+                if spot <= 0:
+                    continue
+
+                for pct in strike_pcts:
+                    strike = int(spot * pct)
+                    if strike <= 0:
+                        continue
+
+                    for days in expiry_days:
+                        future_idx = i + days
+                        if future_idx >= n:
+                            continue
+
+                        future_price = float(prices.iloc[future_idx]["close"])
+                        label = 1 if future_price > strike else 0
+
+                        expiry_dt = as_of + timedelta(days=days)
+                        meta = ContractMetadata(
+                            domain="crypto",
+                            contract_type="price_above",
+                            raw_id=f"BT-{asset}-{strike}-{days}d",
+                            extra={
+                                "asset": asset,
+                                "strike": strike,
+                                "expiry_year": expiry_dt.year,
+                                "expiry_month": expiry_dt.month,
+                                "expiry_day": expiry_dt.day,
+                            },
+                        )
+
+                        features = self._extractor.extract(
+                            prices.iloc[: i + 1], meta, as_of,
+                        )
+                        row: dict[str, Any] = {**features}
+                        row["label"] = label
+                        row["as_of"] = as_of
+                        row["asset"] = asset
+                        row["strike"] = strike
+                        row["spot"] = spot
+                        row["expiry_days"] = days
+
+                        rows.append(row)
+
+        if not rows:
+            return pd.DataFrame()
+
+        result = pd.DataFrame(rows)
+        feature_cols = self._extractor.feature_names()
+        return result.dropna(subset=feature_cols).reset_index(drop=True)
+
+    def _baseline_predict(self, row: pd.Series) -> float:
+        """Black-Scholes baseline prediction for a sample."""
+        spot = row.get("spot", 0)
+        strike = row.get("strike", 0)
+        days = row.get("expiry_days", 7)
+
+        if spot <= 0 or strike <= 0 or days <= 0:
+            return 0.5
+
+        tte = days / 365.25
+        vol = 0.65  # Approximate BTC annualized vol
+        r = 0.045
+
+        d2 = (math.log(spot / strike) + (r - 0.5 * vol**2) * tte) / (
+            vol * math.sqrt(tte)
+        )
+        return max(0.01, min(0.99, _normal_cdf(d2)))
+
+    def _kelly_roi(
+        self, probs: np.ndarray, labels: np.ndarray, fraction: float,
+    ) -> float:
+        """Compute Kelly ROI over a set of bets.
+
+        Assumes binary contracts at 50c (even odds).
+        Positive edge = bet yes, negative edge = bet no.
+        """
+        bankroll = 1.0  # Normalized
+
+        for prob, label in zip(probs, labels):
+            # Edge vs even odds (50c)
+            edge = prob - 0.5
+            if abs(edge) < 0.02:
+                continue  # Skip low-edge bets
+
+            # Bet size as fraction of bankroll
+            bet = bankroll * fraction * abs(edge) * 2  # Scale by edge magnitude
+            bet = min(bet, bankroll * 0.10)  # Cap at 10% per bet
+
+            if edge > 0:
+                # Bet yes
+                if label == 1:
+                    bankroll += bet
+                else:
+                    bankroll -= bet
+            else:
+                # Bet no
+                if label == 0:
+                    bankroll += bet
+                else:
+                    bankroll -= bet
+
+            if bankroll <= 0:
+                return -1.0
+
+        return bankroll - 1.0  # ROI
+
+
+def _add_months(dt: datetime, months: int) -> datetime:
+    """Add months to a datetime, handling year rollover."""
+    month = dt.month + months
+    year = dt.year + (month - 1) // 12
+    month = (month - 1) % 12 + 1
+    day = min(dt.day, 28)  # Safe day
+    return datetime(year, month, day, tzinfo=UTC)

@@ -1,0 +1,62 @@
+# Sibyl -- Multi-Domain Paper Trading Config
+# Usage: uv run sibyl run --paper --config configs/paper_multi.toml --domain nfl,crypto
+#
+# Runs both NFL futures and crypto binary contracts simultaneously.
+# NFL futures are slow-moving (season-long), crypto resolves daily/weekly.
+
+paper_mode = true
+
+[risk]
+bankroll_cents = 100_000        # $1,000 paper bankroll
+max_daily_loss_pct = 0.05
+max_drawdown_pct = 0.10
+max_consecutive_errors = 10
+max_total_exposure_pct = 0.20   # Conservative: 20% cross-domain max exposure
+enforce_feature_health = false
+enforce_kill_switch = true
+enforce_position_limits = true
+
+[strategy.directional]
+enabled = true
+min_edge_cents = 5
+max_contracts_per_signal = 20
+kelly_fraction_cap = 0.12       # Conservative for multi-domain
+use_meta_labeling = false
+min_meta_prob = 0.40
+prediction_cache_seconds = 600  # 10 min cache
+
+[monitoring]
+log_trades = true
+log_dir = ""
+
+[domains.nfl]
+enabled = true
+model_dir = "models/nfl_v3"
+
+[domains.crypto]
+enabled = true
+model_dir = "models/crypto_v1"
+
+[trader]
+mode = "paper"
+poll_interval_seconds = 30.0
+contract_ids = [
+    # NFL Futures -- Super Bowl
+    "KXSB-26-KC",
+    "KXSB-26-DET",
+    "KXSB-26-BUF",
+    "KXSB-26-PHI",
+    # NFL Futures -- Conference
+    "KXAFC-26-KC",
+    "KXAFC-26-BUF",
+    "KXNFC-26-DET",
+    "KXNFC-26-PHI",
+    # Crypto -- BTC daily
+    "KXBTC-260301-T95000",
+    "KXBTC-260301-T100000",
+    "KXBTC-260301-T105000",
+    # Crypto -- ETH daily
+    "KXETH-260301-T2500",
+    "KXETH-260301-T3000",
+    "KXETH-260301-T3500",
+]

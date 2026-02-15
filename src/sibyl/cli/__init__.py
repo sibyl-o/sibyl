@@ -14,7 +14,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import typer
 from rich.console import Console
@@ -253,8 +253,12 @@ def ingest(
     import asyncio
     import subprocess
 
+    if domain == "crypto":
+        _ingest_crypto(source, season, console)
+        return
+
     if domain != "nfl":
-        console.print(f"[red]Unknown domain: {domain}[/]")
+        console.print(f"[red]Unknown domain: {domain}. Valid: nfl, crypto[/]")
         raise typer.Exit(1)
 
     # R-based ingestion sources
@@ -492,6 +496,39 @@ def _ingest_all(ingestion_dir: Path, season: int | None, console: Console) -> No
     console.print(f"\n[green]All ingestion steps complete for season {yr}[/]")
 
 
+def _ingest_crypto(source: str, _season: int | None, console: Console) -> None:
+    """Handle crypto data ingestion commands."""
+    import asyncio
+
+    if source != "prices":
+        console.print(f"[red]Unknown crypto source: {source}[/]")
+        console.print("Valid sources: prices")
+        raise typer.Exit(1)
+
+    from sibyl.domains.crypto.data.fetcher import CryptoDataFetcher
+    from sibyl.domains.crypto.data.store import CryptoDataStore
+
+    store = CryptoDataStore()
+    fetcher = CryptoDataFetcher()
+
+    async def _fetch_all() -> int:
+        total = 0
+        try:
+            for asset in ("BTC", "ETH"):
+                console.print(f"  Fetching [cyan]{asset}[/] daily OHLCV...")
+                bars = await fetcher.fetch_klines(asset, "1d")
+                count = store.save(asset, "1d", bars)
+                console.print(f"    [green]{count}[/] rows stored")
+                total += count
+        finally:
+            await fetcher.close()
+        return total
+
+    console.print("[bold green]Ingesting[/] crypto price data from Binance")
+    total = asyncio.run(_fetch_all())
+    console.print(f"[green]Done.[/] {total} total rows across all assets.")
+
+
 @app.command()
 def db(
     action: str = typer.Argument(help="Action: init, status"),
@@ -655,39 +692,52 @@ def markets(
     """Discover prediction markets on an exchange."""
     import asyncio
 
-    if domain != "nfl":
-        console.print(f"[red]Unknown domain: {domain}[/]")
-        raise typer.Exit(1)
     if exchange != "kalshi":
         console.print(f"[red]Unknown exchange: {exchange}[/]")
         raise typer.Exit(1)
 
     async def _run_scan() -> None:
-        from sibyl.domains.nfl.market_scanner import NFLMarketScanner
         from sibyl.exchanges.kalshi.auth import KalshiAuth
         from sibyl.exchanges.kalshi.client import KalshiClient as KClient
 
         auth = KalshiAuth.from_env()
         client = KClient(auth=auth, demo=demo)
-        scanner = NFLMarketScanner(client)
 
         try:
-            if action == "event" and event_ticker:
-                console.print(f"[bold green]Scanning event[/] [cyan]{event_ticker}[/]")
-                results = await scanner.scan_event(event_ticker)
-                _display_scan_results(results, output)
-            elif action == "scan":
-                console.print("[bold green]Scanning Kalshi[/] for NFL markets...")
-                status_filter = None if show_all else "open"
-                summary = await scanner.scan(
-                    status=status_filter, include_inactive=show_all,
-                )
-                _display_scan_summary(summary, output)
+            if domain == "crypto":
+                from sibyl.domains.crypto.market_scanner import CryptoMarketScanner
+
+                scanner = CryptoMarketScanner(client)
+                if action == "scan":
+                    console.print("[bold green]Scanning Kalshi[/] for crypto markets...")
+                    crypto_summary = await scanner.scan(status=None if show_all else "open")
+                    _display_crypto_scan(crypto_summary, output)
+                else:
+                    console.print("[red]Usage: sibyl markets scan --domain crypto[/]")
+                    raise typer.Exit(1)
+            elif domain == "nfl":
+                from sibyl.domains.nfl.market_scanner import NFLMarketScanner
+
+                nfl_scanner = NFLMarketScanner(client)
+                if action == "event" and event_ticker:
+                    console.print(f"[bold green]Scanning event[/] [cyan]{event_ticker}[/]")
+                    results = await nfl_scanner.scan_event(event_ticker)
+                    _display_scan_results(results, output)
+                elif action == "scan":
+                    console.print("[bold green]Scanning Kalshi[/] for NFL markets...")
+                    status_filter = None if show_all else "open"
+                    nfl_summary = await nfl_scanner.scan(
+                        status=status_filter, include_inactive=show_all,
+                    )
+                    _display_scan_summary(nfl_summary, output)
+                else:
+                    console.print(
+                        "[red]Usage: sibyl markets scan"
+                        " | sibyl markets event --event KXSB-25[/]",
+                    )
+                    raise typer.Exit(1)
             else:
-                console.print(
-                    "[red]Usage: sibyl markets scan"
-                    " | sibyl markets event --event KXSB-25[/]",
-                )
+                console.print(f"[red]Unknown domain: {domain}. Valid: nfl, crypto[/]")
                 raise typer.Exit(1)
         finally:
             await client.close()
@@ -696,6 +746,33 @@ def markets(
         asyncio.run(_run_scan())
     except KeyboardInterrupt:
         console.print("\n[yellow]Interrupted.[/]")
+
+
+def _display_crypto_scan(summary: Any, output: str | None) -> None:
+    """Display crypto scan summary."""
+    console.print("\n[bold]Crypto Scan Results[/]")
+    console.print(f"  Events searched: [cyan]{summary.events_searched}[/]")
+    console.print(f"  Markets found:   [cyan]{summary.markets_found}[/]")
+    console.print(f"  Markets parsed:  [cyan]{summary.markets_parsed}[/]")
+
+    for asset, markets in sorted(summary.by_asset.items()):
+        console.print(f"\n[bold yellow]{asset}[/] ({len(markets)} markets)")
+        table = Table()
+        table.add_column("Ticker", style="cyan", max_width=40)
+        table.add_column("Title", max_width=50)
+        table.add_column("Bid", justify="right")
+        table.add_column("Ask", justify="right")
+        table.add_column("Vol", justify="right")
+
+        for mkt in sorted(markets, key=lambda m: m.volume, reverse=True):
+            table.add_row(
+                mkt.ticker,
+                mkt.title[:50],
+                str(mkt.yes_bid) if mkt.yes_bid else "-",
+                str(mkt.yes_ask) if mkt.yes_ask else "-",
+                str(mkt.volume) if mkt.volume else "-",
+            )
+        console.print(table)
 
 
 def _display_scan_summary(summary: ScanSummary, output: str | None) -> None:

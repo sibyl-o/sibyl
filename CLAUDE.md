@@ -48,6 +48,8 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | `src/sibyl/domains/nfl/futures/` | Futures model: Elo ratings, Monte Carlo simulator, NFLFuturesModel |
 | `src/sibyl/domains/nfl/market_scanner.py` | Kalshi NFL market discovery (scans series tickers, classifies contracts) |
 | `src/sibyl/domains/nfl/backtest.py` | Walk-forward backtesting harness with Kelly ROI and calibration |
+| `src/sibyl/domains/crypto/` | Crypto domain plugin: parser, Black-Scholes baseline model |
+| `src/sibyl/trading/_legacy_parsing.py` | Extracted NFL regex parsing for backwards compat |
 | `src/sibyl/config/` | TOML config loader, schema (incl. TraderConfig) |
 | `src/sibyl/cli/` | Typer CLI entry point, component factory, `sibyl markets` command |
 | `deploy/` | Production deploy: systemd units, post-receive hook, bootstrap, PG tuning |
@@ -58,9 +60,9 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 - `MarketClient` (ABC) → `KalshiClient`, `PolymarketClient` (live), `PaperMarketClient` (sim)
 - `RiskManager.check_signal()` — gates ALL signals through risk hierarchy
 - `LiveTrader.run()` — main async orchestration loop (systemd watchdog, SIGTERM/SIGUSR1 handlers)
-- `DomainPlugin` (ABC) → `NFLDomainPlugin`
-- `PredictionModel` (ABC) → `NFLPredictionModel` (XGBoost game-level), `NFLFuturesModel` (Elo+MC)
-- `ContractParser` (ABC) — maps contract IDs to domains (10 NFL patterns: game + futures)
+- `DomainPlugin` (ABC) → `NFLDomainPlugin`, `CryptoDomainPlugin`
+- `PredictionModel` (ABC) → `NFLPredictionModel` (XGBoost game-level), `NFLFuturesModel` (Elo+MC), `CryptoPredictionModel` (Black-Scholes digital option)
+- `ContractParser` (ABC) — maps contract IDs to domains (10 NFL patterns + crypto KXBTC/KXETH)
 - `EloRatings` — power ratings with HFA, regression, offseason adjustments
 - `SeasonSimulator` — Monte Carlo season simulation (playoffs, win totals, SB probabilities)
 - `NFLMarketScanner` — discovers live NFL markets on Kalshi across 7 series tickers
@@ -99,14 +101,15 @@ Auth: HMAC-SHA256 (base64url-encoded secret)
 
 ## Domain Plugin Development
 
-To add a new domain (e.g., crypto):
+Crypto domain implemented as reference. To add another domain (e.g., politics):
 
-1. Create `src/sibyl/domains/crypto/`
-2. Implement `CryptoDomainPlugin(DomainPlugin)` in `plugin.py`
-3. Implement `CryptoContractParser(ContractParser)` in `parser.py`
-4. Implement `CryptoPredictionModel(PredictionModel)` in `model.py`
+1. Create `src/sibyl/domains/politics/`
+2. Implement `PoliticsDomainPlugin(DomainPlugin)` in `plugin.py`
+3. Implement `PoliticsContractParser(ContractParser)` in `parser.py`
+4. Implement `PoliticsPredictionModel(PredictionModel)` in `model.py`
 5. Register in `__init__.py`
-6. Add tests in `tests/unit/domains/crypto/`
+6. Add `elif domain == "politics"` in `cli/factory.py:create_domain_plugin()`
+7. Add tests in `tests/unit/domains/politics/`
 
 ## Git Commit Style
 
@@ -138,15 +141,16 @@ Optional: anthropic (Claude signal validator), pytest/ruff/mypy (dev)
 - nflfastR writes R `logical` → PostgreSQL `boolean` (not int) — UNION queries must match types
 - All R scripts use delete-season-then-insert pattern for idempotent loads
 
-## Stats (Sessions 1-11, Phase 4 complete)
+## Stats (Sessions 1-12, Phases 5-6 in progress)
 
-- 92 source files (84 Python + 7 R + 1 SQL) + 16 deploy files, ~26.2K LOC src, ~18.1K LOC tests
-- 1165 tests (1126 unit + 39 integration, all passing)
+- 97 source files (89 Python + 7 R + 1 SQL) + 16 deploy files, ~23.8K LOC src, ~18.6K LOC tests
+- 1172 tests (1133 unit + 39 integration, all passing)
 - Integration tests excluded by default (`addopts`), opt-in via `uv run pytest -m integration`
-- mypy: 0 errors, ruff: 0 errors
-- 19 DB tables + 1 view (rosters → rosters_weekly), odds_history now populated (117K rows)
+- mypy: 0 errors, ruff src: 0 errors
+- 2 domains: NFL (19 DB tables + 1 view), Crypto (baseline model, no DB)
 - Trained model: v3 (418 features, 2020-2025, 62.9% win accuracy, 0.691 AUC)
 - Production infra: 8 systemd units, deploy hook, bootstrap script, PG tuning
+- Strategy layer refactored: domain-agnostic via DomainRegistry routing
 
 ## Documentation Sync
 
