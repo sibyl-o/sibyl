@@ -139,7 +139,9 @@ class NFLDatabase:
             pool.putconn(conn)
 
     def execute(
-        self, query: str, params: tuple[Any, ...] | None = None,
+        self,
+        query: str,
+        params: tuple[Any, ...] | dict[str, Any] | None = None,
     ) -> None:
         pool = self._get_pool()
         conn = pool.getconn()

@@ -393,28 +393,16 @@ def _ingest_qbr_backfill(start_season: int, end_season: int, console: Console) -
 
 
 def _ingest_odds_backfill(start_season: int, end_season: int, console: Console) -> None:
-    """Backfill historical odds via The Odds API."""
+    """Backfill historical odds via The Odds API (targeted — only missing data)."""
     import asyncio
 
     console.print(f"[bold green]Backfilling[/] historical odds ({start_season}-{end_season})")
 
-    from sibyl.domains.nfl.db import NFLDatabase, NFLDatabaseConfig
-    from sibyl.domains.nfl.ingestion.odds_ingest import OddsConfig, OddsIngester
+    from sibyl.domains.nfl.ingestion.backfill_odds import run_backfill
 
-    config = OddsConfig.from_env()
-    if not config.api_key:
-        console.print("[red]ODDS_API_KEY environment variable is required[/]")
-        raise typer.Exit(1)
-
-    db = NFLDatabase(NFLDatabaseConfig.from_env())
-    ingester = OddsIngester(config=config, db=db)
-    try:
-        seasons = list(range(start_season, end_season + 1))
-        count = asyncio.run(ingester.backfill_historical(seasons))
-        console.print(f"[green]Done.[/] {count} odds records backfilled.")
-    finally:
-        asyncio.run(ingester.close())
-        db.close()
+    seasons = list(range(start_season, end_season + 1))
+    asyncio.run(run_backfill(seasons=seasons, resume=True))
+    console.print("[green]Done.[/] Odds backfill complete.")
 
 
 def _ingest_news(
