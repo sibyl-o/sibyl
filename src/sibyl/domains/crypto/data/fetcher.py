@@ -17,7 +17,7 @@ from sibyl.domains.crypto.data.schema import PriceBar
 
 logger = logging.getLogger(__name__)
 
-BINANCE_BASE = "https://api.binance.com"
+BINANCE_BASE = "https://api.binance.us"
 KLINES_ENDPOINT = "/api/v3/klines"
 
 # Binance symbol mapping
