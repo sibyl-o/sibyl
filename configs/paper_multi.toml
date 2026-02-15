@@ -41,22 +41,18 @@ model_dir = "models/crypto_v1"
 mode = "paper"
 poll_interval_seconds = 30.0
 contract_ids = [
-    # NFL Futures -- Super Bowl
+    # NFL Futures -- Super Bowl (offseason, low activity)
     "KXSB-26-KC",
     "KXSB-26-DET",
     "KXSB-26-BUF",
     "KXSB-26-PHI",
-    # NFL Futures -- Conference
-    "KXAFC-26-KC",
-    "KXAFC-26-BUF",
-    "KXNFC-26-DET",
-    "KXNFC-26-PHI",
-    # Crypto -- BTC daily
-    "KXBTC-260301-T95000",
-    "KXBTC-260301-T100000",
-    "KXBTC-260301-T105000",
-    # Crypto -- ETH daily
-    "KXETH-260301-T2500",
-    "KXETH-260301-T3000",
-    "KXETH-260301-T3500",
+    # Crypto -- BTC Feb 20 expiry (high liquidity)
+    "KXBTC-26FEB2017-B69000",
+    "KXBTC-26FEB2017-B70000",
+    "KXBTC-26FEB2017-B70500",
+    "KXBTC-26FEB2017-B68500",
+    # Crypto -- ETH Feb 20 expiry
+    "KXETH-26FEB2017-B1890",
+    "KXETH-26FEB2017-B2090",
+    "KXETH-26FEB2017-B2010",
 ]

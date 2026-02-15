@@ -1,11 +1,13 @@
 """
 Crypto contract ID parser for Kalshi prediction markets.
 
-Parses Kalshi crypto binary contract IDs:
-    BTC price: KXBTC-{YY}{MM}{DD}-{DIRECTION}{STRIKE}
-               e.g., KXBTC-260215-T95000 (BTC > $95,000 on Feb 15 2026)
-    ETH price: KXETH-{YY}{MM}{DD}-{DIRECTION}{STRIKE}
-               e.g., KXETH-260215-T3000 (ETH > $3,000 on Feb 15 2026)
+Parses Kalshi crypto binary contract IDs in two formats:
+
+1. Numeric date: KXBTC-{YYMMDD}-{DIRECTION}{STRIKE}
+                 e.g., KXBTC-260215-T95000 (BTC > $95,000 on Feb 15 2026)
+
+2. Alpha date:   KXBTC-{YY}{MON}{DD}{HH}-{DIRECTION}{STRIKE}
+                 e.g., KXBTC-26FEB2017-B69000 (BTC < $69,000 on Feb 20 2026 5PM ET)
 
 Direction codes:
     T = above (over threshold)
@@ -15,9 +17,9 @@ Usage:
     from sibyl.domains.crypto.parser import CryptoContractParser
 
     parser = CryptoContractParser()
-    if parser.can_handle("KXBTC-260215-T95000"):
-        meta = parser.parse("KXBTC-260215-T95000")
-        print(meta.contract_type)  # "price_above"
+    if parser.can_handle("KXBTC-26FEB2017-B69000"):
+        meta = parser.parse("KXBTC-26FEB2017-B69000")
+        print(meta.contract_type)  # "price_below"
         print(meta.extra["asset"])  # "BTC"
 """
 
@@ -29,12 +31,24 @@ from sibyl.domains.base import ContractMetadata, ContractParser
 
 CRYPTO_PREFIXES = ("KXBTC", "KXETH")
 
-# Pattern: KXBTC-YYMMDD-T95000 or KXBTC-YYMMDD-B95000
-_PRICE_PATTERN = re.compile(
-    r"KX(BTC|ETH)-(\d{6})-([TB])(\d+)$", re.IGNORECASE
+# Format 1: KXBTC-YYMMDD-T95000 (numeric date)
+_NUMERIC_PATTERN = re.compile(
+    r"KX(BTC|ETH)-(\d{6})-([TB])(\d+(?:\.\d+)?)$", re.IGNORECASE
 )
 
-# Generic pattern for other crypto series
+# Format 2: KXBTC-26FEB2017-B69000 (alpha month + hour)
+_ALPHA_PATTERN = re.compile(
+    r"KX(BTC|ETH)-(\d{2})(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)"
+    r"(\d{2})(\d{2})-([TB])(\d+(?:\.\d+)?)$",
+    re.IGNORECASE,
+)
+
+_MONTH_MAP = {
+    "JAN": 1, "FEB": 2, "MAR": 3, "APR": 4, "MAY": 5, "JUN": 6,
+    "JUL": 7, "AUG": 8, "SEP": 9, "OCT": 10, "NOV": 11, "DEC": 12,
+}
+
+# Generic fallback for other crypto series
 _GENERIC_PATTERN = re.compile(
     r"KX(BTC|ETH)-(.+)$", re.IGNORECASE
 )
@@ -48,33 +62,37 @@ class CryptoContractParser(ContractParser):
         return any(upper.startswith(prefix) for prefix in CRYPTO_PREFIXES)
 
     def parse(self, contract_id: str) -> ContractMetadata | None:
-        # Price threshold contracts: KXBTC-YYMMDD-T95000
-        m = _PRICE_PATTERN.match(contract_id)
+        # Try numeric format: KXBTC-YYMMDD-T95000
+        m = _NUMERIC_PATTERN.match(contract_id)
         if m:
             asset = m.group(1).upper()
             date_str = m.group(2)  # YYMMDD
             direction = m.group(3).upper()
-            strike = int(m.group(4))
+            strike = float(m.group(4))
 
             year = 2000 + int(date_str[:2])
             month = int(date_str[2:4])
             day = int(date_str[4:6])
 
-            contract_type = "price_above" if direction == "T" else "price_below"
+            return self._make_metadata(
+                contract_id, asset, year, month, day, direction, strike,
+            )
 
-            return ContractMetadata(
-                domain="crypto",
-                contract_type=contract_type,
-                raw_id=contract_id,
-                extra={
-                    "asset": asset,
-                    "strike": strike,
-                    "expiry_year": year,
-                    "expiry_month": month,
-                    "expiry_day": day,
-                    "direction": "above" if direction == "T" else "below",
-                    "cache_key": f"crypto:{asset}:{date_str}:{direction}{strike}",
-                },
+        # Try alpha format: KXBTC-26FEB2017-B69000
+        m = _ALPHA_PATTERN.match(contract_id)
+        if m:
+            asset = m.group(1).upper()
+            yy = int(m.group(2))
+            month_str = m.group(3).upper()
+            day = int(m.group(4))
+            direction = m.group(6).upper()
+            strike = float(m.group(7))
+
+            year = 2000 + yy
+            month = _MONTH_MAP[month_str]
+
+            return self._make_metadata(
+                contract_id, asset, year, month, day, direction, strike,
             )
 
         # Fallback: any KXBTC/KXETH contract
@@ -94,3 +112,32 @@ class CryptoContractParser(ContractParser):
             )
 
         return None
+
+    @staticmethod
+    def _make_metadata(
+        contract_id: str,
+        asset: str,
+        year: int,
+        month: int,
+        day: int,
+        direction: str,
+        strike: float,
+    ) -> ContractMetadata:
+        """Build ContractMetadata from parsed price-threshold fields."""
+        contract_type = "price_above" if direction == "T" else "price_below"
+        # Use int strike when possible (no decimal part)
+        strike_val: int | float = int(strike) if strike == int(strike) else strike
+        return ContractMetadata(
+            domain="crypto",
+            contract_type=contract_type,
+            raw_id=contract_id,
+            extra={
+                "asset": asset,
+                "strike": strike_val,
+                "expiry_year": year,
+                "expiry_month": month,
+                "expiry_day": day,
+                "direction": "above" if direction == "T" else "below",
+                "cache_key": f"crypto:{asset}:{year}{month:02d}{day:02d}:{direction}{strike_val}",
+            },
+        )
