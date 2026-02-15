@@ -1,14 +1,18 @@
-"""Tests for crypto model trainer."""
+"""Tests for crypto model trainer and ML pipeline E2E."""
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime, timedelta
 
 import numpy as np
+import pandas as pd
 import pytest
 
+from sibyl.domains.base import ContractMetadata
 from sibyl.domains.crypto.data.schema import PriceBar
 from sibyl.domains.crypto.data.store import CryptoDataStore
+from sibyl.domains.crypto.model import CryptoPredictionModel
 from sibyl.domains.crypto.trainer import CryptoModelTrainer
 
 
@@ -95,3 +99,96 @@ class TestTrainer:
         )
         with pytest.raises(ValueError, match="No training samples"):
             trainer.train(assets=["BTC"], val_year=2024)
+
+
+class TestMLPipelineE2E:
+    """End-to-end: generate data → train → save → load → predict."""
+
+    def test_train_then_predict(self, tmp_path):
+        """Full pipeline: trainer saves model, CryptoPredictionModel loads it."""
+        data_dir = tmp_path / "data"
+        model_dir = tmp_path / "model"
+        store = CryptoDataStore(data_dir)
+
+        # Generate 500 days of BTC data
+        bars = _generate_price_data(500)
+        store.save("BTC", "1d", bars)
+
+        # Train
+        trainer = CryptoModelTrainer(
+            data_dir=str(data_dir), output_dir=str(model_dir),
+        )
+        metrics = trainer.train(
+            assets=["BTC"], val_year=2024,
+            strike_pcts=[0.95, 1.05], expiry_days=[3, 7],
+        )
+        assert metrics["n_train"] > 0
+
+        # Verify artifacts exist
+        assert (model_dir / "model.json").exists()
+        assert (model_dir / "features.json").exists()
+        feature_names = json.loads((model_dir / "features.json").read_text())
+        assert len(feature_names) == 28
+
+        # Load into CryptoPredictionModel
+        model = CryptoPredictionModel(model_dir=str(model_dir))
+        model.load()
+        assert model.is_ml
+
+        # Build price DataFrame from the same bars
+        prices = pd.DataFrame([
+            {
+                "timestamp": pd.Timestamp(b.timestamp),
+                "open": b.open, "high": b.high,
+                "low": b.low, "close": b.close, "volume": b.volume,
+            }
+            for b in bars
+        ])
+
+        # Predict — should use ML path
+        meta = ContractMetadata(
+            domain="crypto",
+            contract_type="price_above",
+            raw_id="KXBTC-240601-T55000",
+            extra={
+                "asset": "BTC",
+                "strike": 55_000,
+                "expiry_year": 2024,
+                "expiry_month": 6,
+                "expiry_day": 1,
+            },
+        )
+        as_of = datetime(2024, 5, 1, tzinfo=UTC)
+        result = model.predict_full(
+            "KXBTC-240601-T55000", meta, prices=prices, as_of=as_of,
+        )
+
+        assert result["model_type"] == "crypto_ml"
+        assert 0.01 <= result["probability"] <= 0.99
+        assert result["n_features"] == 28
+
+    def test_plugin_loads_trained_model(self, tmp_path):
+        """DomainPlugin.get_model() loads trained XGBoost when available."""
+        data_dir = tmp_path / "data"
+        model_dir = tmp_path / "model"
+        store = CryptoDataStore(data_dir)
+
+        bars = _generate_price_data(500)
+        store.save("BTC", "1d", bars)
+
+        trainer = CryptoModelTrainer(
+            data_dir=str(data_dir), output_dir=str(model_dir),
+        )
+        trainer.train(
+            assets=["BTC"], val_year=2024,
+            strike_pcts=[0.95, 1.05], expiry_days=[7],
+        )
+
+        # Use the plugin interface
+        from sibyl.domains.crypto.plugin import CryptoDomainPlugin
+        plugin = CryptoDomainPlugin(model_dir=str(model_dir))
+        model = plugin.get_model()
+        model.load()
+
+        assert isinstance(model, CryptoPredictionModel)
+        assert model.is_ml

@@ -1,7 +1,12 @@
-"""Tests for crypto baseline prediction model."""
+"""Tests for crypto prediction model (ML + BS baseline)."""
 
 from __future__ import annotations
 
+import json
+from datetime import UTC, datetime
+
+import numpy as np
+import pandas as pd
 import pytest
 
 from sibyl.domains.base import ContractMetadata
@@ -153,3 +158,193 @@ class TestEdgeCases:
     def test_unload(self, model):
         model.unload()
         assert not model._loaded
+
+
+def _make_price_df(n_bars: int = 100, base_price: float = 100_000.0) -> pd.DataFrame:
+    """Create a realistic OHLCV DataFrame for testing."""
+    rng = np.random.default_rng(42)
+    timestamps = pd.date_range("2024-01-01", periods=n_bars, freq="1D", tz="UTC")
+    closes = base_price + np.cumsum(rng.normal(0, 1000, n_bars))
+    return pd.DataFrame({
+        "timestamp": timestamps,
+        "open": closes - rng.uniform(0, 500, n_bars),
+        "high": closes + rng.uniform(0, 1000, n_bars),
+        "low": closes - rng.uniform(0, 1000, n_bars),
+        "close": closes,
+        "volume": rng.uniform(1e6, 1e8, n_bars),
+    })
+
+
+class TestMLModel:
+    """Tests for XGBoost ML prediction path."""
+
+    def test_is_ml_false_without_model_dir(self):
+        model = CryptoPredictionModel()
+        model.load()
+        assert not model.is_ml
+
+    def test_is_ml_true_with_trained_model(self, tmp_path):
+        """Train a real XGBoost model, save it, load into CryptoPredictionModel."""
+        import xgboost as xgb
+
+        # Train a tiny model
+        rng = np.random.default_rng(42)
+        X = rng.standard_normal((200, 28))
+        y = (X[:, 0] > 0).astype(int)
+        clf = xgb.XGBClassifier(n_estimators=5, max_depth=2, random_state=42)
+        clf.fit(X, y, verbose=False)
+        clf.save_model(str(tmp_path / "model.json"))
+
+        from sibyl.domains.crypto.features.extractor import CryptoFeatureExtractor
+        feature_names = CryptoFeatureExtractor().feature_names()
+        (tmp_path / "features.json").write_text(json.dumps(feature_names))
+
+        model = CryptoPredictionModel(model_dir=str(tmp_path))
+        model.load()
+        assert model.is_ml
+        assert model._xgb_model is not None
+        assert len(model._feature_names) == 28
+
+    def test_ml_predict_with_prices(self, tmp_path):
+        """ML model produces valid predictions when price data provided."""
+        import xgboost as xgb
+
+        rng = np.random.default_rng(42)
+        X = rng.standard_normal((200, 28))
+        y = (X[:, 0] > 0).astype(int)
+        clf = xgb.XGBClassifier(n_estimators=5, max_depth=2, random_state=42)
+        clf.fit(X, y, verbose=False)
+        clf.save_model(str(tmp_path / "model.json"))
+
+        from sibyl.domains.crypto.features.extractor import CryptoFeatureExtractor
+        feature_names = CryptoFeatureExtractor().feature_names()
+        (tmp_path / "features.json").write_text(json.dumps(feature_names))
+
+        model = CryptoPredictionModel(model_dir=str(tmp_path))
+        model.load()
+
+        meta = _btc_metadata(100_000)
+        prices = _make_price_df(100, 100_000.0)
+        result = model.predict_full(
+            "KXBTC-test", meta,
+            prices=prices, as_of=datetime(2024, 3, 15, tzinfo=UTC),
+        )
+
+        assert result["model_type"] == "crypto_ml"
+        assert 0.01 <= result["probability"] <= 0.99
+        assert 0.2 <= result["confidence"] <= 0.9
+        assert result["n_features"] == 28
+
+    def test_ml_falls_back_without_prices(self, tmp_path):
+        """ML model falls back to baseline when no price data provided."""
+        import xgboost as xgb
+
+        rng = np.random.default_rng(42)
+        X = rng.standard_normal((200, 28))
+        y = (X[:, 0] > 0).astype(int)
+        clf = xgb.XGBClassifier(n_estimators=5, max_depth=2, random_state=42)
+        clf.fit(X, y, verbose=False)
+        clf.save_model(str(tmp_path / "model.json"))
+
+        from sibyl.domains.crypto.features.extractor import CryptoFeatureExtractor
+        feature_names = CryptoFeatureExtractor().feature_names()
+        (tmp_path / "features.json").write_text(json.dumps(feature_names))
+
+        model = CryptoPredictionModel(model_dir=str(tmp_path))
+        model.load()
+        assert model.is_ml
+
+        meta = _btc_metadata(100_000)
+        # No prices context — should fall back to BS baseline
+        result = model.predict_full("KXBTC-test", meta)
+        assert result["model_type"] == "crypto_baseline"
+
+    def test_ml_falls_back_with_insufficient_data(self, tmp_path):
+        """ML model falls back when price data has too few bars for features."""
+        import xgboost as xgb
+
+        rng = np.random.default_rng(42)
+        X = rng.standard_normal((200, 28))
+        y = (X[:, 0] > 0).astype(int)
+        clf = xgb.XGBClassifier(n_estimators=5, max_depth=2, random_state=42)
+        clf.fit(X, y, verbose=False)
+        clf.save_model(str(tmp_path / "model.json"))
+
+        from sibyl.domains.crypto.features.extractor import CryptoFeatureExtractor
+        feature_names = CryptoFeatureExtractor().feature_names()
+        (tmp_path / "features.json").write_text(json.dumps(feature_names))
+
+        model = CryptoPredictionModel(model_dir=str(tmp_path))
+        model.load()
+
+        meta = _btc_metadata(100_000)
+        # Only 1 bar — not enough for feature extraction
+        prices = _make_price_df(1, 100_000.0)
+        result = model.predict_full(
+            "KXBTC-test", meta,
+            prices=prices, as_of=datetime(2024, 1, 1, tzinfo=UTC),
+        )
+        # Should fall back to baseline
+        assert result["model_type"] == "crypto_baseline"
+
+    def test_unload_clears_ml_state(self, tmp_path):
+        """Unload clears XGBoost model and feature names."""
+        import xgboost as xgb
+
+        rng = np.random.default_rng(42)
+        X = rng.standard_normal((50, 28))
+        y = (X[:, 0] > 0).astype(int)
+        clf = xgb.XGBClassifier(n_estimators=2, max_depth=2, random_state=42)
+        clf.fit(X, y, verbose=False)
+        clf.save_model(str(tmp_path / "model.json"))
+
+        from sibyl.domains.crypto.features.extractor import CryptoFeatureExtractor
+        (tmp_path / "features.json").write_text(
+            json.dumps(CryptoFeatureExtractor().feature_names())
+        )
+
+        model = CryptoPredictionModel(model_dir=str(tmp_path))
+        model.load()
+        assert model.is_ml
+
+        model.unload()
+        assert not model.is_ml
+        assert model._xgb_model is None
+        assert model._feature_names == []
+
+    def test_price_below_inverts_ml(self, tmp_path):
+        """price_below contract inverts ML probability."""
+        import xgboost as xgb
+
+        rng = np.random.default_rng(42)
+        X = rng.standard_normal((200, 28))
+        y = (X[:, 0] > 0).astype(int)
+        clf = xgb.XGBClassifier(n_estimators=10, max_depth=3, random_state=42)
+        clf.fit(X, y, verbose=False)
+        clf.save_model(str(tmp_path / "model.json"))
+
+        from sibyl.domains.crypto.features.extractor import CryptoFeatureExtractor
+        feature_names = CryptoFeatureExtractor().feature_names()
+        (tmp_path / "features.json").write_text(json.dumps(feature_names))
+
+        model = CryptoPredictionModel(model_dir=str(tmp_path))
+        model.load()
+
+        prices = _make_price_df(100, 100_000.0)
+        as_of = datetime(2024, 3, 15, tzinfo=UTC)
+
+        meta_above = _btc_metadata(100_000, direction="above")
+        meta_below = _btc_metadata(100_000, direction="below")
+
+        result_above = model.predict_full(
+            "KXBTC-test", meta_above, prices=prices, as_of=as_of,
+        )
+        result_below = model.predict_full(
+            "KXBTC-test", meta_below, prices=prices, as_of=as_of,
+        )
+
+        assert result_above["model_type"] == "crypto_ml"
+        assert result_below["model_type"] == "crypto_ml"
+        # They should sum to ~1.0 (clamping may cause slight deviation)
+        total = result_above["probability"] + result_below["probability"]
+        assert 0.98 <= total <= 1.02

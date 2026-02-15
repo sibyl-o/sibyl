@@ -1,29 +1,26 @@
-"""
-Crypto prediction model -- baseline implied volatility digital option.
+"""Crypto prediction model — XGBoost ML with Black-Scholes baseline fallback.
 
-Initial implementation uses a Black-Scholes digital option price as the
-baseline probability estimate:
+When a trained model exists at model_dir/model.json, uses XGBoost classifier
+with 28 engineered features. Otherwise falls back to a Black-Scholes digital
+option price as the baseline:
     P(price > strike at expiry) = N(d2)
-where d2 = (ln(S/K) + (r - sigma^2/2)*T) / (sigma * sqrt(T))
-
-This is the calibrated prior -- what the market already prices in.
-Phase 7 replaces this with an ML model that captures momentum regimes,
-volatility clustering, and other signals the market doesn't fully price.
 
 Usage:
-    from sibyl.domains.crypto.model import CryptoPredictionModel
-
-    model = CryptoPredictionModel()
-    model.load()
-    prob = model.predict("KXBTC-260215-T95000", metadata)
+    model = CryptoPredictionModel(model_dir="models/crypto_v1")
+    model.load()  # Loads XGBoost if available, else BS baseline
+    prob = model.predict("KXBTC-260215-T95000", metadata, prices=df)
 """
 
 from __future__ import annotations
 
+import json
 import logging
 import math
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
+
+import numpy as np
 
 from sibyl.domains.base import ContractMetadata, PredictionModel
 
@@ -43,10 +40,14 @@ def _normal_cdf(x: float) -> float:
 
 
 class CryptoPredictionModel(PredictionModel):
-    """Baseline crypto model using implied volatility digital option pricing.
+    """Crypto prediction model — XGBoost ML with Black-Scholes fallback.
 
-    For each contract, computes:
-        P(price > strike at expiry) using Black-Scholes digital option
+    On load():
+        - If model_dir contains model.json + features.json, loads XGBoost
+        - Otherwise falls back to parametric Black-Scholes digital option
+    On predict_full():
+        - ML path: extracts 28 features from price DataFrame, runs XGBoost
+        - BS path: computes N(d2) from spot/strike/vol/tte
     """
 
     def __init__(
@@ -64,9 +65,37 @@ class CryptoPredictionModel(PredictionModel):
         self._vols = {"BTC": btc_vol, "ETH": eth_vol}
         self._r = risk_free_rate
         self._loaded = False
+        self._xgb_model: Any = None
+        self._feature_names: list[str] = []
+        self._extractor: Any = None
 
     def load(self) -> None:
-        """Load model. For baseline, this is a no-op (parametric model)."""
+        """Load XGBoost model if available, otherwise use BS baseline."""
+        if self._model_dir:
+            model_path = Path(self._model_dir) / "model.json"
+            features_path = Path(self._model_dir) / "features.json"
+
+            if model_path.exists() and features_path.exists():
+                import xgboost as xgb
+
+                self._xgb_model = xgb.XGBClassifier()
+                self._xgb_model.load_model(str(model_path))
+                self._feature_names = json.loads(features_path.read_text())
+
+                from sibyl.domains.crypto.features.extractor import (
+                    CryptoFeatureExtractor,
+                )
+
+                self._extractor = CryptoFeatureExtractor()
+
+                logger.info(
+                    "Crypto ML model loaded from %s (%d features)",
+                    self._model_dir, len(self._feature_names),
+                )
+                self._loaded = True
+                return
+
+        # Fallback to baseline
         self._loaded = True
         logger.info(
             "Crypto baseline model loaded (BTC=$%.0f vol=%.0f%%, ETH=$%.0f vol=%.0f%%)",
@@ -76,6 +105,14 @@ class CryptoPredictionModel(PredictionModel):
 
     def unload(self) -> None:
         self._loaded = False
+        self._xgb_model = None
+        self._feature_names = []
+        self._extractor = None
+
+    @property
+    def is_ml(self) -> bool:
+        """Whether the ML model is loaded (vs BS baseline)."""
+        return self._xgb_model is not None
 
     def set_spot_price(self, asset: str, price: float) -> None:
         """Update the spot price for an asset (for live trading)."""
@@ -97,15 +134,71 @@ class CryptoPredictionModel(PredictionModel):
         if not self._loaded:
             self.load()
 
+        # ML path: use XGBoost if model loaded and price data available
+        if self._xgb_model is not None:
+            result = self._predict_ml(metadata, **context)
+            if result is not None:
+                return result
+            # Fall through to baseline if ML fails (e.g., no price data)
+
+        return self._predict_baseline(metadata)
+
+    def _predict_ml(
+        self, metadata: ContractMetadata, **context: Any
+    ) -> dict[str, Any] | None:
+        """ML prediction using XGBoost and engineered features.
+
+        Requires ``prices`` (pd.DataFrame with OHLCV) in context.
+        Returns None if features can't be extracted (caller falls back to BS).
+        """
+        import pandas as pd
+
+        prices = context.get("prices")
+        if prices is None or not isinstance(prices, pd.DataFrame) or prices.empty:
+            return None
+
+        as_of = context.get("as_of", datetime.now(UTC))
+        features = self._extractor.extract(prices, metadata, as_of)
+
+        # Build feature vector in correct order
+        X = np.array([[features.get(f, float("nan")) for f in self._feature_names]])
+
+        # Skip if too many NaNs (insufficient data)
+        if np.isnan(X).sum() > len(self._feature_names) // 2:
+            return None
+
+        # Replace remaining NaNs with 0 for XGBoost
+        X = np.nan_to_num(X, nan=0.0)
+
+        prob = float(self._xgb_model.predict_proba(X)[0, 1])
+
+        contract_type = metadata.contract_type
+        if contract_type == "price_below":
+            prob = 1.0 - prob
+
+        prob = max(0.01, min(0.99, prob))
+
+        # ML confidence based on distance from 0.5 (more decisive = more confident)
+        raw_confidence = abs(prob - 0.5) * 2.0  # 0.0-1.0 scale
+        confidence = max(0.2, min(0.9, 0.3 + raw_confidence))
+
+        return {
+            "probability": prob,
+            "confidence": confidence,
+            "model_type": "crypto_ml",
+            "asset": metadata.extra.get("asset", "BTC"),
+            "strike": metadata.extra.get("strike", 0),
+            "n_features": len(self._feature_names),
+        }
+
+    def _predict_baseline(self, metadata: ContractMetadata) -> dict[str, Any]:
+        """Black-Scholes digital option baseline prediction."""
         asset = metadata.extra.get("asset", "BTC")
         strike = metadata.extra.get("strike", 0)
         contract_type = metadata.contract_type
 
-        # Get spot price and volatility
         spot = self._spot_prices.get(asset, DEFAULT_BTC_PRICE)
         vol = self._vols.get(asset, DEFAULT_BTC_VOL)
-
-        # Compute time to expiry
         tte = self._time_to_expiry(metadata)
 
         if tte <= 0 or strike <= 0 or spot <= 0:
@@ -116,7 +209,6 @@ class CryptoPredictionModel(PredictionModel):
                 "error": "invalid parameters",
             }
 
-        # Black-Scholes d2
         d2 = (math.log(spot / strike) + (self._r - 0.5 * vol**2) * tte) / (
             vol * math.sqrt(tte)
         )
@@ -129,9 +221,6 @@ class CryptoPredictionModel(PredictionModel):
             prob = 0.5
 
         prob = max(0.01, min(0.99, prob))
-
-        # Confidence inversely proportional to time-to-expiry
-        # Short-dated = higher confidence, long-dated = lower
         confidence = max(0.1, min(0.8, 1.0 / (1.0 + tte * 365)))
 
         return {

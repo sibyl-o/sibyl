@@ -48,7 +48,9 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | `src/sibyl/domains/nfl/futures/` | Futures model: Elo ratings, Monte Carlo simulator, NFLFuturesModel |
 | `src/sibyl/domains/nfl/market_scanner.py` | Kalshi NFL market discovery (scans series tickers, classifies contracts) |
 | `src/sibyl/domains/nfl/backtest.py` | Walk-forward backtesting harness with Kelly ROI and calibration |
-| `src/sibyl/domains/crypto/` | Crypto domain plugin: parser, Black-Scholes baseline model |
+| `src/sibyl/domains/crypto/` | Crypto domain: plugin, parser, BS+ML models, features, trainer, backtest |
+| `src/sibyl/domains/crypto/data/` | Crypto data pipeline: Binance OHLCV fetcher, parquet store |
+| `src/sibyl/domains/crypto/features/` | 28-feature extractor: momentum, volatility, volume, regime, calendar |
 | `src/sibyl/trading/_legacy_parsing.py` | Extracted NFL regex parsing for backwards compat |
 | `src/sibyl/config/` | TOML config loader, schema (incl. TraderConfig) |
 | `src/sibyl/cli/` | Typer CLI entry point, component factory, `sibyl markets` command |
@@ -141,16 +143,16 @@ Optional: anthropic (Claude signal validator), pytest/ruff/mypy (dev)
 - nflfastR writes R `logical` → PostgreSQL `boolean` (not int) — UNION queries must match types
 - All R scripts use delete-season-then-insert pattern for idempotent loads
 
-## Stats (Sessions 1-12, Phases 5-6 in progress)
+## Stats (Sessions 1-12, Phases 5-8 complete)
 
-- 97 source files (89 Python + 7 R + 1 SQL) + 16 deploy files, ~23.8K LOC src, ~18.6K LOC tests
-- 1172 tests (1133 unit + 39 integration, all passing)
+- 106 source files (98 Python + 7 R + 1 SQL) + 16 deploy files, ~25.3K LOC src, ~19.3K LOC tests
+- 1213 tests (1174 unit + 39 integration, all passing)
 - Integration tests excluded by default (`addopts`), opt-in via `uv run pytest -m integration`
 - mypy: 0 errors, ruff src: 0 errors
-- 2 domains: NFL (19 DB tables + 1 view), Crypto (baseline model, no DB)
-- Trained model: v3 (418 features, 2020-2025, 62.9% win accuracy, 0.691 AUC)
+- 2 domains: NFL (19 DB tables + 1 view, XGBoost), Crypto (BS baseline + XGBoost, parquet store)
+- Trained model: NFL v3 (418 features, 62.9% win acc, 0.691 AUC)
 - Production infra: 8 systemd units, deploy hook, bootstrap script, PG tuning
-- Strategy layer refactored: domain-agnostic via DomainRegistry routing
+- Strategy layer: domain-agnostic via DomainRegistry routing
 
 ## Documentation Sync
 
