@@ -17,6 +17,8 @@ sibyl train nfl --seasons 2022,2023,2024 --val-season 2025
 sibyl validate '{"contract_id":"KXNFL-26-WIN-KC","price_cents":55}'
 sibyl monitor --dashboard
 sibyl config --show
+sibyl markets scan --demo              # Discover live NFL markets on Kalshi
+sibyl markets event KXSB-26 --demo     # Inspect a specific event
 sibyl ingest nfl pbp --season 2024
 sibyl ingest nfl bulk --seasons 2022,2023,2024  # rosters, snap counts, PFR stats, combine, etc.
 sibyl ingest nfl injuries --seasons 2021,2022,2023,2024,2025

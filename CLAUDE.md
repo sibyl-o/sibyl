@@ -45,8 +45,11 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | `src/sibyl/exchanges/polymarket/` | Polymarket auth, CLOB client, schemas, websocket |
 | `src/sibyl/domains/` | Domain plugin ABCs and registry |
 | `src/sibyl/domains/nfl/` | NFL domain plugin (first implementation) |
+| `src/sibyl/domains/nfl/futures/` | Futures model: Elo ratings, Monte Carlo simulator, NFLFuturesModel |
+| `src/sibyl/domains/nfl/market_scanner.py` | Kalshi NFL market discovery (scans series tickers, classifies contracts) |
+| `src/sibyl/domains/nfl/backtest.py` | Walk-forward backtesting harness with Kelly ROI and calibration |
 | `src/sibyl/config/` | TOML config loader, schema (incl. TraderConfig) |
-| `src/sibyl/cli/` | Typer CLI entry point, component factory |
+| `src/sibyl/cli/` | Typer CLI entry point, component factory, `sibyl markets` command |
 | `deploy/` | Production deploy: systemd units, post-receive hook, bootstrap, PG tuning |
 
 ## Key Classes
@@ -56,8 +59,12 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 - `RiskManager.check_signal()` — gates ALL signals through risk hierarchy
 - `LiveTrader.run()` — main async orchestration loop (systemd watchdog, SIGTERM/SIGUSR1 handlers)
 - `DomainPlugin` (ABC) → `NFLDomainPlugin`
-- `PredictionModel` (ABC) — domain-specific model interface
-- `ContractParser` (ABC) — maps contract IDs to domains
+- `PredictionModel` (ABC) → `NFLPredictionModel` (XGBoost game-level), `NFLFuturesModel` (Elo+MC)
+- `ContractParser` (ABC) — maps contract IDs to domains (10 NFL patterns: game + futures)
+- `EloRatings` — power ratings with HFA, regression, offseason adjustments
+- `SeasonSimulator` — Monte Carlo season simulation (playoffs, win totals, SB probabilities)
+- `NFLMarketScanner` — discovers live NFL markets on Kalshi across 7 series tickers
+- `NFLBacktester` — walk-forward train/predict/evaluate with Kelly ROI and calibration
 
 ## Prices
 
@@ -66,8 +73,14 @@ All monetary values in **cents** (1-99 = 1-99% implied probability). No floats f
 ## Test Commands
 
 ```bash
-# All tests
+# Unit tests only (default — integration excluded via addopts)
+uv run pytest tests/ -q
+
+# All tests (unit + integration, requires devdb01)
 uv run pytest tests/ -o "addopts=" -q
+
+# Integration tests only
+uv run pytest -m integration -v
 
 # Specific module
 uv run pytest tests/unit/risk/ -o "addopts=" -q
@@ -77,8 +90,8 @@ uv run pytest tests/unit/trading/ -o "addopts=" -q
 ## Exchange Auth
 
 ### Kalshi
-Environment variables: `KALSHI_USER_ID`, `KALSHI_API_KEY`, `KALSHI_PRIVATE_KEY_PATH`
-Fallback: `~/.kalshi/private_key.pem` (RSA-PSS)
+Environment variables: `KALSHI_KEY_ID`, `KALSHI_PRIVATE_KEY` (PEM inline or file path)
+Auth: RSA-PSS signing via `KalshiAuth.from_env()`
 
 ### Polymarket
 Environment variables: `POLYMARKET_API_KEY`, `POLYMARKET_API_SECRET`, `POLYMARKET_PASSPHRASE`, `POLYMARKET_ADDRESS`
@@ -125,20 +138,22 @@ Optional: anthropic (Claude signal validator), pytest/ruff/mypy (dev)
 - nflfastR writes R `logical` → PostgreSQL `boolean` (not int) — UNION queries must match types
 - All R scripts use delete-season-then-insert pattern for idempotent loads
 
-## Stats (Phase 3 + Sessions 1-7)
+## Stats (Sessions 1-11, Phase 4 complete)
 
-- 85 source files (77 Python + 7 R + 1 SQL) + 16 deploy files, ~23.4K LOC src, ~15.6K LOC tests
-- 988 tests (970 passing, 18 skipped)
+- 92 source files (84 Python + 7 R + 1 SQL) + 16 deploy files, ~26.2K LOC src, ~18.1K LOC tests
+- 1165 tests (1126 unit + 39 integration, all passing)
+- Integration tests excluded by default (`addopts`), opt-in via `uv run pytest -m integration`
 - mypy: 0 errors, ruff: 0 errors
-- 19 DB tables + 1 view (rosters → rosters_weekly)
+- 19 DB tables + 1 view (rosters → rosters_weekly), odds_history now populated (117K rows)
+- Trained model: v3 (418 features, 2020-2025, 62.9% win accuracy, 0.691 AUC)
 - Production infra: 8 systemd units, deploy hook, bootstrap script, PG tuning
 
 ## Documentation Sync
 
 When making code changes, keep these in sync:
 - This `CLAUDE.md` — module map, key classes, exchange auth, dependencies, stats
-- `~/.claude/projects/-home-dro/memory/MEMORY.md` — Sibyl status, test counts, key patterns
-- MCP knowledge graph — entities, relations, paths (via `mcp__memory__*` tools)
+- `~/.claude/projects/-home-dro-rice-sibyl/memory/MEMORY.md` — Sibyl status, test counts, key patterns
+- Serena MCP memories — project_overview, task_completion_checklist, suggested_commands (via `mcp__plugin_serena_serena__*` tools)
 - `README.md` — CLI commands, architecture description, usage examples
 
 A `Stop` hook automatically reminds you to check at session end. Run `/sync` for a thorough manual audit.

@@ -1,0 +1,554 @@
+"""Tests for NFL walk-forward backtesting harness."""
+
+from __future__ import annotations
+
+import math
+from unittest.mock import MagicMock, patch
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from sibyl.domains.nfl.backtest import (
+    BacktestReport,
+    GamePrediction,
+    NFLBacktester,
+    SeasonReport,
+    _brier_score,
+    _log_loss,
+    _normal_cdf,
+    _safe_float,
+)
+
+
+# ============================================================
+# Helper functions
+# ============================================================
+
+
+class TestNormalCDF:
+    def test_at_zero(self):
+        assert _normal_cdf(0.0) == pytest.approx(0.5, abs=0.001)
+
+    def test_positive(self):
+        assert _normal_cdf(2.0) > 0.95
+
+    def test_negative(self):
+        assert _normal_cdf(-2.0) < 0.05
+
+    def test_with_loc_scale(self):
+        # CDF of 10 in N(10, 5) should be 0.5
+        assert _normal_cdf(10.0, loc=10.0, scale=5.0) == pytest.approx(0.5, abs=0.001)
+
+
+class TestBrierScore:
+    def test_perfect_predictions(self):
+        y_true = np.array([1, 0, 1, 0])
+        y_pred = np.array([1.0, 0.0, 1.0, 0.0])
+        assert _brier_score(y_true, y_pred) == pytest.approx(0.0, abs=1e-10)
+
+    def test_worst_predictions(self):
+        y_true = np.array([1, 0, 1, 0])
+        y_pred = np.array([0.0, 1.0, 0.0, 1.0])
+        assert _brier_score(y_true, y_pred) == pytest.approx(1.0, abs=1e-10)
+
+    def test_uniform_predictions(self):
+        y_true = np.array([1, 0, 1, 0])
+        y_pred = np.array([0.5, 0.5, 0.5, 0.5])
+        assert _brier_score(y_true, y_pred) == pytest.approx(0.25, abs=1e-10)
+
+
+class TestLogLoss:
+    def test_good_predictions(self):
+        y_true = np.array([1, 0, 1, 0])
+        y_pred = np.array([0.9, 0.1, 0.9, 0.1])
+        assert _log_loss(y_true, y_pred) < 0.2
+
+    def test_bad_predictions(self):
+        y_true = np.array([1, 0, 1, 0])
+        y_pred = np.array([0.1, 0.9, 0.1, 0.9])
+        assert _log_loss(y_true, y_pred) > 2.0
+
+    def test_clips_extreme_values(self):
+        """Should not crash on 0.0 or 1.0 predictions."""
+        y_true = np.array([1, 0])
+        y_pred = np.array([0.0, 1.0])
+        result = _log_loss(y_true, y_pred)
+        assert math.isfinite(result)
+
+
+class TestSafeFloat:
+    def test_valid_float(self):
+        assert _safe_float(3.14) == 3.14
+
+    def test_int(self):
+        assert _safe_float(42) == 42.0
+
+    def test_none(self):
+        assert _safe_float(None) is None
+
+    def test_nan(self):
+        assert _safe_float(float("nan")) is None
+
+    def test_string(self):
+        assert _safe_float("not a number") is None
+
+    def test_string_number(self):
+        assert _safe_float("3.14") == 3.14
+
+
+# ============================================================
+# GamePrediction
+# ============================================================
+
+
+def _make_prediction(**overrides) -> GamePrediction:
+    """Create a GamePrediction with sensible defaults."""
+    defaults = {
+        "game_id": "2025_01_KC_BUF",
+        "season": 2025,
+        "week": 1,
+        "home_team": "KC",
+        "away_team": "BUF",
+        "predicted_spread": 3.0,
+        "predicted_total": 48.0,
+        "predicted_win_prob": 0.6,
+        "spread_std": 13.5,
+        "total_std": 13.1,
+        "home_score": 27,
+        "away_score": 20,
+        "spread_close": -3.0,
+        "total_close": 47.5,
+    }
+    defaults.update(overrides)
+    return GamePrediction(**defaults)
+
+
+class TestGamePrediction:
+    def test_actual_spread(self):
+        p = _make_prediction(home_score=27, away_score=20)
+        assert p.actual_spread == 7.0
+
+    def test_actual_total(self):
+        p = _make_prediction(home_score=27, away_score=20)
+        assert p.actual_total == 47.0
+
+    def test_home_won(self):
+        assert _make_prediction(home_score=27, away_score=20).home_won is True
+        assert _make_prediction(home_score=17, away_score=24).home_won is False
+
+    def test_spread_prob(self):
+        p = _make_prediction(predicted_spread=3.0, spread_close=-3.0, spread_std=13.5)
+        prob = p.spread_prob
+        assert prob is not None
+        # Model says home wins by 3, spread is -3 (home favored by 3)
+        # predicted_spread + spread_close = 3 + (-3) = 0 → CDF(0) = 0.5
+        assert prob == pytest.approx(0.5, abs=0.05)
+
+    def test_spread_prob_no_line(self):
+        p = _make_prediction(spread_close=None)
+        assert p.spread_prob is None
+
+    def test_home_covered(self):
+        # Actual spread 7, line -3: 7 + (-3) = 4 > 0 → covered
+        p = _make_prediction(home_score=27, away_score=20, spread_close=-3.0)
+        assert p.home_covered is True
+
+    def test_home_not_covered(self):
+        # Actual spread 1, line -3: 1 + (-3) = -2 < 0 → not covered
+        p = _make_prediction(home_score=21, away_score=20, spread_close=-3.0)
+        assert p.home_covered is False
+
+    def test_total_over_prob(self):
+        p = _make_prediction(predicted_total=50.0, total_close=47.5, total_std=13.1)
+        prob = p.total_over_prob
+        assert prob is not None
+        # Model says 50, line 47.5 → should be slightly over 50%
+        assert prob > 0.5
+
+    def test_total_went_over(self):
+        # Total: 27 + 20 = 47, line 47.5 → did NOT go over
+        p = _make_prediction(home_score=27, away_score=20, total_close=47.5)
+        assert p.total_went_over is False
+
+    def test_total_went_over_true(self):
+        p = _make_prediction(home_score=30, away_score=24, total_close=47.5)
+        assert p.total_went_over is True
+
+
+# ============================================================
+# SeasonReport
+# ============================================================
+
+
+class TestSeasonReport:
+    def test_summary_line(self):
+        report = SeasonReport(
+            season=2025,
+            n_games=272,
+            predictions=[],
+            win_accuracy=0.629,
+            win_brier=0.234,
+            spread_mae=10.5,
+            spread_ats_accuracy=0.52,
+            spread_clv=0.5,
+            roi_half_kelly=0.03,
+        )
+        line = report.summary_line()
+        assert "2025" in line
+        assert "272g" in line
+        assert "62.9%" in line
+
+
+# ============================================================
+# BacktestReport
+# ============================================================
+
+
+class TestBacktestReport:
+    def test_summary_with_predictions(self):
+        preds = [
+            _make_prediction(home_score=27, away_score=20, predicted_win_prob=0.7),
+            _make_prediction(home_score=17, away_score=24, predicted_win_prob=0.3),
+        ]
+        sr = SeasonReport(season=2025, n_games=2, predictions=preds)
+        report = BacktestReport(
+            season_reports=[sr], train_start=2022, min_train_seasons=2,
+        )
+        text = report.summary()
+        assert "Backtest Report" in text
+        assert "2 games" in text or "2g" in text
+
+    def test_summary_empty(self):
+        report = BacktestReport(
+            season_reports=[], train_start=2022, min_train_seasons=2,
+        )
+        text = report.summary()
+        assert "No predictions" in text
+
+    def test_all_predictions(self):
+        p1 = _make_prediction(game_id="g1")
+        p2 = _make_prediction(game_id="g2")
+        sr1 = SeasonReport(season=2024, n_games=1, predictions=[p1])
+        sr2 = SeasonReport(season=2025, n_games=1, predictions=[p2])
+        report = BacktestReport(
+            season_reports=[sr1, sr2], train_start=2022, min_train_seasons=2,
+        )
+        assert len(report.all_predictions) == 2
+
+
+class TestCalibrationAnalysis:
+    def test_calibration_error_empty(self):
+        report = BacktestReport(
+            season_reports=[], train_start=2022, min_train_seasons=2,
+        )
+        assert report.calibration_error() == 0.0
+
+    def test_calibration_error_well_calibrated(self):
+        """Predictions matching actuals → low ECE."""
+        # 50 games where ~60% predicted → ~60% actually won
+        preds = []
+        for i in range(50):
+            won = i < 30  # 60% home wins
+            preds.append(_make_prediction(
+                home_score=27 if won else 17,
+                away_score=20 if won else 24,
+                predicted_win_prob=0.6,
+            ))
+        sr = SeasonReport(season=2025, n_games=50, predictions=preds)
+        report = BacktestReport(
+            season_reports=[sr], train_start=2022, min_train_seasons=2,
+        )
+        # ECE should be low since predicted ≈ observed
+        assert report.calibration_error() < 0.1
+
+    def test_calibration_analysis_text(self):
+        preds = [
+            _make_prediction(home_score=27, away_score=20, predicted_win_prob=0.7),
+            _make_prediction(home_score=17, away_score=24, predicted_win_prob=0.3),
+        ]
+        sr = SeasonReport(season=2025, n_games=2, predictions=preds)
+        report = BacktestReport(
+            season_reports=[sr], train_start=2022, min_train_seasons=2,
+        )
+        text = report.calibration_analysis()
+        assert "Calibration Analysis" in text
+        assert "ECE:" in text
+
+    def test_calibration_analysis_empty(self):
+        report = BacktestReport(
+            season_reports=[], train_start=2022, min_train_seasons=2,
+        )
+        text = report.calibration_analysis()
+        assert "No predictions" in text
+
+
+class TestKellyAnalysis:
+    def test_kelly_analysis_text(self):
+        sr = SeasonReport(
+            season=2025, n_games=100, predictions=[],
+            roi_quarter_kelly=0.02, roi_half_kelly=0.04, roi_full_kelly=0.01,
+        )
+        report = BacktestReport(
+            season_reports=[sr], train_start=2022, min_train_seasons=2,
+        )
+        text = report.kelly_analysis()
+        assert "Kelly Fraction Analysis" in text
+        assert "2025" in text
+        assert "Recommendation" in text
+
+    def test_kelly_analysis_empty(self):
+        report = BacktestReport(
+            season_reports=[], train_start=2022, min_train_seasons=2,
+        )
+        text = report.kelly_analysis()
+        assert "No seasons" in text
+
+    def test_kelly_recommends_best_sharpe(self):
+        """With consistent positive ½K and volatile full Kelly, should prefer ½K."""
+        sr1 = SeasonReport(
+            season=2024, n_games=100, predictions=[],
+            roi_quarter_kelly=0.01, roi_half_kelly=0.05, roi_full_kelly=0.10,
+        )
+        sr2 = SeasonReport(
+            season=2025, n_games=100, predictions=[],
+            roi_quarter_kelly=0.01, roi_half_kelly=0.04, roi_full_kelly=-0.15,
+        )
+        report = BacktestReport(
+            season_reports=[sr1, sr2], train_start=2022, min_train_seasons=2,
+        )
+        text = report.kelly_analysis()
+        # ½K has consistent positive returns; full K has high variance
+        assert "50% Kelly" in text or "25% Kelly" in text  # Either conservative choice
+
+
+# ============================================================
+# NFLBacktester
+# ============================================================
+
+
+@pytest.fixture
+def mock_db() -> MagicMock:
+    db = MagicMock()
+    db.fetch_all = MagicMock(return_value=[
+        (2022,), (2023,), (2024,), (2025,),
+    ])
+    return db
+
+
+class TestAvailableSeasons:
+    def test_fetches_seasons(self, mock_db: MagicMock):
+        bt = NFLBacktester(mock_db)
+        seasons = bt._available_seasons()
+        assert seasons == [2022, 2023, 2024, 2025]
+
+    def test_empty_database(self):
+        db = MagicMock()
+        db.fetch_all = MagicMock(return_value=[])
+        bt = NFLBacktester(db)
+        assert bt._available_seasons() == []
+
+
+class TestRunValidation:
+    def test_no_seasons_raises(self):
+        db = MagicMock()
+        db.fetch_all = MagicMock(return_value=[])
+        bt = NFLBacktester(db)
+        with pytest.raises(ValueError, match="No completed seasons"):
+            bt.run()
+
+    def test_no_test_seasons_raises(self, mock_db: MagicMock):
+        bt = NFLBacktester(mock_db)
+        with pytest.raises(ValueError, match="No test seasons"):
+            bt.run(train_start=2025, min_train_seasons=3)
+
+
+class TestComputeMetrics:
+    def test_win_accuracy(self, mock_db: MagicMock):
+        bt = NFLBacktester(mock_db)
+        predictions = [
+            _make_prediction(home_score=27, away_score=20, predicted_win_prob=0.7),
+            _make_prediction(home_score=17, away_score=24, predicted_win_prob=0.3),
+            _make_prediction(home_score=24, away_score=20, predicted_win_prob=0.6),
+            _make_prediction(home_score=10, away_score=30, predicted_win_prob=0.8),  # Wrong
+        ]
+        report = bt._compute_metrics(2025, predictions)
+        assert report.win_accuracy == 0.75  # 3/4 correct
+        assert report.n_games == 4
+
+    def test_spread_metrics(self, mock_db: MagicMock):
+        bt = NFLBacktester(mock_db)
+        predictions = [
+            _make_prediction(
+                predicted_spread=3.0, home_score=27, away_score=20,
+                spread_close=-3.0,
+            ),
+        ]
+        report = bt._compute_metrics(2025, predictions)
+        # Actual spread: 7, predicted: 3 → MAE = 4
+        assert report.spread_mae == pytest.approx(4.0, abs=0.1)
+        assert report.spread_rmse > 0
+
+    def test_total_metrics(self, mock_db: MagicMock):
+        bt = NFLBacktester(mock_db)
+        predictions = [
+            _make_prediction(
+                predicted_total=48.0, home_score=27, away_score=20,
+                total_close=47.5,
+            ),
+        ]
+        report = bt._compute_metrics(2025, predictions)
+        # Actual total: 47, predicted: 48 → MAE = 1
+        assert report.total_mae == pytest.approx(1.0, abs=0.1)
+
+    def test_calibration_bins(self, mock_db: MagicMock):
+        bt = NFLBacktester(mock_db)
+        predictions = [
+            _make_prediction(predicted_win_prob=p, home_score=27, away_score=20)
+            for p in [0.6, 0.7, 0.8, 0.9]
+        ]
+        report = bt._compute_metrics(2025, predictions)
+        assert len(report.calibration_bins) == 10
+        # All predictions are in the 0.5-1.0 range, so lower bins should be empty
+        for pred_mean, obs_freq, count in report.calibration_bins[:5]:
+            assert count == 0
+
+    def test_empty_predictions(self, mock_db: MagicMock):
+        bt = NFLBacktester(mock_db)
+        report = bt._compute_metrics(2025, [])
+        assert report.n_games == 0
+        assert report.win_accuracy == 0.0
+
+
+class TestKellyROI:
+    def test_no_predictions(self, mock_db: MagicMock):
+        bt = NFLBacktester(mock_db)
+        assert bt._kelly_roi([], fraction=0.5) == 0.0
+
+    def test_profitable_bets(self, mock_db: MagicMock):
+        """Model with strong edge should be profitable."""
+        bt = NFLBacktester(mock_db)
+        # All predictions: model says 70% → big edge vs 50% breakeven
+        # And all home teams cover
+        predictions = [
+            _make_prediction(
+                predicted_spread=7.0, spread_close=-3.0, spread_std=13.5,
+                home_score=27, away_score=20,
+            )
+            for _ in range(20)
+        ]
+        roi = bt._kelly_roi(predictions, fraction=0.5)
+        assert roi > 0.0  # Should be profitable
+
+    def test_no_edge_no_bets(self, mock_db: MagicMock):
+        """Model at exactly fair odds should not bet."""
+        bt = NFLBacktester(mock_db)
+        # predicted_spread = 0, spread_close = 0 → spread_prob = 0.5
+        # 0.5 - 0.9773 < 0 → no edge → no bets
+        predictions = [
+            _make_prediction(
+                predicted_spread=0.0, spread_close=0.0, spread_std=13.5,
+                home_score=20, away_score=17,
+            )
+        ]
+        roi = bt._kelly_roi(predictions, fraction=0.5)
+        assert roi == 0.0
+
+    def test_no_closing_line(self, mock_db: MagicMock):
+        bt = NFLBacktester(mock_db)
+        predictions = [_make_prediction(spread_close=None)]
+        roi = bt._kelly_roi(predictions, fraction=0.5)
+        assert roi == 0.0
+
+
+class TestCalibrationBins:
+    def test_10_bins(self):
+        y_true = np.array([1, 0, 1, 1, 0, 0, 1, 0, 1, 1])
+        y_pred = np.array([0.9, 0.1, 0.8, 0.7, 0.3, 0.2, 0.85, 0.15, 0.65, 0.95])
+        bins = NFLBacktester._calibration_bins(y_true, y_pred)
+        assert len(bins) == 10
+        # Verify structure
+        for pred_mean, obs_freq, count in bins:
+            assert 0.0 <= pred_mean <= 1.0
+            assert 0.0 <= obs_freq <= 1.0
+            assert count >= 0
+
+    def test_all_same_prediction(self):
+        y_true = np.array([1, 0, 1, 0])
+        y_pred = np.array([0.5, 0.5, 0.5, 0.5])
+        bins = NFLBacktester._calibration_bins(y_true, y_pred)
+        # All predictions in one bin
+        total = sum(c for _, _, c in bins)
+        assert total == 4
+
+
+# ============================================================
+# Integration (with mocks)
+# ============================================================
+
+
+class TestRunIntegration:
+    @patch("sibyl.domains.nfl.model.NFLPredictionModel")
+    @patch("sibyl.domains.nfl.trainer.NFLModelTrainer")
+    def test_full_walk_forward(
+        self,
+        mock_trainer_cls: MagicMock,
+        mock_model_cls: MagicMock,
+        mock_db: MagicMock,
+    ):
+        """Test full walk-forward with mocked trainer and model."""
+        # Trainer returns metrics
+        mock_trainer = MagicMock()
+        mock_trainer.train.return_value = {
+            "spread_mae": 10.0, "win_accuracy": 0.60,
+        }
+        mock_trainer_cls.return_value = mock_trainer
+
+        # Model returns predictions
+        mock_model = MagicMock()
+        mock_model._loaded = True
+        mock_model.predict_full.return_value = {
+            "home_spread": 3.0,
+            "total_points": 48.0,
+            "home_win_probability": 0.65,
+            "spread_std": 13.5,
+            "total_std": 13.1,
+        }
+        mock_model_cls.return_value = mock_model
+
+        # Test games
+        test_df = pd.DataFrame([
+            {
+                "game_id": "2025_01_KC_BUF", "season": 2025, "week": 1,
+                "home_team": "KC", "away_team": "BUF",
+                "home_score": 27, "away_score": 20,
+                "spread_close": -3.0, "total_close": 47.5,
+            },
+            {
+                "game_id": "2025_01_DET_SF", "season": 2025, "week": 1,
+                "home_team": "DET", "away_team": "SF",
+                "home_score": 14, "away_score": 24,
+                "spread_close": 2.5, "total_close": 49.0,
+            },
+        ])
+        mock_db.fetch_dataframe = MagicMock(return_value=test_df)
+
+        bt = NFLBacktester(mock_db)
+        report = bt.run(
+            train_start=2022,
+            test_seasons=[2025],
+            min_train_seasons=2,
+        )
+
+        assert len(report.season_reports) == 1
+        sr = report.season_reports[0]
+        assert sr.season == 2025
+        assert sr.n_games == 2
+        assert 0.0 <= sr.win_accuracy <= 1.0
+        assert sr.spread_mae > 0
+        assert sr.total_mae > 0
+
+        # Trainer should have been called with correct seasons
+        mock_trainer.train.assert_called_once()
+        call_args = mock_trainer.train.call_args
+        assert 2025 in call_args.kwargs.get("seasons", call_args.args[0] if call_args.args else [])
