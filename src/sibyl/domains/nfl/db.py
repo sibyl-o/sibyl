@@ -22,15 +22,22 @@ logger = logging.getLogger(__name__)
 
 
 def _load_dotenv() -> dict[str, str]:
-    """Read key=value pairs from .env in project root."""
-    env_file = Path(__file__).resolve().parents[3] / ".env"
+    """Read key=value pairs from .env in project root.
+
+    Also populates os.environ for keys not already set, so that
+    non-DB modules (KalshiAuth, OddsIngest, etc.) can read them.
+    """
+    env_file = Path(__file__).resolve().parents[4] / ".env"
     vals: dict[str, str] = {}
     if env_file.is_file():
         for line in env_file.read_text().splitlines():
             line = line.strip()
             if line and not line.startswith("#") and "=" in line:
                 k, _, v = line.partition("=")
-                vals[k.strip()] = v.strip()
+                k, v = k.strip(), v.strip()
+                vals[k] = v
+                if k not in os.environ:
+                    os.environ[k] = v
     return vals
 
 

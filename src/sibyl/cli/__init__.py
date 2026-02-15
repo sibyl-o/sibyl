@@ -12,11 +12,28 @@ Commands:
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import typer
 from rich.console import Console
 from rich.table import Table
+
+
+def _bootstrap_env() -> None:
+    """Load .env into os.environ early so all commands can read credentials."""
+    env_file = Path(__file__).resolve().parents[3] / ".env"
+    if env_file.is_file():
+        for line in env_file.read_text().splitlines():
+            line = line.strip()
+            if line and not line.startswith("#") and "=" in line:
+                k, _, v = line.partition("=")
+                k, v = k.strip(), v.strip()
+                if k not in os.environ:
+                    os.environ[k] = v
+
+
+_bootstrap_env()
 
 app = typer.Typer(
     name="sibyl",
