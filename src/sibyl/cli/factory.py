@@ -188,6 +188,7 @@ def create_strategy(
             use_meta_labeling=strat_cfg.use_meta_labeling,
             min_meta_prob=strat_cfg.min_meta_prob,
             prediction_cache_seconds=strat_cfg.prediction_cache_seconds,
+            cooldown_seconds=strat_cfg.cooldown_seconds,
             model_dir=model_dir,
             bankroll_cents=config.risk.bankroll_cents,
             group_kelly_cap=strat_cfg.group_kelly_cap,

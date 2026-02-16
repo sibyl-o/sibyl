@@ -68,6 +68,7 @@ class DirectionalStrategyConfig:
     use_meta_labeling: bool = True
     min_meta_prob: float = 0.40
     prediction_cache_seconds: int = 300
+    cooldown_seconds: int = 60
     # Correlation-aware Kelly sizing
     group_kelly_cap: float = 0.15
     portfolio_kelly_cap: float = 0.25

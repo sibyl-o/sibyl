@@ -124,12 +124,27 @@ def _make_trader(
     executor.submit_signal = AsyncMock(return_value=order)
     executor.cancel_all = AsyncMock(return_value=0)
     executor.on_fill = None
+    type(executor).stats = property(lambda self: {
+        "submitted": 0, "filled": 0, "rejected": 0,
+        "active_orders": 0, "tracked_total": 0,
+    })
 
     pnl_tracker = MagicMock(spec=PnLTracker)
     pnl_tracker.total_equity_cents = 100_000
     pnl_tracker.realized_pnl_cents = 0
     pnl_tracker.unrealized_pnl_cents = 0
     pnl_tracker.trade_count = 0
+    pnl_tracker.summary.return_value = {
+        "total_equity_cents": 100_000,
+        "cash_cents": 100_000,
+        "realized_pnl_cents": 0,
+        "unrealized_pnl_cents": 0,
+        "daily_pnl_cents": 0,
+        "trade_count": 0,
+        "winning_trades": 0,
+        "win_rate": 0.0,
+        "open_positions": 0,
+    }
 
     drawdown = DrawdownMonitor(initial_equity_cents=100_000) if with_drawdown else None
     trade_logger = TradeLogger(TradeLoggerConfig(log_dir="")) if with_logger else None
@@ -428,7 +443,8 @@ class TestStats:
         expected = {"mode", "running", "cycles", "signals_generated",
                     "signals_approved", "signals_blocked", "api_errors",
                     "equity_cents", "cash_cents", "realized_pnl_cents",
-                    "unrealized_pnl_cents", "trade_count", "cycle_signals"}
+                    "unrealized_pnl_cents", "trade_count", "fill_count",
+                    "position_count", "cycle_signals"}
         assert set(s.keys()) == expected
 
     async def test_counts(self):

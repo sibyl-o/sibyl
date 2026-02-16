@@ -464,6 +464,7 @@ class LiveTrader:
     def stats(self) -> dict:
         """Get trader statistics."""
         pnl = self._pnl_tracker.summary()
+        exec_stats = self._executor.stats
         return {
             "mode": self._config.mode,
             "running": self._running,
@@ -477,6 +478,8 @@ class LiveTrader:
             "realized_pnl_cents": pnl["realized_pnl_cents"],
             "unrealized_pnl_cents": pnl["unrealized_pnl_cents"],
             "trade_count": pnl["trade_count"],
+            "fill_count": exec_stats["filled"],
+            "position_count": pnl["open_positions"],
             "cycle_signals": getattr(self, "_cycle_signals", []),
         }
 

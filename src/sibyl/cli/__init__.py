@@ -112,11 +112,14 @@ def run(
         pnl_pct = pnl / initial * 100 if initial else 0
         pnl_color = "green" if pnl >= 0 else "red"
 
+        fills = s.get("fill_count", 0)
+        positions = s.get("position_count", 0)
         console.print(
             f"[dim]{now}[/] [bold]Cycle {cycle}[/]"
             f"  equity=[{pnl_color}]${equity / 100:.2f}[/]"
             f"  P&L=[{pnl_color}]{pnl / 100:+.2f}[/]"
             f" ({pnl_pct:+.1f}%)"
+            f"  fills={fills}  positions={positions}"
             f"  trades={s['trade_count']}"
         )
 
@@ -136,7 +139,7 @@ def run(
                 if approved:
                     prob_str = f" prob={prob:.1%}" if prob else ""
                     console.print(
-                        f"  [{side_color}]{side:>3}[/] {qty:>3}x {short}"
+                        f"  [green]BUY[/] [{side_color}]{side:>3}[/] {qty:>3}x {short}"
                         f" @{price}¢ edge={edge}¢{prob_str}"
                     )
                 else:
@@ -146,7 +149,14 @@ def run(
                         f" @{price}¢ BLOCKED: {reason}[/]"
                     )
         elif cycle > 0:
-            console.print("  [dim]no edge found[/]")
+            n_pos = s.get("position_count", 0)
+            n_contracts = len(trader._config.contract_ids)
+            if n_pos > 0 and n_pos >= n_contracts:
+                console.print(f"  [dim]holding {n_pos} positions, no new signals[/]")
+            elif n_pos > 0:
+                console.print(f"  [dim]holding {n_pos} positions, no edge on remaining[/]")
+            else:
+                console.print("  [dim]no edge found[/]")
 
     trader._on_cycle = _cycle_reporter
 
@@ -172,6 +182,7 @@ def run(
             )
             console.print(
                 f"  Final equity: ${s['equity_cents'] / 100:.2f}"
+                f"  Fills: {s.get('fill_count', 0)}"
                 f"  Trades: {s['trade_count']}"
             )
 
