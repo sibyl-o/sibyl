@@ -24,7 +24,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
-from sibyl.markets.base import MarketData, OrderBook
+from sibyl.markets.base import MarketData, OrderBook, Position
 from sibyl.trading.signal import Signal
 
 logger = logging.getLogger(__name__)
@@ -70,6 +70,7 @@ class TradingStrategy(ABC):
         contract_id: str,
         market_data: MarketData,
         orderbook: OrderBook | None = None,
+        positions: list[Position] | None = None,
     ) -> list[Signal]:
         """Generate trade signals from a market data update.
 
@@ -81,9 +82,17 @@ class TradingStrategy(ABC):
             contract_id: The contract that updated.
             market_data: Latest price/volume snapshot.
             orderbook: Order book snapshot (None if unavailable).
+            positions: Current open positions (for exit signal generation).
 
         Returns:
             List of Signal objects (empty = no action).
+        """
+
+    async def on_cycle_start(self) -> None:
+        """Called at the start of each poll cycle, before any on_market_data().
+
+        Override to reset per-cycle state (e.g., allocation trackers).
+        Default: no-op.
         """
 
     async def on_fill(self, contract_id: str, side: str, price_cents: int, quantity: int) -> None:

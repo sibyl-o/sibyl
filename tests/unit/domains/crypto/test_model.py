@@ -133,6 +133,123 @@ class TestSpotPriceUpdate:
         assert result["vol"] == 1.5
 
 
+class TestSpotPriceFromContext:
+    """Phase 1: Spot price synced from prediction context."""
+
+    def test_baseline_uses_injected_spot(self, model):
+        """Baseline prediction uses spot_price from context, not hardcoded default."""
+        meta = _btc_metadata(100_000)
+        # Inject a much higher spot price via context
+        result = model.predict_full("KXBTC-test", meta, spot_price=120_000.0)
+        # With spot=120k and strike=100k, P(above) should be > 50%
+        assert result["probability"] > 0.50
+        assert result["spot"] == 120_000.0
+
+    def test_context_spot_overrides_default(self, model):
+        """Context spot_price overrides the constructor default."""
+        meta = _btc_metadata(100_000)
+        # Default spot is 100k; inject 50k → probability drops significantly
+        result = model.predict_full("KXBTC-test", meta, spot_price=50_000.0)
+        assert result["probability"] < 0.30
+        assert result["spot"] == 50_000.0
+
+    def test_zero_spot_ignored(self, model):
+        """spot_price=0 is ignored (falls back to default)."""
+        meta = _btc_metadata(100_000)
+        result = model.predict_full("KXBTC-test", meta, spot_price=0.0)
+        # Should use default 100k, ATM → ~50%
+        assert 0.30 < result["probability"] < 0.70
+
+    def test_negative_spot_ignored(self, model):
+        """Negative spot_price is ignored."""
+        meta = _btc_metadata(100_000)
+        result = model.predict_full("KXBTC-test", meta, spot_price=-1.0)
+        assert 0.30 < result["probability"] < 0.70
+
+    def test_spot_persists_across_calls(self, model):
+        """Injected spot persists for same asset across calls."""
+        meta = _btc_metadata(100_000)
+        model.predict_full("KXBTC-test", meta, spot_price=120_000.0)
+        # Second call without spot_price should still use 120k
+        result2 = model.predict_full("KXBTC-test", meta)
+        assert result2["spot"] == 120_000.0
+
+    def test_eth_spot_independent(self, model):
+        """ETH spot injection doesn't affect BTC."""
+        meta_btc = _btc_metadata(100_000)
+        meta_eth = ContractMetadata(
+            domain="crypto", contract_type="price_above", raw_id="KXETH-test",
+            extra={"asset": "ETH", "strike": 3_000,
+                   "expiry_year": 2027, "expiry_month": 1, "expiry_day": 1},
+        )
+        # Inject ETH spot, not BTC
+        model.predict_full("KXETH-test", meta_eth, spot_price=5_000.0)
+        # BTC should still use its default
+        result = model.predict_full("KXBTC-test", meta_btc)
+        assert result["spot"] == 100_000.0
+
+
+class TestExpiredContracts:
+    """Phase 3: Expired contracts return intrinsic value, not 0.5."""
+
+    def test_expired_itm_above(self, model):
+        """Expired above-strike with spot > strike → 0.99."""
+        meta = ContractMetadata(
+            domain="crypto", contract_type="price_above", raw_id="KXBTC-expired",
+            extra={"asset": "BTC", "strike": 90_000,
+                   "expiry_year": 2020, "expiry_month": 1, "expiry_day": 1},
+        )
+        result = model.predict_full("KXBTC-expired", meta)
+        assert result["probability"] == 0.99
+        assert result["confidence"] == 0.0
+        assert result.get("expired") is True
+
+    def test_expired_otm_above(self, model):
+        """Expired above-strike with spot < strike → 0.01."""
+        meta = ContractMetadata(
+            domain="crypto", contract_type="price_above", raw_id="KXBTC-expired",
+            extra={"asset": "BTC", "strike": 200_000,
+                   "expiry_year": 2020, "expiry_month": 1, "expiry_day": 1},
+        )
+        result = model.predict_full("KXBTC-expired", meta)
+        assert result["probability"] == 0.01
+
+    def test_expired_itm_below(self, model):
+        """Expired below-strike with spot < strike → 0.99."""
+        meta = ContractMetadata(
+            domain="crypto", contract_type="price_below", raw_id="KXBTC-expired",
+            extra={"asset": "BTC", "strike": 200_000,
+                   "expiry_year": 2020, "expiry_month": 1, "expiry_day": 1},
+        )
+        result = model.predict_full("KXBTC-expired", meta)
+        assert result["probability"] == 0.99
+
+    def test_expired_otm_below(self, model):
+        """Expired below-strike with spot > strike → 0.01."""
+        meta = ContractMetadata(
+            domain="crypto", contract_type="price_below", raw_id="KXBTC-expired",
+            extra={"asset": "BTC", "strike": 90_000,
+                   "expiry_year": 2020, "expiry_month": 1, "expiry_day": 1},
+        )
+        result = model.predict_full("KXBTC-expired", meta)
+        assert result["probability"] == 0.01
+
+    def test_expired_with_injected_spot(self, model):
+        """Injected spot is used for intrinsic value calculation."""
+        meta = ContractMetadata(
+            domain="crypto", contract_type="price_above", raw_id="KXBTC-expired",
+            extra={"asset": "BTC", "strike": 100_000,
+                   "expiry_year": 2020, "expiry_month": 1, "expiry_day": 1},
+        )
+        # Inject spot above strike
+        result = model.predict_full("KXBTC-expired", meta, spot_price=120_000.0)
+        assert result["probability"] == 0.99
+
+        # Inject spot below strike
+        result2 = model.predict_full("KXBTC-expired", meta, spot_price=80_000.0)
+        assert result2["probability"] == 0.01
+
+
 class TestEdgeCases:
     def test_zero_strike(self, model):
         meta = _btc_metadata(0)

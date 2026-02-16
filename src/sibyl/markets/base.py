@@ -175,10 +175,9 @@ class Position:
         if self.side == Side.YES:
             return (current_price_cents - self.avg_entry_cents) * self.quantity
         else:
-            # NO position profits when YES price drops
-            # NO entry = 100 - YES price at entry, NO current = 100 - YES current
-            # P&L = (NO_current - NO_entry) * qty = (YES_entry - YES_current) * qty
-            return (self.avg_entry_cents - current_price_cents) * self.quantity
+            # NO position: entry is NO price paid, current is YES market price
+            # P&L = (current_NO - entry_NO) * qty = ((100 - YES_current) - entry) * qty
+            return ((100 - current_price_cents) - self.avg_entry_cents) * self.quantity
 
     def update_from_fill(self, fill: Fill) -> None:
         """Update position from a new fill (same side adds, opposite closes)."""

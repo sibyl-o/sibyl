@@ -44,7 +44,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
-from sibyl.markets.base import MarketData, OrderBook, Side
+from sibyl.markets.base import MarketData, OrderBook, Position, Side
 from sibyl.trading.signal import Signal
 from sibyl.trading.strategy import StrategyConfig, TradingStrategy
 
@@ -72,6 +72,19 @@ class DirectionalConfig(StrategyConfig):
     use_kelly_sizing: bool = True  # Size positions with Kelly criterion
     kelly_fraction_cap: float = 0.25  # Max Kelly fraction (quarter-Kelly default)
     bankroll_cents: int = 100_000  # Default bankroll for sizing ($1,000)
+
+    # Correlation-aware Kelly sizing
+    # Group budget: max Kelly fraction for all contracts sharing an underlying
+    # (e.g., all BTC binary contracts at different strikes)
+    group_kelly_cap: float = 0.15
+    # Portfolio budget: max effective Kelly allocation across all groups
+    portfolio_kelly_cap: float = 0.25
+    # Cross-group correlation (e.g., BTC/ETH ≈ 0.6-0.8)
+    cross_group_correlation: float = 0.7
+
+    # Exit signal parameters
+    enable_exits: bool = True  # Generate exit signals when edge reverses
+    exit_edge_cents: int = 0  # Close when edge drops to this (0 = no edge left)
 
 
 @dataclass
@@ -136,6 +149,9 @@ class DirectionalStrategy(TradingStrategy):
         # Context for models that need it (e.g. NFL week)
         self._context: dict[str, Any] = {}
 
+        # Correlation-aware Kelly: tracks Kelly allocation per group per cycle
+        self._group_kelly_used: dict[str, float] = {}
+
     @property
     def name(self) -> str:
         return "directional"
@@ -157,6 +173,10 @@ class DirectionalStrategy(TradingStrategy):
         """
         self.set_context(season=season, week=week)
 
+    async def on_cycle_start(self) -> None:
+        """Reset per-cycle correlation allocation tracking."""
+        self._group_kelly_used.clear()
+
     async def on_start(self) -> None:
         """Initialize model components on strategy start."""
         await super().on_start()
@@ -171,23 +191,21 @@ class DirectionalStrategy(TradingStrategy):
         contract_id: str,
         market_data: MarketData,
         orderbook: OrderBook | None = None,
+        positions: list[Position] | None = None,
     ) -> list[Signal]:
         """Generate directional trade signals from market data.
 
-        Returns 0 or 1 signals per market data update. A signal is
-        generated only when:
-        - Contract ID is recognized by a registered domain
-        - Cooldown has elapsed since last signal on this contract
-        - Model edge exceeds threshold
-        - Meta-labeling approves the trade quality (if enabled)
+        Returns 0 or more signals per market data update. Entry signals are
+        generated when edge exceeds threshold; exit signals when edge on an
+        existing position has reversed or shrunk below exit_edge_cents.
         """
         # Get prediction via registry or legacy model
         prediction = self._get_prediction(contract_id)
         if prediction is None:
             return []
 
-        # Cooldown check
-        if not self._check_cooldown(contract_id):
+        # Skip signals on expired/zero-confidence contracts
+        if prediction.confidence <= 0.0:
             return []
 
         # Get market price (mid-point or last trade)
@@ -199,6 +217,18 @@ class DirectionalStrategy(TradingStrategy):
         model_prob = prediction.probability
         model_prob_cents = round(model_prob * 100)
         edge_cents = model_prob_cents - market_price_cents
+
+        # Check for exit signals BEFORE cooldown (exits should be immediate)
+        exit_signal = self._check_exit(
+            contract_id, edge_cents, market_price_cents,
+            prediction, positions,
+        )
+        if exit_signal is not None:
+            return [exit_signal]
+
+        # Cooldown check (only for entries)
+        if not self._check_cooldown(contract_id):
+            return []
 
         # Determine side and edge magnitude
         if edge_cents >= self._config.min_edge_cents:
@@ -215,6 +245,12 @@ class DirectionalStrategy(TradingStrategy):
         else:
             return []  # Edge below threshold
 
+        # Skip if already holding a position on this contract+side
+        if positions:
+            for pos in positions:
+                if pos.contract_id == contract_id and pos.side == side and pos.quantity > 0:
+                    return []
+
         # Meta-labeling quality filter
         meta_prob = 1.0
         if self._config.use_meta_labeling and self._meta_classifier is not None:
@@ -228,11 +264,13 @@ class DirectionalStrategy(TradingStrategy):
                 )
                 return []
 
-        # Kelly sizing
+        # Kelly sizing (correlation-aware when registry available)
+        group = self._get_correlation_group(contract_id)
         quantity = self._compute_quantity(
             model_prob=model_prob,
             price_cents=price_cents,
             meta_prob=meta_prob,
+            group=group,
         )
         if quantity <= 0:
             return []
@@ -268,6 +306,85 @@ class DirectionalStrategy(TradingStrategy):
     # ------------------------------------------------------------------
     # Internal methods
     # ------------------------------------------------------------------
+
+    def _check_exit(
+        self,
+        contract_id: str,
+        edge_cents: int,
+        market_price_cents: int,
+        prediction: CachedPrediction,
+        positions: list[Position] | None,
+    ) -> Signal | None:
+        """Check if an existing position should be closed.
+
+        Generates a closing signal when:
+        - We hold a YES position and edge has dropped to/below exit_edge_cents
+        - We hold a NO position and inverted edge has dropped to/below exit_edge_cents
+
+        Exits bypass cooldown — they should be immediate when edge disappears.
+        """
+        if not self._config.enable_exits or not positions:
+            return None
+
+        # Find our position in this contract
+        held_pos: Position | None = None
+        for pos in positions:
+            if pos.contract_id == contract_id and pos.quantity > 0:
+                held_pos = pos
+                break
+
+        if held_pos is None:
+            return None
+
+        threshold = self._config.exit_edge_cents
+
+        if held_pos.side == Side.YES:
+            # We hold YES. Edge = model_prob_cents - market_price.
+            # Positive edge means our YES position is still good.
+            # Exit when edge drops to/below threshold.
+            if edge_cents <= threshold:
+                sell_price = market_price_cents
+                logger.info(
+                    "Exit: SELL YES %s %dx @%d¢ (edge=%d¢ <= %d¢)",
+                    contract_id, held_pos.quantity, sell_price,
+                    edge_cents, threshold,
+                )
+                self._record_signal(contract_id)
+                return Signal(
+                    contract_id=contract_id,
+                    side=Side.NO,  # Selling YES = buying NO
+                    quantity=held_pos.quantity,
+                    price_cents=100 - sell_price,
+                    edge_cents=abs(edge_cents),
+                    model_prob=prediction.probability,
+                    confidence=prediction.confidence,
+                    strategy=self.name,
+                )
+        elif held_pos.side == Side.NO:
+            # We hold NO. Inverted edge = -edge_cents.
+            # Positive inverted edge means our NO position is still good.
+            # Exit when inverted edge drops to/below threshold.
+            inverted_edge = -edge_cents
+            if inverted_edge <= threshold:
+                sell_price = 100 - market_price_cents
+                logger.info(
+                    "Exit: SELL NO %s %dx @%d¢ (inv_edge=%d¢ <= %d¢)",
+                    contract_id, held_pos.quantity, sell_price,
+                    inverted_edge, threshold,
+                )
+                self._record_signal(contract_id)
+                return Signal(
+                    contract_id=contract_id,
+                    side=Side.YES,  # Selling NO = buying YES
+                    quantity=held_pos.quantity,
+                    price_cents=market_price_cents,
+                    edge_cents=abs(edge_cents),
+                    model_prob=prediction.probability,
+                    confidence=prediction.confidence,
+                    strategy=self.name,
+                )
+
+        return None
 
     def _get_prediction(self, contract_id: str) -> CachedPrediction | None:
         """Get or compute a cached prediction for this contract.
@@ -393,7 +510,7 @@ class DirectionalStrategy(TradingStrategy):
         back to last trade price, then to yes_ask.
         """
         if orderbook is not None and orderbook.mid_price_cents is not None:
-            return int(orderbook.mid_price_cents)
+            return round(orderbook.mid_price_cents)
         if market_data.last_price_cents and 1 <= market_data.last_price_cents <= 99:
             return market_data.last_price_cents
         if market_data.yes_ask_cents and 1 <= market_data.yes_ask_cents <= 99:
@@ -423,13 +540,61 @@ class DirectionalStrategy(TradingStrategy):
             logger.debug("Meta-labeling failed, using default 1.0")
             return 1.0
 
+    def _get_correlation_group(self, contract_id: str) -> str | None:
+        """Derive the correlation group from a contract ID.
+
+        Uses the registry parser to extract the underlying asset (e.g., "BTC",
+        "ETH") or domain-specific grouping (e.g., "KC" for NFL team).
+        Returns None if no registry or contract unrecognized.
+        """
+        if self._registry is None:
+            return None
+        metadata = self._registry.parse_contract(contract_id)
+        if metadata is None:
+            return None
+        # Crypto: group by underlying asset
+        asset = metadata.extra.get("asset")
+        if asset:
+            return str(asset)
+        # NFL: group by game (team pair or single team)
+        team = metadata.extra.get("team")
+        if team:
+            return str(team)
+        return metadata.domain
+
+    def _effective_portfolio_risk(self) -> float:
+        """Compute portfolio risk accounting for cross-group correlation.
+
+        Uses the standard portfolio variance formula:
+            σ² = Σfᵢ² + 2ρ·Σ_{i<j} fᵢ·fⱼ
+
+        Returns the square root (effective risk level).
+        """
+        allocs = list(self._group_kelly_used.values())
+        n = len(allocs)
+        if n == 0:
+            return 0.0
+        if n == 1:
+            return allocs[0]
+
+        rho = self._config.cross_group_correlation
+        sum_sq = sum(f * f for f in allocs)
+        sum_cross = sum(
+            allocs[i] * allocs[j]
+            for i in range(n)
+            for j in range(i + 1, n)
+        )
+        variance = sum_sq + 2 * rho * sum_cross
+        return float(max(0.0, variance) ** 0.5)
+
     def _compute_quantity(
         self,
         model_prob: float,
         price_cents: int,
         meta_prob: float,
+        group: str | None = None,
     ) -> int:
-        """Compute position size using Kelly criterion.
+        """Compute position size using correlation-aware Kelly criterion.
 
         Kelly fraction = (p * b - q) / b
         where p = model_prob, q = 1-p, b = net payout per dollar risked.
@@ -438,7 +603,11 @@ class DirectionalStrategy(TradingStrategy):
             Win: receive 100, pay P -> net profit = 100-P, so b = (100-P)/P
             Lose: pay P -> net loss = P
 
-        Then scale by meta-labeling multiplier and Kelly fraction cap.
+        When a correlation group is provided, the Kelly fraction is further
+        constrained by:
+        1. Group budget — max allocation to a single underlying (e.g., all BTC)
+        2. Portfolio budget — max effective allocation across all groups,
+           adjusted for cross-group correlation
         """
         if price_cents <= 0 or price_cents >= 100:
             return 0
@@ -467,10 +636,41 @@ class DirectionalStrategy(TradingStrategy):
                 meta_mult = (meta_prob - 0.4) / 0.2
             kelly_capped *= meta_mult
 
+        # Correlation-aware budget constraints
+        if group is not None:
+            # Group budget: cap allocation to this underlying
+            group_used = self._group_kelly_used.get(group, 0.0)
+            group_remaining = max(0.0, self._config.group_kelly_cap - group_used)
+            kelly_capped = min(kelly_capped, group_remaining)
+
+            # Portfolio budget: cap total effective risk across groups
+            # Marginal risk of adding Δ to group g:
+            # d(risk)/d(fg) ≈ (fg + ρ·Σfj) / risk
+            current_risk = self._effective_portfolio_risk()
+            portfolio_remaining = self._config.portfolio_kelly_cap - current_risk
+            if portfolio_remaining <= 0:
+                kelly_capped = 0.0
+            elif current_risk > 0:
+                rho = self._config.cross_group_correlation
+                other_allocs = sum(
+                    v for k, v in self._group_kelly_used.items() if k != group
+                )
+                marginal = (group_used + rho * other_allocs) / current_risk
+                max_kelly = portfolio_remaining / max(marginal, 0.01)
+                kelly_capped = min(kelly_capped, max_kelly)
+
         bankroll_dollars = self._config.bankroll_cents / 100.0
         dollars_to_risk = kelly_capped * bankroll_dollars
         quantity = int(dollars_to_risk / cost)
 
         quantity = min(quantity, self._config.max_contracts_per_signal)
+        quantity = max(0, quantity)
 
-        return max(0, quantity)
+        # Record allocation for correlation tracking
+        if group is not None and quantity > 0:
+            actual_fraction = (quantity * cost) / bankroll_dollars
+            self._group_kelly_used[group] = (
+                self._group_kelly_used.get(group, 0.0) + actual_fraction
+            )
+
+        return quantity

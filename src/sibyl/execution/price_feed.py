@@ -41,8 +41,11 @@ def _bs_prob(
     vol: float, r: float = _DEFAULT_RISK_FREE,
 ) -> float:
     """Black-Scholes probability that price > strike at expiry."""
-    if tte_years <= 0 or strike <= 0 or spot <= 0:
+    if strike <= 0 or spot <= 0:
         return 0.5
+    if tte_years <= 0:
+        # Expired: return intrinsic value
+        return 0.98 if spot > strike else 0.02
     d2 = (math.log(spot / strike) + (r - 0.5 * vol**2) * tte_years) / (
         vol * math.sqrt(tte_years)
     )
@@ -67,7 +70,30 @@ class PaperPriceFeed:
 
         For each crypto contract, derive an implied price from Black-Scholes
         using real spot data and set it on the paper client.
+
+        Refreshes spot prices from Binance before computing contract prices,
+        so that probabilities move with the real market.
         """
+        # Refresh spot prices for assets referenced in contract IDs.
+        # Simple extraction avoids double-parsing each contract.
+        refreshed: set[str] = set()
+        for cid in contract_ids:
+            upper = cid.upper()
+            for asset in ("BTC", "ETH"):
+                if asset in upper and asset not in refreshed:
+                    refreshed.add(asset)
+                    try:
+                        n = await self._price_service.refresh(asset)
+                        if n > 0:
+                            logger.info(
+                                "Price feed refreshed %s: %d new bars", asset, n,
+                            )
+                    except Exception:
+                        logger.debug(
+                            "Price refresh failed for %s", asset, exc_info=True,
+                        )
+
+        # Update contract prices from refreshed spot data
         for contract_id in contract_ids:
             try:
                 self._update_one(contract_id)

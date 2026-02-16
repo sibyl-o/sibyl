@@ -99,6 +99,7 @@ def _make_trader(
     strategy.on_start = AsyncMock()
     strategy.on_stop = AsyncMock()
     strategy.on_fill = AsyncMock()
+    strategy.on_cycle_start = AsyncMock()
 
     risk_manager = MagicMock(spec=RiskManager)
     kill_switch = MagicMock(spec=KillSwitch)
@@ -386,6 +387,32 @@ class TestReconciliation:
         await trader.start()
         await trader._poll_cycle()
         price_feed.update.assert_called_once_with(["KXNFL-KC"])
+        await trader.stop()
+
+
+# ============================================================
+# Mark-to-market
+# ============================================================
+
+
+class TestMarkToMarket:
+    async def test_unrealized_updated_each_cycle(self):
+        """PnL tracker's unrealized P&L is updated from market prices each cycle."""
+        trader, mocks = _make_trader()
+        await trader.start()
+        await trader._poll_cycle()
+        # After cycle, market_prices should contain the contract's price
+        mocks["pnl_tracker"].update_unrealized_from_market.assert_called_once_with(
+            {"KXNFL-KC": 60}  # last_price_cents from _make_market_data
+        )
+        await trader.stop()
+
+    async def test_equity_sent_to_risk_manager(self):
+        """Kill switch equity is updated at end of each cycle."""
+        trader, mocks = _make_trader()
+        await trader.start()
+        await trader._poll_cycle()
+        mocks["risk_manager"].update_equity.assert_called()
         await trader.stop()
 
 

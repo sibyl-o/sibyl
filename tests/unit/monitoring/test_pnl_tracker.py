@@ -95,16 +95,123 @@ class TestPositionUpdate:
         tracker.update_positions(positions, {"KXNFL-KC": 70})
         assert tracker.unrealized_pnl_cents == 100  # (70-60)*10
 
+    def test_unrealized_pnl_no_position(self):
+        """NO position unrealized P&L uses (100 - YES_price) as current NO price."""
+        tracker = PnLTracker(initial_equity_cents=100_000)
+        positions = [
+            Position(contract_id="KC", side=Side.NO, quantity=10, avg_entry_cents=40)
+        ]
+        tracker.update_positions(positions, {"KC": 30})  # YES=30 → NO=70
+        assert tracker.unrealized_pnl_cents == 300  # ((100-30)-40)*10
+
     def test_total_equity_includes_unrealized(self):
-        """total_equity = cash + unrealized."""
+        """total_equity = initial + realized + unrealized."""
         tracker = PnLTracker(initial_equity_cents=100_000)
         tracker.record_fill("KXNFL-KC", Side.YES, 60, 10)  # Cash: 99400
         positions = [
             Position(contract_id="KXNFL-KC", side=Side.YES, quantity=10, avg_entry_cents=60)
         ]
         tracker.update_positions(positions, {"KXNFL-KC": 70})
-        # Cash 99400 + unrealized 100 = 99500
-        assert tracker.total_equity_cents == 99_500
+        # initial(100000) + realized(0) + unrealized(100) = 100100
+        assert tracker.total_equity_cents == 100_100
+
+    def test_equity_flat_after_buy(self):
+        """Buying contracts doesn't change equity (cost offsets position value)."""
+        tracker = PnLTracker(initial_equity_cents=100_000)
+        tracker.record_fill("KXNFL-KC", Side.YES, 60, 10)
+        # No unrealized update yet — equity stays at initial
+        assert tracker.total_equity_cents == 100_000
+
+    def test_equity_after_multiple_buys(self):
+        """Multiple buys without unrealized update: equity stays at initial."""
+        tracker = PnLTracker(initial_equity_cents=1_000_000)
+        tracker.record_fill("BTC", Side.NO, 45, 500)  # 22500¢
+        tracker.record_fill("ETH", Side.NO, 64, 468)  # 29952¢
+        assert tracker.total_equity_cents == 1_000_000
+
+
+# ============================================================
+# Internal unrealized P&L (update_unrealized_from_market)
+# ============================================================
+
+
+class TestUnrealizedFromMarket:
+    def test_yes_position_profit(self):
+        """YES position gains when market price rises above entry."""
+        tracker = PnLTracker(initial_equity_cents=100_000)
+        tracker.record_fill("KC", Side.YES, 60, 10)
+        tracker.update_unrealized_from_market({"KC": 70})
+        assert tracker.unrealized_pnl_cents == 100  # (70-60)*10
+        # Equity = initial + realized(0) + unrealized(100)
+        assert tracker.total_equity_cents == 100_100
+
+    def test_yes_position_loss(self):
+        """YES position loses when market price drops below entry."""
+        tracker = PnLTracker(initial_equity_cents=100_000)
+        tracker.record_fill("KC", Side.YES, 60, 10)
+        tracker.update_unrealized_from_market({"KC": 50})
+        assert tracker.unrealized_pnl_cents == -100  # (50-60)*10
+        assert tracker.total_equity_cents == 99_900
+
+    def test_no_position_profit(self):
+        """NO position gains when YES price drops (NO price rises)."""
+        tracker = PnLTracker(initial_equity_cents=100_000)
+        tracker.record_fill("KC", Side.NO, 40, 10)
+        tracker.update_unrealized_from_market({"KC": 30})  # YES drops → NO rises
+        assert tracker.unrealized_pnl_cents == 300  # ((100-30)-40)*10
+
+    def test_no_position_loss(self):
+        """NO position loses when YES price rises above entry-implied level."""
+        tracker = PnLTracker(initial_equity_cents=100_000)
+        tracker.record_fill("KC", Side.NO, 40, 10)
+        tracker.update_unrealized_from_market({"KC": 70})  # YES rises → NO drops
+        assert tracker.unrealized_pnl_cents == -100  # ((100-70)-40)*10
+
+    def test_multiple_positions(self):
+        """Multiple positions aggregate correctly."""
+        tracker = PnLTracker(initial_equity_cents=1_000_000)
+        tracker.record_fill("BTC", Side.NO, 45, 500)
+        tracker.record_fill("ETH", Side.NO, 64, 468)
+        # BTC YES drops to 40 → NO=60, profit: ((100-40)-45)*500 = 7500
+        # ETH YES rises to 70 → NO=30, loss: ((100-70)-64)*468 = -15912
+        tracker.update_unrealized_from_market({"BTC": 40, "ETH": 70})
+        assert tracker.unrealized_pnl_cents == 7500 + (-15912)
+        assert tracker.total_equity_cents == 1_000_000 + 7500 - 15912
+
+    def test_at_entry_price_zero_pnl(self):
+        """YES position valued at entry price has zero unrealized P&L."""
+        tracker = PnLTracker(initial_equity_cents=100_000)
+        tracker.record_fill("KC", Side.YES, 55, 20)
+        tracker.update_unrealized_from_market({"KC": 55})
+        assert tracker.unrealized_pnl_cents == 0
+        assert tracker.total_equity_cents == 100_000
+
+    def test_no_position_at_entry_zero_pnl(self):
+        """NO position at entry-equivalent YES price has zero unrealized P&L."""
+        tracker = PnLTracker(initial_equity_cents=100_000)
+        tracker.record_fill("KC", Side.NO, 40, 10)
+        # Entry NO=40 → implied YES=60 → mark at YES=60 → NO still 40 → zero
+        tracker.update_unrealized_from_market({"KC": 60})
+        assert tracker.unrealized_pnl_cents == 0
+        assert tracker.total_equity_cents == 100_000
+
+    def test_fifo_multiple_lots(self):
+        """Multiple FIFO lots at different prices aggregate correctly."""
+        tracker = PnLTracker(initial_equity_cents=100_000)
+        tracker.record_fill("KC", Side.YES, 50, 5)
+        tracker.record_fill("KC", Side.YES, 60, 5)
+        tracker.update_unrealized_from_market({"KC": 65})
+        # Lot 1: (65-50)*5 = 75, Lot 2: (65-60)*5 = 25
+        assert tracker.unrealized_pnl_cents == 100
+
+    def test_missing_price_skipped(self):
+        """Position with no market price is excluded from unrealized."""
+        tracker = PnLTracker(initial_equity_cents=100_000)
+        tracker.record_fill("KC", Side.YES, 60, 10)
+        tracker.record_fill("BUF", Side.YES, 40, 5)
+        tracker.update_unrealized_from_market({"KC": 70})
+        # Only KC has price → unrealized from KC only
+        assert tracker.unrealized_pnl_cents == 100  # (70-60)*10
 
 
 # ============================================================

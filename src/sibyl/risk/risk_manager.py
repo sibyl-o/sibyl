@@ -25,6 +25,7 @@ Usage:
 
 from __future__ import annotations
 
+import copy
 import logging
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -194,13 +195,15 @@ class RiskManager:
                 return result
 
         # Layers 1-3: Position limits
+        # Work on a copy so the original signal is not mutated
+        working_signal = copy.copy(signal)
         if self.config.enforce_position_limits:
-            limit_result = self._position_checker.check(signal, positions)
+            limit_result = self._position_checker.check(working_signal, positions)
             if not limit_result.approved:
                 self._record_block(limit_result.layer)
                 return RiskCheckResult(
                     approved=False,
-                    signal=signal,
+                    signal=working_signal,
                     reason=limit_result.reason,
                     layer=limit_result.layer,
                     original_quantity=original_qty,
@@ -213,10 +216,10 @@ class RiskManager:
         self._total_approved += 1
         return RiskCheckResult(
             approved=True,
-            signal=signal,
+            signal=working_signal,
             layer="all_passed",
             original_quantity=original_qty,
-            reduced=signal.quantity != original_qty,
+            reduced=working_signal.quantity != original_qty,
             health_result=self._last_health_result,
         )
 
@@ -301,9 +304,22 @@ class RiskManager:
         if features is not None:
             self._run_health_check(features)
         elif self._last_health_result is None:
-            # No features provided and no cached result — can't check
-            logger.debug("No features available for health check, allowing signal")
-            return None
+            # No features AND no cached result
+            if not self._health_checker._feature_groups:
+                # No groups configured — explicit opt-out
+                return None
+            # Groups configured but no features available — fail-safe block
+            logger.warning(
+                "Feature health: groups configured but no features available, "
+                "blocking signal (fail-safe)"
+            )
+            return RiskCheckResult(
+                approved=False,
+                signal=signal,
+                reason="Feature health: no features available (fail-safe)",
+                layer="feature_health",
+                original_quantity=signal.quantity,
+            )
 
         # Check cache freshness
         if self._last_health_check_time is not None:

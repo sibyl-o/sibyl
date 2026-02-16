@@ -27,7 +27,7 @@ import logging
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
-from sibyl.markets.base import MarketData, OrderBook, Side
+from sibyl.markets.base import MarketData, OrderBook, Position, Side
 from sibyl.trading.signal import Signal
 from sibyl.trading.strategy import StrategyConfig, TradingStrategy
 
@@ -110,6 +110,7 @@ class ArbitrageStrategy(TradingStrategy):
         contract_id: str,
         market_data: MarketData,
         orderbook: OrderBook | None = None,
+        positions: list[Position] | None = None,
     ) -> list[Signal]:
         """Check for arbitrage opportunities on this contract.
 

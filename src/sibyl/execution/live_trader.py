@@ -190,7 +190,11 @@ class LiveTrader:
         """Iterate over contracts, get market data, feed strategy."""
         self._cycles += 1
         self._cycle_signals: list[dict] = []
+        self._market_prices: dict[str, int] = {}
         contracts = self._config.contract_ids[: self._config.max_contracts_per_cycle]
+
+        # Let strategy reset per-cycle state (e.g., correlation allocations)
+        await self._strategy.on_cycle_start()
 
         # Update paper prices from real market data
         if self._price_feed is not None:
@@ -209,6 +213,7 @@ class LiveTrader:
             try:
                 md = await self._client.get_market_data(contract_id)
                 ob = await self._client.get_orderbook(contract_id)
+                self._market_prices[contract_id] = md.last_price_cents
                 self._risk_manager.record_api_success()
                 await self._handle_market_data(contract_id, md, ob)
             except MarketError:
@@ -217,6 +222,15 @@ class LiveTrader:
                 ks_event = self._risk_manager.record_api_error()
                 if ks_event:
                     await self._handle_kill_switch(ks_event)
+
+        # Mark-to-market: update unrealized P&L from collected prices
+        if self._market_prices:
+            self._pnl_tracker.update_unrealized_from_market(self._market_prices)
+            equity = self._pnl_tracker.total_equity_cents
+            self._risk_manager.update_equity(equity)
+            self._risk_manager.update_bankroll(equity)
+            if self._drawdown_monitor:
+                self._drawdown_monitor.record_equity(equity)
 
         # Notify observer
         if self._on_cycle is not None:
@@ -232,7 +246,10 @@ class LiveTrader:
         ob: OrderBook,
     ) -> None:
         """Signal pipeline for a single contract: strategy → risk → execute."""
-        signals = await self._strategy.on_market_data(contract_id, md, ob)
+        positions = await self._client.get_positions()
+        signals = await self._strategy.on_market_data(
+            contract_id, md, ob, positions=positions,
+        )
 
         for signal in signals:
             self._signals_generated += 1

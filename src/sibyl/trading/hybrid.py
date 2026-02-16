@@ -35,7 +35,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
-from sibyl.markets.base import MarketData, OrderBook, Side
+from sibyl.markets.base import MarketData, OrderBook, Position, Side
 from sibyl.trading.directional import CachedPrediction
 from sibyl.trading.market_maker import MarketMaker, MarketMakerConfig
 from sibyl.trading.signal import Signal
@@ -173,6 +173,7 @@ class HybridStrategy(TradingStrategy):
         contract_id: str,
         market_data: MarketData,
         orderbook: OrderBook | None = None,
+        positions: list[Position] | None = None,
     ) -> list[Signal]:
         """Route to MM or directional based on edge magnitude."""
         # Get prediction
@@ -206,7 +207,9 @@ class HybridStrategy(TradingStrategy):
             return signals
         else:
             self._mm.set_fair_value(contract_id, fair_value_cents, confidence)
-            signals = await self._mm.on_market_data(contract_id, market_data, orderbook)
+            signals = await self._mm.on_market_data(
+                contract_id, market_data, orderbook, positions=positions,
+            )
             if signals:
                 self._stats["mm_signals"] += len(signals)
             return signals

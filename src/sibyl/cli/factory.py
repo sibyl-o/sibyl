@@ -55,7 +55,11 @@ def create_market_client(config: SibylConfig, exchange: str, paper: bool) -> Mar
     if paper:
         from sibyl.markets.paper_client import PaperMarketClient
 
-        return PaperMarketClient(initial_balance_cents=config.risk.bankroll_cents)
+        # Zero spread: orders fill at mid price for clean edge testing
+        return PaperMarketClient(
+            initial_balance_cents=config.risk.bankroll_cents,
+            default_spread_cents=0,
+        )
 
     if exchange == "kalshi":
         from sibyl.exchanges.kalshi.auth import KalshiAuth
@@ -186,6 +190,9 @@ def create_strategy(
             prediction_cache_seconds=strat_cfg.prediction_cache_seconds,
             model_dir=model_dir,
             bankroll_cents=config.risk.bankroll_cents,
+            group_kelly_cap=strat_cfg.group_kelly_cap,
+            portfolio_kelly_cap=strat_cfg.portfolio_kelly_cap,
+            cross_group_correlation=strat_cfg.cross_group_correlation,
         )
         return DirectionalStrategy(config=dc, registry=registry)
 
@@ -270,9 +277,15 @@ def create_risk_manager(
         A configured RiskManager.
     """
     risk = config.risk
+    # Per-contract position limit: use explicit config or default to
+    # total exposure / number of contracts (at least 5% floor)
+    position_pct = risk.max_position_pct
+    if position_pct <= 0:
+        n_contracts = len(config.trader.contract_ids) or 10
+        position_pct = max(0.05, risk.max_total_exposure_pct / n_contracts)
     rm_config = RiskManagerConfig(
         limit_config=LimitConfig(
-            max_position_pct=risk.max_total_exposure_pct / 10,
+            max_position_pct=position_pct,
             max_exposure_pct=risk.max_total_exposure_pct,
         ),
         kill_switch_config=KillSwitchConfig(
@@ -329,8 +342,10 @@ def create_live_trader(
         if crypto_cfg and "data_dir" in crypto_cfg.extra:
             data_dir = crypto_cfg.extra["data_dir"]
         store = CryptoDataStore(data_dir)
+        from sibyl.domains.crypto.data.fetcher import CryptoDataFetcher
         from sibyl.domains.crypto.data.price_service import CryptoPriceService
-        crypto_price_service = CryptoPriceService(store)
+        fetcher = CryptoDataFetcher()
+        crypto_price_service = CryptoPriceService(store, fetcher=fetcher)
         crypto_price_service.preload(["BTC", "ETH"])
 
     registry = create_domain_registry(

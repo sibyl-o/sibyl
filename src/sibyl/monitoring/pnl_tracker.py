@@ -169,13 +169,46 @@ class PnLTracker:
         positions: list[Position],
         market_prices: dict[str, int],
     ) -> None:
-        """Recompute unrealized P&L from current positions and market prices."""
+        """Recompute unrealized P&L from external Position objects and market prices."""
         total_unrealized = 0
         for position in positions:
             price = market_prices.get(position.contract_id)
             if price is not None:
                 total_unrealized += position.unrealized_pnl_cents(price)
         self._unrealized_pnl_cents = total_unrealized
+
+    def update_unrealized_from_market(
+        self,
+        market_prices: dict[str, int],
+    ) -> None:
+        """Recompute unrealized P&L from internal position state and market prices.
+
+        Uses the FIFO position tracker to compute mark-to-market P&L
+        without requiring external Position objects.  Suitable for use
+        in the trading loop where we already have market data.
+
+        For YES positions: unrealized = (yes_price - entry) * qty per lot
+        For NO positions: unrealized = ((100 - yes_price) - entry) * qty per lot
+        (market_prices contains YES prices; NO value = 100 - YES)
+        """
+        total = 0
+        for cid, pos in self._positions.items():
+            if pos.quantity <= 0:
+                continue
+            price = market_prices.get(cid)
+            if price is None:
+                logger.warning(
+                    "Mark-to-market: no price for %s (%s %d qty), skipping",
+                    cid, pos.side.value, pos.quantity,
+                )
+                continue
+            for entry_price, lot_qty in pos.fills_fifo:
+                if pos.side == Side.YES:
+                    total += (price - entry_price) * lot_qty
+                else:
+                    # market_prices has YES prices; convert to NO price
+                    total += ((100 - price) - entry_price) * lot_qty
+        self._unrealized_pnl_cents = total
 
     def record_settlement(
         self,
@@ -215,8 +248,19 @@ class PnLTracker:
 
     @property
     def total_equity_cents(self) -> int:
-        """Total equity = cash + unrealized P&L."""
-        return self._cash_cents + self._unrealized_pnl_cents
+        """Total equity = initial capital + realized P&L + unrealized P&L.
+
+        Using this formula instead of cash + unrealized because cash
+        decreases on buys while unrealized only captures the *change*
+        in position value. The initial+realized+unrealized formula
+        produces correct equity even when unrealized hasn't been
+        refreshed (defaults to 0 = break-even on open positions).
+        """
+        return (
+            self._initial_equity_cents
+            + self._realized_pnl_cents
+            + self._unrealized_pnl_cents
+        )
 
     @property
     def realized_pnl_cents(self) -> int:

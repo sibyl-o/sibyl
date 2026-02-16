@@ -51,6 +51,7 @@ class RiskConfig:
     max_consecutive_errors: int = 10
     max_position_per_contract: int = 200
     max_total_exposure_pct: float = 0.50  # 50% of bankroll max exposed
+    max_position_pct: float = 0.0  # Per-contract position limit (0 = auto: exposure/num_contracts)
     enforce_feature_health: bool = True
     enforce_kill_switch: bool = True
     enforce_position_limits: bool = True
@@ -67,6 +68,10 @@ class DirectionalStrategyConfig:
     use_meta_labeling: bool = True
     min_meta_prob: float = 0.40
     prediction_cache_seconds: int = 300
+    # Correlation-aware Kelly sizing
+    group_kelly_cap: float = 0.15
+    portfolio_kelly_cap: float = 0.25
+    cross_group_correlation: float = 0.7
 
 
 @dataclass

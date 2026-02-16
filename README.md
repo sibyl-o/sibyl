@@ -22,6 +22,11 @@ sibyl markets event KXSB-26 --demo     # Inspect a specific event
 sibyl ingest nfl pbp --season 2024
 sibyl ingest nfl bulk --seasons 2022,2023,2024  # rosters, snap counts, PFR stats, combine, etc.
 sibyl ingest nfl injuries --seasons 2021,2022,2023,2024,2025
+sibyl ingest crypto prices                        # Fetch BTC+ETH OHLCV from Binance
+sibyl train crypto --data-dir data/crypto --val-season 2025
+sibyl backtest crypto --start-year 2022 --end-year 2025
+sibyl markets scan --domain crypto                # Discover live crypto markets on Kalshi
+sibyl run --paper --config configs/paper_multi.toml --domain nfl,crypto
 sibyl db status
 ```
 

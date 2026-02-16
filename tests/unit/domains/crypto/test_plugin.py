@@ -79,6 +79,21 @@ class TestCryptoPredictionContext:
         )
         assert plugin.get_prediction_context(metadata) == {}
 
+    def test_returns_spot_price_in_context(self):
+        price_service = MagicMock()
+        price_service.get_prices.return_value = pd.DataFrame({
+            "timestamp": pd.to_datetime(["2026-02-14"]),
+            "open": [95000.0], "high": [96000.0], "low": [94000.0],
+            "close": [95500.0], "volume": [1000.0],
+        })
+        plugin = CryptoDomainPlugin(price_service=price_service)
+        metadata = ContractMetadata(
+            domain="crypto", contract_type="price_above", raw_id="KXBTC-260215-T95000",
+            extra={"asset": "BTC", "strike": 95000},
+        )
+        ctx = plugin.get_prediction_context(metadata)
+        assert ctx["spot_price"] == 95500.0
+
     def test_uses_asset_from_metadata(self):
         price_service = MagicMock()
         price_service.get_prices.return_value = pd.DataFrame({

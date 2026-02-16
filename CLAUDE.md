@@ -38,7 +38,7 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | `src/sibyl/markets/` | MarketClient ABC, Order, Position, OrderBook, paper client |
 | `src/sibyl/trading/` | Strategies (directional, market maker, hybrid, arbitrage, stat arb) |
 | `src/sibyl/risk/` | Kill switch, drawdown, position limits, feature health, risk manager |
-| `src/sibyl/execution/` | Trade executor, live trader, reconciliation |
+| `src/sibyl/execution/` | Trade executor, live trader, reconciliation, price feed |
 | `src/sibyl/monitoring/` | PnL tracker, trade logger, alert manager, calibration |
 | `src/sibyl/agents/` | Trading validator, portfolio monitor, execution auditor |
 | `src/sibyl/exchanges/kalshi/` | Kalshi auth, client, schemas, websocket |
@@ -49,7 +49,7 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | `src/sibyl/domains/nfl/market_scanner.py` | Kalshi NFL market discovery (scans series tickers, classifies contracts) |
 | `src/sibyl/domains/nfl/backtest.py` | Walk-forward backtesting harness with Kelly ROI and calibration |
 | `src/sibyl/domains/crypto/` | Crypto domain: plugin, parser, BS+ML models, features, trainer, backtest |
-| `src/sibyl/domains/crypto/data/` | Crypto data pipeline: Binance OHLCV fetcher, parquet store |
+| `src/sibyl/domains/crypto/data/` | Crypto data pipeline: Binance OHLCV fetcher, parquet store, price service |
 | `src/sibyl/domains/crypto/features/` | 28-feature extractor: momentum, volatility, volume, regime, calendar |
 | `src/sibyl/trading/_legacy_parsing.py` | Extracted NFL regex parsing for backwards compat |
 | `src/sibyl/config/` | TOML config loader, schema (incl. TraderConfig) |
@@ -69,6 +69,8 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 - `SeasonSimulator` — Monte Carlo season simulation (playoffs, win totals, SB probabilities)
 - `NFLMarketScanner` — discovers live NFL markets on Kalshi across 7 series tickers
 - `NFLBacktester` — walk-forward train/predict/evaluate with Kelly ROI and calibration
+- `CryptoPriceService` — rolling OHLCV cache for crypto spot data (parquet-backed)
+- `PaperPriceFeed` — BS-derived contract price updates for paper trading
 
 ## Prices
 
@@ -120,7 +122,7 @@ Simple commit messages. NEVER add Co-Authored-By or AI attribution headers.
 ## Dependencies
 
 Core: httpx, websockets, cryptography, typer, rich, tomli
-ML/Data: xgboost, pandas, numpy, scikit-learn
+ML/Data: xgboost, pandas, numpy, scikit-learn, pyarrow
 Optional: anthropic (Claude signal validator), pytest/ruff/mypy (dev)
 
 ## Data Ingestion
@@ -143,16 +145,16 @@ Optional: anthropic (Claude signal validator), pytest/ruff/mypy (dev)
 - nflfastR writes R `logical` → PostgreSQL `boolean` (not int) — UNION queries must match types
 - All R scripts use delete-season-then-insert pattern for idempotent loads
 
-## Stats (Sessions 1-12, Phases 5-8 complete)
+## Stats (Sessions 1-15, Paper Trading Audit)
 
-- 106 source files (98 Python + 7 R + 1 SQL) + 16 deploy files, ~25.3K LOC src, ~19.3K LOC tests
-- 1213 tests (1174 unit + 39 integration, all passing)
+- 108 source files (100 Python + 7 R + 1 SQL) + 18 deploy files, ~29.0K LOC src, ~21.2K LOC tests
+- 1315 unit tests + 45 integration tests (all passing)
 - Integration tests excluded by default (`addopts`), opt-in via `uv run pytest -m integration`
 - mypy: 0 errors, ruff src: 0 errors
 - 2 domains: NFL (19 DB tables + 1 view, XGBoost), Crypto (BS baseline + XGBoost, parquet store)
-- Trained model: NFL v3 (418 features, 62.9% win acc, 0.691 AUC)
+- Trained models: NFL v3 (418 features, 62.9% win acc, 0.691 AUC), Crypto v1 (28 features, 78.4% acc, 0.872 AUC)
 - Production infra: 8 systemd units, deploy hook, bootstrap script, PG tuning
-- Strategy layer: domain-agnostic via DomainRegistry routing
+- Strategy layer: domain-agnostic via DomainRegistry routing + domain context injection
 
 ## Documentation Sync
 

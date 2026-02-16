@@ -201,7 +201,7 @@ class TestPositionLimitBlocking:
         result = rm.check_signal(sig, features=_healthy_features())
         assert result.approved
         assert result.reduced
-        assert sig.quantity < 200
+        assert result.signal.quantity < 200
 
     def test_exposure_limit_blocks(self):
         """Full exposure blocks new signals."""
@@ -304,3 +304,83 @@ class TestStatus:
         rm.update_equity(95_000)  # 5% daily loss
         rm.new_trading_day()
         assert rm.kill_switch.daily_pnl_pct == 0.0
+
+
+# ============================================================
+# Phase 4 fixes
+# ============================================================
+
+
+class TestFeatureHealthFailSafe:
+    """4a: Feature health blocks when groups configured but no features."""
+
+    def test_no_groups_allows_signal(self):
+        """No feature groups configured → explicit opt-out, signal passes."""
+        rm = RiskManager(bankroll_cents=100_000, feature_groups={})
+        sig = _signal()
+        result = rm.check_signal(sig)  # No features, no groups
+        assert result.approved
+
+    def test_groups_configured_no_features_blocks(self):
+        """Groups configured but no features → fail-safe block."""
+        rm = RiskManager(bankroll_cents=100_000, feature_groups=FEATURE_GROUPS)
+        sig = _signal()
+        result = rm.check_signal(sig)  # No features provided, groups exist
+        assert not result.approved
+        assert result.layer == "feature_health"
+        assert "fail-safe" in result.reason
+
+    def test_groups_with_features_passes(self):
+        """Groups configured WITH features → normal health check."""
+        rm = RiskManager(bankroll_cents=100_000, feature_groups=FEATURE_GROUPS)
+        sig = _signal()
+        result = rm.check_signal(sig, features=_healthy_features())
+        assert result.approved
+
+
+class TestSignalImmutability:
+    """4c: Risk layer should not mutate the original signal."""
+
+    def test_original_signal_not_mutated(self):
+        """Position limit reduction should not modify original signal."""
+        rm = RiskManager(bankroll_cents=100_000)
+        sig = _signal(quantity=200, price_cents=50)  # Exceeds 5% limit
+        original_qty = sig.quantity
+        result = rm.check_signal(sig, features=_healthy_features())
+
+        # The result signal may have reduced quantity
+        assert result.approved
+        assert result.signal.quantity < original_qty
+        # But the original signal should be unchanged
+        assert sig.quantity == original_qty
+
+    def test_blocked_signal_not_mutated(self):
+        """Even blocked signals should not be mutated."""
+        rm = RiskManager(bankroll_cents=100_000)
+        positions = [_position(f"P-{i}", quantity=50) for i in range(10)]
+        sig = _signal(quantity=10, price_cents=50)
+        original_qty = sig.quantity
+        result = rm.check_signal(sig, positions=positions)
+        assert not result.approved
+        assert sig.quantity == original_qty
+
+
+class TestBankrollSync:
+    """4b: Bankroll syncs after equity changes."""
+
+    def test_bankroll_update_affects_limits(self):
+        """After bankroll update, position limits use new value."""
+        rm = RiskManager(bankroll_cents=100_000)
+        # 5% of 100k = 5000¢. At 50¢, max 100 contracts
+        sig1 = _signal(quantity=100, price_cents=50)
+        r1 = rm.check_signal(sig1)
+        assert r1.approved
+        assert not r1.reduced
+
+        # Double the bankroll
+        rm.update_bankroll(200_000)
+        # 5% of 200k = 10000¢. At 50¢, max 200 contracts
+        sig2 = _signal(quantity=200, price_cents=50)
+        r2 = rm.check_signal(sig2)
+        assert r2.approved
+        assert not r2.reduced

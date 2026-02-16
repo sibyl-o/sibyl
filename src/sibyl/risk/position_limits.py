@@ -237,6 +237,10 @@ class PositionLimitChecker:
         group = self.correlation_groups.get(signal.contract_id)
         if group is None:
             # No group assigned, skip check
+            logger.debug(
+                "Correlation check: no group for %s, skipping",
+                signal.contract_id,
+            )
             return LimitCheckResult(
                 approved=True, signal=signal, original_quantity=signal.quantity
             )

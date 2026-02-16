@@ -134,6 +134,12 @@ class CryptoPredictionModel(PredictionModel):
         if not self._loaded:
             self.load()
 
+        # Sync spot price from prediction context (overrides hardcoded default)
+        spot_price = context.get("spot_price")
+        if spot_price is not None and spot_price > 0:
+            asset = metadata.extra.get("asset", "BTC")
+            self._spot_prices[asset] = spot_price
+
         # ML path: use XGBoost if model loaded and price data available
         if self._xgb_model is not None:
             result = self._predict_ml(metadata, **context)
@@ -201,12 +207,30 @@ class CryptoPredictionModel(PredictionModel):
         vol = self._vols.get(asset, DEFAULT_BTC_VOL)
         tte = self._time_to_expiry(metadata)
 
-        if tte <= 0 or strike <= 0 or spot <= 0:
+        if strike <= 0 or spot <= 0:
             return {
                 "probability": 0.5,
                 "confidence": 0.0,
                 "model_type": "crypto_baseline",
                 "error": "invalid parameters",
+            }
+
+        if tte <= 0:
+            # Expired: return intrinsic value
+            if contract_type == "price_above":
+                intrinsic = 0.99 if spot > strike else 0.01
+            elif contract_type == "price_below":
+                intrinsic = 0.99 if spot < strike else 0.01
+            else:
+                intrinsic = 0.5
+            return {
+                "probability": intrinsic,
+                "confidence": 0.0,
+                "model_type": "crypto_baseline",
+                "asset": asset,
+                "spot": spot,
+                "strike": strike,
+                "expired": True,
             }
 
         d2 = (math.log(spot / strike) + (self._r - 0.5 * vol**2) * tte) / (

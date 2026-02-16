@@ -40,7 +40,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 
-from sibyl.markets.base import MarketData, OrderBook, Side
+from sibyl.markets.base import MarketData, OrderBook, Position, Side
 from sibyl.trading.signal import Signal
 from sibyl.trading.strategy import StrategyConfig, TradingStrategy
 
@@ -162,6 +162,7 @@ class MarketMaker(TradingStrategy):
         contract_id: str,
         market_data: MarketData,
         orderbook: OrderBook | None = None,
+        positions: list[Position] | None = None,
     ) -> list[Signal]:
         """Generate two-sided quotes around the fair value.
 

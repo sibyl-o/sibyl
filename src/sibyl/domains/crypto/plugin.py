@@ -52,7 +52,8 @@ class CryptoDomainPlugin(DomainPlugin):
         prices = self._price_service.get_prices(asset)
         if prices.empty:
             return {}
-        return {"prices": prices, "as_of": datetime.now(UTC)}
+        spot = float(prices["close"].iloc[-1])
+        return {"prices": prices, "as_of": datetime.now(UTC), "spot_price": spot}
 
     def configure(self, config: dict[str, Any]) -> None:
         self._config = config

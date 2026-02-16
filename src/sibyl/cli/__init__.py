@@ -107,7 +107,7 @@ def run(
         cycle = s["cycles"]
         signals = s["cycle_signals"]
         equity = s["equity_cents"]
-        initial = 100_000  # default, could read from config
+        initial = cfg.risk.bankroll_cents
         pnl = equity - initial
         pnl_pct = pnl / initial * 100 if initial else 0
         pnl_color = "green" if pnl >= 0 else "red"
