@@ -90,6 +90,13 @@ class TestTrainer:
         assert (output_dir / "model.json").exists()
         assert (output_dir / "features.json").exists()
         assert (output_dir / "metrics.json").exists()
+        # Platt calibration should be saved
+        assert (output_dir / "platt.json").exists()
+        platt = json.loads((output_dir / "platt.json").read_text())
+        assert "coef" in platt
+        assert "intercept" in platt
+        assert isinstance(platt["coef"], float)
+        assert isinstance(platt["intercept"], float)
 
     def test_no_data_raises(self, tmp_path):
         """Empty store should raise ValueError."""
@@ -128,7 +135,7 @@ class TestMLPipelineE2E:
         assert (model_dir / "model.json").exists()
         assert (model_dir / "features.json").exists()
         feature_names = json.loads((model_dir / "features.json").read_text())
-        assert len(feature_names) == 28
+        assert len(feature_names) == 38
 
         # Load into CryptoPredictionModel
         model = CryptoPredictionModel(model_dir=str(model_dir))
@@ -165,7 +172,7 @@ class TestMLPipelineE2E:
 
         assert result["model_type"] == "crypto_ml"
         assert 0.01 <= result["probability"] <= 0.99
-        assert result["n_features"] == 28
+        assert result["n_features"] == 38
 
     def test_plugin_loads_trained_model(self, tmp_path):
         """DomainPlugin.get_model() loads trained XGBoost when available."""

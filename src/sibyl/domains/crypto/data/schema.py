@@ -31,3 +31,35 @@ class ContractSnapshot:
     yes_ask: int | None
     volume: int
     captured_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class FundingRate:
+    """Single funding rate observation from a perpetual swap."""
+
+    timestamp: datetime
+    rate: float  # Typically -0.001 to +0.003
+
+
+@dataclass(frozen=True, slots=True)
+class OpenInterestBar:
+    """Aggregate open interest at a point in time."""
+
+    timestamp: datetime
+    oi: float  # USD notional
+
+
+@dataclass(frozen=True, slots=True)
+class VolPoint:
+    """Historical volatility observation."""
+
+    timestamp: datetime
+    vol: float  # Annualized
+
+
+@dataclass(frozen=True, slots=True)
+class MacroPoint:
+    """Single macro indicator observation from FRED."""
+
+    timestamp: datetime
+    value: float

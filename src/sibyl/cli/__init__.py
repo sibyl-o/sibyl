@@ -1201,6 +1201,92 @@ def soak(
         console.print("\n[yellow]Interrupted.[/]")
 
 
+@app.command("fetch-data")
+def fetch_data(
+    assets: str = typer.Option("BTC,ETH", help="Comma-separated assets"),
+    start: str = typer.Option("2020-01-01", help="Start date (YYYY-MM-DD)"),
+    ohlcv: bool = typer.Option(True, help="Fetch OHLCV price data"),
+    derivatives: bool = typer.Option(True, help="Fetch funding rates + open interest"),
+    iv: bool = typer.Option(True, help="Fetch implied volatility from Deribit"),
+    macro: bool = typer.Option(True, help="Fetch macro indicators from FRED"),
+    data_dir: str = typer.Option("data/crypto", help="Output data directory"),
+) -> None:
+    """Fetch crypto data: OHLCV, derivatives, IV, and macro indicators."""
+    import asyncio
+    from datetime import UTC, datetime
+
+    asset_list = [a.strip().upper() for a in assets.split(",")]
+    start_dt = datetime.strptime(start, "%Y-%m-%d").replace(tzinfo=UTC)
+    end_dt = datetime.now(UTC)
+
+    console.print("[bold green]Sibyl Fetch Data[/]")
+    console.print(f"  Assets:      [cyan]{asset_list}[/]")
+    console.print(f"  Range:       [cyan]{start} → now[/]")
+    console.print(f"  Sources:     [cyan]{'OHLCV ' if ohlcv else ''}"
+                  f"{'Derivatives ' if derivatives else ''}"
+                  f"{'IV ' if iv else ''}{'Macro' if macro else ''}[/]")
+    console.print()
+
+    from sibyl.domains.crypto.data.store import CryptoDataStore
+
+    store = CryptoDataStore(data_dir)
+
+    async def _fetch() -> None:
+        if ohlcv:
+            from sibyl.domains.crypto.data.fetcher import CryptoDataFetcher
+
+            fetcher = CryptoDataFetcher()
+            for asset in asset_list:
+                console.print(f"  Fetching OHLCV for [cyan]{asset}[/]...")
+                bars = await fetcher.fetch_ohlcv(asset, "1d", start_dt, end_dt)
+                n = store.save(asset, "1d", bars)
+                console.print(f"    → {n} bars saved")
+
+        if derivatives:
+            from sibyl.domains.crypto.data.derivatives_fetcher import (
+                DerivativesFetcher,
+            )
+
+            dfetcher = DerivativesFetcher()
+            for asset in asset_list:
+                console.print(f"  Fetching funding rates for [cyan]{asset}[/]...")
+                rates = await dfetcher.fetch_funding_rates(asset, start_dt, end_dt)
+                n = store.save_funding_rates(asset, rates)
+                console.print(f"    → {n} funding rate records")
+
+                console.print(f"  Fetching open interest for [cyan]{asset}[/]...")
+                oi = await dfetcher.fetch_open_interest(asset, start_dt, end_dt)
+                n = store.save_open_interest(asset, oi)
+                console.print(f"    → {n} OI records")
+
+        if iv:
+            from sibyl.domains.crypto.data.iv_fetcher import IVFetcher
+
+            ivf = IVFetcher()
+            for asset in asset_list:
+                console.print(f"  Fetching historical vol for [cyan]{asset}[/]...")
+                vols = await ivf.fetch_historical_vol(asset)
+                n = store.save_iv(asset, vols)
+                console.print(f"    → {n} vol records")
+
+        if macro:
+            from sibyl.domains.crypto.data.macro_fetcher import MacroFetcher
+
+            mf = MacroFetcher()
+            console.print("  Fetching macro indicators from FRED...")
+            all_macro = await mf.fetch_all(start_dt, end_dt)
+            for series_id, points in all_macro.items():
+                n = store.save_macro(series_id, points)
+                console.print(f"    → {series_id}: {n} records")
+
+    try:
+        asyncio.run(_fetch())
+        console.print("\n[bold green]Done![/]")
+    except Exception as e:
+        console.print(f"\n[red]Fetch failed: {e}[/]")
+        raise typer.Exit(1) from e
+
+
 @app.command()
 def version() -> None:
     """Show version information."""

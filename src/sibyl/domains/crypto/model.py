@@ -68,6 +68,7 @@ class CryptoPredictionModel(PredictionModel):
         self._xgb_model: Any = None
         self._feature_names: list[str] = []
         self._extractor: Any = None
+        self._platt: dict[str, float] | None = None
 
     def load(self) -> None:
         """Load XGBoost model if available, otherwise use BS baseline."""
@@ -87,6 +88,15 @@ class CryptoPredictionModel(PredictionModel):
                 )
 
                 self._extractor = CryptoFeatureExtractor()
+
+                # Load Platt calibration if available
+                platt_path = Path(self._model_dir) / "platt.json"
+                if platt_path.exists():
+                    self._platt = json.loads(platt_path.read_text())
+                    logger.info(
+                        "Platt calibration loaded (coef=%.4f, intercept=%.4f)",
+                        self._platt["coef"], self._platt["intercept"],
+                    )
 
                 logger.info(
                     "Crypto ML model loaded from %s (%d features)",
@@ -108,6 +118,7 @@ class CryptoPredictionModel(PredictionModel):
         self._xgb_model = None
         self._feature_names = []
         self._extractor = None
+        self._platt = None
 
     @property
     def is_ml(self) -> bool:
@@ -147,7 +158,7 @@ class CryptoPredictionModel(PredictionModel):
                 return result
             # Fall through to baseline if ML fails (e.g., no price data)
 
-        return self._predict_baseline(metadata)
+        return self._predict_baseline(metadata, **context)
 
     def _predict_ml(
         self, metadata: ContractMetadata, **context: Any
@@ -164,7 +175,13 @@ class CryptoPredictionModel(PredictionModel):
             return None
 
         as_of = context.get("as_of", datetime.now(UTC))
-        features = self._extractor.extract(prices, metadata, as_of)
+        features = self._extractor.extract(
+            prices, metadata, as_of,
+            funding_rates=context.get("funding_rates"),
+            open_interest=context.get("open_interest"),
+            implied_vol=context.get("implied_vol"),
+            macro=context.get("macro"),
+        )
 
         # Build feature vector in correct order
         X = np.array([[features.get(f, float("nan")) for f in self._feature_names]])
@@ -177,6 +194,15 @@ class CryptoPredictionModel(PredictionModel):
         X = np.nan_to_num(X, nan=0.0)
 
         prob = float(self._xgb_model.predict_proba(X)[0, 1])
+
+        # Apply Platt calibration if available
+        if self._platt is not None:
+            prob_clipped = max(1e-7, min(1.0 - 1e-7, prob))
+            logit = math.log(prob_clipped / (1.0 - prob_clipped))
+            calibrated = 1.0 / (
+                1.0 + math.exp(-(self._platt["coef"] * logit + self._platt["intercept"]))
+            )
+            prob = calibrated
 
         contract_type = metadata.contract_type
         if contract_type == "price_below":
@@ -197,14 +223,22 @@ class CryptoPredictionModel(PredictionModel):
             "n_features": len(self._feature_names),
         }
 
-    def _predict_baseline(self, metadata: ContractMetadata) -> dict[str, Any]:
+    def _predict_baseline(
+        self, metadata: ContractMetadata, **context: Any
+    ) -> dict[str, Any]:
         """Black-Scholes digital option baseline prediction."""
         asset = metadata.extra.get("asset", "BTC")
         strike = metadata.extra.get("strike", 0)
         contract_type = metadata.contract_type
 
         spot = self._spot_prices.get(asset, DEFAULT_BTC_PRICE)
-        vol = self._vols.get(asset, DEFAULT_BTC_VOL)
+
+        # Use live IV from context if available, falling back to hardcoded default
+        implied_vol = context.get("implied_vol")
+        if implied_vol is not None and implied_vol > 0:
+            vol = implied_vol
+        else:
+            vol = self._vols.get(asset, DEFAULT_BTC_VOL)
         tte = self._time_to_expiry(metadata)
 
         if strike <= 0 or spot <= 0:

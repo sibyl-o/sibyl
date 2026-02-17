@@ -6,7 +6,14 @@ from datetime import UTC, datetime
 
 import pytest
 
-from sibyl.domains.crypto.data.schema import ContractSnapshot, PriceBar
+from sibyl.domains.crypto.data.schema import (
+    ContractSnapshot,
+    FundingRate,
+    MacroPoint,
+    OpenInterestBar,
+    PriceBar,
+    VolPoint,
+)
 from sibyl.domains.crypto.data.store import CryptoDataStore
 
 
@@ -128,3 +135,76 @@ class TestCryptoDataStore:
     def test_save_empty_returns_zero(self, tmp_path):
         store = CryptoDataStore(data_dir=tmp_path / "crypto")
         assert store.save("BTC", "1d", []) == 0
+
+
+# ── Supplementary data storage ─────────────────────────
+
+
+class TestFundingRateStorage:
+    def test_save_load_funding_rates(self, tmp_path):
+        store = CryptoDataStore(data_dir=tmp_path / "crypto")
+        rates = [
+            FundingRate(datetime(2024, 1, 1, 8, 0, tzinfo=UTC), 0.0001),
+            FundingRate(datetime(2024, 1, 1, 16, 0, tzinfo=UTC), -0.0002),
+        ]
+        count = store.save_funding_rates("BTC", rates)
+        assert count == 2
+
+        df = store.load_funding_rates("BTC")
+        assert len(df) == 2
+        assert list(df.columns) == ["timestamp", "rate"]
+        assert df.iloc[0]["rate"] == pytest.approx(0.0001)
+
+    def test_empty_returns_zero(self, tmp_path):
+        store = CryptoDataStore(data_dir=tmp_path / "crypto")
+        assert store.save_funding_rates("BTC", []) == 0
+
+    def test_load_missing_returns_empty(self, tmp_path):
+        store = CryptoDataStore(data_dir=tmp_path / "crypto")
+        df = store.load_funding_rates("BTC")
+        assert df.empty
+
+
+class TestOpenInterestStorage:
+    def test_save_load_open_interest(self, tmp_path):
+        store = CryptoDataStore(data_dir=tmp_path / "crypto")
+        bars = [
+            OpenInterestBar(datetime(2024, 1, 1, tzinfo=UTC), 50000.0),
+            OpenInterestBar(datetime(2024, 1, 2, tzinfo=UTC), 52000.0),
+        ]
+        count = store.save_open_interest("BTC", bars)
+        assert count == 2
+
+        df = store.load_open_interest("BTC")
+        assert len(df) == 2
+        assert df.iloc[1]["oi"] == pytest.approx(52000.0)
+
+
+class TestIVStorage:
+    def test_save_load_iv(self, tmp_path):
+        store = CryptoDataStore(data_dir=tmp_path / "crypto")
+        points = [
+            VolPoint(datetime(2024, 1, 1, tzinfo=UTC), 0.65),
+            VolPoint(datetime(2024, 1, 2, tzinfo=UTC), 0.62),
+        ]
+        count = store.save_iv("BTC", points)
+        assert count == 2
+
+        df = store.load_iv("BTC")
+        assert len(df) == 2
+        assert df.iloc[0]["vol"] == pytest.approx(0.65)
+
+
+class TestMacroStorage:
+    def test_save_load_macro(self, tmp_path):
+        store = CryptoDataStore(data_dir=tmp_path / "crypto")
+        points = [
+            MacroPoint(datetime(2024, 1, 2, tzinfo=UTC), 13.5),
+            MacroPoint(datetime(2024, 1, 3, tzinfo=UTC), 14.2),
+        ]
+        count = store.save_macro("VIXCLS", points)
+        assert count == 2
+
+        df = store.load_macro("VIXCLS")
+        assert len(df) == 2
+        assert df.iloc[0]["value"] == pytest.approx(13.5)

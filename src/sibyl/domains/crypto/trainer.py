@@ -141,6 +141,9 @@ class CryptoModelTrainer:
         y_pred_proba = model.predict_proba(X_val)[:, 1]
         y_pred = (y_pred_proba >= 0.5).astype(int)
 
+        # Platt calibration: logistic regression on XGBoost logits
+        platt_params = self._fit_platt(y_pred_proba, y_val)
+
         metrics = {
             "accuracy": float(accuracy_score(y_val, y_pred)),
             "auc": float(roc_auc_score(y_val, y_pred_proba)),
@@ -159,7 +162,7 @@ class CryptoModelTrainer:
         )
 
         # Save model
-        self._save_model(model, feature_cols, metrics)
+        self._save_model(model, feature_cols, metrics, platt_params)
 
         return metrics
 
@@ -178,6 +181,16 @@ class CryptoModelTrainer:
         """
         all_rows: list[dict[str, Any]] = []
 
+        from sibyl.domains.base import ContractMetadata
+
+        # Macro data is asset-independent — load once
+        _MACRO_SERIES = ["VIXCLS", "DTWEXBGS", "DGS10", "DGS2", "DFF"]
+        macro_data: dict[str, pd.DataFrame] = {}
+        for sid in _MACRO_SERIES:
+            mdf = self._store.load_macro(sid)
+            if not mdf.empty:
+                macro_data[sid] = mdf
+
         for asset in assets:
             df = self._store.load(asset, self._interval)
             if df.empty:
@@ -186,6 +199,11 @@ class CryptoModelTrainer:
 
             prices = df.sort_values("timestamp").reset_index(drop=True)
             n = len(prices)
+
+            # Load supplementary data for this asset
+            funding_df = self._store.load_funding_rates(asset)
+            oi_df = self._store.load_open_interest(asset)
+            iv_df = self._store.load_iv(asset)
 
             # Skip first 90 bars (need history) and last max(expiry_days) bars (need labels)
             max_expiry = max(expiry_days)
@@ -199,10 +217,30 @@ class CryptoModelTrainer:
             count = 0
             for i in range(start_idx, end_idx):
                 as_of = prices.iloc[i]["timestamp"].to_pydatetime()
+                as_of_ts = pd.Timestamp(as_of)
                 current_price = float(prices.iloc[i]["close"])
 
                 if current_price <= 0:
                     continue
+
+                # Time-filter supplementary data to avoid lookahead bias
+                funding_slice = (
+                    funding_df[funding_df["timestamp"] <= as_of_ts]
+                    if not funding_df.empty else None
+                )
+                oi_slice = (
+                    oi_df[oi_df["timestamp"] <= as_of_ts]
+                    if not oi_df.empty else None
+                )
+                implied_vol = None
+                if not iv_df.empty:
+                    iv_before = iv_df[iv_df["timestamp"] <= as_of_ts]
+                    if not iv_before.empty:
+                        implied_vol = float(iv_before.iloc[-1]["vol"])
+                macro_slice = (
+                    {k: v[v["timestamp"] <= as_of_ts] for k, v in macro_data.items()}
+                    if macro_data else None
+                )
 
                 for pct in strike_pcts:
                     strike = int(current_price * pct)
@@ -219,7 +257,6 @@ class CryptoModelTrainer:
 
                         # Build metadata for feature extraction
                         expiry_dt = as_of + timedelta(days=days)
-                        from sibyl.domains.base import ContractMetadata
                         meta = ContractMetadata(
                             domain="crypto",
                             contract_type="price_above",
@@ -235,6 +272,10 @@ class CryptoModelTrainer:
 
                         features = self._extractor.extract(
                             prices.iloc[: i + 1], meta, as_of,
+                            funding_rates=funding_slice,
+                            open_interest=oi_slice,
+                            implied_vol=implied_vol,
+                            macro=macro_slice,
                         )
                         row: dict[str, Any] = {**features}
                         row["label"] = label
@@ -253,9 +294,11 @@ class CryptoModelTrainer:
             return pd.DataFrame()
 
         result = pd.DataFrame(all_rows)
-        # Drop rows with NaN features
-        feature_cols = self._extractor.feature_names()
-        result = result.dropna(subset=feature_cols)
+        # Drop rows with NaN in core features (OHLCV-derived).
+        # Supplementary features (derivatives, IV, macro) are expected
+        # to be NaN when their data sources are not provided.
+        core_cols = self._extractor.core_feature_names()
+        result = result.dropna(subset=core_cols)
 
         logger.info("Generated %d valid training samples", len(result))
         return result
@@ -269,11 +312,43 @@ class CryptoModelTrainer:
         result: np.ndarray = weights / weights.mean()  # Normalize to mean=1
         return result
 
+    def _fit_platt(
+        self,
+        y_pred_proba: np.ndarray,
+        y_val: np.ndarray,
+    ) -> dict[str, float] | None:
+        """Fit Platt scaling (logistic regression on XGBoost logits).
+
+        Returns dict with 'coef' and 'intercept', or None if fitting fails.
+        """
+        from sklearn.linear_model import LogisticRegression
+
+        # Convert probabilities to logits, clipping to avoid inf
+        probs_clipped = np.clip(y_pred_proba, 1e-7, 1.0 - 1e-7)
+        logits = np.log(probs_clipped / (1.0 - probs_clipped))
+
+        try:
+            platt = LogisticRegression(C=1e10, solver="lbfgs", max_iter=1000)
+            platt.fit(logits.reshape(-1, 1), y_val)
+            params = {
+                "coef": float(platt.coef_[0, 0]),
+                "intercept": float(platt.intercept_[0]),
+            }
+            logger.info(
+                "Platt calibration: coef=%.4f, intercept=%.4f",
+                params["coef"], params["intercept"],
+            )
+            return params
+        except Exception:
+            logger.warning("Platt calibration failed, skipping")
+            return None
+
     def _save_model(
         self,
         model: Any,
         feature_names: list[str],
         metrics: dict[str, Any],
+        platt_params: dict[str, float] | None = None,
     ) -> None:
         """Save model artifacts to output directory."""
         self._output_dir.mkdir(parents=True, exist_ok=True)
@@ -289,5 +364,11 @@ class CryptoModelTrainer:
         # Save metrics
         metrics_path = self._output_dir / "metrics.json"
         metrics_path.write_text(json.dumps(metrics, indent=2, default=str))
+
+        # Save Platt calibration parameters
+        if platt_params is not None:
+            platt_path = self._output_dir / "platt.json"
+            platt_path.write_text(json.dumps(platt_params, indent=2))
+            logger.info("Platt calibration saved to %s", platt_path)
 
         logger.info("Model saved to %s", self._output_dir)

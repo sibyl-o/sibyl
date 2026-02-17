@@ -1,0 +1,119 @@
+"""Fetch macro indicators from the FRED (Federal Reserve Economic Data) API.
+
+Requires a free API key (env var ``FRED_API_KEY``).
+https://fred.stlouisfed.org/docs/api/api_key.html
+
+Series tracked:
+    VIXCLS   — CBOE VIX (risk sentiment)
+    DTWEXBGS — Trade-Weighted USD Index (DXY proxy)
+    DGS10    — 10-Year Treasury Yield
+    DGS2     — 2-Year Treasury Yield
+    DFF      — Fed Funds Rate
+
+Usage:
+    fetcher = MacroFetcher()
+    points = await fetcher.fetch_series("VIXCLS", start, end)
+    all_data = await fetcher.fetch_all(start, end)
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+from datetime import UTC, datetime
+
+import httpx
+
+from sibyl.domains.crypto.data.schema import MacroPoint
+
+logger = logging.getLogger(__name__)
+
+FRED_BASE = "https://api.stlouisfed.org"
+
+MACRO_SERIES = ["VIXCLS", "DTWEXBGS", "DGS10", "DGS2", "DFF"]
+
+
+class MacroFetcher:
+    """Fetch macro indicators from FRED."""
+
+    def __init__(
+        self,
+        api_key: str | None = None,
+        *,
+        timeout: float = 30.0,
+    ) -> None:
+        self._api_key = api_key or os.environ.get("FRED_API_KEY", "")
+        self._client = httpx.AsyncClient(base_url=FRED_BASE, timeout=timeout)
+
+    async def close(self) -> None:
+        await self._client.aclose()
+
+    def _require_key(self) -> str:
+        if not self._api_key:
+            raise ValueError(
+                "FRED_API_KEY is required. Get a free key at "
+                "https://fred.stlouisfed.org/docs/api/api_key.html"
+            )
+        return self._api_key
+
+    async def fetch_series(
+        self,
+        series_id: str,
+        start: datetime | None = None,
+        end: datetime | None = None,
+    ) -> list[MacroPoint]:
+        """Fetch a single FRED series.
+
+        Returns a list of (timestamp, value) sorted by time ascending.
+        Missing values (marked as '.' by FRED) are skipped.
+        """
+        key = self._require_key()
+
+        params: dict[str, str] = {
+            "series_id": series_id,
+            "api_key": key,
+            "file_type": "json",
+        }
+        if start:
+            params["observation_start"] = start.strftime("%Y-%m-%d")
+        if end:
+            params["observation_end"] = end.strftime("%Y-%m-%d")
+
+        try:
+            resp = await self._client.get(
+                "/fred/series/observations", params=params,
+            )
+            resp.raise_for_status()
+            observations = resp.json().get("observations", [])
+        except (httpx.HTTPStatusError, httpx.ConnectError, httpx.TimeoutException) as exc:
+            logger.warning("FRED fetch failed for %s: %s", series_id, exc)
+            return []
+
+        points: list[MacroPoint] = []
+        for obs in observations:
+            val_str = obs.get("value", ".")
+            if val_str == ".":
+                continue  # FRED uses '.' for missing data
+            try:
+                ts = datetime.strptime(obs["date"], "%Y-%m-%d").replace(tzinfo=UTC)
+                points.append(MacroPoint(timestamp=ts, value=float(val_str)))
+            except (ValueError, KeyError):
+                continue
+
+        points.sort(key=lambda p: p.timestamp)
+        logger.info("FRED: fetched %d observations for %s", len(points), series_id)
+        return points
+
+    async def fetch_all(
+        self,
+        start: datetime | None = None,
+        end: datetime | None = None,
+    ) -> dict[str, list[MacroPoint]]:
+        """Fetch all tracked macro series.
+
+        Returns dict of series_id → list of MacroPoint.
+        """
+        result: dict[str, list[MacroPoint]] = {}
+        for series_id in MACRO_SERIES:
+            result[series_id] = await self.fetch_series(series_id, start, end)
+        return result

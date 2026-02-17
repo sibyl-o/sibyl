@@ -351,10 +351,37 @@ def create_live_trader(
 
         store = CryptoDataStore(data_dir)
         fetcher = CryptoDataFetcher()
+
+        # Optional supplementary data fetchers
+        derivatives_fetcher = None
+        iv_fetcher = None
+        macro_fetcher = None
+        try:
+            from sibyl.domains.crypto.data.derivatives_fetcher import (
+                DerivativesFetcher,
+            )
+            derivatives_fetcher = DerivativesFetcher()
+        except Exception:
+            pass
+        try:
+            from sibyl.domains.crypto.data.iv_fetcher import IVFetcher
+            iv_fetcher = IVFetcher()
+        except Exception:
+            pass
+        try:
+            from sibyl.domains.crypto.data.macro_fetcher import MacroFetcher
+            macro_fetcher = MacroFetcher()
+        except Exception:
+            pass
+
         crypto_price_service = CryptoPriceService(
             store, fetcher=fetcher, interval=interval,
+            derivatives_fetcher=derivatives_fetcher,
+            iv_fetcher=iv_fetcher,
+            macro_fetcher=macro_fetcher,
         )
         crypto_price_service.preload(["BTC", "ETH"])
+        crypto_price_service.preload_supplementary(["BTC", "ETH"])
 
         # Bootstrap: fetch initial data if no parquet exists for this interval
         if interval != "1d":

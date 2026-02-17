@@ -306,7 +306,7 @@ class TestMLModel:
 
         # Train a tiny model
         rng = np.random.default_rng(42)
-        X = rng.standard_normal((200, 28))
+        X = rng.standard_normal((200, 38))
         y = (X[:, 0] > 0).astype(int)
         clf = xgb.XGBClassifier(n_estimators=5, max_depth=2, random_state=42)
         clf.fit(X, y, verbose=False)
@@ -320,14 +320,14 @@ class TestMLModel:
         model.load()
         assert model.is_ml
         assert model._xgb_model is not None
-        assert len(model._feature_names) == 28
+        assert len(model._feature_names) == 38
 
     def test_ml_predict_with_prices(self, tmp_path):
         """ML model produces valid predictions when price data provided."""
         import xgboost as xgb
 
         rng = np.random.default_rng(42)
-        X = rng.standard_normal((200, 28))
+        X = rng.standard_normal((200, 38))
         y = (X[:, 0] > 0).astype(int)
         clf = xgb.XGBClassifier(n_estimators=5, max_depth=2, random_state=42)
         clf.fit(X, y, verbose=False)
@@ -350,14 +350,14 @@ class TestMLModel:
         assert result["model_type"] == "crypto_ml"
         assert 0.01 <= result["probability"] <= 0.99
         assert 0.2 <= result["confidence"] <= 0.9
-        assert result["n_features"] == 28
+        assert result["n_features"] == 38
 
     def test_ml_falls_back_without_prices(self, tmp_path):
         """ML model falls back to baseline when no price data provided."""
         import xgboost as xgb
 
         rng = np.random.default_rng(42)
-        X = rng.standard_normal((200, 28))
+        X = rng.standard_normal((200, 38))
         y = (X[:, 0] > 0).astype(int)
         clf = xgb.XGBClassifier(n_estimators=5, max_depth=2, random_state=42)
         clf.fit(X, y, verbose=False)
@@ -381,7 +381,7 @@ class TestMLModel:
         import xgboost as xgb
 
         rng = np.random.default_rng(42)
-        X = rng.standard_normal((200, 28))
+        X = rng.standard_normal((200, 38))
         y = (X[:, 0] > 0).astype(int)
         clf = xgb.XGBClassifier(n_estimators=5, max_depth=2, random_state=42)
         clf.fit(X, y, verbose=False)
@@ -409,7 +409,7 @@ class TestMLModel:
         import xgboost as xgb
 
         rng = np.random.default_rng(42)
-        X = rng.standard_normal((50, 28))
+        X = rng.standard_normal((50, 38))
         y = (X[:, 0] > 0).astype(int)
         clf = xgb.XGBClassifier(n_estimators=2, max_depth=2, random_state=42)
         clf.fit(X, y, verbose=False)
@@ -434,7 +434,7 @@ class TestMLModel:
         import xgboost as xgb
 
         rng = np.random.default_rng(42)
-        X = rng.standard_normal((200, 28))
+        X = rng.standard_normal((200, 38))
         y = (X[:, 0] > 0).astype(int)
         clf = xgb.XGBClassifier(n_estimators=10, max_depth=3, random_state=42)
         clf.fit(X, y, verbose=False)
@@ -465,3 +465,100 @@ class TestMLModel:
         # They should sum to ~1.0 (clamping may cause slight deviation)
         total = result_above["probability"] + result_below["probability"]
         assert 0.98 <= total <= 1.02
+
+
+class TestBaselineLiveVol:
+    """Tests for BS baseline using live implied vol from context."""
+
+    def test_baseline_uses_live_vol(self):
+        """When implied_vol is in context, baseline uses it instead of hardcoded default."""
+        model = CryptoPredictionModel(btc_price=100_000.0, btc_vol=0.65)
+        model.load()
+
+        meta = _btc_metadata(100_000, days_out=30)
+
+        # Without live IV
+        result_default = model.predict_full("KXBTC-test", meta)
+        assert result_default["vol"] == 0.65
+
+        # With live IV — should use 0.80, not 0.65
+        result_live = model.predict_full("KXBTC-test", meta, implied_vol=0.80)
+        assert result_live["vol"] == 0.80
+
+        # Different vol → different probability
+        assert result_default["probability"] != result_live["probability"]
+
+    def test_baseline_falls_back_to_default_vol(self):
+        """Without implied_vol in context, baseline uses hardcoded default."""
+        model = CryptoPredictionModel(btc_price=100_000.0, btc_vol=0.65)
+        model.load()
+
+        meta = _btc_metadata(100_000, days_out=30)
+        result = model.predict_full("KXBTC-test", meta)
+        assert result["vol"] == 0.65
+
+    def test_baseline_ignores_zero_iv(self):
+        """Zero or negative implied_vol should be ignored (use default)."""
+        model = CryptoPredictionModel(btc_price=100_000.0, btc_vol=0.65)
+        model.load()
+
+        meta = _btc_metadata(100_000, days_out=30)
+        result = model.predict_full("KXBTC-test", meta, implied_vol=0.0)
+        assert result["vol"] == 0.65
+
+
+class TestPlattCalibration:
+    """Tests for Platt calibration in ML model."""
+
+    def test_platt_calibration_applied(self, tmp_path):
+        """Model loads platt.json and applies calibration to ML predictions."""
+        import xgboost as xgb
+
+        rng = np.random.default_rng(42)
+        X = rng.standard_normal((200, 38))
+        y = (X[:, 0] > 0).astype(int)
+        clf = xgb.XGBClassifier(n_estimators=5, max_depth=2, random_state=42)
+        clf.fit(X, y, verbose=False)
+        clf.save_model(str(tmp_path / "model.json"))
+
+        from sibyl.domains.crypto.features.extractor import CryptoFeatureExtractor
+        feature_names = CryptoFeatureExtractor().feature_names()
+        (tmp_path / "features.json").write_text(json.dumps(feature_names))
+
+        # Save Platt params (identity-like: coef=1.0, intercept=0.0)
+        (tmp_path / "platt.json").write_text(json.dumps({"coef": 1.0, "intercept": 0.0}))
+
+        model = CryptoPredictionModel(model_dir=str(tmp_path))
+        model.load()
+        assert model._platt is not None
+        assert model._platt["coef"] == 1.0
+
+        # Make a prediction — Platt should be applied
+        meta = _btc_metadata(100_000)
+        prices = _make_price_df(100, 100_000.0)
+        result = model.predict_full(
+            "KXBTC-test", meta,
+            prices=prices, as_of=datetime(2024, 3, 15, tzinfo=UTC),
+        )
+        assert result["model_type"] == "crypto_ml"
+        assert 0.01 <= result["probability"] <= 0.99
+
+    def test_no_platt_file_works(self, tmp_path):
+        """Model works without platt.json (no calibration applied)."""
+        import xgboost as xgb
+
+        rng = np.random.default_rng(42)
+        X = rng.standard_normal((200, 38))
+        y = (X[:, 0] > 0).astype(int)
+        clf = xgb.XGBClassifier(n_estimators=5, max_depth=2, random_state=42)
+        clf.fit(X, y, verbose=False)
+        clf.save_model(str(tmp_path / "model.json"))
+
+        from sibyl.domains.crypto.features.extractor import CryptoFeatureExtractor
+        (tmp_path / "features.json").write_text(
+            json.dumps(CryptoFeatureExtractor().feature_names())
+        )
+
+        model = CryptoPredictionModel(model_dir=str(tmp_path))
+        model.load()
+        assert model._platt is None  # No platt.json → no calibration

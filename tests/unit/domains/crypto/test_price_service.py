@@ -236,3 +236,96 @@ class TestCachedAssets:
         service = CryptoPriceService(store)
         service.preload(["BTC"])
         assert "BTC" in service.cached_assets
+
+
+# ── Supplementary data access ──────────────────────────
+
+
+class TestGetFundingRates:
+    def test_returns_from_store(self):
+        store = _make_store(_make_ohlcv(10))
+        funding_df = pd.DataFrame({
+            "timestamp": pd.date_range("2025-01-01", periods=5, freq="8h", tz=UTC),
+            "rate": [0.0001, 0.0002, -0.0001, 0.0003, 0.0001],
+        })
+        store.load_funding_rates = MagicMock(return_value=funding_df)
+
+        service = CryptoPriceService(store)
+        result = service.get_funding_rates("BTC", lookback_bars=3)
+        assert len(result) == 3
+        store.load_funding_rates.assert_called_once_with("BTC")
+
+    def test_empty_when_no_data(self):
+        store = _make_store()
+        store.load_funding_rates = MagicMock(
+            return_value=pd.DataFrame(columns=["timestamp", "rate"]),
+        )
+        service = CryptoPriceService(store)
+        result = service.get_funding_rates("BTC")
+        assert result.empty
+
+
+class TestGetIV:
+    def test_returns_cached_iv(self):
+        store = _make_store()
+        service = CryptoPriceService(store)
+        service._iv_cache["BTC"] = 0.65
+        assert service.get_iv("BTC") == pytest.approx(0.65)
+
+    def test_returns_none_when_no_data(self):
+        store = _make_store()
+        service = CryptoPriceService(store)
+        assert service.get_iv("BTC") is None
+
+
+class TestRefreshDerivatives:
+    async def test_fetches_and_stores_funding(self):
+        from sibyl.domains.crypto.data.schema import FundingRate
+
+        store = _make_store(_make_ohlcv(10))
+        store.save_funding_rates = MagicMock(return_value=2)
+        store.load_funding_rates = MagicMock(
+            return_value=pd.DataFrame(
+                {"timestamp": [datetime(2025, 1, 1, tzinfo=UTC)], "rate": [0.0001]},
+            ),
+        )
+        store.save_open_interest = MagicMock(return_value=0)
+        store.load_open_interest = MagicMock(
+            return_value=pd.DataFrame(columns=["timestamp", "oi"]),
+        )
+
+        deriv_fetcher = AsyncMock()
+        deriv_fetcher.fetch_funding_rates.return_value = [
+            FundingRate(datetime(2025, 1, 1, tzinfo=UTC), 0.0001),
+        ]
+        deriv_fetcher.fetch_open_interest.return_value = []
+
+        service = CryptoPriceService(
+            store, derivatives_fetcher=deriv_fetcher,
+        )
+        await service.refresh_derivatives("BTC")
+        store.save_funding_rates.assert_called_once()
+
+
+class TestRefreshMacro:
+    async def test_fetches_macro_series(self):
+        from sibyl.domains.crypto.data.schema import MacroPoint
+
+        store = _make_store(_make_ohlcv(10))
+        store.save_macro = MagicMock(return_value=1)
+        store.load_macro = MagicMock(
+            return_value=pd.DataFrame(
+                {"timestamp": [datetime(2025, 1, 1, tzinfo=UTC)], "value": [13.5]},
+            ),
+        )
+
+        macro_fetcher = AsyncMock()
+        macro_fetcher.fetch_series.return_value = [
+            MacroPoint(datetime(2025, 1, 1, tzinfo=UTC), 13.5),
+        ]
+
+        service = CryptoPriceService(
+            store, macro_fetcher=macro_fetcher,
+        )
+        await service.refresh_macro()
+        assert macro_fetcher.fetch_series.call_count == 5  # All MACRO_SERIES

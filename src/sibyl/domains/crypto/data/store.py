@@ -17,7 +17,13 @@ from pathlib import Path
 
 import pandas as pd
 
-from sibyl.domains.crypto.data.schema import PriceBar
+from sibyl.domains.crypto.data.schema import (
+    FundingRate,
+    MacroPoint,
+    OpenInterestBar,
+    PriceBar,
+    VolPoint,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -116,3 +122,142 @@ class CryptoDataStore:
         if not path.exists():
             return 0
         return len(pd.read_parquet(path))
+
+    # ── Generic parquet helpers ────────────────────────────
+
+    def _save_df(
+        self, path: Path, new_df: pd.DataFrame, timestamp_col: str = "timestamp",
+    ) -> int:
+        """Merge-save a DataFrame to parquet, deduplicating by timestamp."""
+        if new_df.empty:
+            return 0
+
+        new_df[timestamp_col] = pd.to_datetime(new_df[timestamp_col], utc=True)
+
+        if path.exists():
+            existing = pd.read_parquet(path)
+            combined = pd.concat([existing, new_df], ignore_index=True)
+            combined = combined.drop_duplicates(subset=[timestamp_col], keep="last")
+            combined = combined.sort_values(timestamp_col).reset_index(drop=True)
+        else:
+            combined = new_df.sort_values(timestamp_col).reset_index(drop=True)
+
+        combined.to_parquet(path, index=False)
+        logger.info("Saved %d rows to %s", len(combined), path)
+        return len(combined)
+
+    def _load_df(
+        self,
+        path: Path,
+        columns: list[str],
+        start: datetime | None = None,
+        end: datetime | None = None,
+        timestamp_col: str = "timestamp",
+    ) -> pd.DataFrame:
+        """Load a parquet file with optional time filtering."""
+        if not path.exists():
+            return pd.DataFrame(columns=columns)
+
+        df = pd.read_parquet(path)
+        df[timestamp_col] = pd.to_datetime(df[timestamp_col], utc=True)
+
+        if start is not None:
+            start_ts = pd.Timestamp(start)
+            if start_ts.tzinfo is None and df[timestamp_col].dt.tz is not None:
+                start_ts = start_ts.tz_localize("UTC")
+            df = df[df[timestamp_col] >= start_ts]
+        if end is not None:
+            end_ts = pd.Timestamp(end)
+            if end_ts.tzinfo is None and df[timestamp_col].dt.tz is not None:
+                end_ts = end_ts.tz_localize("UTC")
+            df = df[df[timestamp_col] <= end_ts]
+
+        return df.reset_index(drop=True)
+
+    # ── Funding rates ──────────────────────────────────────
+
+    def _funding_path(self, asset: str) -> Path:
+        return self._dir / f"{asset.upper()}_funding.parquet"
+
+    def save_funding_rates(self, asset: str, rates: list[FundingRate]) -> int:
+        """Save funding rates to parquet, returns total rows."""
+        if not rates:
+            return 0
+        df = pd.DataFrame(
+            {"timestamp": [r.timestamp for r in rates], "rate": [r.rate for r in rates]},
+        )
+        return self._save_df(self._funding_path(asset), df)
+
+    def load_funding_rates(
+        self, asset: str, start: datetime | None = None, end: datetime | None = None,
+    ) -> pd.DataFrame:
+        """Load funding rates. Columns: timestamp, rate."""
+        return self._load_df(
+            self._funding_path(asset), ["timestamp", "rate"], start, end,
+        )
+
+    # ── Open interest ──────────────────────────────────────
+
+    def _oi_path(self, asset: str) -> Path:
+        return self._dir / f"{asset.upper()}_oi.parquet"
+
+    def save_open_interest(self, asset: str, bars: list[OpenInterestBar]) -> int:
+        """Save open interest to parquet, returns total rows."""
+        if not bars:
+            return 0
+        df = pd.DataFrame(
+            {"timestamp": [b.timestamp for b in bars], "oi": [b.oi for b in bars]},
+        )
+        return self._save_df(self._oi_path(asset), df)
+
+    def load_open_interest(
+        self, asset: str, start: datetime | None = None, end: datetime | None = None,
+    ) -> pd.DataFrame:
+        """Load open interest. Columns: timestamp, oi."""
+        return self._load_df(
+            self._oi_path(asset), ["timestamp", "oi"], start, end,
+        )
+
+    # ── Implied vol ────────────────────────────────────────
+
+    def _iv_path(self, asset: str) -> Path:
+        return self._dir / f"{asset.upper()}_iv.parquet"
+
+    def save_iv(self, asset: str, points: list[VolPoint]) -> int:
+        """Save IV/vol points to parquet, returns total rows."""
+        if not points:
+            return 0
+        df = pd.DataFrame(
+            {"timestamp": [p.timestamp for p in points], "vol": [p.vol for p in points]},
+        )
+        return self._save_df(self._iv_path(asset), df)
+
+    def load_iv(
+        self, asset: str, start: datetime | None = None, end: datetime | None = None,
+    ) -> pd.DataFrame:
+        """Load IV history. Columns: timestamp, vol."""
+        return self._load_df(
+            self._iv_path(asset), ["timestamp", "vol"], start, end,
+        )
+
+    # ── Macro series ───────────────────────────────────────
+
+    def _macro_path(self, series_id: str) -> Path:
+        return self._dir / f"macro_{series_id}.parquet"
+
+    def save_macro(self, series_id: str, points: list[MacroPoint]) -> int:
+        """Save macro data points to parquet, returns total rows."""
+        if not points:
+            return 0
+        df = pd.DataFrame(
+            {"timestamp": [p.timestamp for p in points], "value": [p.value for p in points]},
+        )
+        return self._save_df(self._macro_path(series_id), df)
+
+    def load_macro(
+        self, series_id: str, start: datetime | None = None, end: datetime | None = None,
+    ) -> pd.DataFrame:
+        """Load macro series. Columns: timestamp, value."""
+        return self._load_df(
+            self._macro_path(series_id), ["timestamp", "value"], start, end,
+        )

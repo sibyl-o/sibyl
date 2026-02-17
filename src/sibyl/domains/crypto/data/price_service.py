@@ -19,7 +19,10 @@ from typing import TYPE_CHECKING
 import pandas as pd
 
 if TYPE_CHECKING:
+    from sibyl.domains.crypto.data.derivatives_fetcher import DerivativesFetcher
     from sibyl.domains.crypto.data.fetcher import CryptoDataFetcher
+    from sibyl.domains.crypto.data.iv_fetcher import IVFetcher
+    from sibyl.domains.crypto.data.macro_fetcher import MacroFetcher
     from sibyl.domains.crypto.data.store import CryptoDataStore
 
 logger = logging.getLogger(__name__)
@@ -47,12 +50,31 @@ class CryptoPriceService:
         store: CryptoDataStore,
         fetcher: CryptoDataFetcher | None = None,
         interval: str = "1d",
+        *,
+        derivatives_fetcher: DerivativesFetcher | None = None,
+        iv_fetcher: IVFetcher | None = None,
+        macro_fetcher: MacroFetcher | None = None,
     ) -> None:
         self._store = store
         self._fetcher = fetcher
         self._interval = interval
         self._cache: dict[str, pd.DataFrame] = {}
         self._last_refresh: dict[str, datetime] = {}
+
+        # Supplementary data fetchers
+        self._derivatives_fetcher = derivatives_fetcher
+        self._iv_fetcher = iv_fetcher
+        self._macro_fetcher = macro_fetcher
+
+        # Separate caches and cooldowns for supplementary data
+        self._funding_cache: dict[str, pd.DataFrame] = {}
+        self._oi_cache: dict[str, pd.DataFrame] = {}
+        self._iv_cache: dict[str, float | None] = {}
+        self._macro_cache: dict[str, pd.DataFrame] = {}
+
+        self._last_refresh_derivatives: dict[str, datetime] = {}
+        self._last_refresh_iv: dict[str, datetime] = {}
+        self._last_refresh_macro: datetime | None = None
 
     def get_prices(self, asset: str, lookback_bars: int = 100) -> pd.DataFrame:
         """Get OHLCV DataFrame for an asset.
@@ -124,6 +146,137 @@ class CryptoPriceService:
         if not df.empty:
             df = df.sort_values("timestamp").reset_index(drop=True)
         self._cache[asset] = df
+
+    # ── Supplementary data access ─────────────────────────
+
+    def get_funding_rates(
+        self, asset: str, lookback_bars: int = 100,
+    ) -> pd.DataFrame:
+        """Get cached funding rates for an asset."""
+        asset = asset.upper()
+        if asset not in self._funding_cache:
+            df = self._store.load_funding_rates(asset)
+            self._funding_cache[asset] = df
+        df = self._funding_cache.get(asset)
+        if df is None or df.empty:
+            return pd.DataFrame(columns=["timestamp", "rate"])
+        return df.tail(lookback_bars).reset_index(drop=True)
+
+    def get_open_interest(
+        self, asset: str, lookback_bars: int = 100,
+    ) -> pd.DataFrame:
+        """Get cached open interest for an asset."""
+        asset = asset.upper()
+        if asset not in self._oi_cache:
+            df = self._store.load_open_interest(asset)
+            self._oi_cache[asset] = df
+        df = self._oi_cache.get(asset)
+        if df is None or df.empty:
+            return pd.DataFrame(columns=["timestamp", "oi"])
+        return df.tail(lookback_bars).reset_index(drop=True)
+
+    def get_iv(self, asset: str) -> float | None:
+        """Get latest implied volatility for an asset."""
+        return self._iv_cache.get(asset.upper())
+
+    def get_macro(self, series_id: str) -> pd.DataFrame:
+        """Get cached macro series."""
+        if series_id not in self._macro_cache:
+            df = self._store.load_macro(series_id)
+            self._macro_cache[series_id] = df
+        df = self._macro_cache.get(series_id)
+        if df is None or df.empty:
+            return pd.DataFrame(columns=["timestamp", "value"])
+        return df
+
+    async def refresh_derivatives(self, asset: str) -> None:
+        """Refresh funding rates and OI from derivatives exchanges."""
+        if self._derivatives_fetcher is None:
+            return
+
+        asset = asset.upper()
+        now = datetime.now(UTC)
+        last = self._last_refresh_derivatives.get(asset)
+        if last is not None and (now - last).total_seconds() < 300:
+            return
+
+        try:
+            rates = await self._derivatives_fetcher.fetch_funding_rates(asset)
+            if rates:
+                self._store.save_funding_rates(asset, rates)
+                self._funding_cache[asset] = self._store.load_funding_rates(asset)
+
+            oi = await self._derivatives_fetcher.fetch_open_interest(asset)
+            if oi:
+                self._store.save_open_interest(asset, oi)
+                self._oi_cache[asset] = self._store.load_open_interest(asset)
+        except Exception:
+            logger.exception("Failed to refresh derivatives for %s", asset)
+
+        self._last_refresh_derivatives[asset] = now
+
+    async def refresh_iv(self, asset: str) -> None:
+        """Refresh implied volatility from Deribit."""
+        if self._iv_fetcher is None:
+            return
+
+        asset = asset.upper()
+        now = datetime.now(UTC)
+        last = self._last_refresh_iv.get(asset)
+        if last is not None and (now - last).total_seconds() < 60:
+            return
+
+        try:
+            iv = await self._iv_fetcher.fetch_current_iv(asset)
+            if iv is not None:
+                self._iv_cache[asset] = iv
+                # Also save historical vol if available
+                hist = await self._iv_fetcher.fetch_historical_vol(asset)
+                if hist:
+                    self._store.save_iv(asset, hist)
+        except Exception:
+            logger.exception("Failed to refresh IV for %s", asset)
+
+        self._last_refresh_iv[asset] = now
+
+    async def refresh_macro(self) -> None:
+        """Refresh macro data from FRED."""
+        if self._macro_fetcher is None:
+            return
+
+        now = datetime.now(UTC)
+        if self._last_refresh_macro is not None:
+            # FRED data updates daily — refresh at most every 6 hours
+            if (now - self._last_refresh_macro).total_seconds() < 21600:
+                return
+
+        try:
+            from sibyl.domains.crypto.data.macro_fetcher import MACRO_SERIES
+
+            for series_id in MACRO_SERIES:
+                points = await self._macro_fetcher.fetch_series(series_id)
+                if points:
+                    self._store.save_macro(series_id, points)
+                    self._macro_cache[series_id] = self._store.load_macro(series_id)
+        except Exception:
+            logger.exception("Failed to refresh macro data")
+
+        self._last_refresh_macro = now
+
+    def preload_supplementary(self, assets: list[str]) -> None:
+        """Load supplementary data from parquet into memory caches."""
+        for asset in assets:
+            asset = asset.upper()
+            self._funding_cache[asset] = self._store.load_funding_rates(asset)
+            self._oi_cache[asset] = self._store.load_open_interest(asset)
+            iv_df = self._store.load_iv(asset)
+            if not iv_df.empty:
+                self._iv_cache[asset] = float(iv_df["vol"].iloc[-1])
+
+        from sibyl.domains.crypto.data.macro_fetcher import MACRO_SERIES
+
+        for sid in MACRO_SERIES:
+            self._macro_cache[sid] = self._store.load_macro(sid)
 
     @property
     def cached_assets(self) -> list[str]:

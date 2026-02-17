@@ -372,8 +372,8 @@ class CryptoBacktester:
             return pd.DataFrame()
 
         result = pd.DataFrame(rows)
-        feature_cols = self._extractor.feature_names()
-        return result.dropna(subset=feature_cols).reset_index(drop=True)
+        core_cols = self._extractor.core_feature_names()
+        return result.dropna(subset=core_cols).reset_index(drop=True)
 
     def _baseline_predict(self, row: pd.Series) -> float:
         """Black-Scholes baseline prediction for a sample."""

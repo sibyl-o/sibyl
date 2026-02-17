@@ -45,7 +45,7 @@ class CryptoDomainPlugin(DomainPlugin):
         return self._parser
 
     def get_prediction_context(self, metadata: ContractMetadata) -> dict[str, Any]:
-        """Return OHLCV prices for the contract's asset."""
+        """Return OHLCV prices + supplementary data for the contract's asset."""
         if self._price_service is None:
             return {}
         asset = metadata.extra.get("asset", "BTC")
@@ -53,7 +53,22 @@ class CryptoDomainPlugin(DomainPlugin):
         if prices.empty:
             return {}
         spot = float(prices["close"].iloc[-1])
-        return {"prices": prices, "as_of": datetime.now(UTC), "spot_price": spot}
+        ctx: dict[str, Any] = {
+            "prices": prices,
+            "as_of": datetime.now(UTC),
+            "spot_price": spot,
+        }
+
+        # Supplementary data (gracefully empty if not available)
+        ctx["funding_rates"] = self._price_service.get_funding_rates(asset)
+        ctx["open_interest"] = self._price_service.get_open_interest(asset)
+        ctx["implied_vol"] = self._price_service.get_iv(asset)
+        ctx["macro"] = {
+            sid: self._price_service.get_macro(sid)
+            for sid in ["VIXCLS", "DTWEXBGS", "DGS10", "DGS2", "DFF"]
+        }
+
+        return ctx
 
     def configure(self, config: dict[str, Any]) -> None:
         self._config = config

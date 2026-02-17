@@ -1,6 +1,6 @@
 """Crypto feature extractor for ML model training.
 
-Computes ~28 features from OHLCV price data for a given point in time.
+Computes ~39 features from OHLCV + supplementary data for a given point in time.
 
 Feature groups:
     - Momentum (8): returns at 1h, 4h, 1d, 3d, 7d, 14d, 30d, 90d
@@ -9,6 +9,9 @@ Feature groups:
     - Contract-specific (4): moneyness, TTE, normalized distance, iv-rv gap
     - Regime (3): RSI, trend strength, drawdown from ATH
     - Calendar (3): hour-of-day, day-of-week, month
+    - Derivatives (4): funding rate, 7d avg funding, OI change 1d/7d
+    - Implied vol (1): live Deribit IV
+    - Macro (5): VIX, VIX change, DXY, 10Y yield, yield curve
 
 Usage:
     extractor = CryptoFeatureExtractor()
@@ -45,6 +48,11 @@ class CryptoFeatureExtractor:
         prices: pd.DataFrame,
         metadata: ContractMetadata,
         as_of: datetime,
+        *,
+        funding_rates: pd.DataFrame | None = None,
+        open_interest: pd.DataFrame | None = None,
+        implied_vol: float | None = None,
+        macro: dict[str, pd.DataFrame] | None = None,
     ) -> dict[str, float]:
         """Extract features at a point in time.
 
@@ -53,6 +61,10 @@ class CryptoFeatureExtractor:
                     Must be sorted by timestamp ascending.
             metadata: Parsed contract metadata (strike, expiry, etc.).
             as_of: Point in time for feature extraction.
+            funding_rates: Optional DataFrame with columns: timestamp, rate.
+            open_interest: Optional DataFrame with columns: timestamp, oi.
+            implied_vol: Optional current implied volatility (annualized).
+            macro: Optional dict of series_id → DataFrame with columns: timestamp, value.
 
         Returns:
             Dict of feature_name → value. Missing features are NaN.
@@ -76,13 +88,16 @@ class CryptoFeatureExtractor:
         features.update(self._momentum_features(close))
 
         # --- Volatility features (6) ---
-        features.update(self._volatility_features(close, high, low))
+        vol_features = self._volatility_features(close, high, low)
+        features.update(vol_features)
 
         # --- Volume features (4) ---
         features.update(self._volume_features(volume))
 
         # --- Contract-specific features (4) ---
-        features.update(self._contract_features(current_price, metadata, as_of))
+        features.update(
+            self._contract_features(current_price, metadata, as_of, implied_vol, vol_features),
+        )
 
         # --- Regime features (3) ---
         features.update(self._regime_features(close))
@@ -90,11 +105,36 @@ class CryptoFeatureExtractor:
         # --- Calendar features (3) ---
         features.update(self._calendar_features(as_of))
 
+        # --- Derivatives features (4) ---
+        features.update(self._derivatives_features(funding_rates, open_interest, as_of))
+
+        # --- Implied vol feature (1) ---
+        features["implied_vol"] = implied_vol if implied_vol is not None else float("nan")
+
+        # --- Macro features (5) ---
+        features.update(self._macro_features(macro, as_of))
+
         return features
 
     def feature_names(self) -> list[str]:
         """Return ordered list of all feature names."""
         return list(self._empty_features().keys())
+
+    def core_feature_names(self) -> list[str]:
+        """Return feature names derived from OHLCV data only.
+
+        These are the features that should be non-NaN when sufficient
+        price history is available.  Supplementary features (derivatives,
+        IV, macro) are expected to be NaN when their data sources are
+        not provided — XGBoost handles NaN natively.
+        """
+        supplementary = {
+            "funding_rate", "funding_rate_7d_avg",
+            "oi_change_1d", "oi_change_7d",
+            "implied_vol", "iv_rv_gap",
+            "vix", "vix_change_7d", "dxy", "yield_10y", "yield_curve",
+        }
+        return [n for n in self.feature_names() if n not in supplementary]
 
     def _empty_features(self) -> dict[str, float]:
         """Return dict of all features set to NaN."""
@@ -113,6 +153,13 @@ class CryptoFeatureExtractor:
             "rsi_14", "trend_strength", "drawdown_from_ath",
             # Calendar
             "hour_sin", "dow_sin", "month_sin",
+            # Derivatives
+            "funding_rate", "funding_rate_7d_avg",
+            "oi_change_1d", "oi_change_7d",
+            # Implied vol
+            "implied_vol",
+            # Macro
+            "vix", "vix_change_7d", "dxy", "yield_10y", "yield_curve",
         ]
         return {n: float("nan") for n in names}
 
@@ -217,7 +264,12 @@ class CryptoFeatureExtractor:
         return features
 
     def _contract_features(
-        self, current_price: float, metadata: ContractMetadata, as_of: datetime,
+        self,
+        current_price: float,
+        metadata: ContractMetadata,
+        as_of: datetime,
+        implied_vol: float | None = None,
+        vol_features: dict[str, float] | None = None,
     ) -> dict[str, float]:
         """Contract-specific features: moneyness, TTE, distance to strike."""
         strike = metadata.extra.get("strike", 0)
@@ -245,11 +297,18 @@ class CryptoFeatureExtractor:
             moneyness = float("nan")
             norm_distance = float("nan")
 
+        # iv_rv_gap: implied vol - 30d realized vol
+        iv_rv_gap: float = float("nan")
+        if implied_vol is not None and vol_features is not None:
+            rv_30d = vol_features.get("vol_30d")
+            if rv_30d is not None and not math.isnan(rv_30d):
+                iv_rv_gap = implied_vol - rv_30d
+
         return {
             "moneyness": moneyness,
             "tte_days": tte_days,
             "norm_distance": norm_distance,
-            "iv_rv_gap": 0.0,  # Placeholder — needs implied vol from market
+            "iv_rv_gap": iv_rv_gap,
         }
 
     def _regime_features(self, close: np.ndarray) -> dict[str, float]:
@@ -301,3 +360,101 @@ class CryptoFeatureExtractor:
             "dow_sin": math.sin(2 * math.pi * dow / 7),
             "month_sin": math.sin(2 * math.pi * (month - 1) / 12),
         }
+
+    def _derivatives_features(
+        self,
+        funding_rates: pd.DataFrame | None,
+        open_interest: pd.DataFrame | None,
+        as_of: datetime,
+    ) -> dict[str, float]:
+        """Funding rate and open interest features."""
+        features: dict[str, float] = {
+            "funding_rate": float("nan"),
+            "funding_rate_7d_avg": float("nan"),
+            "oi_change_1d": float("nan"),
+            "oi_change_7d": float("nan"),
+        }
+
+        if funding_rates is not None and not funding_rates.empty:
+            as_of_ts = _ensure_ts(as_of, funding_rates["timestamp"])
+            fr = funding_rates[funding_rates["timestamp"] <= as_of_ts]
+            if not fr.empty:
+                features["funding_rate"] = float(fr["rate"].iloc[-1])
+                if len(fr) >= 21:  # ~7d at 8h intervals (3/day)
+                    features["funding_rate_7d_avg"] = float(fr["rate"].iloc[-21:].mean())
+                elif len(fr) >= 3:
+                    features["funding_rate_7d_avg"] = float(fr["rate"].mean())
+
+        if open_interest is not None and not open_interest.empty:
+            as_of_ts = _ensure_ts(as_of, open_interest["timestamp"])
+            oi = open_interest[open_interest["timestamp"] <= as_of_ts]
+            if len(oi) >= 2:
+                latest = float(oi["oi"].iloc[-1])
+                if latest > 0:
+                    prev_1d = float(oi["oi"].iloc[-2])
+                    features["oi_change_1d"] = (latest - prev_1d) / prev_1d if prev_1d > 0 else 0.0
+                if len(oi) >= 8:
+                    prev_7d = float(oi["oi"].iloc[-8])
+                    features["oi_change_7d"] = (latest - prev_7d) / prev_7d if prev_7d > 0 else 0.0
+
+        return features
+
+    def _macro_features(
+        self,
+        macro: dict[str, pd.DataFrame] | None,
+        as_of: datetime,
+    ) -> dict[str, float]:
+        """Macro indicator features from FRED data."""
+        features: dict[str, float] = {
+            "vix": float("nan"),
+            "vix_change_7d": float("nan"),
+            "dxy": float("nan"),
+            "yield_10y": float("nan"),
+            "yield_curve": float("nan"),
+        }
+
+        if macro is None:
+            return features
+
+        def _latest(series_id: str) -> float | None:
+            df = macro.get(series_id)
+            if df is None or df.empty:
+                return None
+            as_of_ts = _ensure_ts(as_of, df["timestamp"])
+            filtered = df[df["timestamp"] <= as_of_ts]
+            if filtered.empty:
+                return None
+            return float(filtered["value"].iloc[-1])
+
+        def _change(series_id: str, lookback: int) -> float | None:
+            df = macro.get(series_id)
+            if df is None or df.empty:
+                return None
+            as_of_ts = _ensure_ts(as_of, df["timestamp"])
+            filtered = df[df["timestamp"] <= as_of_ts]
+            if len(filtered) < lookback + 1:
+                return None
+            current = float(filtered["value"].iloc[-1])
+            past = float(filtered["value"].iloc[-lookback - 1])
+            return current - past
+
+        vix = _latest("VIXCLS")
+        if vix is not None:
+            features["vix"] = vix
+        vix_change = _change("VIXCLS", 5)  # ~5 business days ≈ 7 calendar days
+        if vix_change is not None:
+            features["vix_change_7d"] = vix_change
+
+        dxy = _latest("DTWEXBGS")
+        if dxy is not None:
+            features["dxy"] = dxy
+
+        yield_10y = _latest("DGS10")
+        if yield_10y is not None:
+            features["yield_10y"] = yield_10y
+
+        yield_2y = _latest("DGS2")
+        if yield_10y is not None and yield_2y is not None:
+            features["yield_curve"] = yield_10y - yield_2y
+
+        return features
