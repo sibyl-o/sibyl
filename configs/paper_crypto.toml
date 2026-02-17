@@ -35,18 +35,12 @@ log_dir = ""
 [domains.crypto]
 enabled = true
 model_dir = "models/crypto_v1"
+price_interval = "1h"  # Hourly bars for live P&L movement (default: "1d")
 
 [trader]
 mode = "paper"
 poll_interval_seconds = 30.0
-contract_ids = [
-    # BTC Feb 20 expiry (high liquidity)
-    "KXBTC-26FEB2017-B69000",
-    "KXBTC-26FEB2017-B70000",
-    "KXBTC-26FEB2017-B70500",
-    "KXBTC-26FEB2017-B68500",
-    # ETH Feb 20 expiry
-    "KXETH-26FEB2017-B1890",
-    "KXETH-26FEB2017-B2090",
-    "KXETH-26FEB2017-B2010",
-]
+auto_generate_contracts = true          # Generate tickers from spot prices
+contract_refresh_interval_seconds = 3600.0  # Refresh contracts hourly
+checkpoint_path = "data/paper_state.json"
+empty_cycle_warn_threshold = 10         # Warn after 10 empty cycles (~5 min)

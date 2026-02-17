@@ -17,9 +17,11 @@ Usage:
 
 from __future__ import annotations
 
+import json
 import logging
 from collections import deque
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from sibyl.markets.base import Position, Side
 
@@ -308,3 +310,68 @@ class PnLTracker:
                 1 for p in self._positions.values() if p.quantity > 0
             ),
         }
+
+    # ------------------------------------------------------------------
+    # Checkpointing
+    # ------------------------------------------------------------------
+
+    def save_checkpoint(self, path: str | Path) -> None:
+        """Serialize state to JSON for crash recovery.
+
+        Writes atomically (write to temp then rename) to prevent
+        corruption from partial writes during a crash.
+        """
+        positions = {}
+        for cid, pos in self._positions.items():
+            if pos.quantity > 0:
+                positions[cid] = {
+                    "side": pos.side.value,
+                    "quantity": pos.quantity,
+                    "fills_fifo": list(pos.fills_fifo),
+                }
+
+        state = {
+            "initial_equity_cents": self._initial_equity_cents,
+            "cash_cents": self._cash_cents,
+            "realized_pnl_cents": self._realized_pnl_cents,
+            "unrealized_pnl_cents": self._unrealized_pnl_cents,
+            "day_start_equity_cents": self._day_start_equity_cents,
+            "trade_count": self._trade_count,
+            "winning_trades": self._winning_trades,
+            "positions": positions,
+        }
+
+        p = Path(path)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = p.with_suffix(".tmp")
+        tmp.write_text(json.dumps(state, indent=2))
+        tmp.rename(p)
+
+    @classmethod
+    def from_checkpoint(cls, path: str | Path) -> PnLTracker:
+        """Restore from a checkpoint file.
+
+        Raises:
+            FileNotFoundError: If checkpoint file does not exist.
+        """
+        p = Path(path)
+        state = json.loads(p.read_text())
+
+        tracker = cls(initial_equity_cents=state["initial_equity_cents"])
+        tracker._cash_cents = state["cash_cents"]
+        tracker._realized_pnl_cents = state["realized_pnl_cents"]
+        tracker._unrealized_pnl_cents = state["unrealized_pnl_cents"]
+        tracker._day_start_equity_cents = state["day_start_equity_cents"]
+        tracker._trade_count = state["trade_count"]
+        tracker._winning_trades = state["winning_trades"]
+
+        for cid, pos_data in state.get("positions", {}).items():
+            tracker._positions[cid] = _PositionState(
+                side=Side(pos_data["side"]),
+                quantity=pos_data["quantity"],
+                fills_fifo=deque(
+                    tuple(fill) for fill in pos_data["fills_fifo"]
+                ),
+            )
+
+        return tracker

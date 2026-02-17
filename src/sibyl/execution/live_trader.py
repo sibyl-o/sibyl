@@ -60,6 +60,9 @@ class LiveTraderConfig:
     max_contracts_per_cycle: int = 50
     reconciliation_interval_seconds: float = 3600.0
     contract_ids: list[str] = field(default_factory=list)
+    contract_refresh_interval_seconds: float = 0.0  # 0 = disabled
+    checkpoint_path: str = ""  # Path for PnL state checkpoints
+    empty_cycle_warn_threshold: int = 10  # Warn after N empty cycles
 
 
 class LiveTrader:
@@ -96,10 +99,12 @@ class LiveTrader:
         self._reconciler = reconciler
         self._price_feed = price_feed
         self._on_cycle: Any = None  # Optional callback(trader) after each cycle
+        self._contract_refresher: Any = None  # Optional () -> list[str] callback
 
         # State
         self._running = False
         self._tasks: list[asyncio.Task] = []
+        self._consecutive_empty_cycles = 0
 
         # systemd notify support (optional — graceful degradation)
         self._sd_notify: Any = None
@@ -138,8 +143,16 @@ class LiveTrader:
         logger.info("LiveTrader started (mode=%s)", self._config.mode)
 
     async def stop(self) -> None:
-        """Graceful shutdown: cancel background tasks, stop strategy."""
+        """Graceful shutdown: cancel orders, save state, stop strategy."""
         self._running = False
+
+        # Cancel any pending orders before shutting down
+        try:
+            cancelled = await self._executor.cancel_all()
+            if cancelled:
+                logger.info("Cancelled %d pending orders on shutdown", cancelled)
+        except Exception:
+            logger.warning("Failed to cancel orders on shutdown", exc_info=True)
 
         for task in self._tasks:
             task.cancel()
@@ -148,6 +161,14 @@ class LiveTrader:
         self._tasks.clear()
 
         await self._strategy.on_stop()
+
+        # Save PnL checkpoint
+        if self._config.checkpoint_path:
+            try:
+                self._pnl_tracker.save_checkpoint(self._config.checkpoint_path)
+                logger.info("Saved PnL checkpoint to %s", self._config.checkpoint_path)
+            except Exception:
+                logger.warning("Failed to save checkpoint on shutdown", exc_info=True)
 
         if self._sd_notify:
             self._sd_notify("STOPPING=1")
@@ -163,10 +184,16 @@ class LiveTrader:
         # Launch background periodic tasks
         self._tasks.append(asyncio.create_task(self._equity_snapshot_loop()))
         self._tasks.append(asyncio.create_task(self._reconciliation_loop()))
+        if (
+            self._contract_refresher is not None
+            and self._config.contract_refresh_interval_seconds > 0
+        ):
+            self._tasks.append(asyncio.create_task(self._contract_refresh_loop()))
 
         while self._running:
             try:
                 await self._poll_cycle()
+
                 # Tell systemd watchdog we're alive
                 if self._sd_notify:
                     self._sd_notify("WATCHDOG=1")
@@ -201,7 +228,7 @@ class LiveTrader:
             try:
                 await self._price_feed.update(contracts)
             except Exception:
-                logger.debug("Price feed update error", exc_info=True)
+                logger.warning("Price feed update error", exc_info=True)
 
         for contract_id in contracts:
             if not self._running:
@@ -231,6 +258,23 @@ class LiveTrader:
             self._risk_manager.update_bankroll(equity)
             if self._drawdown_monitor:
                 self._drawdown_monitor.record_equity(equity)
+
+        # Zero-signal detection
+        if not self._cycle_signals:
+            self._consecutive_empty_cycles += 1
+            threshold = self._config.empty_cycle_warn_threshold
+            if (
+                threshold > 0
+                and self._consecutive_empty_cycles >= threshold
+                and self._consecutive_empty_cycles % threshold == 0
+            ):
+                logger.warning(
+                    "No signals for %d consecutive cycles (%d contracts polled)",
+                    self._consecutive_empty_cycles,
+                    len(self._config.contract_ids),
+                )
+        else:
+            self._consecutive_empty_cycles = 0
 
         # Notify observer
         if self._on_cycle is not None:
@@ -342,6 +386,13 @@ class LiveTrader:
                 order.filled_quantity,
             )
 
+        # Save checkpoint after fill
+        if self._config.checkpoint_path:
+            try:
+                self._pnl_tracker.save_checkpoint(self._config.checkpoint_path)
+            except Exception:
+                logger.warning("Failed to save checkpoint after fill", exc_info=True)
+
         # Notify strategy (fire-and-forget async)
         try:
             loop = asyncio.get_running_loop()
@@ -398,6 +449,14 @@ class LiveTrader:
                         self._pnl_tracker.unrealized_pnl_cents,
                         self._pnl_tracker.trade_count,
                     )
+                # Periodic checkpoint
+                if self._config.checkpoint_path:
+                    try:
+                        self._pnl_tracker.save_checkpoint(
+                            self._config.checkpoint_path,
+                        )
+                    except Exception:
+                        logger.warning("Periodic checkpoint save failed", exc_info=True)
             except asyncio.CancelledError:
                 break
             except Exception:
@@ -437,6 +496,42 @@ class LiveTrader:
                 break
             except Exception:
                 logger.debug("Reconciliation error", exc_info=True)
+
+    async def _contract_refresh_loop(self) -> None:
+        """Periodically regenerate contract IDs from a refresher callback."""
+        while self._running:
+            try:
+                await asyncio.sleep(self._config.contract_refresh_interval_seconds)
+                if not self._running:
+                    break
+
+                if self._contract_refresher is not None:
+                    new_ids = self._contract_refresher()
+                    if new_ids:
+                        old_count = len(self._config.contract_ids)
+                        self._config.contract_ids = new_ids
+                        logger.info(
+                            "Contract refresh: %d → %d contracts",
+                            old_count,
+                            len(new_ids),
+                        )
+                        # Register new contracts with paper client
+                        if hasattr(self._client, "register_contract"):
+                            for cid in new_ids:
+                                self._client.register_contract(cid, mid_price_cents=50)
+                            # Update prices via price feed
+                            if self._price_feed is not None:
+                                try:
+                                    await self._price_feed.update(new_ids)
+                                except Exception:
+                                    logger.warning(
+                                        "Price feed update after contract refresh failed",
+                                        exc_info=True,
+                                    )
+            except asyncio.CancelledError:
+                break
+            except Exception:
+                logger.warning("Contract refresh error", exc_info=True)
 
     async def _handle_kill_switch(self, event) -> None:
         """Handle kill switch activation: log, alert, cancel orders."""

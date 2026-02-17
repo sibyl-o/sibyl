@@ -157,6 +157,74 @@ class TestRefresh:
         assert count == 0
 
 
+class TestIntervalCooldown:
+    """Verify cooldown scales with bar interval."""
+
+    def test_1h_interval_uses_60s_cooldown(self):
+        from sibyl.domains.crypto.data.price_service import _COOLDOWN_BY_INTERVAL
+
+        assert _COOLDOWN_BY_INTERVAL["1h"] == 60
+
+    def test_1d_interval_uses_300s_cooldown(self):
+        from sibyl.domains.crypto.data.price_service import _COOLDOWN_BY_INTERVAL
+
+        assert _COOLDOWN_BY_INTERVAL["1d"] == 300
+
+    async def test_1h_refresh_allowed_after_61s(self):
+        """With 1h interval (60s cooldown), refresh should succeed after 61s."""
+        from datetime import timedelta
+
+        store = _make_store(_make_ohlcv(10))
+        fetcher = AsyncMock()
+        fetcher.fetch_klines.return_value = []
+
+        service = CryptoPriceService(store, fetcher=fetcher, interval="1h")
+
+        await service.refresh("BTC")  # First call — always succeeds
+        assert fetcher.fetch_klines.call_count == 1
+
+        # Simulate 61s elapsed (past 1h cooldown of 60s)
+        service._last_refresh["BTC"] = datetime.now(UTC) - timedelta(seconds=61)
+        await service.refresh("BTC")
+        assert fetcher.fetch_klines.call_count == 2
+
+    async def test_1d_refresh_blocked_after_61s(self):
+        """With 1d interval (300s cooldown), refresh should be blocked after only 61s."""
+        from datetime import timedelta
+
+        store = _make_store(_make_ohlcv(10))
+        fetcher = AsyncMock()
+        fetcher.fetch_klines.return_value = []
+
+        service = CryptoPriceService(store, fetcher=fetcher, interval="1d")
+
+        await service.refresh("BTC")
+        assert fetcher.fetch_klines.call_count == 1
+
+        # Simulate 61s elapsed (under 1d cooldown of 300s)
+        service._last_refresh["BTC"] = datetime.now(UTC) - timedelta(seconds=61)
+        await service.refresh("BTC")
+        assert fetcher.fetch_klines.call_count == 1  # Still blocked
+
+    async def test_unknown_interval_defaults_to_300s(self):
+        """Unknown intervals should fall back to 300s cooldown."""
+        from datetime import timedelta
+
+        store = _make_store(_make_ohlcv(10))
+        fetcher = AsyncMock()
+        fetcher.fetch_klines.return_value = []
+
+        service = CryptoPriceService(store, fetcher=fetcher, interval="2h")
+
+        await service.refresh("BTC")
+        assert fetcher.fetch_klines.call_count == 1
+
+        # 61s later — should still be blocked (300s default)
+        service._last_refresh["BTC"] = datetime.now(UTC) - timedelta(seconds=61)
+        await service.refresh("BTC")
+        assert fetcher.fetch_klines.call_count == 1
+
+
 class TestCachedAssets:
     def test_empty_initially(self):
         store = _make_store()

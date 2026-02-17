@@ -336,18 +336,34 @@ def create_live_trader(
     # Create price service for crypto domain (paper mode)
     crypto_price_service = None
     if paper and "crypto" in domain_names:
+        from sibyl.domains.crypto.data.fetcher import CryptoDataFetcher
+        from sibyl.domains.crypto.data.price_service import CryptoPriceService
         from sibyl.domains.crypto.data.store import CryptoDataStore
 
         data_dir = "data/crypto"
         crypto_cfg = config.domains.get("crypto")
         if crypto_cfg and "data_dir" in crypto_cfg.extra:
             data_dir = crypto_cfg.extra["data_dir"]
+
+        interval = "1d"
+        if crypto_cfg and "price_interval" in crypto_cfg.extra:
+            interval = crypto_cfg.extra["price_interval"]
+
         store = CryptoDataStore(data_dir)
-        from sibyl.domains.crypto.data.fetcher import CryptoDataFetcher
-        from sibyl.domains.crypto.data.price_service import CryptoPriceService
         fetcher = CryptoDataFetcher()
-        crypto_price_service = CryptoPriceService(store, fetcher=fetcher)
+        crypto_price_service = CryptoPriceService(
+            store, fetcher=fetcher, interval=interval,
+        )
         crypto_price_service.preload(["BTC", "ETH"])
+
+        # Bootstrap: fetch initial data if no parquet exists for this interval
+        if interval != "1d":
+            import asyncio
+
+            for asset in ("BTC", "ETH"):
+                prices = crypto_price_service.get_prices(asset, lookback_bars=1)
+                if prices.empty:
+                    asyncio.run(crypto_price_service.refresh(asset))
 
     registry = create_domain_registry(
         config, domain_names, price_service=crypto_price_service,
@@ -397,13 +413,51 @@ def create_live_trader(
     # Trader config from [trader] section
     tc = config.trader
     mode = "paper" if paper else tc.mode
+
+    # Auto-generate crypto contracts if enabled
+    contract_ids = tc.contract_ids
+    contract_refresher = None
+    if paper and "crypto" in domain_names and crypto_price_service is not None:
+        auto_gen = tc.auto_generate_contracts
+        if auto_gen or not contract_ids:
+            from sibyl.domains.crypto.contract_generator import generate_paper_contracts
+
+            spot_prices = {}
+            for asset in ("BTC", "ETH"):
+                prices = crypto_price_service.get_prices(asset, lookback_bars=1)
+                if not prices.empty:
+                    spot_prices[asset] = float(prices["close"].iloc[-1])
+            if spot_prices:
+                contract_ids = generate_paper_contracts(spot_prices)
+                logger.info(
+                    "Auto-generated %d paper contracts from spot prices: %s",
+                    len(contract_ids),
+                    {k: f"${v:,.0f}" for k, v in spot_prices.items()},
+                )
+
+                # Build refresher callback for periodic rotation
+                def _make_refresher(svc):
+                    def _refresh():
+                        spots = {}
+                        for a in ("BTC", "ETH"):
+                            p = svc.get_prices(a, lookback_bars=1)
+                            if not p.empty:
+                                spots[a] = float(p["close"].iloc[-1])
+                        return generate_paper_contracts(spots) if spots else []
+                    return _refresh
+
+                contract_refresher = _make_refresher(crypto_price_service)
+
     trader_config = LiveTraderConfig(
         mode=mode,
         poll_interval_seconds=tc.poll_interval_seconds,
         equity_snapshot_interval_seconds=tc.equity_snapshot_interval_seconds,
         max_contracts_per_cycle=tc.max_contracts_per_cycle,
         reconciliation_interval_seconds=tc.reconciliation_interval_seconds,
-        contract_ids=tc.contract_ids,
+        contract_ids=contract_ids,
+        contract_refresh_interval_seconds=tc.contract_refresh_interval_seconds,
+        checkpoint_path=tc.checkpoint_path,
+        empty_cycle_warn_threshold=tc.empty_cycle_warn_threshold,
     )
 
     # Seed paper contracts with BS-derived prices where possible
@@ -427,7 +481,15 @@ def create_live_trader(
                 except RuntimeError:
                     pass  # No event loop — prices update on first poll
 
-    return LiveTrader(
+    # Load PnL checkpoint if available
+    if trader_config.checkpoint_path:
+        try:
+            pnl_tracker = PnLTracker.from_checkpoint(trader_config.checkpoint_path)
+            logger.info("Loaded PnL checkpoint from %s", trader_config.checkpoint_path)
+        except FileNotFoundError:
+            logger.info("No checkpoint at %s, starting fresh", trader_config.checkpoint_path)
+
+    trader = LiveTrader(
         config=trader_config,
         client=client,
         strategy=strat,
@@ -440,3 +502,8 @@ def create_live_trader(
         reconciler=reconciler,
         price_feed=price_feed,
     )
+
+    if contract_refresher is not None:
+        trader._contract_refresher = contract_refresher
+
+    return trader

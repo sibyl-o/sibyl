@@ -307,3 +307,112 @@ class TestSummary:
             "open_positions",
         }
         assert set(s.keys()) == expected_keys
+
+
+# ============================================================
+# Checkpointing
+# ============================================================
+
+
+class TestCheckpointing:
+    def test_round_trip(self, tmp_path):
+        """Save and load should preserve all mutable state."""
+        tracker = PnLTracker(initial_equity_cents=100_000)
+        tracker.record_fill("KC", Side.YES, 60, 10)
+        tracker.record_fill("BUF", Side.NO, 40, 5)
+        # Partially close KC to generate realized P&L
+        tracker.record_fill("KC", Side.NO, 70, 5)
+
+        path = tmp_path / "state.json"
+        tracker.save_checkpoint(path)
+
+        restored = PnLTracker.from_checkpoint(path)
+        assert restored._initial_equity_cents == tracker._initial_equity_cents
+        assert restored._cash_cents == tracker._cash_cents
+        assert restored._realized_pnl_cents == tracker._realized_pnl_cents
+        assert restored._unrealized_pnl_cents == tracker._unrealized_pnl_cents
+        assert restored._day_start_equity_cents == tracker._day_start_equity_cents
+        assert restored._trade_count == tracker._trade_count
+        assert restored._winning_trades == tracker._winning_trades
+        assert restored.total_equity_cents == tracker.total_equity_cents
+
+    def test_positions_preserved(self, tmp_path):
+        """Open positions should survive round-trip."""
+        tracker = PnLTracker(initial_equity_cents=100_000)
+        tracker.record_fill("KC", Side.YES, 60, 10)
+        tracker.record_fill("BUF", Side.NO, 40, 5)
+
+        path = tmp_path / "state.json"
+        tracker.save_checkpoint(path)
+
+        restored = PnLTracker.from_checkpoint(path)
+        assert "KC" in restored._positions
+        assert restored._positions["KC"].side == Side.YES
+        assert restored._positions["KC"].quantity == 10
+        assert "BUF" in restored._positions
+        assert restored._positions["BUF"].side == Side.NO
+        assert restored._positions["BUF"].quantity == 5
+
+    def test_fifo_order_preserved(self, tmp_path):
+        """FIFO deque order must survive serialization."""
+        tracker = PnLTracker(initial_equity_cents=100_000)
+        tracker.record_fill("KC", Side.YES, 50, 5)
+        tracker.record_fill("KC", Side.YES, 60, 5)
+        tracker.record_fill("KC", Side.YES, 70, 5)
+
+        path = tmp_path / "state.json"
+        tracker.save_checkpoint(path)
+
+        restored = PnLTracker.from_checkpoint(path)
+        fifo = list(restored._positions["KC"].fills_fifo)
+        assert fifo == [(50, 5), (60, 5), (70, 5)]
+
+    def test_missing_file_raises(self, tmp_path):
+        """from_checkpoint with missing file should raise FileNotFoundError."""
+        with pytest.raises(FileNotFoundError):
+            PnLTracker.from_checkpoint(tmp_path / "nonexistent.json")
+
+    def test_closed_positions_excluded(self, tmp_path):
+        """Fully closed positions (qty=0) should not appear in checkpoint."""
+        tracker = PnLTracker(initial_equity_cents=100_000)
+        tracker.record_fill("KC", Side.YES, 60, 10)
+        tracker.record_fill("KC", Side.NO, 70, 10)  # Fully closed
+
+        path = tmp_path / "state.json"
+        tracker.save_checkpoint(path)
+
+        restored = PnLTracker.from_checkpoint(path)
+        # KC is closed — should not be in restored positions
+        assert "KC" not in restored._positions or restored._positions["KC"].quantity == 0
+
+    def test_unrealized_recomputable(self, tmp_path):
+        """After restore, update_unrealized_from_market should work correctly."""
+        tracker = PnLTracker(initial_equity_cents=100_000)
+        tracker.record_fill("KC", Side.YES, 60, 10)
+
+        path = tmp_path / "state.json"
+        tracker.save_checkpoint(path)
+
+        restored = PnLTracker.from_checkpoint(path)
+        restored.update_unrealized_from_market({"KC": 75})
+        assert restored.unrealized_pnl_cents == 150  # (75-60)*10
+
+    def test_creates_parent_dirs(self, tmp_path):
+        """save_checkpoint should create parent directories if needed."""
+        tracker = PnLTracker(initial_equity_cents=100_000)
+        path = tmp_path / "nested" / "dir" / "state.json"
+        tracker.save_checkpoint(path)
+        assert path.exists()
+
+    def test_side_enum_serialization(self, tmp_path):
+        """Side enum should survive JSON round-trip."""
+        tracker = PnLTracker(initial_equity_cents=100_000)
+        tracker.record_fill("A", Side.YES, 50, 5)
+        tracker.record_fill("B", Side.NO, 40, 5)
+
+        path = tmp_path / "state.json"
+        tracker.save_checkpoint(path)
+
+        restored = PnLTracker.from_checkpoint(path)
+        assert restored._positions["A"].side == Side.YES
+        assert restored._positions["B"].side == Side.NO

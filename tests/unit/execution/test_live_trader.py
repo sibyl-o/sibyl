@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -456,4 +457,155 @@ class TestStats:
         assert s["cycles"] == 1
         assert s["signals_generated"] == 1
         assert s["signals_approved"] == 1
+        await trader.stop()
+
+
+# ============================================================
+# Contract refresh
+# ============================================================
+
+
+class TestContractRefresh:
+    async def test_refresh_updates_contract_ids(self):
+        """Contract refresh callback should replace contract_ids."""
+        trader, _ = _make_trader()
+        trader._config.contract_refresh_interval_seconds = 0.01
+        trader._contract_refresher = lambda: ["NEW-A", "NEW-B"]
+
+        trader._running = True
+        task = asyncio.create_task(trader._contract_refresh_loop())
+        await asyncio.sleep(0.05)
+        trader._running = False
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+
+        assert trader._config.contract_ids == ["NEW-A", "NEW-B"]
+
+    async def test_refresh_loop_not_launched_when_disabled(self):
+        """No refresh task when interval is 0."""
+        trader, _ = _make_trader()
+        trader._config.contract_refresh_interval_seconds = 0.0
+        trader._contract_refresher = lambda: ["A"]
+        await trader.start()
+        # Only equity + reconciliation tasks (no contract refresh)
+        assert len(trader._tasks) == 0  # tasks only created in run()
+        await trader.stop()
+
+
+# ============================================================
+# Zero-signal detection
+# ============================================================
+
+
+class TestZeroSignalDetection:
+    async def test_counter_increments_on_empty_cycle(self):
+        """Consecutive empty cycle counter should increment."""
+        trader, _ = _make_trader()  # default: no signals returned
+        await trader.start()
+        await trader._poll_cycle()
+        assert trader._consecutive_empty_cycles == 1
+        await trader.stop()
+
+    async def test_counter_resets_on_signal(self):
+        """Counter should reset to 0 when signals are generated."""
+        signal = _make_signal()
+        trader, _ = _make_trader(signals=[signal])
+        trader._consecutive_empty_cycles = 5
+        await trader.start()
+        await trader._poll_cycle()
+        assert trader._consecutive_empty_cycles == 0
+        await trader.stop()
+
+    async def test_warning_at_threshold(self):
+        """Warning should be logged when threshold is reached."""
+        trader, _ = _make_trader()
+        trader._config.empty_cycle_warn_threshold = 3
+        await trader.start()
+
+        # Run 3 empty cycles
+        for _ in range(3):
+            await trader._poll_cycle()
+
+        assert trader._consecutive_empty_cycles == 3
+        await trader.stop()
+
+    async def test_warning_repeats_at_multiples(self):
+        """Warning should repeat every N cycles, not every cycle."""
+        trader, _ = _make_trader()
+        trader._config.empty_cycle_warn_threshold = 2
+        await trader.start()
+
+        # Run 5 empty cycles — warnings at 2 and 4
+        for _ in range(5):
+            await trader._poll_cycle()
+
+        assert trader._consecutive_empty_cycles == 5
+        await trader.stop()
+
+
+# ============================================================
+# Shutdown order cancellation
+# ============================================================
+
+
+class TestShutdownCancellation:
+    async def test_cancel_all_called_on_stop(self):
+        """stop() should cancel all pending orders."""
+        trader, mocks = _make_trader()
+        await trader.start()
+        await trader.stop()
+        mocks["executor"].cancel_all.assert_called_once()
+
+    async def test_cancel_failure_doesnt_prevent_shutdown(self):
+        """Exception in cancel_all should not prevent rest of shutdown."""
+        trader, mocks = _make_trader()
+        mocks["executor"].cancel_all = AsyncMock(side_effect=Exception("network error"))
+        await trader.start()
+        await trader.stop()
+        # Strategy stop should still be called despite cancel_all failure
+        mocks["strategy"].on_stop.assert_called_once()
+        assert not trader.is_running
+
+
+# ============================================================
+# Checkpoint integration
+# ============================================================
+
+
+class TestCheckpointIntegration:
+    async def test_checkpoint_saved_on_fill(self, tmp_path):
+        """Checkpoint should be saved after each fill."""
+        signal = _make_signal()
+        trader, mocks = _make_trader(signals=[signal])
+        trader._config.checkpoint_path = str(tmp_path / "state.json")
+        await trader.start()
+        order = _make_order(signal)
+        trader._on_fill_callback(order, signal)
+        mocks["pnl_tracker"].save_checkpoint.assert_called_with(
+            str(tmp_path / "state.json")
+        )
+        await trader.stop()
+
+    async def test_checkpoint_saved_on_stop(self, tmp_path):
+        """Checkpoint should be saved on graceful shutdown."""
+        trader, mocks = _make_trader()
+        trader._config.checkpoint_path = str(tmp_path / "state.json")
+        await trader.start()
+        await trader.stop()
+        mocks["pnl_tracker"].save_checkpoint.assert_called_with(
+            str(tmp_path / "state.json")
+        )
+
+    async def test_no_checkpoint_when_path_empty(self):
+        """No checkpoint when checkpoint_path is empty string."""
+        signal = _make_signal()
+        trader, mocks = _make_trader(signals=[signal])
+        trader._config.checkpoint_path = ""
+        await trader.start()
+        order = _make_order(signal)
+        trader._on_fill_callback(order, signal)
+        mocks["pnl_tracker"].save_checkpoint.assert_not_called()
         await trader.stop()

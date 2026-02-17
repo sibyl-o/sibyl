@@ -24,8 +24,14 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# Minimum interval between refreshes per asset (seconds)
-_REFRESH_COOLDOWN = 300  # 5 minutes
+# Minimum interval between refreshes per asset (seconds), keyed by bar interval.
+# Shorter bars → more frequent refreshes to pick up new candles.
+_COOLDOWN_BY_INTERVAL: dict[str, int] = {
+    "1h": 60,
+    "4h": 300,
+    "1d": 300,
+    "1w": 300,
+}
 
 
 class CryptoPriceService:
@@ -77,12 +83,13 @@ class CryptoPriceService:
         if self._fetcher is None:
             return 0
 
-        # Check cooldown
+        # Check cooldown (interval-aware)
         now = datetime.now(UTC)
+        cooldown = _COOLDOWN_BY_INTERVAL.get(self._interval, 300)
         last = self._last_refresh.get(asset)
         if last is not None:
             elapsed = (now - last).total_seconds()
-            if elapsed < _REFRESH_COOLDOWN:
+            if elapsed < cooldown:
                 return 0
 
         # Determine start time: day after last cached bar, or default

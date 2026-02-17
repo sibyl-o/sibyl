@@ -157,6 +157,10 @@ class TraderConfig:
     max_contracts_per_cycle: int = 50
     reconciliation_interval_seconds: float = 3600.0
     contract_ids: list[str] = field(default_factory=list)
+    auto_generate_contracts: bool = False
+    contract_refresh_interval_seconds: float = 0.0  # 0 = disabled
+    checkpoint_path: str = ""
+    empty_cycle_warn_threshold: int = 10
 
 
 @dataclass
