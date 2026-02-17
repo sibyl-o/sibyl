@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-import pytest
-
 from sibyl.markets.base import Position, Side
-from sibyl.risk.position_limits import LimitCheckResult, LimitConfig, PositionLimitChecker
+from sibyl.risk.position_limits import LimitConfig, PositionLimitChecker
 from sibyl.trading.signal import Signal
 
 

@@ -7,7 +7,12 @@ from datetime import UTC, datetime, timedelta
 import numpy as np
 import pytest
 
-from sibyl.domains.crypto.backtest import CryptoBacktester, _add_months
+from sibyl.domains.crypto.backtest import (
+    BacktestResult,
+    CryptoBacktester,
+    _add_months,
+    _calibration_bins,
+)
 from sibyl.domains.crypto.data.schema import PriceBar
 from sibyl.domains.crypto.data.store import CryptoDataStore
 
@@ -106,3 +111,48 @@ class TestBacktester:
         backtester = CryptoBacktester(data_dir=str(tmp_path / "empty"))
         with pytest.raises(ValueError, match="No price data"):
             backtester.run(assets=["BTC"])
+
+
+class TestCalibration:
+    def test_calibration_bins_uniform(self):
+        """Uniform predictions should spread roughly evenly across bins."""
+        rng = np.random.default_rng(42)
+        y_pred = rng.uniform(0.0, 1.0, size=1000)
+        y_true = (rng.uniform(size=1000) < y_pred).astype(int)
+
+        bins = _calibration_bins(y_true, y_pred)
+        assert len(bins) == 10
+        counts = [c for _, _, c in bins]
+        # Each bin should have roughly 100 samples (±50)
+        assert all(50 < c < 150 for c in counts)
+
+    def test_calibration_ece_perfect(self):
+        """Perfect calibration should give ECE close to 0."""
+        rng = np.random.default_rng(99)
+        # Predictions of 0.3 → 30% positive, 0.7 → 70% positive, etc.
+        n = 5000
+        y_pred = rng.choice([0.2, 0.4, 0.6, 0.8], size=n).astype(float)
+        y_true = (rng.uniform(size=n) < y_pred).astype(int)
+
+        result = BacktestResult(
+            all_ml_preds=y_pred.tolist(),
+            all_labels=y_true.tolist(),
+            n_total=n,
+        )
+        cal = result.calibration_analysis()
+        assert cal["ece"] < 0.05  # Well calibrated
+
+    def test_calibration_ece_bad(self):
+        """All-0.9 predictions on 50/50 outcomes should give high ECE."""
+        n = 500
+        y_pred = np.full(n, 0.9)
+        rng = np.random.default_rng(7)
+        y_true = rng.integers(0, 2, size=n)
+
+        result = BacktestResult(
+            all_ml_preds=y_pred.tolist(),
+            all_labels=y_true.tolist(),
+            n_total=n,
+        )
+        cal = result.calibration_analysis()
+        assert cal["ece"] > 0.3  # Significantly miscalibrated

@@ -6,7 +6,6 @@ import pytest
 
 from sibyl.markets.base import MarketData, OrderBook, OrderBookLevel, Side
 from sibyl.trading.market_maker import MarketMaker, MarketMakerConfig
-from sibyl.trading.signal import Signal
 
 pytestmark = pytest.mark.anyio
 

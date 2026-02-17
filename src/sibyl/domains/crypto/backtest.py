@@ -25,6 +25,34 @@ from sibyl.domains.crypto.model import _normal_cdf
 
 logger = logging.getLogger(__name__)
 
+
+def _calibration_bins(
+    y_true: np.ndarray,
+    y_pred: np.ndarray,
+    n_bins: int = 10,
+) -> list[tuple[float, float, int]]:
+    """Compute calibration bins: (predicted_mean, observed_freq, count).
+
+    For a perfectly calibrated model, predicted_mean ≈ observed_freq
+    in each bin.
+    """
+    bins: list[tuple[float, float, int]] = []
+    edges = np.linspace(0.0, 1.0, n_bins + 1)
+
+    for i in range(n_bins):
+        lo, hi = edges[i], edges[i + 1]
+        mask = (y_pred >= lo) & (y_pred < hi) if i < n_bins - 1 else (y_pred >= lo)
+        count = int(mask.sum())
+        if count == 0:
+            bins.append((float((lo + hi) / 2), 0.0, 0))
+        else:
+            pred_mean = float(y_pred[mask].mean())
+            obs_freq = float(y_true[mask].mean())
+            bins.append((pred_mean, obs_freq, count))
+
+    return bins
+
+
 # Default parameters
 _STRIKE_PCTS = [0.90, 0.95, 0.97, 1.03, 1.05, 1.10]
 _EXPIRY_DAYS = [1, 3, 7]
@@ -57,10 +85,48 @@ class BacktestResult:
     ml_auc: float = 0.0
     kelly_roi: dict[float, float] = field(default_factory=dict)
     n_total: int = 0
+    # Aggregated predictions for calibration analysis
+    all_ml_preds: list[float] = field(default_factory=list)
+    all_labels: list[int] = field(default_factory=list)
 
     @property
     def ml_beats_baseline(self) -> bool:
         return self.ml_brier < self.baseline_brier
+
+    def calibration_analysis(self) -> dict[str, Any]:
+        """Compute calibration metrics: ECE and per-bin breakdown.
+
+        Returns:
+            {"ece": float, "bins": [{"bin_lo": float, "bin_hi": float,
+             "predicted": float, "observed": float, "count": int}, ...]}
+        """
+        if not self.all_labels:
+            return {"ece": 0.0, "bins": []}
+
+        y_true = np.array(self.all_labels)
+        y_pred = np.array(self.all_ml_preds)
+        raw_bins = _calibration_bins(y_true, y_pred)
+
+        total = sum(c for _, _, c in raw_bins)
+        ece = 0.0
+        if total > 0:
+            ece = sum(
+                abs(pred - obs) * count / total
+                for pred, obs, count in raw_bins if count > 0
+            )
+
+        edges = np.linspace(0.0, 1.0, 11)
+        bins_out = []
+        for i, (pred_mean, obs_freq, count) in enumerate(raw_bins):
+            bins_out.append({
+                "bin_lo": float(edges[i]),
+                "bin_hi": float(edges[i + 1]),
+                "predicted": pred_mean,
+                "observed": obs_freq,
+                "count": count,
+            })
+
+        return {"ece": float(ece), "bins": bins_out}
 
 
 class CryptoBacktester:
@@ -221,6 +287,8 @@ class CryptoBacktester:
             bl_all = np.array(all_baseline_preds)
 
             result.n_total = len(y_all)
+            result.all_ml_preds = all_ml_preds
+            result.all_labels = all_labels
             result.ml_accuracy = float(accuracy_score(y_all, (ml_all >= 0.5).astype(int)))
             result.ml_brier = float(brier_score_loss(y_all, ml_all))
             result.ml_auc = float(roc_auc_score(y_all, ml_all))

@@ -4,14 +4,13 @@ from __future__ import annotations
 
 import pytest
 
-from sibyl.markets.base import MarketData, OrderBook, OrderBookLevel, Side
+from sibyl.markets.base import MarketData, Side
 from sibyl.trading.stat_arb import (
     ContractPairDef,
     PairState,
     StatArbConfig,
     StatArbStrategy,
 )
-
 
 # ============================================================
 # Helpers

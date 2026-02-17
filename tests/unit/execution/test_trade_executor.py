@@ -6,17 +6,18 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from sibyl.execution.trade_executor import ExecutorConfig, TradeExecutor
 from sibyl.markets.base import (
     ConnectionError as MarketConnectionError,
+)
+from sibyl.markets.base import (
     MarketClient,
-    MarketError,
     Order,
     OrderRejectedError,
     OrderStatus,
     RateLimitError,
     Side,
 )
-from sibyl.execution.trade_executor import ExecutorConfig, TradeExecutor
 from sibyl.trading.signal import Signal
 
 pytestmark = pytest.mark.anyio

@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock
 
 import pytest
 
-from sibyl.markets.base import Fill, MarketClient, Position, Side
 from sibyl.execution.reconciliation import Reconciler, ReconciliationReport
+from sibyl.markets.base import Fill, MarketClient, Position, Side
 
 pytestmark = pytest.mark.anyio
 

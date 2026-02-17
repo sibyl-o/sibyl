@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import MagicMock, patch
 
 import httpx
 import pytest
 
+from sibyl.exchanges.kalshi.auth import KalshiAuth
+from sibyl.exchanges.kalshi.client import KalshiClient, KalshiClientConfig
 from sibyl.markets.base import (
     ContractNotFoundError,
     InsufficientBalanceError,
@@ -18,8 +20,6 @@ from sibyl.markets.base import (
     RateLimitError,
     Side,
 )
-from sibyl.exchanges.kalshi.auth import KalshiAuth
-from sibyl.exchanges.kalshi.client import KalshiClient, KalshiClientConfig
 
 pytestmark = pytest.mark.anyio
 
@@ -179,7 +179,7 @@ class TestCancelOrder:
     async def test_cancel_order(self, client_and_transport):
         """Cancel a resting order."""
         client, transport = client_and_transport
-        transport._responses[f"DELETE /trade-api/v2/portfolio/orders/order-123"] = _mock_response(200, {
+        transport._responses["DELETE /trade-api/v2/portfolio/orders/order-123"] = _mock_response(200, {
             "order": {
                 "order_id": "order-123",
                 "ticker": "TEST-01",

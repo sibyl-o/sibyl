@@ -4,11 +4,8 @@ from __future__ import annotations
 
 import json
 
-import pytest
-
-from sibyl.markets.base import OrderBookLevel, Side
 from sibyl.exchanges.kalshi.websocket import KalshiWebSocket, LocalOrderBook
-
+from sibyl.markets.base import OrderBookLevel, Side
 
 # ============================================================
 # Local orderbook state

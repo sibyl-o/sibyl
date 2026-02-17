@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock, patch
 
-from sibyl.domains.nfl.plugin import NFL_FEATURE_GROUPS, NFLDomainPlugin
 from sibyl.domains.base import ContractParser, PredictionModel
 from sibyl.domains.nfl.model import NFLPredictionModel
+from sibyl.domains.nfl.plugin import NFL_FEATURE_GROUPS, NFLDomainPlugin
 
 
 class TestNFLPlugin:

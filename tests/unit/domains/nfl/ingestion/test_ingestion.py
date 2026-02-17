@@ -6,8 +6,8 @@ DB interactions use unittest.mock.AsyncMock / MagicMock.
 
 from __future__ import annotations
 
-import json
-from unittest.mock import AsyncMock, MagicMock, patch
+from datetime import UTC
+from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
@@ -21,7 +21,6 @@ from sibyl.domains.nfl.ingestion.odds_ingest import (
 )
 from sibyl.domains.nfl.ingestion.qbr_ingest import QBRIngester
 from sibyl.domains.nfl.ingestion.scores_ingest import ScoresIngester
-
 
 # ============================================================================
 # Fixtures
@@ -335,9 +334,9 @@ class TestOddsIngester:
         config = OddsConfig(api_key="test-key")
         ingester = OddsIngester(config=config)
 
-        from datetime import datetime, timezone
+        from datetime import datetime
 
-        captured = datetime(2026, 9, 9, 18, 0, 0, tzinfo=timezone.utc)
+        captured = datetime(2026, 9, 9, 18, 0, 0, tzinfo=UTC)
         event = SAMPLE_EVENTS_RESPONSE[0]
 
         rows = ingester._parse_odds_rows(event, SAMPLE_ODDS_RESPONSE, captured)
@@ -357,9 +356,9 @@ class TestOddsIngester:
         config = OddsConfig(api_key="test-key")
         ingester = OddsIngester(config=config)
 
-        from datetime import datetime, timezone
+        from datetime import datetime
 
-        captured = datetime(2026, 9, 9, 18, 0, 0, tzinfo=timezone.utc)
+        captured = datetime(2026, 9, 9, 18, 0, 0, tzinfo=UTC)
         event = SAMPLE_EVENTS_RESPONSE[0]
 
         rows = ingester._parse_odds_rows(event, SAMPLE_ODDS_RESPONSE, captured)
@@ -373,9 +372,9 @@ class TestOddsIngester:
         config = OddsConfig(api_key="test-key")
         ingester = OddsIngester(config=config)
 
-        from datetime import datetime, timezone
+        from datetime import datetime
 
-        captured = datetime(2026, 9, 9, 18, 0, 0, tzinfo=timezone.utc)
+        captured = datetime(2026, 9, 9, 18, 0, 0, tzinfo=UTC)
         event = SAMPLE_EVENTS_RESPONSE[0]
 
         rows = ingester._parse_odds_rows(event, SAMPLE_ODDS_RESPONSE, captured)
@@ -388,9 +387,9 @@ class TestOddsIngester:
         config = OddsConfig(api_key="test-key")
         ingester = OddsIngester(config=config)
 
-        from datetime import datetime, timezone
+        from datetime import datetime
 
-        captured = datetime(2026, 9, 9, 18, 0, 0, tzinfo=timezone.utc)
+        captured = datetime(2026, 9, 9, 18, 0, 0, tzinfo=UTC)
         event = SAMPLE_EVENTS_RESPONSE[0]
         empty_odds: dict = {"bookmakers": []}
 

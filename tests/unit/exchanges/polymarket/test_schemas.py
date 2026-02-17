@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import pytest
-
 from sibyl.exchanges.polymarket.schemas import (
     _cents_to_dollars,
     _dollars_to_cents,
@@ -16,7 +14,7 @@ from sibyl.exchanges.polymarket.schemas import (
     parse_orderbook,
     parse_position,
 )
-from sibyl.markets.base import Order, OrderStatus, OrderType, Side
+from sibyl.markets.base import Order, OrderStatus, Side
 
 
 class TestDollarsCentsConversion:

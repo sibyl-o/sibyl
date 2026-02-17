@@ -6,9 +6,9 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from sibyl.markets.base import MarketData, OrderBook, Side
-from sibyl.trading.strategy import StrategyConfig, TradingStrategy
+from sibyl.markets.base import MarketData, OrderBook
 from sibyl.trading.signal import Signal
+from sibyl.trading.strategy import StrategyConfig, TradingStrategy
 
 pytestmark = pytest.mark.anyio
 

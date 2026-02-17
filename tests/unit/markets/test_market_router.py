@@ -2,12 +2,8 @@
 
 from __future__ import annotations
 
-import pytest
-
-from sibyl.markets.market_router import MarketRouter, DomainConfig
-from sibyl.trading.strategy import TradingStrategy, StrategyConfig
-from sibyl.markets.base import MarketData, OrderBook
-from sibyl.trading.signal import Signal
+from sibyl.markets.market_router import DomainConfig, MarketRouter
+from sibyl.trading.strategy import TradingStrategy
 
 
 class _DummyStrategy(TradingStrategy):

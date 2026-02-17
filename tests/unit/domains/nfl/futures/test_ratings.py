@@ -6,9 +6,9 @@ import pytest
 
 from sibyl.domains.nfl.futures.ratings import (
     DEFAULT_RATING,
+    HOME_ADVANTAGE,
     EloRatings,
     GameResult,
-    HOME_ADVANTAGE,
 )
 
 

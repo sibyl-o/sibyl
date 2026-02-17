@@ -12,7 +12,6 @@ import pytest
 
 from sibyl.exchanges.polymarket.auth import PolymarketAuth
 
-
 # A deterministic test secret (base64url-encoded)
 TEST_SECRET_RAW = b"test-secret-key-for-hmac-signing"
 TEST_SECRET_B64 = base64.urlsafe_b64encode(TEST_SECRET_RAW).decode()

@@ -7,10 +7,10 @@ import pytest
 from sibyl.domains.nfl.futures.ratings import EloRatings
 from sibyl.domains.nfl.futures.simulator import (
     NFL_DIVISIONS,
-    ScheduleGame,
-    SeasonSimulator,
     TEAM_TO_CONFERENCE,
     TEAM_TO_DIVISION,
+    ScheduleGame,
+    SeasonSimulator,
 )
 
 

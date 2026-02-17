@@ -2,10 +2,6 @@
 
 from __future__ import annotations
 
-import os
-import tempfile
-from pathlib import Path
-
 import pytest
 
 from sibyl.config.loader import (
@@ -16,7 +12,6 @@ from sibyl.config.loader import (
     load_config,
 )
 from sibyl.config.schema import SibylConfig
-
 
 # ============================================================
 # Environment variable interpolation

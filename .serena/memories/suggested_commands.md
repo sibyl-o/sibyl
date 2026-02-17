@@ -1,0 +1,69 @@
+# Suggested Commands
+
+## Testing
+```bash
+# Run all tests
+uv run pytest tests/ -o "addopts=" -q
+
+# Specific module tests
+uv run pytest tests/unit/risk/ -o "addopts=" -q
+uv run pytest tests/unit/trading/ -o "addopts=" -q
+uv run pytest tests/unit/domains/nfl/ -o "addopts=" -q
+uv run pytest tests/unit/domains/nfl/features/ -o "addopts=" -q
+
+# Single test file
+uv run pytest tests/unit/trading/test_strategy.py -v
+
+# Integration tests (requires devdb01 PostgreSQL)
+uv run pytest -m integration -v
+
+# All tests (unit + integration)
+uv run pytest -o "addopts=" -q
+```
+
+## Linting & Formatting
+```bash
+# Lint
+uv run ruff check src/ tests/
+
+# Format
+uv run ruff format src/ tests/
+
+# Type check
+uv run mypy src/sibyl/
+```
+
+## CLI
+```bash
+uv run sibyl --help
+uv run sibyl run --strategy directional --domain nfl --paper
+uv run sibyl monitor --dashboard
+uv run sibyl validate --signal <json>
+uv run sibyl config --show
+uv run sibyl markets scan --demo          # Scan Kalshi for NFL markets
+uv run sibyl markets event KXSB-26 --demo # Inspect single event
+uv run sibyl version
+```
+
+## Package Management
+```bash
+# Install with all dev deps
+uv pip install -e ".[dev]"
+
+# Install with specific extras
+uv pip install -e ".[nfl]"
+uv pip install -e ".[claude]"
+```
+
+## Git
+```bash
+git status
+git log --oneline -20
+git diff
+```
+
+## System Utils (Linux - Arch)
+- `rg` (ripgrep) for content search
+- `fd` for file finding
+- `bat` for file viewing
+- `eza` for directory listing

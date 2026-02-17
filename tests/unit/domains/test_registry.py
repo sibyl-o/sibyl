@@ -12,7 +12,6 @@ from sibyl.domains.base import (
 )
 from sibyl.domains.registry import DomainRegistry
 
-
 # ============================================================
 # Minimal test implementations
 # ============================================================

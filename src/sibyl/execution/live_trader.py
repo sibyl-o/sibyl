@@ -100,6 +100,9 @@ class LiveTrader:
         self._price_feed = price_feed
         self._on_cycle: Any = None  # Optional callback(trader) after each cycle
         self._contract_refresher: Any = None  # Optional () -> list[str] callback
+        # Optional (set[str]) -> list[tuple[str, bool]] callback for settling
+        # expired contracts.  Returns (contract_id, favorable) pairs.
+        self._contract_settler: Any = None
 
         # State
         self._running = False
@@ -218,6 +221,10 @@ class LiveTrader:
         self._cycles += 1
         self._cycle_signals: list[dict] = []
         self._market_prices: dict[str, int] = {}
+
+        # Settle expired contracts before processing new data
+        self._settle_expired()
+
         contracts = self._config.contract_ids[: self._config.max_contracts_per_cycle]
 
         # Let strategy reset per-cycle state (e.g., correlation allocations)
@@ -509,6 +516,17 @@ class LiveTrader:
                     new_ids = self._contract_refresher()
                     if new_ids:
                         old_count = len(self._config.contract_ids)
+                        # Retain contract IDs for open positions so they
+                        # continue to get price updates and exit checks
+                        position_ids = self._pnl_tracker.open_position_ids
+                        new_set = set(new_ids)
+                        missing = position_ids - new_set
+                        if missing:
+                            new_ids = new_ids + sorted(missing)
+                            logger.info(
+                                "Retaining %d position contracts after refresh",
+                                len(missing),
+                            )
                         self._config.contract_ids = new_ids
                         logger.info(
                             "Contract refresh: %d → %d contracts",
@@ -532,6 +550,52 @@ class LiveTrader:
                 break
             except Exception:
                 logger.warning("Contract refresh error", exc_info=True)
+
+    def _settle_expired(self) -> None:
+        """Settle any expired contracts held in PnL tracker.
+
+        Calls the settler callback (if set) with current position IDs to
+        determine which contracts have expired and their outcomes.  Settled
+        positions are removed from the tracker and their P&L is realized.
+        """
+        if self._contract_settler is None:
+            return
+
+        position_ids = self._pnl_tracker.open_position_ids
+        if not position_ids:
+            return
+
+        try:
+            settlements = self._contract_settler(position_ids)
+        except Exception:
+            logger.warning("Contract settler error", exc_info=True)
+            return
+
+        for contract_id, favorable in settlements:
+            pnl = self._pnl_tracker.settle_contract(contract_id, favorable)
+            if pnl is not None:
+                outcome = "WIN" if favorable else "LOSS"
+                logger.info(
+                    "Settled expired %s: %s (%+d¢)",
+                    contract_id,
+                    outcome,
+                    pnl,
+                )
+                # Remove from active contract list
+                if contract_id in self._config.contract_ids:
+                    self._config.contract_ids.remove(contract_id)
+
+                # Save checkpoint after settlement
+                if self._config.checkpoint_path:
+                    try:
+                        self._pnl_tracker.save_checkpoint(
+                            self._config.checkpoint_path,
+                        )
+                    except Exception:
+                        logger.warning(
+                            "Failed to save checkpoint after settlement",
+                            exc_info=True,
+                        )
 
     async def _handle_kill_switch(self, event) -> None:
         """Handle kill switch activation: log, alert, cancel orders."""

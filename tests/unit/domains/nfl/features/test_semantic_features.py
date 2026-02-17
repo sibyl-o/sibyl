@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from unittest.mock import Mock, patch
 
 import pytest
@@ -86,7 +86,7 @@ class TestSemanticFeatureExtractor:
     def test_temporal_decay_computation(self, mock_db):
         """Test exponential decay with 3-day half-life."""
         # Mock recent news with timestamps
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         mock_db.fetch_all.return_value = [
             ("KC", "Great news", 0.8, 0, now - timedelta(hours=1)),  # Recent: high weight
             ("KC", "Old news", 0.5, 0, now - timedelta(days=7)),  # Old: low weight
@@ -114,7 +114,7 @@ class TestSemanticFeatureExtractor:
     def test_temporal_safety(self, mock_datetime, extractor, mock_db):
         """Only uses data published before query time."""
         # Set a fixed query time
-        query_time = datetime(2025, 12, 1, 12, 0, 0, tzinfo=timezone.utc)
+        query_time = datetime(2025, 12, 1, 12, 0, 0, tzinfo=UTC)
         mock_datetime.now.return_value = query_time
 
         # Mock data includes future article (should be filtered by SQL query)
@@ -146,9 +146,9 @@ class TestSemanticFeatureExtractor:
     def test_injury_mentions_aggregation(self, mock_db):
         """Counts injury mentions from news."""
         mock_db.fetch_all.return_value = [
-            ("KC", "Mahomes injury update", 0.0, 1, datetime.now(timezone.utc)),
-            ("KC", "Defense looking strong", 0.5, 0, datetime.now(timezone.utc)),
-            ("KC", "RB out for season", -0.5, 1, datetime.now(timezone.utc)),
+            ("KC", "Mahomes injury update", 0.0, 1, datetime.now(UTC)),
+            ("KC", "Defense looking strong", 0.5, 0, datetime.now(UTC)),
+            ("KC", "RB out for season", -0.5, 1, datetime.now(UTC)),
         ]
 
         extractor = SemanticFeatureExtractor(db=mock_db, llm_backend="none")
@@ -162,8 +162,8 @@ class TestSemanticFeatureExtractor:
     def test_media_buzz_volume_normalization(self, mock_db):
         """Media buzz volume normalized to 0-1 range."""
         # Mock high volume (20 articles)
-        now = datetime.now(timezone.utc)
-        mock_db.fetch_all.return_value = [(f"KC", f"Article {i}", 0.0, 0, now) for i in range(20)]
+        now = datetime.now(UTC)
+        mock_db.fetch_all.return_value = [("KC", f"Article {i}", 0.0, 0, now) for i in range(20)]
 
         extractor = SemanticFeatureExtractor(db=mock_db, llm_backend="none")
         features = extractor.extract("KC", "BUF", 2025, 16)
@@ -249,7 +249,7 @@ class TestHeuristicFallbacks:
 
     def test_media_buzz_trend_with_data(self, mock_db):
         """media_buzz_trend = (count_24h / daily_avg) - 1."""
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         # 5 articles in last 24h, 10 total in 7 days → daily_avg = 10/7 ≈ 1.43
         # trend = 5 / 1.43 - 1 ≈ 2.5
         articles = [
@@ -268,7 +268,7 @@ class TestHeuristicFallbacks:
 
     def test_injury_severity_keyword_weighting(self, mock_db):
         """injury_severity scores based on status keywords."""
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         mock_db.fetch_all.return_value = [
             ("Star player out", "Player is officially out for the game", 0.0, 1, now),
             ("Player questionable", "Listed as questionable with knee", 0.0, 1, now),
@@ -284,7 +284,7 @@ class TestHeuristicFallbacks:
 
     def test_injury_ner_count_regex_matching(self, mock_db):
         """injury_ner_count counts injury keyword regex matches."""
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         mock_db.fetch_all.return_value = [
             ("Knee injury", "ACL tear, knee surgery expected", 0.0, 1, now),
             ("Good news", "Team looking healthy", 0.5, 0, now),
@@ -298,7 +298,7 @@ class TestHeuristicFallbacks:
 
     def test_key_player_risk_qb_detection(self, mock_db):
         """key_player_risk detects QB injury articles."""
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         mock_db.fetch_all.return_value = [
             ("QB injury update", "Quarterback suffered knee injury", -0.5, 1, now),
             ("Defense news", "Defensive line rotation", 0.0, 0, now),
@@ -314,7 +314,7 @@ class TestHeuristicFallbacks:
 
     def test_overreaction_indicator(self, mock_db):
         """overreaction_indicator measures sentiment divergence."""
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         # Strong positive 24h sentiment vs weak 7d → overreaction
         mock_db.fetch_all.return_value = [
             ("Great game", "Amazing win", 0.9, 0, now - timedelta(hours=1)),
@@ -330,7 +330,7 @@ class TestHeuristicFallbacks:
 
     def test_narrative_momentum(self, mock_db):
         """narrative_momentum = sentiment_trend × media_buzz_volume."""
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         mock_db.fetch_all.return_value = [
             ("Hot streak", "Third win in a row", 0.8, 0, now - timedelta(hours=2)),
             ("Winning", "Team dominates", 0.7, 0, now - timedelta(hours=6)),
@@ -345,7 +345,7 @@ class TestHeuristicFallbacks:
 
     def test_no_nan_for_heuristic_features_with_data(self, mock_db):
         """All 6 heuristic features should be non-NaN when data is present."""
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         mock_db.fetch_all.return_value = [
             ("Game preview", "QB is questionable with ankle injury", 0.3, 1, now),
             ("Injury report", "Player is doubtful for Sunday", -0.2, 1,

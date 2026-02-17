@@ -2,10 +2,6 @@
 
 from __future__ import annotations
 
-from unittest.mock import MagicMock
-
-import pytest
-
 from sibyl.agents.portfolio_monitor import (
     HealthAlert,
     HealthReport,
@@ -13,10 +9,9 @@ from sibyl.agents.portfolio_monitor import (
     PortfolioMonitor,
 )
 from sibyl.markets.base import Position, Side
-from sibyl.monitoring.alert_manager import AlertLevel, AlertManager
+from sibyl.monitoring.alert_manager import AlertManager
 from sibyl.monitoring.pnl_tracker import PnLTracker
 from sibyl.risk.drawdown_monitor import DrawdownMonitor
-
 
 # ============================================================
 # Helpers

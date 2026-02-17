@@ -13,7 +13,6 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 
 from sibyl.exchanges.kalshi.auth import KalshiAuth
 
-
 # ============================================================
 # Test RSA key generation helper
 # ============================================================

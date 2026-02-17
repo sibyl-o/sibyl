@@ -9,14 +9,12 @@ Mark: @pytest.mark.integration (opt-in, excluded by default).
 
 from __future__ import annotations
 
-import asyncio
-from datetime import UTC, datetime
-from unittest.mock import MagicMock, patch
+from datetime import UTC
+from unittest.mock import MagicMock
 
 import pandas as pd
 import pytest
 
-from sibyl.domains.base import ContractMetadata
 from sibyl.domains.crypto.data.price_service import CryptoPriceService
 from sibyl.domains.crypto.plugin import CryptoDomainPlugin
 from sibyl.domains.nfl.plugin import NFLDomainPlugin

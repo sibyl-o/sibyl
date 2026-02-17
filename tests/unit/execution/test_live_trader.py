@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -22,10 +22,10 @@ from sibyl.monitoring.alert_manager import AlertManager
 from sibyl.monitoring.pnl_tracker import PnLTracker
 from sibyl.monitoring.trade_logger import TradeLogger, TradeLoggerConfig
 from sibyl.risk.drawdown_monitor import DrawdownMonitor
-from sibyl.risk.kill_switch import KillSwitch, KillSwitchEvent
+from sibyl.risk.kill_switch import KillSwitch
 from sibyl.risk.risk_manager import RiskCheckResult, RiskManager
-from sibyl.trading.strategy import TradingStrategy
 from sibyl.trading.signal import Signal
+from sibyl.trading.strategy import TradingStrategy
 
 pytestmark = pytest.mark.anyio
 
@@ -135,6 +135,7 @@ def _make_trader(
     pnl_tracker.realized_pnl_cents = 0
     pnl_tracker.unrealized_pnl_cents = 0
     pnl_tracker.trade_count = 0
+    pnl_tracker.open_position_ids = set()
     pnl_tracker.summary.return_value = {
         "total_equity_cents": 100_000,
         "cash_cents": 100_000,
@@ -608,4 +609,133 @@ class TestCheckpointIntegration:
         order = _make_order(signal)
         trader._on_fill_callback(order, signal)
         mocks["pnl_tracker"].save_checkpoint.assert_not_called()
+        await trader.stop()
+
+
+# ============================================================
+# Position retention on contract refresh
+# ============================================================
+
+
+class TestPositionRetention:
+    async def test_position_ids_retained_after_refresh(self):
+        """Contract refresh should keep position contract IDs in the list."""
+        trader, mocks = _make_trader()
+        trader._config.contract_refresh_interval_seconds = 0.01
+        trader._contract_refresher = lambda: ["NEW-A", "NEW-B"]
+        # Simulate open positions with IDs not in the new list
+        mocks["pnl_tracker"].open_position_ids = {"OLD-X", "OLD-Y"}
+
+        trader._running = True
+        task = asyncio.create_task(trader._contract_refresh_loop())
+        await asyncio.sleep(0.05)
+        trader._running = False
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+
+        ids = trader._config.contract_ids
+        assert "NEW-A" in ids
+        assert "NEW-B" in ids
+        assert "OLD-X" in ids
+        assert "OLD-Y" in ids
+
+    async def test_no_duplicates_when_position_matches_new(self):
+        """Position IDs already in new list should not be duplicated."""
+        trader, mocks = _make_trader()
+        trader._config.contract_refresh_interval_seconds = 0.01
+        trader._contract_refresher = lambda: ["A", "B"]
+        mocks["pnl_tracker"].open_position_ids = {"A", "C"}
+
+        trader._running = True
+        task = asyncio.create_task(trader._contract_refresh_loop())
+        await asyncio.sleep(0.05)
+        trader._running = False
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+
+        ids = trader._config.contract_ids
+        assert ids.count("A") == 1  # Not duplicated
+        assert "B" in ids
+        assert "C" in ids
+
+    async def test_no_positions_no_extras(self):
+        """With no open positions, refresh produces only new IDs."""
+        trader, mocks = _make_trader()
+        trader._config.contract_refresh_interval_seconds = 0.01
+        trader._contract_refresher = lambda: ["NEW-A", "NEW-B"]
+        mocks["pnl_tracker"].open_position_ids = set()
+
+        trader._running = True
+        task = asyncio.create_task(trader._contract_refresh_loop())
+        await asyncio.sleep(0.05)
+        trader._running = False
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+
+        assert trader._config.contract_ids == ["NEW-A", "NEW-B"]
+
+
+# ============================================================
+# Auto-settlement of expired contracts
+# ============================================================
+
+
+class TestAutoSettlement:
+    async def test_settler_called_in_poll_cycle(self):
+        """Settler callback should be called with position IDs each cycle."""
+        trader, mocks = _make_trader()
+        mocks["pnl_tracker"].open_position_ids = {"KXBTC-26FEB1617-T95000"}
+        settler = MagicMock(return_value=[])
+        trader._contract_settler = settler
+        await trader.start()
+        await trader._poll_cycle()
+        settler.assert_called_once_with({"KXBTC-26FEB1617-T95000"})
+        await trader.stop()
+
+    async def test_expired_contract_settled(self):
+        """Expired contract should be settled via PnL tracker."""
+        trader, mocks = _make_trader(
+            contract_ids=["KXBTC-EXPIRED", "KXBTC-ACTIVE"],
+        )
+        mocks["pnl_tracker"].open_position_ids = {"KXBTC-EXPIRED"}
+        mocks["pnl_tracker"].settle_contract.return_value = 500
+
+        settler = MagicMock(return_value=[("KXBTC-EXPIRED", True)])
+        trader._contract_settler = settler
+
+        await trader.start()
+        await trader._poll_cycle()
+
+        mocks["pnl_tracker"].settle_contract.assert_called_once_with(
+            "KXBTC-EXPIRED", True,
+        )
+        # Expired contract should be removed from active list
+        assert "KXBTC-EXPIRED" not in trader._config.contract_ids
+        assert "KXBTC-ACTIVE" in trader._config.contract_ids
+        await trader.stop()
+
+    async def test_no_settler_no_error(self):
+        """Poll cycle works fine without a settler callback."""
+        trader, mocks = _make_trader()
+        assert trader._contract_settler is None
+        await trader.start()
+        await trader._poll_cycle()  # Should not raise
+        await trader.stop()
+
+    async def test_settler_error_doesnt_crash(self):
+        """Exception in settler should be caught and logged."""
+        trader, mocks = _make_trader()
+        mocks["pnl_tracker"].open_position_ids = {"KXBTC-X"}
+        trader._contract_settler = MagicMock(side_effect=RuntimeError("boom"))
+        await trader.start()
+        await trader._poll_cycle()  # Should not raise
         await trader.stop()

@@ -13,7 +13,6 @@ Tests cover:
 import pytest
 
 from sibyl.markets.base import (
-    Contract,
     ContractNotFoundError,
     ContractType,
     Fill,
@@ -29,7 +28,6 @@ from sibyl.markets.base import (
     RateLimitError,
     Side,
 )
-
 
 # ---------------------------------------------------------------------------
 # Order tests

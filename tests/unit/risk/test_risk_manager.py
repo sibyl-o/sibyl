@@ -2,14 +2,9 @@
 
 from __future__ import annotations
 
-import pytest
-
-from sibyl.markets.base import Position, Side
 from sibyl.domains.nfl.plugin import NFL_FEATURE_GROUPS as FEATURE_GROUPS
-from sibyl.risk.feature_health import HealthConfig
-from sibyl.risk.kill_switch import KillSwitchConfig
-from sibyl.risk.position_limits import LimitConfig
-from sibyl.risk.risk_manager import RiskCheckResult, RiskManager, RiskManagerConfig
+from sibyl.markets.base import Position, Side
+from sibyl.risk.risk_manager import RiskManager, RiskManagerConfig
 from sibyl.trading.signal import Signal
 
 

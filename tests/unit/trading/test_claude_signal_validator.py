@@ -7,20 +7,15 @@ All tests mock the Anthropic SDK. No real API calls are made.
 from __future__ import annotations
 
 import json
-import time
 from unittest.mock import MagicMock, patch
-
-import pytest
 
 from sibyl.markets.base import Side
 from sibyl.trading.claude_signal_validator import (
     ClaudeSignalValidator,
     ClaudeValidatorConfig,
-    ClaudeValidationResult,
     ValidationDecision,
 )
 from sibyl.trading.signal import Signal
-
 
 # ---------------------------------------------------------------------------
 # Fixtures

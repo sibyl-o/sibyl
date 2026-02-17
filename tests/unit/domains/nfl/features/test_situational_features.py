@@ -5,7 +5,7 @@ Tests primetime detection, coaching continuity, rest days, and injury features.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from unittest.mock import MagicMock
 
 import pytest
@@ -34,7 +34,7 @@ class TestPrimetimeDetection:
         # Thursday (day_of_week=4), 20:00 (8pm)
         mock_db.fetch_one.return_value = (
             "2024_01_KC_DET",
-            datetime(2024, 9, 5, 20, 15, 0, tzinfo=timezone.utc),  # Thursday 8:15pm
+            datetime(2024, 9, 5, 20, 15, 0, tzinfo=UTC),  # Thursday 8:15pm
             4,  # DOW
             20,  # hour
         )
@@ -52,7 +52,7 @@ class TestPrimetimeDetection:
         # Sunday (day_of_week=0), 20:20 (8:20pm)
         mock_db.fetch_one.return_value = (
             "2024_01_KC_BAL",
-            datetime(2024, 9, 8, 20, 20, 0, tzinfo=timezone.utc),
+            datetime(2024, 9, 8, 20, 20, 0, tzinfo=UTC),
             0,  # Sunday
             20,
         )
@@ -70,7 +70,7 @@ class TestPrimetimeDetection:
         # Monday (day_of_week=1), 20:15 (8:15pm)
         mock_db.fetch_one.return_value = (
             "2024_01_SF_NYJ",
-            datetime(2024, 9, 9, 20, 15, 0, tzinfo=timezone.utc),
+            datetime(2024, 9, 9, 20, 15, 0, tzinfo=UTC),
             1,  # Monday
             20,
         )
@@ -88,7 +88,7 @@ class TestPrimetimeDetection:
         # Sunday (day_of_week=0), 16:25 (4:25pm)
         mock_db.fetch_one.return_value = (
             "2024_01_KC_CIN",
-            datetime(2024, 9, 8, 16, 25, 0, tzinfo=timezone.utc),
+            datetime(2024, 9, 8, 16, 25, 0, tzinfo=UTC),
             0,  # Sunday
             16,
         )
@@ -106,7 +106,7 @@ class TestPrimetimeDetection:
         # Sunday (day_of_week=0), 13:00 (1pm)
         mock_db.fetch_one.return_value = (
             "2024_01_KC_CLE",
-            datetime(2024, 9, 8, 13, 0, 0, tzinfo=timezone.utc),
+            datetime(2024, 9, 8, 13, 0, 0, tzinfo=UTC),
             0,  # Sunday
             13,
         )
@@ -124,7 +124,7 @@ class TestPrimetimeDetection:
         # Saturday (day_of_week=6), 9:30am (London game)
         mock_db.fetch_one.return_value = (
             "2024_05_JAX_CHI",
-            datetime(2024, 10, 13, 9, 30, 0, tzinfo=timezone.utc),
+            datetime(2024, 10, 13, 9, 30, 0, tzinfo=UTC),
             6,  # Saturday
             9,
         )
@@ -353,7 +353,7 @@ class TestExtractIntegration:
             # Primetime query
             (
                 "2024_06_KC_BUF",
-                datetime(2024, 10, 13, 20, 20, 0, tzinfo=timezone.utc),
+                datetime(2024, 10, 13, 20, 20, 0, tzinfo=UTC),
                 0,  # Sunday
                 20,  # 8pm
             ),
@@ -427,7 +427,7 @@ class TestExtractIntegration:
             # Primetime query (Thursday night)
             (
                 "2024_01_KC_DET",
-                datetime(2024, 9, 5, 20, 15, 0, tzinfo=timezone.utc),
+                datetime(2024, 9, 5, 20, 15, 0, tzinfo=UTC),
                 4,  # Thursday
                 20,
             ),

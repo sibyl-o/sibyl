@@ -2,7 +2,6 @@
 Unit tests for py/trading/signal.py — Trade signal dataclass.
 """
 
-import pytest
 
 from sibyl.markets.base import OrderType, Side
 from sibyl.trading.signal import Signal

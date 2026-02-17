@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from sibyl.domains.crypto.contract_generator import generate_paper_contracts
 from sibyl.domains.crypto.parser import CryptoContractParser
@@ -49,7 +49,7 @@ class TestGeneratePaperContracts:
         """Custom expiry_days should produce contracts at each horizon."""
         parser = CryptoContractParser()
         contracts = generate_paper_contracts({"BTC": 97000.0}, expiry_days=[1, 30])
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         days_seen = set()
         for cid in contracts:
             meta = parser.parse(cid)

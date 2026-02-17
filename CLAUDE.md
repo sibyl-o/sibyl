@@ -145,10 +145,10 @@ Optional: anthropic (Claude signal validator), pytest/ruff/mypy (dev)
 - nflfastR writes R `logical` → PostgreSQL `boolean` (not int) — UNION queries must match types
 - All R scripts use delete-season-then-insert pattern for idempotent loads
 
-## Stats (Sessions 1-19, Production Hardening)
+## Stats (Sessions 1-20, 24/7 Readiness)
 
-- 109 source files (101 Python + 7 R + 1 SQL) + 18 deploy files, ~29.4K LOC src, ~21.8K LOC tests
-- 1360 unit tests + 45 integration tests (all passing)
+- 109 source files (101 Python + 7 R + 1 SQL) + 18 deploy files, ~29.6K LOC src, ~22.0K LOC tests
+- 1378 unit tests + 45 integration tests (all passing)
 - Integration tests excluded by default (`addopts`), opt-in via `uv run pytest -m integration`
 - mypy: 0 errors, ruff src: 0 errors
 - 2 domains: NFL (19 DB tables + 1 view, XGBoost), Crypto (BS baseline + XGBoost, parquet store)

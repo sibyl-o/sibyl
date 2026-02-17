@@ -6,10 +6,9 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from sibyl.markets.base import MarketData, OrderBook, OrderBookLevel, Side
+from sibyl.markets.base import MarketData, OrderBook, OrderBookLevel
 from sibyl.trading.hybrid import HybridConfig, HybridStrategy
 from sibyl.trading.market_maker import MarketMakerConfig
-from sibyl.trading.signal import Signal
 
 pytestmark = pytest.mark.anyio
 

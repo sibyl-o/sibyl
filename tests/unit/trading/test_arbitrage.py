@@ -7,7 +7,6 @@ import pytest
 from sibyl.markets.base import MarketData, OrderBook, OrderBookLevel, Side
 from sibyl.trading.arbitrage import ArbitrageConfig, ArbitrageStrategy, ContractPair
 
-
 # ============================================================
 # Helpers
 # ============================================================

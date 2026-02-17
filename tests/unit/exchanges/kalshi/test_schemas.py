@@ -2,13 +2,10 @@
 
 from __future__ import annotations
 
-import pytest
-
-from sibyl.markets.base import OrderStatus, Side
 from sibyl.exchanges.kalshi.schemas import (
-    build_create_order_body,
-    build_batch_create_body,
     build_batch_cancel_body,
+    build_batch_create_body,
+    build_create_order_body,
     parse_contract,
     parse_fill,
     parse_market_data,
@@ -17,7 +14,7 @@ from sibyl.exchanges.kalshi.schemas import (
     parse_position,
     parse_ticker_message,
 )
-
+from sibyl.markets.base import OrderStatus, Side
 
 # ============================================================
 # Order parsing

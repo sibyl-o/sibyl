@@ -292,6 +292,52 @@ class PnLTracker:
         return self._winning_trades / self._trade_count
 
     # ------------------------------------------------------------------
+    # Position queries
+    # ------------------------------------------------------------------
+
+    @property
+    def open_position_ids(self) -> set[str]:
+        """Contract IDs for all open positions."""
+        return {cid for cid, pos in self._positions.items() if pos.quantity > 0}
+
+    def settle_contract(
+        self, contract_id: str, market_outcome_yes: bool,
+    ) -> int | None:
+        """Settle an expired contract and realize P&L.
+
+        Uses the FIFO position state to compute weighted-average entry cost,
+        then delegates to record_settlement().  Automatically adjusts the
+        outcome based on position side: a YES position wins when the market
+        resolves YES, while a NO position wins when the market resolves NO.
+
+        Args:
+            contract_id: The contract to settle.
+            market_outcome_yes: True if the market question resolved YES
+                (e.g., BTC was above the strike at expiry).
+
+        Returns:
+            Realized P&L in cents for this settlement, or None if no open position.
+        """
+        pos = self._positions.get(contract_id)
+        if pos is None or pos.quantity <= 0:
+            return None
+
+        # Compute weighted average entry from FIFO fills
+        total_cost = sum(price * qty for price, qty in pos.fills_fifo)
+        total_qty = sum(qty for _, qty in pos.fills_fifo)
+        if total_qty <= 0:
+            return None
+        avg_entry = total_cost // total_qty
+
+        # Adjust for position side: YES holders win on YES outcome,
+        # NO holders win on NO outcome.
+        favorable = market_outcome_yes if pos.side == Side.YES else not market_outcome_yes
+
+        realized_before = self._realized_pnl_cents
+        self.record_settlement(contract_id, favorable, total_qty, avg_entry)
+        return self._realized_pnl_cents - realized_before
+
+    # ------------------------------------------------------------------
     # Summary
     # ------------------------------------------------------------------
 

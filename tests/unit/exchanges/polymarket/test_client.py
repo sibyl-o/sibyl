@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -25,7 +25,6 @@ from sibyl.markets.base import (
     RateLimitError,
     Side,
 )
-
 
 TEST_SECRET = base64.urlsafe_b64encode(b"test-secret").decode()
 
@@ -253,7 +252,6 @@ class TestCancelAllOrders:
     @pytest.mark.asyncio
     async def test_cancel_all_pre_count_fails(self, client: PolymarketClient) -> None:
         """If pre-cancel query fails, still cancels and returns 0."""
-        from sibyl.markets.base import MarketError
 
         client._clob_http = AsyncMock()
         client._clob_http.request = AsyncMock(

@@ -7,7 +7,6 @@ import pytest
 from sibyl.markets.base import Position, Side
 from sibyl.monitoring.pnl_tracker import PnLConfig, PnLTracker
 
-
 # ============================================================
 # Initialization
 # ============================================================
@@ -416,3 +415,101 @@ class TestCheckpointing:
         restored = PnLTracker.from_checkpoint(path)
         assert restored._positions["A"].side == Side.YES
         assert restored._positions["B"].side == Side.NO
+
+
+# ============================================================
+# Position queries
+# ============================================================
+
+
+class TestOpenPositionIds:
+    def test_empty_tracker(self):
+        tracker = PnLTracker(initial_equity_cents=100_000)
+        assert tracker.open_position_ids == set()
+
+    def test_open_positions(self):
+        tracker = PnLTracker(initial_equity_cents=100_000)
+        tracker.record_fill("A", Side.YES, 50, 5)
+        tracker.record_fill("B", Side.NO, 40, 5)
+        assert tracker.open_position_ids == {"A", "B"}
+
+    def test_closed_excluded(self):
+        tracker = PnLTracker(initial_equity_cents=100_000)
+        tracker.record_fill("A", Side.YES, 50, 5)
+        tracker.record_fill("A", Side.NO, 60, 5)  # Close A
+        tracker.record_fill("B", Side.NO, 40, 5)
+        assert tracker.open_position_ids == {"B"}
+
+
+# ============================================================
+# Contract settlement (settle_contract)
+# ============================================================
+
+
+class TestSettleContract:
+    def test_yes_position_market_yes(self):
+        """YES position wins when market resolves YES."""
+        tracker = PnLTracker(initial_equity_cents=100_000)
+        tracker.record_fill("KC", Side.YES, 40, 10)
+        pnl = tracker.settle_contract("KC", market_outcome_yes=True)
+        # pnl = (100 - 40) * 10 = 600
+        assert pnl == 600
+        assert tracker.realized_pnl_cents == 600
+        assert "KC" not in tracker._positions
+
+    def test_yes_position_market_no(self):
+        """YES position loses when market resolves NO."""
+        tracker = PnLTracker(initial_equity_cents=100_000)
+        tracker.record_fill("KC", Side.YES, 40, 10)
+        pnl = tracker.settle_contract("KC", market_outcome_yes=False)
+        # pnl = -40 * 10 = -400
+        assert pnl == -400
+        assert tracker.realized_pnl_cents == -400
+
+    def test_no_position_market_no(self):
+        """NO position wins when market resolves NO."""
+        tracker = PnLTracker(initial_equity_cents=100_000)
+        tracker.record_fill("KC", Side.NO, 60, 10)
+        pnl = tracker.settle_contract("KC", market_outcome_yes=False)
+        # NO position favorable → (100 - 60) * 10 = 400
+        assert pnl == 400
+
+    def test_no_position_market_yes(self):
+        """NO position loses when market resolves YES."""
+        tracker = PnLTracker(initial_equity_cents=100_000)
+        tracker.record_fill("KC", Side.NO, 60, 10)
+        pnl = tracker.settle_contract("KC", market_outcome_yes=True)
+        # NO position unfavorable → -60 * 10 = -600
+        assert pnl == -600
+
+    def test_fifo_weighted_average(self):
+        """Multiple FIFO fills use weighted average entry for settlement."""
+        tracker = PnLTracker(initial_equity_cents=100_000)
+        tracker.record_fill("KC", Side.YES, 40, 5)
+        tracker.record_fill("KC", Side.YES, 60, 5)
+        # Weighted avg = (40*5 + 60*5) / 10 = 50
+        pnl = tracker.settle_contract("KC", market_outcome_yes=True)
+        # pnl = (100 - 50) * 10 = 500
+        assert pnl == 500
+
+    def test_no_position_returns_none(self):
+        """Settling a non-existent position returns None."""
+        tracker = PnLTracker(initial_equity_cents=100_000)
+        assert tracker.settle_contract("NOPE", market_outcome_yes=True) is None
+
+    def test_removes_from_open_positions(self):
+        """Settled contract is removed from open_position_ids."""
+        tracker = PnLTracker(initial_equity_cents=100_000)
+        tracker.record_fill("KC", Side.YES, 40, 10)
+        tracker.record_fill("BUF", Side.NO, 50, 5)
+        tracker.settle_contract("KC", market_outcome_yes=True)
+        assert tracker.open_position_ids == {"BUF"}
+
+    def test_cash_restored_on_win(self):
+        """Winning settlement restores cash (entry cost + profit)."""
+        tracker = PnLTracker(initial_equity_cents=100_000)
+        tracker.record_fill("KC", Side.YES, 40, 10)  # cash: 100000 - 400 = 99600
+        tracker.settle_contract("KC", market_outcome_yes=True)
+        # Settlement: cash += 40*10 + (100-40)*10 = 400 + 600 = 1000
+        # Final cash: 99600 + 1000 = 100600
+        assert tracker._cash_cents == 100_600

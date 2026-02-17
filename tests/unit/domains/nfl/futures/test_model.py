@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 import pytest
 
 from sibyl.domains.base import ContractMetadata
 from sibyl.domains.nfl.futures.model import NFLFuturesModel
-from sibyl.domains.nfl.futures.ratings import GameResult
-from sibyl.domains.nfl.futures.simulator import NFL_DIVISIONS, ScheduleGame
+from sibyl.domains.nfl.futures.simulator import NFL_DIVISIONS
 
 
 def _make_schedule_rows() -> list[tuple]:

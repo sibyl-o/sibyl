@@ -854,6 +854,26 @@ def backtest(
 
     console.print(table)
 
+    # Calibration table
+    cal = result.calibration_analysis()
+    if cal["bins"]:
+        console.print()
+        cal_table = Table(title=f"Calibration (ECE = {cal['ece']:.4f})")
+        cal_table.add_column("Bin", style="cyan")
+        cal_table.add_column("Predicted", justify="right")
+        cal_table.add_column("Observed", justify="right")
+        cal_table.add_column("Count", justify="right")
+
+        for b in cal["bins"]:
+            if b["count"] > 0:
+                cal_table.add_row(
+                    f"{b['bin_lo']:.1f}-{b['bin_hi']:.1f}",
+                    f"{b['predicted']:.3f}",
+                    f"{b['observed']:.3f}",
+                    str(b["count"]),
+                )
+        console.print(cal_table)
+
     # Period breakdown
     if result.periods:
         console.print()
@@ -1047,6 +1067,138 @@ def _write_scan_json(results: list[ScanResult], path: str) -> None:
 
     Path(path).write_text(json.dumps(data, indent=2, default=str))
     console.print(f"\n[green]Results written to {path}[/]")
+
+
+@app.command()
+def report(
+    checkpoint: str = typer.Option(
+        "data/paper_state.json", help="Path to PnL checkpoint file",
+    ),
+    log: str | None = typer.Option(None, help="Path to JSONL trade log"),
+    last_n: int = typer.Option(0, help="Only read last N log entries (0 = all)"),
+) -> None:
+    """Show performance report from paper trading session."""
+    from sibyl.monitoring import report as rpt
+
+    # Load checkpoint
+    try:
+        cp = rpt.load_checkpoint(checkpoint)
+    except FileNotFoundError:
+        console.print(f"[red]Checkpoint not found: {checkpoint}[/]")
+        console.print("[dim]Run paper trading first, or specify --checkpoint PATH[/]")
+        raise typer.Exit(1) from None
+
+    # Auto-detect trade log path
+    log_path = log
+    if log_path is None:
+        # Try common locations
+        for candidate in ("logs/trades.jsonl", "data/trades.jsonl"):
+            if Path(candidate).is_file():
+                log_path = candidate
+                break
+
+    events = rpt.load_trade_log(log_path) if log_path else []
+    summary = rpt.summarize(cp, events)
+    console.print(rpt.format_report(summary))
+
+
+@app.command()
+def soak(
+    config: str = typer.Option(..., help="Path to config file"),
+    domain: str = typer.Option("crypto", help="Domain plugin to use"),
+    duration_hours: float = typer.Option(24, help="Soak test duration in hours"),
+    report_interval_hours: float = typer.Option(6, help="Print report every N hours"),
+    output: str | None = typer.Option(
+        None, "-o", "--output", help="Save final report to file",
+    ),
+) -> None:
+    """Run paper trading for a fixed duration, then auto-report."""
+    import asyncio
+
+    from sibyl.cli.factory import create_live_trader
+    from sibyl.config.loader import load_config
+    from sibyl.monitoring import report as rpt
+
+    cfg = load_config(config)
+
+    console.print("[bold green]Sibyl Soak Test[/]")
+    console.print(f"  Domain:   [cyan]{domain}[/]")
+    console.print(f"  Duration: [cyan]{duration_hours}h[/]")
+    console.print(f"  Reports:  every [cyan]{report_interval_hours}h[/]")
+    console.print()
+
+    try:
+        trader = create_live_trader(
+            cfg, strategy="directional", domain=domain,
+            exchange="kalshi", paper=True,
+        )
+    except Exception as e:
+        console.print(f"[red]Failed to create trader: {e}[/]")
+        raise typer.Exit(1) from e
+
+    n_contracts = len(trader._config.contract_ids)
+    console.print(f"  Contracts: [cyan]{n_contracts}[/]")
+    console.print()
+
+    checkpoint_path = cfg.trader.checkpoint_path or "data/paper_state.json"
+
+    async def _periodic_report(interval_seconds: float) -> None:
+        """Print periodic reports during the soak test."""
+        while True:
+            await asyncio.sleep(interval_seconds)
+            try:
+                cp = rpt.load_checkpoint(checkpoint_path)
+                summary = rpt.summarize(cp, [])
+                console.print()
+                console.print(rpt.format_report(summary))
+                console.print()
+            except FileNotFoundError:
+                console.print("[dim]No checkpoint yet — waiting...[/]")
+
+    async def _run_soak() -> None:
+        await trader.start()
+        console.print("[green]Soak test started. Will auto-stop "
+                      f"after {duration_hours}h.[/]")
+        console.print()
+
+        report_task = asyncio.create_task(
+            _periodic_report(report_interval_hours * 3600),
+        )
+        try:
+            await asyncio.wait_for(
+                trader.run(),
+                timeout=duration_hours * 3600,
+            )
+        except TimeoutError:
+            console.print("\n[yellow]Duration reached. Stopping...[/]")
+        except (KeyboardInterrupt, asyncio.CancelledError):
+            console.print("\n[yellow]Interrupted. Stopping...[/]")
+        finally:
+            report_task.cancel()
+            try:
+                await report_task
+            except asyncio.CancelledError:
+                pass
+            await trader.stop()
+
+        # Final report
+        console.print("\n[bold green]Final Soak Test Report[/]")
+        try:
+            cp = rpt.load_checkpoint(checkpoint_path)
+            summary = rpt.summarize(cp, [])
+            report_text = rpt.format_report(summary)
+            console.print(report_text)
+
+            if output:
+                Path(output).write_text(report_text)
+                console.print(f"\n[green]Report saved to {output}[/]")
+        except FileNotFoundError:
+            console.print("[red]No checkpoint found — no trades executed?[/]")
+
+    try:
+        asyncio.run(_run_soak())
+    except KeyboardInterrupt:
+        console.print("\n[yellow]Interrupted.[/]")
 
 
 @app.command()

@@ -5,8 +5,6 @@ from __future__ import annotations
 import json
 import logging
 
-import pytest
-
 from sibyl.markets.base import Side
 from sibyl.monitoring.trade_logger import TradeLogger, TradeLoggerConfig, _JsonFormatter
 from sibyl.risk.kill_switch import KillSwitchEvent

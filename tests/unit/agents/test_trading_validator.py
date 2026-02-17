@@ -2,17 +2,11 @@
 
 from __future__ import annotations
 
-from unittest.mock import MagicMock
-
-import pytest
-
-from sibyl.agents.trading_validator import TradingValidator, ValidationResult, ValidatorConfig
-from sibyl.markets.base import Side
+from sibyl.agents.trading_validator import TradingValidator, ValidatorConfig
 from sibyl.domains.nfl.plugin import NFL_FEATURE_GROUPS as FEATURE_GROUPS
-from sibyl.risk.feature_health import HealthCheckResult
+from sibyl.markets.base import Side
 from sibyl.risk.risk_manager import RiskManager
 from sibyl.trading.signal import Signal
-
 
 # ============================================================
 # Helpers

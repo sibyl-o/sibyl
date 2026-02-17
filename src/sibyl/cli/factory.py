@@ -486,6 +486,25 @@ def create_live_trader(
         try:
             pnl_tracker = PnLTracker.from_checkpoint(trader_config.checkpoint_path)
             logger.info("Loaded PnL checkpoint from %s", trader_config.checkpoint_path)
+
+            # Merge checkpointed position IDs into the active contract list
+            # so they continue to receive price updates and exit checks
+            position_ids = pnl_tracker.open_position_ids
+            current_set = set(trader_config.contract_ids)
+            missing = position_ids - current_set
+            if missing:
+                trader_config.contract_ids = trader_config.contract_ids + sorted(missing)
+                logger.info(
+                    "Added %d checkpoint position contracts to active list",
+                    len(missing),
+                )
+                # Register restored contracts with paper client
+                if paper:
+                    from sibyl.markets.paper_client import PaperMarketClient
+
+                    if isinstance(client, PaperMarketClient):
+                        for cid in missing:
+                            client.register_contract(cid, mid_price_cents=50)
         except FileNotFoundError:
             logger.info("No checkpoint at %s, starting fresh", trader_config.checkpoint_path)
 
@@ -506,4 +525,70 @@ def create_live_trader(
     if contract_refresher is not None:
         trader._contract_refresher = contract_refresher
 
+    # Wire contract settler for auto-settling expired paper contracts
+    if paper and "crypto" in domain_names and crypto_price_service is not None:
+        settler = _make_crypto_settler(crypto_price_service)
+        trader._contract_settler = settler
+
     return trader
+
+
+def _make_crypto_settler(price_service):
+    """Create a settler callback that identifies expired crypto contracts.
+
+    Returns a function: (position_ids: set[str]) -> list[tuple[str, bool]]
+    where each tuple is (contract_id, favorable_outcome).
+    """
+    from datetime import UTC, datetime
+
+    from sibyl.domains.crypto.parser import CryptoContractParser
+
+    parser = CryptoContractParser()
+
+    def _settle(position_ids: set[str]) -> list[tuple[str, bool]]:
+        now = datetime.now(UTC)
+        settlements: list[tuple[str, bool]] = []
+
+        for cid in position_ids:
+            meta = parser.parse(cid)
+            if meta is None:
+                continue
+            extra = meta.extra
+
+            # Only settle contracts with parsed expiry dates
+            year = extra.get("expiry_year")
+            month = extra.get("expiry_month")
+            day = extra.get("expiry_day")
+            if year is None or month is None or day is None:
+                continue
+
+            # Kalshi settles at 5PM ET = 22:00 UTC (EST) or 21:00 UTC (EDT)
+            # Use 22:00 UTC as conservative cutoff
+            expiry_dt = datetime(year, month, day, 22, 0, tzinfo=UTC)
+            if now < expiry_dt:
+                continue  # Not yet expired
+
+            # Get current spot price for outcome determination
+            asset = extra.get("asset", "")
+            strike = extra.get("strike", 0)
+            direction = extra.get("direction", "")
+
+            spot = None
+            prices = price_service.get_prices(asset, lookback_bars=1)
+            if not prices.empty:
+                spot = float(prices["close"].iloc[-1])
+
+            if spot is None:
+                continue  # Can't determine outcome without spot price
+
+            # Market outcome: did the contract resolve YES?
+            if direction == "above":
+                market_yes = spot > strike
+            else:  # "below"
+                market_yes = spot < strike
+
+            settlements.append((cid, market_yes))
+
+        return settlements
+
+    return _settle

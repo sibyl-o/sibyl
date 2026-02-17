@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from sibyl.risk.kill_switch import KillSwitch, KillSwitchConfig, KillSwitchEvent
+from sibyl.risk.kill_switch import KillSwitch, KillSwitchConfig
 
 
 class TestKillSwitchInit:
