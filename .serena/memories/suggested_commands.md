@@ -42,6 +42,11 @@ uv run sibyl validate --signal <json>
 uv run sibyl config --show
 uv run sibyl markets scan --demo          # Scan Kalshi for NFL markets
 uv run sibyl markets event KXSB-26 --demo # Inspect single event
+uv run sibyl fetch-data --assets BTC,ETH  # Fetch OHLCV + derivatives + IV + macro
+uv run sibyl train crypto                 # Train crypto model (38 features)
+uv run sibyl backtest crypto              # Walk-forward backtest
+uv run sibyl report --config configs/paper_crypto.toml  # Performance report
+uv run sibyl soak --config configs/paper_crypto.toml    # Soak test
 uv run sibyl version
 ```
 

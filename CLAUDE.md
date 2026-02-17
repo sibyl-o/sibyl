@@ -39,7 +39,7 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | `src/sibyl/trading/` | Strategies (directional, market maker, hybrid, arbitrage, stat arb) |
 | `src/sibyl/risk/` | Kill switch, drawdown, position limits, feature health, risk manager |
 | `src/sibyl/execution/` | Trade executor, live trader, reconciliation, price feed |
-| `src/sibyl/monitoring/` | PnL tracker, trade logger, alert manager, calibration |
+| `src/sibyl/monitoring/` | PnL tracker, trade logger, alert manager, calibration, performance report |
 | `src/sibyl/agents/` | Trading validator, portfolio monitor, execution auditor |
 | `src/sibyl/exchanges/kalshi/` | Kalshi auth, client, schemas, websocket |
 | `src/sibyl/exchanges/polymarket/` | Polymarket auth, CLOB client, schemas, websocket |
@@ -49,8 +49,8 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | `src/sibyl/domains/nfl/market_scanner.py` | Kalshi NFL market discovery (scans series tickers, classifies contracts) |
 | `src/sibyl/domains/nfl/backtest.py` | Walk-forward backtesting harness with Kelly ROI and calibration |
 | `src/sibyl/domains/crypto/` | Crypto domain: plugin, parser, BS+ML models, features, trainer, backtest, contract generator |
-| `src/sibyl/domains/crypto/data/` | Crypto data pipeline: Binance OHLCV fetcher, parquet store, price service |
-| `src/sibyl/domains/crypto/features/` | 28-feature extractor: momentum, volatility, volume, regime, calendar |
+| `src/sibyl/domains/crypto/data/` | Crypto data pipeline: OHLCV fetcher, derivatives/IV/macro fetchers, parquet store, price service |
+| `src/sibyl/domains/crypto/features/` | 38-feature extractor: momentum, volatility, volume, regime, calendar, derivatives, IV, macro |
 | `src/sibyl/trading/_legacy_parsing.py` | Extracted NFL regex parsing for backwards compat |
 | `src/sibyl/config/` | TOML config loader, schema (incl. TraderConfig) |
 | `src/sibyl/cli/` | Typer CLI entry point, component factory, `sibyl markets` command |
@@ -63,7 +63,7 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 - `RiskManager.check_signal()` — gates ALL signals through risk hierarchy
 - `LiveTrader.run()` — main async orchestration loop (systemd watchdog, SIGTERM/SIGUSR1 handlers)
 - `DomainPlugin` (ABC) → `NFLDomainPlugin`, `CryptoDomainPlugin`
-- `PredictionModel` (ABC) → `NFLPredictionModel` (XGBoost game-level), `NFLFuturesModel` (Elo+MC), `CryptoPredictionModel` (Black-Scholes digital option)
+- `PredictionModel` (ABC) → `NFLPredictionModel` (XGBoost game-level), `NFLFuturesModel` (Elo+MC), `CryptoPredictionModel` (XGBoost ML + BS fallback, Platt calibration)
 - `ContractParser` (ABC) — maps contract IDs to domains (10 NFL patterns + crypto KXBTC/KXETH)
 - `EloRatings` — power ratings with HFA, regression, offseason adjustments
 - `SeasonSimulator` — Monte Carlo season simulation (playoffs, win totals, SB probabilities)
@@ -145,14 +145,14 @@ Optional: anthropic (Claude signal validator), pytest/ruff/mypy (dev)
 - nflfastR writes R `logical` → PostgreSQL `boolean` (not int) — UNION queries must match types
 - All R scripts use delete-season-then-insert pattern for idempotent loads
 
-## Stats (Sessions 1-20, 24/7 Readiness)
+## Stats (Sessions 1-21)
 
-- 109 source files (101 Python + 7 R + 1 SQL) + 18 deploy files, ~29.6K LOC src, ~22.0K LOC tests
-- 1378 unit tests + 45 integration tests (all passing)
+- 113 source files (105 Python + 7 R + 1 SQL) + 16 deploy files, ~28.6K LOC src, ~23.5K LOC tests
+- 1434 unit tests + 58 integration tests (all passing)
 - Integration tests excluded by default (`addopts`), opt-in via `uv run pytest -m integration`
-- mypy: 0 errors, ruff src: 0 errors
-- 2 domains: NFL (19 DB tables + 1 view, XGBoost), Crypto (BS baseline + XGBoost, parquet store)
-- Trained models: NFL v3 (418 features, 62.9% win acc, 0.691 AUC), Crypto v1 (28 features, 78.4% acc, 0.872 AUC)
+- ruff src: 0 errors
+- 2 domains: NFL (19 DB tables + 1 view, XGBoost), Crypto (BS baseline + XGBoost + Platt, parquet store)
+- Trained models: NFL v3 (418 features, 62.9% win acc, 0.691 AUC), Crypto v1 (38 features, 78.4% acc, 0.872 AUC)
 - Production infra: 8 systemd units, deploy hook, bootstrap script, PG tuning
 - Strategy layer: domain-agnostic via DomainRegistry routing + domain context injection
 

@@ -49,8 +49,8 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 | `src/sibyl/domains/nfl/market_scanner.py` | Kalshi NFL market discovery (scans 7 series tickers) |
 | `src/sibyl/domains/nfl/backtest.py` | Walk-forward backtesting with Kelly ROI and calibration |
 | `src/sibyl/domains/crypto/` | Crypto domain: plugin, parser, BS+ML models, features, trainer, backtest, contract generator |
-| `src/sibyl/domains/crypto/data/` | Crypto data pipeline: Binance OHLCV fetcher, parquet store, price service |
-| `src/sibyl/domains/crypto/features/` | 28-feature extractor: momentum, volatility, volume, regime, calendar |
+| `src/sibyl/domains/crypto/data/` | Crypto data pipeline: OHLCV fetcher, derivatives/IV/macro fetchers, parquet store, price service |
+| `src/sibyl/domains/crypto/features/` | 38-feature extractor: momentum, volatility, volume, regime, calendar, derivatives, IV, macro |
 | `src/sibyl/config/` | TOML config loader, schema (incl. TraderConfig) |
 | `src/sibyl/cli/` | Typer CLI entry point, component factory, `sibyl markets` command |
 | `deploy/` | Production deploy: systemd units, post-receive hook, bootstrap, PG tuning |
@@ -66,8 +66,9 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 - CryptoPriceService provides rolling OHLCV cache for live/paper trading (interval-aware: 1h for paper, 1d default)
 - `price_interval` TOML config wired in factory.py; cooldown scales with interval (1h→60s, 1d→300s)
 - PaperPriceFeed derives contract prices from BS using real spot data
-- Model: Black-Scholes baseline + XGBoost ML (28 features, 78.4% acc)
+- Model: Black-Scholes baseline (live IV) + XGBoost ML (38 features, Platt calibration, 78.4% acc)
 - Spot price synced from plugin context → model (no hardcoded defaults in live use)
+- Alpha data: derivatives (OKX/Bybit), implied vol (Deribit), macro (FRED API)
 - Exit signals: strategy generates closing signals when edge reverses on held positions
 - Contract auto-rotation: `generate_paper_contracts()` creates fresh tickers from spot prices (factory wires closure-based refresher)
 - PnL checkpointing: JSON save/load for crash recovery (atomic write, saved on fill/shutdown/periodic)
@@ -76,13 +77,13 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 - Position retention: checkpoint positions merged into contract list on restore + refresh (prevents orphaned positions)
 - Auto-settlement: `_contract_settler` callback settles expired contracts at intrinsic value (side-aware, FIFO avg entry)
 
-## Stats (Sessions 1-20, 24/7 Readiness)
-- 109 source files (101 Python + 7 R + 1 SQL) + 18 deploy files
-- ~29.6K LOC src, ~22.0K LOC tests
-- 1378 unit tests + 45 integration tests (all passing)
-- mypy: 0 new errors (32 pre-existing import-untyped for third-party stubs), ruff: 0 errors
-- 2 domains: NFL (19 tables + 1 view, XGBoost), Crypto (BS + XGBoost, parquet)
-- Trained models: NFL v3 (418 features, 62.9% win acc, 0.691 AUC), Crypto v1 (28 features, 78.4% acc, 0.872 AUC)
+## Stats (Sessions 1-21)
+- 113 source files (105 Python + 7 R + 1 SQL) + 16 deploy files
+- ~28.6K LOC src, ~23.5K LOC tests
+- 1434 unit tests + 58 integration tests (all passing)
+- ruff: 0 errors
+- 2 domains: NFL (19 tables + 1 view, XGBoost), Crypto (BS + XGBoost + Platt, parquet)
+- Trained models: NFL v3 (418 features, 62.9% win acc, 0.691 AUC), Crypto v1 (38 features, 78.4% acc, 0.872 AUC)
 - Correlation-aware Kelly sizing, FIFO mark-to-market P&L, signal immutability
 - Production deploy infra: 8 systemd units, post-receive hook, bootstrap, PG tuning
 - Console output: BUY YES/NO labels, fills/positions in header, contextual no-signal messages
