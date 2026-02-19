@@ -48,7 +48,7 @@ log_dir = "/opt/sibyl/shared/logs"
 
 [domains.crypto]
 enabled = true
-model_dir = "/opt/sibyl/shared/models/crypto_v3"
+model_dir = "/opt/sibyl/shared/models/crypto_v5"
 price_interval = "1h"
 
 [trader]

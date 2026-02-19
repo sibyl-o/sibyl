@@ -156,7 +156,7 @@ Dev: pytest, ruff, mypy
 - Integration tests excluded by default (`addopts`), opt-in via `uv run pytest -m integration`
 - ruff src: 0 errors
 - 2 domains: NFL (19 DB tables + 1 view, XGBoost), Crypto (BS baseline + XGBoost + Platt, parquet store)
-- Trained models: NFL v3 (418 features, 62.9% win acc, 0.691 AUC), Crypto v3 (51 features, 79.9% acc, 0.885 AUC) — production
+- Trained models: NFL v3 (418 features, 62.9% win acc, 0.691 AUC), Crypto v5 (33 features, 80.8% acc, 0.892 AUC) — production
 - Production infra: 8 systemd units, deploy hook, 2 bootstrap scripts (full + crypto-only), PG tuning
 - Strategy layer: domain-agnostic via DomainRegistry routing + domain context injection
 - Observability: signal metadata (JSONL), settlement-outcome pairing, calibration analysis (ECE), per-asset/daily P&L

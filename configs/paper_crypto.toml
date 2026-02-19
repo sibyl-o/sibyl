@@ -34,7 +34,7 @@ log_dir = "logs/trading"
 
 [domains.crypto]
 enabled = true
-model_dir = "models/crypto_v3"
+model_dir = "models/crypto_v5"
 price_interval = "1h"  # Hourly bars for live P&L movement (default: "1d")
 
 [trader]
