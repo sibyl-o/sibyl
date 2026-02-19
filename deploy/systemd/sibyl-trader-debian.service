@@ -1,0 +1,32 @@
+[Unit]
+Description=Sibyl prediction market trader
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=notify
+NotifyAccess=main
+User=sibyl
+Group=sibyl
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/opt/sibyl/current
+ExecStart=/opt/sibyl/current/.venv/bin/sibyl run --config /etc/sibyl/config.toml --yes
+WatchdogSec=60
+TimeoutStopSec=30
+KillSignal=SIGTERM
+Restart=on-failure
+RestartSec=10
+MemoryMax=2G
+CPUWeight=100
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/opt/sibyl/shared/logs /opt/sibyl/shared/models /opt/sibyl/shared/state
+ReadOnlyPaths=/etc/sibyl /opt/sibyl/current
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-trader
+
+[Install]
+WantedBy=multi-user.target
