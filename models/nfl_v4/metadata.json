@@ -1,0 +1,47 @@
+{
+  "train_seasons": [
+    2020,
+    2021,
+    2022,
+    2023,
+    2024,
+    2025
+  ],
+  "val_season": 2025,
+  "n_train": 1349,
+  "n_val": 272,
+  "n_features": 92,
+  "n_features_original": 418,
+  "n_pruned": 326,
+  "hyperparams": {
+    "max_depth": 5,
+    "learning_rate": 0.1,
+    "n_estimators": 500,
+    "subsample": 0.8,
+    "colsample_bytree": 0.8,
+    "reg_alpha": 0.1,
+    "reg_lambda": 1.0,
+    "gamma": 0,
+    "min_child_weight": 10
+  },
+  "metrics": {
+    "spread_mae": 10.33,
+    "spread_rmse": 13.53,
+    "total_mae": 10.99,
+    "total_rmse": 13.72,
+    "win_accuracy": 0.625,
+    "win_auc": 0.6774,
+    "win_brier": 0.2247,
+    "tuned_params": {
+      "max_depth": 5,
+      "gamma": 0,
+      "min_child_weight": 10
+    },
+    "n_features": 92,
+    "n_features_original": 418,
+    "n_pruned": 326
+  },
+  "spread_uncertainty": 13.53,
+  "total_uncertainty": 13.72,
+  "training_time_seconds": 954.4
+}
