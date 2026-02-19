@@ -149,9 +149,9 @@ Dev: pytest, ruff, mypy
 - nflfastR writes R `logical` → PostgreSQL `boolean` (not int) — UNION queries must match types
 - All R scripts use delete-season-then-insert pattern for idempotent loads
 
-## Stats (Sessions 1-26)
+## Stats (Sessions 1-27)
 
-- 119 source files (111 Python + 7 R + 1 SQL) + 20 deploy files, ~31K LOC src, ~26K LOC tests
+- 119 source files (111 Python + 7 R + 1 SQL) + 20 deploy files, ~34K LOC src, ~26K LOC tests
 - 1587 unit tests + 58 integration tests (all passing)
 - Integration tests excluded by default (`addopts`), opt-in via `uv run pytest -m integration`
 - ruff src: 0 errors
