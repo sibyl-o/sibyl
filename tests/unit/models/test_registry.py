@@ -1,0 +1,503 @@
+"""Tests for the local model registry."""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime
+
+import pytest
+
+from sibyl.models.registry import ModelEntry, ModelRegistry, _parse_version
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+def _make_entry(
+    model_id: str = "crypto_v5",
+    domain: str = "crypto",
+    version: int = 5,
+    status: str = "experimental",
+    **overrides,
+) -> ModelEntry:
+    defaults = dict(
+        model_id=model_id,
+        domain=domain,
+        version=version,
+        path=f"models/{model_id}",
+        status=status,
+        trained_at="2026-02-19T13:00:00+00:00",
+        registered_at="2026-02-19T14:00:00+00:00",
+        n_features=33,
+        features=["feat_a", "feat_b"],
+        metrics={"accuracy": 0.808, "auc": 0.892, "brier": 0.134},
+    )
+    defaults.update(overrides)
+    return ModelEntry(**defaults)
+
+
+# ---------------------------------------------------------------------------
+# Unit tests: ModelEntry + helpers
+# ---------------------------------------------------------------------------
+
+class TestParseVersion:
+    def test_crypto_v5(self):
+        assert _parse_version("crypto_v5") == 5
+
+    def test_nfl_v3(self):
+        assert _parse_version("nfl_v3") == 3
+
+    def test_no_version(self):
+        assert _parse_version("some_model") == 0
+
+    def test_complex_name(self):
+        assert _parse_version("my_model_v12") == 12
+
+
+# ---------------------------------------------------------------------------
+# Unit tests: ModelRegistry core operations
+# ---------------------------------------------------------------------------
+
+class TestRegistryOperations:
+    def test_register_and_get(self, tmp_path):
+        reg = ModelRegistry(path=tmp_path / "registry.json")
+        entry = _make_entry()
+        reg.register(entry)
+
+        result = reg.get("crypto_v5")
+        assert result is not None
+        assert result.model_id == "crypto_v5"
+        assert result.domain == "crypto"
+        assert result.metrics["accuracy"] == 0.808
+
+    def test_get_missing_returns_none(self, tmp_path):
+        reg = ModelRegistry(path=tmp_path / "registry.json")
+        assert reg.get("nonexistent") is None
+
+    def test_register_invalid_status(self, tmp_path):
+        reg = ModelRegistry(path=tmp_path / "registry.json")
+        entry = _make_entry(status="invalid")
+        with pytest.raises(ValueError, match="Invalid status"):
+            reg.register(entry)
+
+    def test_list_all(self, tmp_path):
+        reg = ModelRegistry(path=tmp_path / "registry.json")
+        reg.register(_make_entry("crypto_v3", version=3))
+        reg.register(_make_entry("crypto_v5", version=5))
+        reg.register(_make_entry("nfl_v3", domain="nfl", version=3))
+
+        all_entries = reg.list_all()
+        assert len(all_entries) == 3
+
+    def test_list_by_domain(self, tmp_path):
+        reg = ModelRegistry(path=tmp_path / "registry.json")
+        reg.register(_make_entry("crypto_v3", version=3))
+        reg.register(_make_entry("nfl_v3", domain="nfl", version=3))
+
+        crypto = reg.list_all(domain="crypto")
+        assert len(crypto) == 1
+        assert crypto[0].domain == "crypto"
+
+    def test_list_by_status(self, tmp_path):
+        reg = ModelRegistry(path=tmp_path / "registry.json")
+        reg.register(_make_entry("crypto_v3", version=3, status="deprecated"))
+        reg.register(_make_entry("crypto_v5", version=5, status="production"))
+
+        prod = reg.list_all(status="production")
+        assert len(prod) == 1
+        assert prod[0].model_id == "crypto_v5"
+
+    def test_promote_demotes_current_production(self, tmp_path):
+        reg = ModelRegistry(path=tmp_path / "registry.json")
+        reg.register(_make_entry("crypto_v3", version=3, status="production"))
+        reg.register(_make_entry("crypto_v5", version=5, status="experimental"))
+
+        reg.promote("crypto_v5", "production")
+
+        assert reg.get("crypto_v5").status == "production"
+        assert reg.get("crypto_v3").status == "deprecated"
+
+    def test_promote_missing_model_raises(self, tmp_path):
+        reg = ModelRegistry(path=tmp_path / "registry.json")
+        with pytest.raises(KeyError, match="not found"):
+            reg.promote("nonexistent")
+
+    def test_promote_invalid_status_raises(self, tmp_path):
+        reg = ModelRegistry(path=tmp_path / "registry.json")
+        reg.register(_make_entry("crypto_v5"))
+        with pytest.raises(ValueError, match="Invalid status"):
+            reg.promote("crypto_v5", "invalid")
+
+    def test_promote_to_staging(self, tmp_path):
+        reg = ModelRegistry(path=tmp_path / "registry.json")
+        reg.register(_make_entry("crypto_v5", status="experimental"))
+
+        reg.promote("crypto_v5", "staging")
+        assert reg.get("crypto_v5").status == "staging"
+
+    def test_deprecate(self, tmp_path):
+        reg = ModelRegistry(path=tmp_path / "registry.json")
+        reg.register(_make_entry("crypto_v5", status="production"))
+
+        reg.deprecate("crypto_v5")
+        assert reg.get("crypto_v5").status == "deprecated"
+
+    def test_deprecate_missing_raises(self, tmp_path):
+        reg = ModelRegistry(path=tmp_path / "registry.json")
+        with pytest.raises(KeyError, match="not found"):
+            reg.deprecate("nonexistent")
+
+    def test_get_production(self, tmp_path):
+        reg = ModelRegistry(path=tmp_path / "registry.json")
+        reg.register(_make_entry("crypto_v3", version=3, status="deprecated"))
+        reg.register(_make_entry("crypto_v5", version=5, status="production"))
+
+        prod = reg.get_production("crypto")
+        assert prod is not None
+        assert prod.model_id == "crypto_v5"
+
+    def test_get_production_none_if_no_prod(self, tmp_path):
+        reg = ModelRegistry(path=tmp_path / "registry.json")
+        reg.register(_make_entry("crypto_v5", status="experimental"))
+        assert reg.get_production("crypto") is None
+
+    def test_compare_returns_dict(self, tmp_path):
+        reg = ModelRegistry(path=tmp_path / "registry.json")
+        reg.register(_make_entry(
+            "crypto_v3", version=3,
+            metrics={"accuracy": 0.799, "auc": 0.885},
+        ))
+        reg.register(_make_entry(
+            "crypto_v5", version=5,
+            metrics={"accuracy": 0.808, "auc": 0.892},
+        ))
+
+        cmp = reg.compare("crypto_v3", "crypto_v5")
+        assert "crypto_v3" in cmp
+        assert "crypto_v5" in cmp
+        assert cmp["crypto_v3"]["accuracy"] == 0.799
+        assert cmp["crypto_v5"]["accuracy"] == 0.808
+
+    def test_compare_skips_unknown(self, tmp_path):
+        reg = ModelRegistry(path=tmp_path / "registry.json")
+        reg.register(_make_entry("crypto_v5"))
+        cmp = reg.compare("crypto_v5", "nonexistent")
+        assert len(cmp) == 1
+
+    def test_empty_registry(self, tmp_path):
+        reg = ModelRegistry(path=tmp_path / "registry.json")
+        assert reg.list_all() == []
+        assert reg.get("anything") is None
+        assert reg.get_production("crypto") is None
+
+
+# ---------------------------------------------------------------------------
+# Persistence tests
+# ---------------------------------------------------------------------------
+
+class TestPersistence:
+    def test_save_and_reload(self, tmp_path):
+        path = tmp_path / "registry.json"
+        reg = ModelRegistry(path=path)
+        reg.register(_make_entry("crypto_v5", status="production"))
+        reg.register(_make_entry("nfl_v3", domain="nfl", version=3, status="production"))
+
+        # Reload from disk
+        reg2 = ModelRegistry(path=path)
+        assert len(reg2.list_all()) == 2
+        assert reg2.get("crypto_v5").status == "production"
+        assert reg2.get("nfl_v3").domain == "nfl"
+
+    def test_json_is_valid(self, tmp_path):
+        path = tmp_path / "registry.json"
+        reg = ModelRegistry(path=path)
+        reg.register(_make_entry(
+            "crypto_v5",
+            platt={"coef": 1.08, "intercept": -0.17},
+            feature_importance={"feat_a": 0.5, "feat_b": 0.3},
+        ))
+
+        data = json.loads(path.read_text())
+        assert "crypto_v5" in data
+        assert data["crypto_v5"]["platt"]["coef"] == 1.08
+
+    def test_roundtrip_preserves_all_fields(self, tmp_path):
+        path = tmp_path / "registry.json"
+        reg = ModelRegistry(path=path)
+        entry = _make_entry(
+            "crypto_v5",
+            n_features_original=53,
+            platt={"coef": 1.08, "intercept": -0.17},
+            feature_importance={"feat_a": 0.5},
+            hyperparams={"max_depth": 5},
+            description="Tuned model",
+            parent_version="crypto_v3",
+            model_size_bytes=348000,
+        )
+        reg.register(entry)
+
+        reg2 = ModelRegistry(path=path)
+        e2 = reg2.get("crypto_v5")
+        assert e2.n_features_original == 53
+        assert e2.platt == {"coef": 1.08, "intercept": -0.17}
+        assert e2.feature_importance == {"feat_a": 0.5}
+        assert e2.hyperparams == {"max_depth": 5}
+        assert e2.description == "Tuned model"
+        assert e2.parent_version == "crypto_v3"
+        assert e2.model_size_bytes == 348000
+
+
+# ---------------------------------------------------------------------------
+# Scan tests
+# ---------------------------------------------------------------------------
+
+class TestScanModelsDir:
+    def _create_crypto_model(self, models_dir, name, metrics, features=None, platt=None):
+        """Create a mock crypto model directory."""
+        d = models_dir / name
+        d.mkdir()
+        (d / "metrics.json").write_text(json.dumps(metrics))
+        (d / "features.json").write_text(json.dumps(features or ["f1", "f2"]))
+        (d / "model.json").write_text('{"dummy": true}')
+        if platt:
+            (d / "platt.json").write_text(json.dumps(platt))
+
+    def _create_nfl_model(self, models_dir, name, metadata, features=None):
+        """Create a mock NFL model directory."""
+        d = models_dir / name
+        d.mkdir()
+        (d / "metadata.json").write_text(json.dumps(metadata))
+        (d / "feature_names.json").write_text(json.dumps(features or ["f1"]))
+        (d / "spread_model.json").write_text('{"dummy": true}')
+        (d / "total_model.json").write_text('{"dummy": true}')
+        (d / "win_prob_model.json").write_text('{"dummy": true}')
+
+    def test_scan_crypto_models(self, tmp_path):
+        models_dir = tmp_path / "models"
+        models_dir.mkdir()
+
+        self._create_crypto_model(models_dir, "crypto_v1", {
+            "accuracy": 0.784, "auc": 0.872, "brier": 0.152,
+            "n_features": 28, "val_year": 2025, "assets": ["BTC", "ETH"],
+            "n_train": 138960, "n_val": 31760,
+        })
+
+        reg = ModelRegistry.scan_models_dir(models_dir)
+        entry = reg.get("crypto_v1")
+        assert entry is not None
+        assert entry.domain == "crypto"
+        assert entry.version == 1
+        assert entry.n_features == 28
+        assert entry.metrics["accuracy"] == 0.784
+
+    def test_scan_nfl_model(self, tmp_path):
+        models_dir = tmp_path / "models"
+        models_dir.mkdir()
+
+        self._create_nfl_model(models_dir, "nfl_v3", {
+            "n_features": 418,
+            "val_season": 2025,
+            "n_train": 1349,
+            "n_val": 272,
+            "hyperparams": {"max_depth": 6},
+            "metrics": {
+                "spread_mae": 10.49,
+                "win_accuracy": 0.618,
+                "win_auc": 0.661,
+            },
+        })
+
+        reg = ModelRegistry.scan_models_dir(models_dir)
+        entry = reg.get("nfl_v3")
+        assert entry is not None
+        assert entry.domain == "nfl"
+        assert entry.n_features == 418
+        assert entry.metrics["win_accuracy"] == 0.618
+        assert entry.hyperparams == {"max_depth": 6}
+
+    def test_scan_mixed_models(self, tmp_path):
+        models_dir = tmp_path / "models"
+        models_dir.mkdir()
+
+        self._create_crypto_model(models_dir, "crypto_v1", {
+            "accuracy": 0.784, "n_features": 28,
+        })
+        self._create_nfl_model(models_dir, "nfl_v3", {
+            "n_features": 418, "metrics": {"win_accuracy": 0.618},
+        })
+
+        reg = ModelRegistry.scan_models_dir(models_dir)
+        assert len(reg.list_all()) == 2
+        assert reg.get("crypto_v1").domain == "crypto"
+        assert reg.get("nfl_v3").domain == "nfl"
+
+    def test_scan_preserves_existing_status(self, tmp_path):
+        models_dir = tmp_path / "models"
+        models_dir.mkdir()
+
+        self._create_crypto_model(models_dir, "crypto_v5", {
+            "accuracy": 0.808, "n_features": 33,
+        })
+
+        # First scan — default deprecated
+        reg = ModelRegistry.scan_models_dir(models_dir)
+        reg.promote("crypto_v5", "production")
+
+        # Re-scan — should preserve production status
+        reg2 = ModelRegistry.scan_models_dir(models_dir)
+        assert reg2.get("crypto_v5").status == "production"
+
+    def test_scan_skips_non_model_dirs(self, tmp_path):
+        models_dir = tmp_path / "models"
+        models_dir.mkdir()
+
+        # A dir without recognized artifact files
+        (models_dir / "random_dir").mkdir()
+        (models_dir / "random_dir" / "notes.txt").write_text("not a model")
+
+        # A regular file
+        (models_dir / "registry.json").write_text("{}")
+
+        reg = ModelRegistry.scan_models_dir(models_dir)
+        assert len(reg.list_all()) == 0
+
+    def test_scan_crypto_with_platt_and_importance(self, tmp_path):
+        models_dir = tmp_path / "models"
+        models_dir.mkdir()
+
+        self._create_crypto_model(
+            models_dir, "crypto_v5",
+            {"accuracy": 0.808, "n_features": 33, "tuned_params": {"max_depth": 5}},
+            features=["f1", "f2", "f3"],
+            platt={"coef": 1.08, "intercept": -0.17},
+        )
+        # Add feature importance
+        (models_dir / "crypto_v5" / "feature_importance.json").write_text(
+            json.dumps({"f1": 0.5, "f2": 0.3, "f3": 0.2})
+        )
+
+        reg = ModelRegistry.scan_models_dir(models_dir)
+        entry = reg.get("crypto_v5")
+        assert entry.platt == {"coef": 1.08, "intercept": -0.17}
+        assert entry.feature_importance == {"f1": 0.5, "f2": 0.3, "f3": 0.2}
+        assert entry.hyperparams == {"max_depth": 5}
+
+    def test_scan_separates_training_keys_from_metrics(self, tmp_path):
+        models_dir = tmp_path / "models"
+        models_dir.mkdir()
+
+        self._create_crypto_model(models_dir, "crypto_v5", {
+            "accuracy": 0.808, "auc": 0.892,
+            "n_train": 138960, "n_val": 32700, "n_features": 33,
+            "val_year": 2025, "assets": ["BTC", "ETH"],
+        })
+
+        reg = ModelRegistry.scan_models_dir(models_dir)
+        entry = reg.get("crypto_v5")
+        # Training config should NOT be in metrics
+        assert "n_train" not in entry.metrics
+        assert "val_year" not in entry.metrics
+        assert "assets" not in entry.metrics
+        # But should be on the entry itself
+        assert entry.n_train == 138960
+        assert entry.val_year == 2025
+        assert entry.assets == ["BTC", "ETH"]
+
+
+# ---------------------------------------------------------------------------
+# CLI tests
+# ---------------------------------------------------------------------------
+
+class TestCLI:
+    @pytest.fixture()
+    def runner(self):
+        from typer.testing import CliRunner
+        return CliRunner()
+
+    @pytest.fixture()
+    def populated_registry(self, tmp_path, monkeypatch):
+        """Create a registry with test data and point the CLI at it."""
+        reg_path = tmp_path / "models" / "registry.json"
+        reg_path.parent.mkdir(parents=True)
+
+        reg = ModelRegistry(path=reg_path)
+        reg.register(_make_entry("crypto_v3", version=3, status="deprecated"))
+        reg.register(_make_entry("crypto_v5", version=5, status="production"))
+        reg.register(_make_entry(
+            "nfl_v3", domain="nfl", version=3, status="production",
+            metrics={"win_accuracy": 0.618, "win_auc": 0.661},
+        ))
+
+        # Monkeypatch ModelRegistry to use our test path
+        original_init = ModelRegistry.__init__
+
+        def patched_init(self, path=None):
+            original_init(self, path=reg_path)
+
+        monkeypatch.setattr(ModelRegistry, "__init__", patched_init)
+        return reg
+
+    def test_model_list_command(self, runner, populated_registry):
+        from sibyl.cli import app
+
+        result = runner.invoke(app, ["model", "list"])
+        assert result.exit_code == 0
+        assert "crypto_v5" in result.output
+        assert "nfl_v3" in result.output
+
+    def test_model_list_domain_filter(self, runner, populated_registry):
+        from sibyl.cli import app
+
+        result = runner.invoke(app, ["model", "list", "--domain", "crypto"])
+        assert result.exit_code == 0
+        assert "crypto_v3" in result.output
+        assert "crypto_v5" in result.output
+        # NFL should not appear
+        assert "nfl_v3" not in result.output
+
+    def test_model_show_command(self, runner, populated_registry):
+        from sibyl.cli import app
+
+        result = runner.invoke(app, ["model", "show", "crypto_v5"])
+        assert result.exit_code == 0
+        assert "crypto_v5" in result.output
+        assert "production" in result.output
+
+    def test_model_show_missing(self, runner, populated_registry):
+        from sibyl.cli import app
+
+        result = runner.invoke(app, ["model", "show", "nonexistent"])
+        assert result.exit_code == 1
+
+    def test_model_compare_command(self, runner, populated_registry):
+        from sibyl.cli import app
+
+        result = runner.invoke(app, ["model", "compare", "crypto_v3", "crypto_v5"])
+        assert result.exit_code == 0
+        assert "crypto_v3" in result.output
+        assert "crypto_v5" in result.output
+
+    def test_model_promote_command(self, runner, populated_registry):
+        from sibyl.cli import app
+
+        # Promote v3 back to production (should demote v5)
+        result = runner.invoke(app, ["model", "promote", "crypto_v3"])
+        assert result.exit_code == 0
+        assert "production" in result.output
+
+    def test_model_list_empty_registry(self, runner, tmp_path, monkeypatch):
+        from sibyl.cli import app
+
+        reg_path = tmp_path / "empty_registry.json"
+
+        original_init = ModelRegistry.__init__
+
+        def patched_init(self, path=None):
+            original_init(self, path=reg_path)
+
+        monkeypatch.setattr(ModelRegistry, "__init__", patched_init)
+
+        result = runner.invoke(app, ["model", "list"])
+        assert result.exit_code == 0
+        assert "No models registered" in result.output

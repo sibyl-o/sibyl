@@ -1,0 +1,372 @@
+"""Local JSON-backed model registry for Sibyl."""
+
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+
+@dataclass
+class ModelEntry:
+    """A single registered model with full metadata and metrics."""
+
+    # Identity
+    model_id: str
+    domain: str
+    version: int
+    path: str
+
+    # Status
+    status: str  # "production" | "staging" | "deprecated" | "experimental"
+
+    # Timestamps
+    trained_at: str  # ISO 8601
+    registered_at: str  # ISO 8601
+
+    # Training config
+    n_features: int
+    features: list[str] = field(default_factory=list)
+    n_features_original: int | None = None
+    assets: list[str] = field(default_factory=list)
+    val_year: int | None = None
+    n_train: int | None = None
+    n_val: int | None = None
+
+    # Metrics
+    metrics: dict[str, Any] = field(default_factory=dict)
+
+    # Calibration (crypto-specific)
+    platt: dict[str, float] | None = None
+
+    # Feature importance
+    feature_importance: dict[str, float] | None = None
+
+    # Hyperparameters
+    hyperparams: dict[str, Any] | None = None
+
+    # Model size
+    model_size_bytes: int = 0
+
+    # Notes
+    description: str = ""
+    parent_version: str | None = None
+
+
+VALID_STATUSES = {"production", "staging", "deprecated", "experimental"}
+
+
+class ModelRegistry:
+    """JSON-backed local model registry."""
+
+    def __init__(self, path: str | Path = "models/registry.json") -> None:
+        self._path = Path(path)
+        self._entries: dict[str, ModelEntry] = {}
+        if self._path.exists():
+            self._load()
+
+    def register(self, entry: ModelEntry) -> None:
+        """Add or update a model entry."""
+        if entry.status not in VALID_STATUSES:
+            msg = f"Invalid status '{entry.status}'. Valid: {VALID_STATUSES}"
+            raise ValueError(msg)
+        self._entries[entry.model_id] = entry
+        self._save()
+
+    def get(self, model_id: str) -> ModelEntry | None:
+        """Get a model entry by ID."""
+        return self._entries.get(model_id)
+
+    def list_all(
+        self,
+        domain: str | None = None,
+        status: str | None = None,
+    ) -> list[ModelEntry]:
+        """List models, optionally filtered by domain and/or status."""
+        entries = list(self._entries.values())
+        if domain:
+            entries = [e for e in entries if e.domain == domain]
+        if status:
+            entries = [e for e in entries if e.status == status]
+        return sorted(entries, key=lambda e: (e.domain, e.version))
+
+    def promote(self, model_id: str, to_status: str = "production") -> None:
+        """Promote a model. If promoting to production, demotes the current one."""
+        entry = self._entries.get(model_id)
+        if entry is None:
+            msg = f"Model '{model_id}' not found in registry"
+            raise KeyError(msg)
+        if to_status not in VALID_STATUSES:
+            msg = f"Invalid status '{to_status}'. Valid: {VALID_STATUSES}"
+            raise ValueError(msg)
+
+        if to_status == "production":
+            # Demote current production model for this domain
+            for e in self._entries.values():
+                if e.domain == entry.domain and e.status == "production" and e.model_id != model_id:
+                    e.status = "deprecated"
+
+        entry.status = to_status
+        self._save()
+
+    def deprecate(self, model_id: str) -> None:
+        """Mark a model as deprecated."""
+        entry = self._entries.get(model_id)
+        if entry is None:
+            msg = f"Model '{model_id}' not found in registry"
+            raise KeyError(msg)
+        entry.status = "deprecated"
+        self._save()
+
+    def get_production(self, domain: str) -> ModelEntry | None:
+        """Get the current production model for a domain."""
+        for e in self._entries.values():
+            if e.domain == domain and e.status == "production":
+                return e
+        return None
+
+    def compare(self, *model_ids: str) -> dict[str, dict[str, Any]]:
+        """Compare metrics across models. Returns {model_id: {metric: value}}."""
+        result: dict[str, dict[str, Any]] = {}
+        for mid in model_ids:
+            entry = self._entries.get(mid)
+            if entry is None:
+                continue
+            row: dict[str, Any] = {
+                "domain": entry.domain,
+                "version": entry.version,
+                "status": entry.status,
+                "n_features": entry.n_features,
+            }
+            row.update(entry.metrics)
+            result[mid] = row
+        return result
+
+    def _load(self) -> None:
+        """Load registry from JSON file."""
+        data = json.loads(self._path.read_text())
+        for model_id, entry_data in data.items():
+            entry_data["model_id"] = model_id
+            self._entries[model_id] = _dict_to_entry(entry_data)
+
+    def _save(self) -> None:
+        """Persist registry to JSON file."""
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        data = {}
+        for model_id, entry in sorted(self._entries.items()):
+            d = asdict(entry)
+            d.pop("model_id")  # Key is already the dict key
+            data[model_id] = d
+        tmp = self._path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data, indent=2, default=str) + "\n")
+        tmp.rename(self._path)
+
+    @classmethod
+    def scan_models_dir(
+        cls,
+        models_dir: str | Path = "models",
+        registry_path: str | Path | None = None,
+    ) -> ModelRegistry:
+        """Scan a models directory and build a registry from artifact files."""
+        models_dir = Path(models_dir)
+        if registry_path is None:
+            registry_path = models_dir / "registry.json"
+
+        registry = cls(path=registry_path)
+
+        for subdir in sorted(models_dir.iterdir()):
+            if not subdir.is_dir():
+                continue
+            entry = _scan_model_dir(subdir)
+            if entry is not None:
+                # Preserve status of already-registered models
+                existing = registry.get(entry.model_id)
+                if existing is not None:
+                    entry.status = existing.status
+                    entry.description = existing.description or entry.description
+                    entry.parent_version = existing.parent_version or entry.parent_version
+                registry._entries[entry.model_id] = entry
+
+        registry._save()
+        return registry
+
+
+def _scan_model_dir(path: Path) -> ModelEntry | None:
+    """Scan a single model directory and build a ModelEntry."""
+    model_id = path.name
+
+    # Detect domain from artifacts
+    metrics_file = path / "metrics.json"
+    metadata_file = path / "metadata.json"
+
+    if metrics_file.exists():
+        return _scan_crypto_model(path, model_id)
+    elif metadata_file.exists():
+        return _scan_nfl_model(path, model_id)
+    return None
+
+
+def _scan_crypto_model(path: Path, model_id: str) -> ModelEntry:
+    """Build entry from crypto model artifacts."""
+    metrics_raw = json.loads((path / "metrics.json").read_text())
+
+    # Parse version from model_id (crypto_v5 -> 5)
+    version = _parse_version(model_id)
+
+    # Features
+    features: list[str] = []
+    features_file = path / "features.json"
+    if features_file.exists():
+        features = json.loads(features_file.read_text())
+
+    # Platt calibration
+    platt = None
+    platt_file = path / "platt.json"
+    if platt_file.exists():
+        platt = json.loads(platt_file.read_text())
+
+    # Feature importance
+    importance = None
+    imp_file = path / "feature_importance.json"
+    if imp_file.exists():
+        importance = json.loads(imp_file.read_text())
+
+    # Model size
+    model_file = path / "model.json"
+    model_size = model_file.stat().st_size if model_file.exists() else 0
+
+    # Trained timestamp from model file mtime
+    trained_at = _get_mtime_iso(model_file if model_file.exists() else path)
+
+    # Extract clean metrics (without training config fields)
+    training_keys = {"n_train", "n_val", "n_features", "n_features_original",
+                     "n_pruned", "best_iteration", "val_year", "assets", "tuned_params"}
+    clean_metrics = {k: v for k, v in metrics_raw.items() if k not in training_keys}
+
+    # Hyperparams from tuned_params
+    hyperparams = metrics_raw.get("tuned_params")
+
+    return ModelEntry(
+        model_id=model_id,
+        domain="crypto",
+        version=version,
+        path=str(path),
+        status="deprecated",  # Default; caller sets production
+        trained_at=trained_at,
+        registered_at=datetime.now(UTC).isoformat(),
+        n_features=metrics_raw.get("n_features", len(features)),
+        features=features,
+        n_features_original=metrics_raw.get("n_features_original"),
+        assets=metrics_raw.get("assets", []),
+        val_year=metrics_raw.get("val_year"),
+        n_train=metrics_raw.get("n_train"),
+        n_val=metrics_raw.get("n_val"),
+        metrics=clean_metrics,
+        platt=platt,
+        feature_importance=importance,
+        hyperparams=hyperparams,
+        model_size_bytes=model_size,
+    )
+
+
+def _scan_nfl_model(path: Path, model_id: str) -> ModelEntry:
+    """Build entry from NFL model artifacts."""
+    metadata = json.loads((path / "metadata.json").read_text())
+    version = _parse_version(model_id)
+
+    # Features
+    features: list[str] = []
+    for fname in ("feature_names.json", "features.json"):
+        fpath = path / fname
+        if fpath.exists():
+            features = json.loads(fpath.read_text())
+            break
+
+    # Feature importance
+    importance = None
+    imp_file = path / "feature_importance.json"
+    if imp_file.exists():
+        importance = json.loads(imp_file.read_text())
+
+    # Model size: sum of all *_model.json files
+    model_size = sum(
+        f.stat().st_size for f in path.glob("*_model.json")
+    )
+
+    # Trained timestamp
+    model_files = list(path.glob("*_model.json"))
+    ref_file = model_files[0] if model_files else path
+    trained_at = _get_mtime_iso(ref_file)
+
+    # Metrics are nested under "metrics" key
+    raw_metrics = metadata.get("metrics", {})
+    # Also include training_time if present
+    if "training_time_seconds" in metadata:
+        raw_metrics["training_time_seconds"] = metadata["training_time_seconds"]
+
+    return ModelEntry(
+        model_id=model_id,
+        domain="nfl",
+        version=version,
+        path=str(path),
+        status="deprecated",
+        trained_at=trained_at,
+        registered_at=datetime.now(UTC).isoformat(),
+        n_features=metadata.get("n_features", len(features)),
+        features=features,
+        assets=[],
+        val_year=metadata.get("val_season"),
+        n_train=metadata.get("n_train"),
+        n_val=metadata.get("n_val"),
+        metrics=raw_metrics,
+        feature_importance=importance,
+        hyperparams=metadata.get("hyperparams"),
+        model_size_bytes=model_size,
+    )
+
+
+def _parse_version(model_id: str) -> int:
+    """Extract version number from model ID like 'crypto_v5' -> 5."""
+    parts = model_id.rsplit("_v", 1)
+    if len(parts) == 2:
+        try:
+            return int(parts[1])
+        except ValueError:
+            pass
+    return 0
+
+
+def _get_mtime_iso(path: Path) -> str:
+    """Get file modification time as ISO 8601 string."""
+    ts = os.path.getmtime(path)
+    return datetime.fromtimestamp(ts, tz=UTC).isoformat()
+
+
+def _dict_to_entry(d: dict[str, Any]) -> ModelEntry:
+    """Convert a dict to a ModelEntry, handling missing fields gracefully."""
+    return ModelEntry(
+        model_id=d["model_id"],
+        domain=d.get("domain", ""),
+        version=d.get("version", 0),
+        path=d.get("path", ""),
+        status=d.get("status", "experimental"),
+        trained_at=d.get("trained_at", ""),
+        registered_at=d.get("registered_at", ""),
+        n_features=d.get("n_features", 0),
+        features=d.get("features", []),
+        n_features_original=d.get("n_features_original"),
+        assets=d.get("assets", []),
+        val_year=d.get("val_year"),
+        n_train=d.get("n_train"),
+        n_val=d.get("n_val"),
+        metrics=d.get("metrics", {}),
+        platt=d.get("platt"),
+        feature_importance=d.get("feature_importance"),
+        hyperparams=d.get("hyperparams"),
+        model_size_bytes=d.get("model_size_bytes", 0),
+        description=d.get("description", ""),
+        parent_version=d.get("parent_version"),
+    )
