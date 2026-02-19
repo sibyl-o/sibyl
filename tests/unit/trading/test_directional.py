@@ -1126,6 +1126,72 @@ class TestEntryDeduplication:
         assert len(signals) == 1
 
 
+class TestVolTargeting:
+    """Volatility-targeting position sizing overlay."""
+
+    def _make_strategy(self, vol_target: float = 0.5) -> DirectionalStrategy:
+        config = DirectionalConfig(
+            min_edge_cents=5,
+            kelly_fraction_cap=0.15,
+            bankroll_cents=10000,
+            vol_target=vol_target,
+        )
+        return DirectionalStrategy(config=config)
+
+    async def test_vol_targeting_reduces_position_high_vol(self):
+        """When realized vol >> target, position is reduced."""
+        strat = self._make_strategy(vol_target=0.5)
+        await strat.on_cycle_start()
+        qty = strat._compute_quantity(
+            model_prob=0.65, price_cents=50, meta_prob=0.7, realized_vol=1.0,
+        )
+        qty_no_vol = strat._compute_quantity(
+            model_prob=0.65, price_cents=50, meta_prob=0.7,
+        )
+        # vol_target/realized_vol = 0.5/1.0 = 0.5x → roughly half
+        assert qty < qty_no_vol
+        assert qty > 0
+
+    async def test_vol_targeting_increases_position_low_vol(self):
+        """When realized vol << target, position scales up (capped at 2x)."""
+        strat = self._make_strategy(vol_target=0.5)
+        await strat.on_cycle_start()
+        qty = strat._compute_quantity(
+            model_prob=0.65, price_cents=50, meta_prob=0.7, realized_vol=0.25,
+        )
+        qty_no_vol = strat._compute_quantity(
+            model_prob=0.65, price_cents=50, meta_prob=0.7,
+        )
+        # vol_target/realized_vol = 0.5/0.25 = 2.0x → double
+        assert qty >= qty_no_vol
+
+    async def test_vol_targeting_disabled_by_default(self):
+        """vol_target=0.0 means no scaling."""
+        strat = self._make_strategy(vol_target=0.0)
+        await strat.on_cycle_start()
+        qty_with = strat._compute_quantity(
+            model_prob=0.65, price_cents=50, meta_prob=0.7, realized_vol=1.0,
+        )
+        qty_without = strat._compute_quantity(
+            model_prob=0.65, price_cents=50, meta_prob=0.7,
+        )
+        # No scaling when vol_target = 0
+        assert qty_with == qty_without
+
+    async def test_vol_targeting_cap_at_2x(self):
+        """Extreme low vol doesn't create unbounded leverage."""
+        strat = self._make_strategy(vol_target=1.0)
+        await strat.on_cycle_start()
+        qty = strat._compute_quantity(
+            model_prob=0.65, price_cents=50, meta_prob=0.7, realized_vol=0.1,
+        )
+        qty_base = strat._compute_quantity(
+            model_prob=0.65, price_cents=50, meta_prob=0.7,
+        )
+        # vol_target/realized_vol = 1.0/0.1 = 10x, but capped at 2x
+        assert qty <= qty_base * 2 + 1  # +1 for rounding
+
+
 class TestStrategyName:
     def test_name(self):
         strat = DirectionalStrategy()

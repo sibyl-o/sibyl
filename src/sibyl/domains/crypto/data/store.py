@@ -18,6 +18,7 @@ from pathlib import Path
 import pandas as pd
 
 from sibyl.domains.crypto.data.schema import (
+    FearGreedPoint,
     FundingRate,
     MacroPoint,
     OpenInterestBar,
@@ -260,4 +261,32 @@ class CryptoDataStore:
         """Load macro series. Columns: timestamp, value."""
         return self._load_df(
             self._macro_path(series_id), ["timestamp", "value"], start, end,
+        )
+
+    # ── Fear & Greed Index ──────────────────────────────────
+
+    def _fear_greed_path(self) -> Path:
+        return self._dir / "fear_greed.parquet"
+
+    def save_fear_greed(self, points: list[FearGreedPoint]) -> int:
+        """Save Fear & Greed data to parquet, returns total rows."""
+        if not points:
+            return 0
+        df = pd.DataFrame(
+            {
+                "timestamp": [p.timestamp for p in points],
+                "value": [p.value for p in points],
+                "classification": [p.classification for p in points],
+            },
+        )
+        return self._save_df(self._fear_greed_path(), df)
+
+    def load_fear_greed(
+        self, start: datetime | None = None, end: datetime | None = None,
+    ) -> pd.DataFrame:
+        """Load Fear & Greed data. Columns: timestamp, value, classification."""
+        return self._load_df(
+            self._fear_greed_path(),
+            ["timestamp", "value", "classification"],
+            start, end,
         )

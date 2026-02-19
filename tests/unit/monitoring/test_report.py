@@ -161,3 +161,340 @@ class TestFormatReport:
         assert "+1.50%" in output
         assert "75.0%" in output
         assert "C1" in output
+
+    def test_format_with_per_asset(self):
+        """format_report renders per-asset P&L section."""
+        summary = {
+            "equity_cents": 10000,
+            "initial_equity_cents": 10000,
+            "return_pct": 0.0,
+            "realized_pnl_cents": 0,
+            "unrealized_pnl_cents": 0,
+            "trade_count": 0,
+            "winning_trades": 0,
+            "win_rate": 0.0,
+            "fill_count": 0,
+            "signal_count": 0,
+            "risk_breach_count": 0,
+            "avg_win_cents": 0.0,
+            "avg_loss_cents": 0.0,
+            "open_positions": 0,
+            "position_details": {},
+            "first_event_time": None,
+            "last_event_time": None,
+            "duration_hours": 0.0,
+            "per_asset": {
+                "BTC": {"realized_pnl_cents": 300, "fill_count": 5, "signal_count": 10},
+                "ETH": {"realized_pnl_cents": -100, "fill_count": 2, "signal_count": 4},
+            },
+        }
+        output = format_report(summary)
+        assert "Per-Asset P&L" in output
+        assert "BTC" in output
+        assert "ETH" in output
+
+    def test_format_with_daily_pnl(self):
+        """format_report renders daily P&L table."""
+        summary = {
+            "equity_cents": 10000,
+            "initial_equity_cents": 10000,
+            "return_pct": 0.0,
+            "realized_pnl_cents": 0,
+            "unrealized_pnl_cents": 0,
+            "trade_count": 0,
+            "winning_trades": 0,
+            "win_rate": 0.0,
+            "fill_count": 0,
+            "signal_count": 0,
+            "risk_breach_count": 0,
+            "avg_win_cents": 0.0,
+            "avg_loss_cents": 0.0,
+            "open_positions": 0,
+            "position_details": {},
+            "first_event_time": None,
+            "last_event_time": None,
+            "duration_hours": 0.0,
+            "daily_pnl": [
+                {"date": "2026-01-01", "equity_cents": 10100, "daily_return_pct": 1.0, "cumulative_return_pct": 1.0},
+                {"date": "2026-01-02", "equity_cents": 10200, "daily_return_pct": 0.99, "cumulative_return_pct": 1.99},
+            ],
+        }
+        output = format_report(summary)
+        assert "Daily P&L" in output
+        assert "2026-01-01" in output
+        assert "2026-01-02" in output
+
+    def test_format_with_calibration(self):
+        """format_report renders calibration section."""
+        summary = {
+            "equity_cents": 10000,
+            "initial_equity_cents": 10000,
+            "return_pct": 0.0,
+            "realized_pnl_cents": 0,
+            "unrealized_pnl_cents": 0,
+            "trade_count": 0,
+            "winning_trades": 0,
+            "win_rate": 0.0,
+            "fill_count": 0,
+            "signal_count": 0,
+            "risk_breach_count": 0,
+            "avg_win_cents": 0.0,
+            "avg_loss_cents": 0.0,
+            "open_positions": 0,
+            "position_details": {},
+            "first_event_time": None,
+            "last_event_time": None,
+            "duration_hours": 0.0,
+            "calibration": {
+                "ece": 0.05,
+                "total_settlements": 20,
+                "buckets": [
+                    {"bucket": "60-70%", "count": 10, "mean_predicted": 0.65, "mean_actual": 0.70},
+                    {"bucket": "70-80%", "count": 10, "mean_predicted": 0.75, "mean_actual": 0.80},
+                ],
+            },
+        }
+        output = format_report(summary)
+        assert "Calibration" in output
+        assert "ECE" in output
+        assert "60-70%" in output
+        assert "70-80%" in output
+
+    def test_format_with_risk_stats(self):
+        """format_report renders risk filter stats."""
+        summary = {
+            "equity_cents": 10000,
+            "initial_equity_cents": 10000,
+            "return_pct": 0.0,
+            "realized_pnl_cents": 0,
+            "unrealized_pnl_cents": 0,
+            "trade_count": 0,
+            "winning_trades": 0,
+            "win_rate": 0.0,
+            "fill_count": 0,
+            "signal_count": 0,
+            "risk_breach_count": 0,
+            "avg_win_cents": 0.0,
+            "avg_loss_cents": 0.0,
+            "open_positions": 0,
+            "position_details": {},
+            "first_event_time": None,
+            "last_event_time": None,
+            "duration_hours": 0.0,
+            "risk_stats": {
+                "position_limits": 5,
+                "cooldown": 3,
+            },
+        }
+        output = format_report(summary)
+        assert "Risk Filters" in output
+        assert "position_limits" in output
+        assert "cooldown" in output
+        assert "blocked" in output
+
+
+# ============================================================
+# Private helper functions
+# ============================================================
+
+
+class TestExtractAsset:
+    def test_btc_contract(self):
+        """BTC contract IDs extracted correctly."""
+        from sibyl.monitoring.report import _extract_asset
+
+        assert _extract_asset("KXBTC-260215-T100000") == "BTC"
+
+    def test_eth_contract(self):
+        """ETH contract IDs extracted correctly."""
+        from sibyl.monitoring.report import _extract_asset
+
+        assert _extract_asset("KXETH-260215-T3000") == "ETH"
+
+    def test_other_contract(self):
+        """Non-crypto contracts return OTHER."""
+        from sibyl.monitoring.report import _extract_asset
+
+        assert _extract_asset("KXNFL-26-KC") == "OTHER"
+
+    def test_case_insensitive(self):
+        """Extraction is case-insensitive."""
+        from sibyl.monitoring.report import _extract_asset
+
+        assert _extract_asset("kxbtc-260215-T100000") == "BTC"
+
+
+class TestComputePerAsset:
+    def test_groups_fills_and_signals_by_asset(self):
+        """Per-asset stats group fills and signals correctly."""
+        from sibyl.monitoring.report import _compute_per_asset
+
+        fills = [
+            {"event": "fill", "data": {"contract_id": "KXBTC-260215-T100000", "pnl_cents": 200}},
+            {"event": "fill", "data": {"contract_id": "KXBTC-260215-T105000", "pnl_cents": -50}},
+            {"event": "fill", "data": {"contract_id": "KXETH-260215-T3000", "pnl_cents": 100}},
+        ]
+        signals = [
+            {"event": "signal", "data": {"contract_id": "KXBTC-260215-T100000"}},
+            {"event": "signal", "data": {"contract_id": "KXETH-260215-T3000"}},
+            {"event": "signal", "data": {"contract_id": "KXETH-260215-T3500"}},
+        ]
+
+        result = _compute_per_asset(fills, signals)
+        assert result["BTC"]["fill_count"] == 2
+        assert result["BTC"]["realized_pnl_cents"] == 150
+        assert result["BTC"]["signal_count"] == 1
+        assert result["ETH"]["fill_count"] == 1
+        assert result["ETH"]["realized_pnl_cents"] == 100
+        assert result["ETH"]["signal_count"] == 2
+
+    def test_empty_input(self):
+        """Empty fills and signals return empty dict."""
+        from sibyl.monitoring.report import _compute_per_asset
+
+        result = _compute_per_asset([], [])
+        assert result == {}
+
+
+class TestComputeDailyPnl:
+    def test_daily_pnl_from_equity_snapshots(self):
+        """Daily P&L computed from equity_snapshot events."""
+        from sibyl.monitoring.report import _compute_daily_pnl
+
+        events = [
+            {"event": "equity_snapshot", "timestamp": "2026-01-01T10:00:00+00:00", "data": {"equity_cents": 10000}},
+            {"event": "equity_snapshot", "timestamp": "2026-01-01T22:00:00+00:00", "data": {"equity_cents": 10200}},
+            {"event": "equity_snapshot", "timestamp": "2026-01-02T10:00:00+00:00", "data": {"equity_cents": 10300}},
+            {"event": "equity_snapshot", "timestamp": "2026-01-02T22:00:00+00:00", "data": {"equity_cents": 10400}},
+        ]
+
+        result = _compute_daily_pnl(events)
+        assert len(result) == 2
+        assert result[0]["date"] == "2026-01-01"
+        assert result[0]["equity_cents"] == 10200
+        assert result[1]["date"] == "2026-01-02"
+        assert result[1]["equity_cents"] == 10400
+
+    def test_no_snapshots(self):
+        """Empty events return empty list."""
+        from sibyl.monitoring.report import _compute_daily_pnl
+
+        result = _compute_daily_pnl([])
+        assert result == []
+
+    def test_non_snapshot_events_ignored(self):
+        """Non equity_snapshot events are filtered out."""
+        from sibyl.monitoring.report import _compute_daily_pnl
+
+        events = [
+            {"event": "fill", "timestamp": "2026-01-01T10:00:00+00:00", "data": {}},
+            {"event": "signal", "timestamp": "2026-01-01T11:00:00+00:00", "data": {}},
+        ]
+
+        result = _compute_daily_pnl(events)
+        assert result == []
+
+
+class TestComputeCalibration:
+    def test_calibration_from_settlements(self):
+        """Calibration buckets computed from settlement events."""
+        from sibyl.monitoring.report import _compute_calibration
+
+        events = [
+            {"event": "settlement", "data": {"predicted_prob": 0.65, "outcome_yes": True}},
+            {"event": "settlement", "data": {"predicted_prob": 0.62, "outcome_yes": True}},
+            {"event": "settlement", "data": {"predicted_prob": 0.68, "outcome_yes": False}},
+            {"event": "settlement", "data": {"predicted_prob": 0.75, "outcome_yes": True}},
+            {"event": "settlement", "data": {"predicted_prob": 0.78, "outcome_yes": True}},
+        ]
+
+        result = _compute_calibration(events)
+        assert result is not None
+        assert result["total_settlements"] == 5
+        assert "ece" in result
+        assert "buckets" in result
+        # 60-70% bucket: 3 items (0.65, 0.62, 0.68)
+        # 70-80% bucket: 2 items (0.75, 0.78)
+        bucket_labels = [b["bucket"] for b in result["buckets"]]
+        assert "60-70%" in bucket_labels
+        assert "70-80%" in bucket_labels
+
+    def test_no_settlements_returns_none(self):
+        """No settlement events return None."""
+        from sibyl.monitoring.report import _compute_calibration
+
+        result = _compute_calibration([])
+        assert result is None
+
+    def test_settlements_without_predicted_prob_returns_none(self):
+        """Settlements without predicted_prob are skipped; if all skip, returns None."""
+        from sibyl.monitoring.report import _compute_calibration
+
+        events = [
+            {"event": "settlement", "data": {"outcome_yes": True}},
+            {"event": "settlement", "data": {"outcome_yes": False}},
+        ]
+        result = _compute_calibration(events)
+        assert result is None
+
+
+class TestComputeRiskStats:
+    def test_groups_by_layer(self):
+        """Risk breaches grouped by layer."""
+        from sibyl.monitoring.report import _compute_risk_stats
+
+        risk_breaches = [
+            {"event": "risk_breach", "data": {"layer": "position_limits", "reason": "limit exceeded"}},
+            {"event": "risk_breach", "data": {"layer": "position_limits", "reason": "limit exceeded"}},
+            {"event": "risk_breach", "data": {"layer": "cooldown", "reason": "in cooldown"}},
+            {"event": "risk_breach", "data": {"layer": "kill_switch", "reason": "triggered"}},
+        ]
+
+        result = _compute_risk_stats(risk_breaches)
+        assert result["position_limits"] == 2
+        assert result["cooldown"] == 1
+        assert result["kill_switch"] == 1
+
+    def test_empty_returns_empty(self):
+        """No breaches returns empty dict."""
+        from sibyl.monitoring.report import _compute_risk_stats
+
+        result = _compute_risk_stats([])
+        assert result == {}
+
+
+class TestSummarizeEnhanced:
+    def test_summarize_includes_per_asset(self):
+        """summarize includes per_asset key."""
+        events = [
+            {"timestamp": "2026-01-01T00:00:00+00:00", "event": "fill", "data": {"contract_id": "KXBTC-260215-T100000", "pnl_cents": 50}},
+        ]
+        summary = summarize(None, events)
+        assert "per_asset" in summary
+        assert "BTC" in summary["per_asset"]
+
+    def test_summarize_includes_daily_pnl(self):
+        """summarize includes daily_pnl key."""
+        events = [
+            {"timestamp": "2026-01-01T10:00:00+00:00", "event": "equity_snapshot", "data": {"equity_cents": 10000}},
+        ]
+        summary = summarize(None, events)
+        assert "daily_pnl" in summary
+
+    def test_summarize_includes_calibration(self):
+        """summarize includes calibration key."""
+        events = [
+            {"timestamp": "2026-01-01T00:00:00+00:00", "event": "settlement", "data": {"predicted_prob": 0.7, "outcome_yes": True}},
+        ]
+        summary = summarize(None, events)
+        assert "calibration" in summary
+        assert summary["calibration"] is not None
+
+    def test_summarize_includes_risk_stats(self):
+        """summarize includes risk_stats key."""
+        events = [
+            {"timestamp": "2026-01-01T00:00:00+00:00", "event": "risk_breach", "data": {"layer": "cooldown", "reason": "too soon"}},
+        ]
+        summary = summarize(None, events)
+        assert "risk_stats" in summary
+        assert summary["risk_stats"]["cooldown"] == 1

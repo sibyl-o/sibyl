@@ -20,6 +20,7 @@ import pandas as pd
 
 if TYPE_CHECKING:
     from sibyl.domains.crypto.data.derivatives_fetcher import DerivativesFetcher
+    from sibyl.domains.crypto.data.fear_greed_fetcher import FearGreedFetcher
     from sibyl.domains.crypto.data.fetcher import CryptoDataFetcher
     from sibyl.domains.crypto.data.iv_fetcher import IVFetcher
     from sibyl.domains.crypto.data.macro_fetcher import MacroFetcher
@@ -54,6 +55,7 @@ class CryptoPriceService:
         derivatives_fetcher: DerivativesFetcher | None = None,
         iv_fetcher: IVFetcher | None = None,
         macro_fetcher: MacroFetcher | None = None,
+        fear_greed_fetcher: FearGreedFetcher | None = None,
     ) -> None:
         self._store = store
         self._fetcher = fetcher
@@ -65,16 +67,19 @@ class CryptoPriceService:
         self._derivatives_fetcher = derivatives_fetcher
         self._iv_fetcher = iv_fetcher
         self._macro_fetcher = macro_fetcher
+        self._fear_greed_fetcher = fear_greed_fetcher
 
         # Separate caches and cooldowns for supplementary data
         self._funding_cache: dict[str, pd.DataFrame] = {}
         self._oi_cache: dict[str, pd.DataFrame] = {}
         self._iv_cache: dict[str, float | None] = {}
         self._macro_cache: dict[str, pd.DataFrame] = {}
+        self._fear_greed_cache: pd.DataFrame | None = None
 
         self._last_refresh_derivatives: dict[str, datetime] = {}
         self._last_refresh_iv: dict[str, datetime] = {}
         self._last_refresh_macro: datetime | None = None
+        self._last_refresh_fear_greed: datetime | None = None
 
     def get_prices(self, asset: str, lookback_bars: int = 100) -> pd.DataFrame:
         """Get OHLCV DataFrame for an asset.
@@ -189,6 +194,15 @@ class CryptoPriceService:
             return pd.DataFrame(columns=["timestamp", "value"])
         return df
 
+    def get_fear_greed(self) -> pd.DataFrame:
+        """Get cached Fear & Greed Index data."""
+        if self._fear_greed_cache is None:
+            self._fear_greed_cache = self._store.load_fear_greed()
+        df = self._fear_greed_cache
+        if df is None or df.empty:
+            return pd.DataFrame(columns=["timestamp", "value", "classification"])
+        return df
+
     async def refresh_derivatives(self, asset: str) -> None:
         """Refresh funding rates and OI from derivatives exchanges."""
         if self._derivatives_fetcher is None:
@@ -263,6 +277,27 @@ class CryptoPriceService:
 
         self._last_refresh_macro = now
 
+    async def refresh_fear_greed(self) -> None:
+        """Refresh Fear & Greed data from alternative.me."""
+        if self._fear_greed_fetcher is None:
+            return
+
+        now = datetime.now(UTC)
+        if self._last_refresh_fear_greed is not None:
+            # Daily data — refresh at most every 6 hours
+            if (now - self._last_refresh_fear_greed).total_seconds() < 21600:
+                return
+
+        try:
+            points = await self._fear_greed_fetcher.fetch()
+            if points:
+                self._store.save_fear_greed(points)
+                self._fear_greed_cache = self._store.load_fear_greed()
+        except Exception:
+            logger.exception("Failed to refresh Fear & Greed data")
+
+        self._last_refresh_fear_greed = now
+
     def preload_supplementary(self, assets: list[str]) -> None:
         """Load supplementary data from parquet into memory caches."""
         for asset in assets:
@@ -277,6 +312,52 @@ class CryptoPriceService:
 
         for sid in MACRO_SERIES:
             self._macro_cache[sid] = self._store.load_macro(sid)
+
+        self._fear_greed_cache = self._store.load_fear_greed()
+
+    def get_data_freshness(self) -> dict[str, float | None]:
+        """Return seconds since last refresh for each data source.
+
+        Returns dict with keys: ohlcv, derivatives, iv, macro.
+        None means the source was never refreshed.
+        """
+        now = datetime.now(UTC)
+        result: dict[str, float | None] = {}
+
+        # OHLCV: use most recent refresh across all assets
+        ohlcv_ages = [
+            (now - ts).total_seconds()
+            for ts in self._last_refresh.values()
+        ]
+        result["ohlcv"] = min(ohlcv_ages) if ohlcv_ages else None
+
+        # Derivatives
+        deriv_ages = [
+            (now - ts).total_seconds()
+            for ts in self._last_refresh_derivatives.values()
+        ]
+        result["derivatives"] = min(deriv_ages) if deriv_ages else None
+
+        # IV
+        iv_ages = [
+            (now - ts).total_seconds()
+            for ts in self._last_refresh_iv.values()
+        ]
+        result["iv"] = min(iv_ages) if iv_ages else None
+
+        # Macro
+        if self._last_refresh_macro is not None:
+            result["macro"] = (now - self._last_refresh_macro).total_seconds()
+        else:
+            result["macro"] = None
+
+        # Fear & Greed
+        if self._last_refresh_fear_greed is not None:
+            result["fear_greed"] = (now - self._last_refresh_fear_greed).total_seconds()
+        else:
+            result["fear_greed"] = None
+
+        return result
 
     @property
     def cached_assets(self) -> list[str]:

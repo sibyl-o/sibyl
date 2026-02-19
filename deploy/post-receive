@@ -45,6 +45,7 @@ log "Dependencies installed"
 # --- Step 3: Symlink shared directories ---
 ln -sfn "$SHARED_DIR/models" "$RELEASE_DIR/models"
 ln -sfn "$SHARED_DIR/logs" "$RELEASE_DIR/logs"
+ln -sfn "$SHARED_DIR/data" "$RELEASE_DIR/data"
 log "Shared dirs symlinked"
 
 # --- Step 4: Smoke tests ---

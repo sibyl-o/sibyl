@@ -125,6 +125,8 @@ class TradeLogger:
             data["risk_layer"] = risk_result.layer
             if not risk_result.approved:
                 data["risk_reason"] = risk_result.reason
+        if signal.metadata:
+            data["metadata"] = signal.metadata
         self._log(logging.INFO, "signal", data)
 
     def log_order(
@@ -187,6 +189,34 @@ class TradeLogger:
             "positions_open": event.positions_open,
             "orders_open": event.orders_open,
         })
+
+    def log_settlement(
+        self,
+        contract_id: str,
+        outcome_yes: bool,
+        realized_pnl_cents: int,
+        predicted_prob: float | None = None,
+        side: str = "",
+        entry_price_cents: int = 0,
+        settlement_price_cents: int = 0,
+        metadata: dict | None = None,
+    ) -> None:
+        """Log a contract settlement with paired prediction data."""
+        data: dict = {
+            "contract_id": contract_id,
+            "outcome_yes": outcome_yes,
+            "realized_pnl_cents": realized_pnl_cents,
+            "settlement_price_cents": settlement_price_cents,
+        }
+        if predicted_prob is not None:
+            data["predicted_prob"] = predicted_prob
+        if side:
+            data["side"] = side
+        if entry_price_cents:
+            data["entry_price_cents"] = entry_price_cents
+        if metadata:
+            data["metadata"] = metadata
+        self._log(logging.INFO, "settlement", data)
 
     def log_equity_snapshot(
         self,

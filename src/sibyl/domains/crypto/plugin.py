@@ -6,6 +6,7 @@ Handles BTC/ETH binary contracts on Kalshi prediction markets.
 
 from __future__ import annotations
 
+import logging
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
@@ -14,6 +15,8 @@ from sibyl.domains.crypto.parser import CryptoContractParser
 
 if TYPE_CHECKING:
     from sibyl.domains.crypto.data.price_service import CryptoPriceService
+
+logger = logging.getLogger(__name__)
 
 
 class CryptoDomainPlugin(DomainPlugin):
@@ -59,6 +62,12 @@ class CryptoDomainPlugin(DomainPlugin):
             "spot_price": spot,
         }
 
+        # Cross-asset data (BTC↔ETH spread features)
+        cross_asset = "ETH" if asset == "BTC" else "BTC"
+        cross_prices = self._price_service.get_prices(cross_asset)
+        if not cross_prices.empty:
+            ctx["cross_asset_prices"] = cross_prices
+
         # Supplementary data (gracefully empty if not available)
         ctx["funding_rates"] = self._price_service.get_funding_rates(asset)
         ctx["open_interest"] = self._price_service.get_open_interest(asset)
@@ -67,6 +76,21 @@ class CryptoDomainPlugin(DomainPlugin):
             sid: self._price_service.get_macro(sid)
             for sid in ["VIXCLS", "DTWEXBGS", "DGS10", "DGS2", "DFF"]
         }
+        ctx["fear_greed"] = self._price_service.get_fear_greed()
+
+        # Data freshness check — warn if any source is stale (> 1 hour)
+        freshness = self._price_service.get_data_freshness()
+        stale_sources = [
+            src for src, age in freshness.items()
+            if age is not None and age > 3600
+        ]
+        if stale_sources:
+            logger.warning(
+                "Stale data sources for %s: %s",
+                asset,
+                {s: f"{freshness[s]:.0f}s" for s in stale_sources},
+            )
+        ctx["data_freshness"] = freshness
 
         return ctx
 

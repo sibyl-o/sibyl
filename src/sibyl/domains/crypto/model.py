@@ -1,7 +1,7 @@
 """Crypto prediction model — XGBoost ML with Black-Scholes baseline fallback.
 
 When a trained model exists at model_dir/model.json, uses XGBoost classifier
-with 28 engineered features. Otherwise falls back to a Black-Scholes digital
+with 51 engineered features. Otherwise falls back to a Black-Scholes digital
 option price as the baseline:
     P(price > strike at expiry) = N(d2)
 
@@ -46,7 +46,7 @@ class CryptoPredictionModel(PredictionModel):
         - If model_dir contains model.json + features.json, loads XGBoost
         - Otherwise falls back to parametric Black-Scholes digital option
     On predict_full():
-        - ML path: extracts 28 features from price DataFrame, runs XGBoost
+        - ML path: extracts 53 features from price DataFrame, runs XGBoost
         - BS path: computes N(d2) from spot/strike/vol/tte
     """
 
@@ -181,6 +181,8 @@ class CryptoPredictionModel(PredictionModel):
             open_interest=context.get("open_interest"),
             implied_vol=context.get("implied_vol"),
             macro=context.get("macro"),
+            cross_asset_prices=context.get("cross_asset_prices"),
+            fear_greed=context.get("fear_greed"),
         )
 
         # Build feature vector in correct order
@@ -214,12 +216,30 @@ class CryptoPredictionModel(PredictionModel):
         raw_confidence = abs(prob - 0.5) * 2.0  # 0.0-1.0 scale
         confidence = max(0.2, min(0.9, 0.3 + raw_confidence))
 
+        # Identify top 5 features by absolute value for signal metadata
+        top_features: dict[str, float] = {}
+        if features:
+            sorted_feats = sorted(
+                ((k, v) for k, v in features.items() if isinstance(v, (int, float)) and v == v),
+                key=lambda kv: abs(kv[1]),
+                reverse=True,
+            )
+            top_features = {k: round(float(v), 6) for k, v in sorted_feats[:5]}
+
+        asset = metadata.extra.get("asset", "BTC")
+        spot = self._spot_prices.get(asset, 0.0)
+        tte = self._time_to_expiry(metadata)
+
         return {
             "probability": prob,
             "confidence": confidence,
             "model_type": "crypto_ml",
-            "asset": metadata.extra.get("asset", "BTC"),
+            "asset": asset,
             "strike": metadata.extra.get("strike", 0),
+            "spot": spot,
+            "tte_years": round(tte, 6),
+            "vol": self._vols.get(asset, DEFAULT_BTC_VOL),
+            "top_features": top_features,
             "n_features": len(self._feature_names),
         }
 

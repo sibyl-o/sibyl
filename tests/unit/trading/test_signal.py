@@ -143,3 +143,34 @@ class TestSignal:
         assert sig.model_prob_cents == 25
         order = sig.to_order()
         assert order.side == Side.NO
+
+    def test_metadata_with_dict(self):
+        """Signal can be created with a metadata dict."""
+        sig = Signal(
+            contract_id="KXBTC-260215-T100000",
+            side=Side.YES,
+            quantity=5,
+            price_cents=55,
+            edge_cents=8,
+            model_prob=0.63,
+            confidence=0.80,
+            strategy="directional",
+            metadata={"iv": 0.65, "regime": "trending", "model_version": "v1"},
+        )
+        assert sig.metadata == {"iv": 0.65, "regime": "trending", "model_version": "v1"}
+        assert sig.metadata["iv"] == 0.65
+
+    def test_metadata_defaults_to_empty_dict(self):
+        """Signal defaults to empty metadata when not provided."""
+        sig = Signal(
+            contract_id="KXNFL-26-KC",
+            side=Side.YES,
+            quantity=10,
+            price_cents=55,
+            edge_cents=7,
+            model_prob=0.62,
+            confidence=0.85,
+            strategy="directional",
+        )
+        assert sig.metadata == {}
+        assert isinstance(sig.metadata, dict)

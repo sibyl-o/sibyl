@@ -66,7 +66,7 @@ class TestExtract:
         assert set(features.keys()) == set(expected_names)
 
     def test_feature_count(self, extractor):
-        assert len(extractor.feature_names()) == 38
+        assert len(extractor.feature_names()) == 53
 
     def test_insufficient_data_returns_nan(self, extractor):
         prices = _make_prices(1)
@@ -294,6 +294,314 @@ class TestMacroFeatures:
         assert features["vix_change_7d"] == pytest.approx(0.5, abs=0.01)
 
 
+# ── New feature group tests (151 Trading Strategies) ──
+
+
+class TestVRPFeatures:
+    def test_vrp_features_with_iv(self, extractor):
+        """VRP features should be computed when IV is provided."""
+        prices = _make_prices(100)
+        meta = _make_meta()
+        as_of = datetime(2024, 4, 1, tzinfo=UTC)
+
+        features = extractor.extract(prices, meta, as_of, implied_vol=0.65)
+        assert not math.isnan(features["vrp_regime"])
+        assert features["vrp_regime"] in (0.0, 1.0, 2.0)
+
+    def test_vrp_regime_high(self, extractor):
+        """High IV relative to RV should give regime=2 (fearful)."""
+        prices = _make_prices(100)
+        meta = _make_meta()
+        as_of = datetime(2024, 4, 1, tzinfo=UTC)
+
+        # Very high implied vol (65%) vs ~2% daily vol → ratio >> 1.3
+        features = extractor.extract(prices, meta, as_of, implied_vol=0.65)
+        assert features["vrp_regime"] == 2.0
+
+    def test_vrp_regime_low(self, extractor):
+        """Low IV relative to RV should give regime=0 (complacent)."""
+        prices = _make_prices(100)
+        meta = _make_meta()
+        as_of = datetime(2024, 4, 1, tzinfo=UTC)
+
+        # Extract first to get vol_30d
+        features_base = extractor.extract(prices, meta, as_of, implied_vol=0.001)
+        # vol_30d is ~0.02 for synthetic data, IV=0.001 → ratio < 0.8
+        assert features_base["vrp_regime"] == 0.0
+
+    def test_vrp_zscore_bounded(self, extractor):
+        """VRP z-score should be a reasonable z-score value."""
+        prices = _make_prices(100)
+        meta = _make_meta()
+        as_of = datetime(2024, 4, 1, tzinfo=UTC)
+
+        features = extractor.extract(prices, meta, as_of, implied_vol=0.65)
+        if not math.isnan(features["vrp_zscore"]):
+            # Z-scores should rarely exceed ±5 for reasonable data
+            assert -10 < features["vrp_zscore"] < 10
+
+    def test_vrp_momentum(self, extractor):
+        """VRP momentum should measure change in VRP ratio."""
+        prices = _make_prices(100)
+        meta = _make_meta()
+        as_of = datetime(2024, 4, 1, tzinfo=UTC)
+
+        features = extractor.extract(prices, meta, as_of, implied_vol=0.65)
+        if not math.isnan(features["vrp_momentum"]):
+            # Should be a finite number
+            assert math.isfinite(features["vrp_momentum"])
+
+    def test_vrp_nan_without_iv(self, extractor):
+        """VRP features should be NaN without implied vol."""
+        prices = _make_prices(100)
+        meta = _make_meta()
+        as_of = datetime(2024, 4, 1, tzinfo=UTC)
+
+        features = extractor.extract(prices, meta, as_of)
+        assert math.isnan(features["vrp_regime"])
+        assert math.isnan(features["vrp_zscore"])
+        assert math.isnan(features["vrp_momentum"])
+
+
+class TestEventCalendarFeatures:
+    def test_fomc_day_features(self, extractor):
+        """On an FOMC day, days_to_fomc should be 0, is_fomc_week should be 1."""
+        prices = _make_prices(100)
+        meta = _make_meta()
+        # Jan 31, 2024 was an FOMC day
+        as_of = datetime(2024, 1, 31, 14, 0, tzinfo=UTC)
+        features = extractor.extract(prices, meta, as_of)
+
+        assert features["days_to_fomc"] == 0
+        assert features["is_fomc_week"] == 1.0
+
+    def test_post_fomc_hours(self, extractor):
+        """Hours since last FOMC should be small shortly after announcement."""
+        prices = _make_prices(100)
+        meta = _make_meta()
+        # 1 hour after Jan 31 FOMC (19:00 UTC announcement)
+        as_of = datetime(2024, 1, 31, 20, 0, tzinfo=UTC)
+        features = extractor.extract(prices, meta, as_of)
+
+        assert features["post_fomc_hours"] == pytest.approx(1.0, abs=0.1)
+
+    def test_days_to_cpi(self, extractor):
+        """CPI days should be correctly computed."""
+        prices = _make_prices(100)
+        meta = _make_meta()
+        # Jan 10, 2024 is 1 day before CPI (Jan 11)
+        as_of = datetime(2024, 1, 10, 12, 0, tzinfo=UTC)
+        features = extractor.extract(prices, meta, as_of)
+
+        assert features["days_to_cpi"] <= 2  # ~1 day before
+
+    def test_fomc_features_capped(self, extractor):
+        """Feature values should be capped at reasonable bounds."""
+        prices = _make_prices(100)
+        meta = _make_meta()
+        as_of = datetime(2024, 2, 15, tzinfo=UTC)
+        features = extractor.extract(prices, meta, as_of)
+
+        assert features["days_to_fomc"] <= 30
+        assert features["days_to_cpi"] <= 30
+        assert features["post_fomc_hours"] <= 720
+
+    def test_non_fomc_week(self, extractor):
+        """A week with no FOMC should have is_fomc_week=0."""
+        prices = _make_prices(100)
+        meta = _make_meta()
+        # Feb 15, 2024 is NOT an FOMC week (next: Mar 20)
+        as_of = datetime(2024, 2, 15, tzinfo=UTC)
+        features = extractor.extract(prices, meta, as_of)
+
+        assert features["is_fomc_week"] == 0.0
+
+
+class TestCrossAssetFeatures:
+    def test_spread_with_cross_data(self, extractor):
+        """Cross-asset spread should be computed when cross_asset_prices given."""
+        prices_btc = _make_prices(100, start_price=50000)
+        prices_eth = _make_prices(100, start_price=2700)
+        meta = _make_meta()
+        as_of = datetime(2024, 4, 1, tzinfo=UTC)
+
+        features = extractor.extract(
+            prices_btc, meta, as_of,
+            cross_asset_prices=prices_eth,
+        )
+        assert not math.isnan(features["btc_eth_spread"])
+
+    def test_spread_zscore_with_sufficient_data(self, extractor):
+        """Z-score should be computable with enough history."""
+        prices_btc = _make_prices(100, start_price=50000)
+        prices_eth = _make_prices(100, start_price=2700)
+        meta = _make_meta()
+        as_of = datetime(2024, 4, 1, tzinfo=UTC)
+
+        features = extractor.extract(
+            prices_btc, meta, as_of,
+            cross_asset_prices=prices_eth,
+        )
+        # With 91 bars of history, z-score should be available
+        if not math.isnan(features["btc_eth_spread_zscore"]):
+            assert -10 < features["btc_eth_spread_zscore"] < 10
+
+    def test_spread_nan_without_cross_data(self, extractor):
+        """Cross-asset features should be NaN when no cross data provided."""
+        prices = _make_prices(100)
+        meta = _make_meta()
+        as_of = datetime(2024, 4, 1, tzinfo=UTC)
+
+        features = extractor.extract(prices, meta, as_of)
+        assert math.isnan(features["btc_eth_spread"])
+        assert math.isnan(features["btc_eth_spread_zscore"])
+
+
+class TestSupportResistanceFeatures:
+    def test_pivot_distance(self, extractor):
+        """Pivot distance should be a reasonable value."""
+        prices = _make_prices(100)
+        meta = _make_meta()
+        as_of = datetime(2024, 4, 1, tzinfo=UTC)
+        features = extractor.extract(prices, meta, as_of)
+
+        assert not math.isnan(features["pivot_distance"])
+        # Distance in ATR units — should be within a few ATRs
+        assert -10 < features["pivot_distance"] < 10
+
+    def test_donchian_position_bounded(self, extractor):
+        """Donchian position should be in [0, 1]."""
+        prices = _make_prices(100)
+        meta = _make_meta()
+        as_of = datetime(2024, 4, 1, tzinfo=UTC)
+        features = extractor.extract(prices, meta, as_of)
+
+        assert not math.isnan(features["donchian_position"])
+        assert 0.0 <= features["donchian_position"] <= 1.0
+
+    def test_insufficient_data(self, extractor):
+        """With very little data, S/R features should be NaN."""
+        prices = _make_prices(2)
+        meta = _make_meta()
+        as_of = datetime(2024, 1, 2, tzinfo=UTC)
+        features = extractor.extract(prices, meta, as_of)
+
+        # pivot_distance needs 15 bars for ATR
+        assert math.isnan(features["pivot_distance"])
+
+
+class TestContrarianFeatures:
+    def test_contrarian_with_oi(self, extractor):
+        """Contrarian signal should be computable with volume + OI."""
+        prices = _make_prices(100)
+        meta = _make_meta()
+        as_of = datetime(2024, 1, 20, tzinfo=UTC)
+        oi = _make_oi(30)
+
+        features = extractor.extract(prices, meta, as_of, open_interest=oi)
+        assert not math.isnan(features["contrarian_signal"])
+        assert not math.isnan(features["smart_money_indicator"])
+
+    def test_contrarian_without_oi(self, extractor):
+        """Without OI, contrarian_signal should be 0 (no vol spike × 0 OI growth)."""
+        prices = _make_prices(100)
+        meta = _make_meta()
+        as_of = datetime(2024, 4, 1, tzinfo=UTC)
+
+        features = extractor.extract(prices, meta, as_of)
+        # contrarian_signal = mean_rev * max(0, vol_spike) * max(0, 0)
+        # = 0 when oi_growth is 0
+        assert features["contrarian_signal"] == 0.0
+        # smart_money_indicator needs OI
+        assert math.isnan(features["smart_money_indicator"])
+
+    def test_smart_money_direction(self, extractor):
+        """Smart money indicator sign: OI up + price down → positive (accumulation)."""
+        rng = np.random.default_rng(99)
+        n = 20
+        dates = [datetime(2024, 1, 1, tzinfo=UTC) + timedelta(days=i) for i in range(n)]
+        # Create declining price series
+        closes = [50000 - i * 500 for i in range(n)]
+        closes_arr = np.array(closes, dtype=float)
+        prices = pd.DataFrame({
+            "timestamp": pd.to_datetime(dates, utc=True),
+            "open": closes_arr,
+            "high": closes_arr + 200,
+            "low": closes_arr - 200,
+            "close": closes_arr,
+            "volume": rng.uniform(100, 1000, n),
+        })
+
+        # Rising OI while price declining = accumulation
+        oi_dates = [datetime(2024, 1, 1, tzinfo=UTC) + timedelta(days=i) for i in range(n)]
+        oi = pd.DataFrame({
+            "timestamp": pd.to_datetime(oi_dates, utc=True),
+            "oi": [50000 + i * 1000 for i in range(n)],
+        })
+
+        meta = _make_meta()
+        as_of = datetime(2024, 1, 15, tzinfo=UTC)
+        features = extractor.extract(prices, meta, as_of, open_interest=oi)
+
+        # OI rising + price falling → accumulation → positive
+        assert features["smart_money_indicator"] > 0
+
+
+class TestFearGreedFeatures:
+    def test_fear_greed_basic(self, extractor):
+        """value=25 → 0.25 normalized."""
+        prices = _make_prices(100)
+        meta = _make_meta()
+        as_of = datetime(2024, 4, 1, tzinfo=UTC)
+
+        fg = pd.DataFrame({
+            "timestamp": pd.date_range("2024-03-01", periods=30, freq="D", tz=UTC),
+            "value": [25] * 30,
+            "classification": ["Extreme Fear"] * 30,
+        })
+
+        features = extractor.extract(prices, meta, as_of, fear_greed=fg)
+        assert features["fear_greed_index"] == pytest.approx(0.25)
+
+    def test_fear_greed_7d_change(self, extractor):
+        """Verify 7-day change computation."""
+        prices = _make_prices(100)
+        meta = _make_meta()
+        as_of = datetime(2024, 4, 1, tzinfo=UTC)
+
+        values = [30] * 23 + [50] * 7  # 30 for first 23 days, then 50
+        fg = pd.DataFrame({
+            "timestamp": pd.date_range("2024-03-03", periods=30, freq="D", tz=UTC),
+            "value": values,
+            "classification": ["Fear"] * 30,
+        })
+
+        features = extractor.extract(prices, meta, as_of, fear_greed=fg)
+        # Latest = 50, 7 days ago (iloc[-8]) = 30
+        assert features["fear_greed_change_7d"] == pytest.approx(20.0)
+
+    def test_fear_greed_missing(self, extractor):
+        """No data → NaN."""
+        prices = _make_prices(100)
+        meta = _make_meta()
+        as_of = datetime(2024, 4, 1, tzinfo=UTC)
+
+        features = extractor.extract(prices, meta, as_of)
+        assert math.isnan(features["fear_greed_index"])
+        assert math.isnan(features["fear_greed_change_7d"])
+
+    def test_fear_greed_empty_df(self, extractor):
+        """Empty DataFrame → NaN."""
+        prices = _make_prices(100)
+        meta = _make_meta()
+        as_of = datetime(2024, 4, 1, tzinfo=UTC)
+
+        fg = pd.DataFrame(columns=["timestamp", "value", "classification"])
+        features = extractor.extract(prices, meta, as_of, fear_greed=fg)
+        assert math.isnan(features["fear_greed_index"])
+        assert math.isnan(features["fear_greed_change_7d"])
+
+
 class TestBackwardCompat:
     def test_no_new_data_returns_nan_for_new_features(self, extractor):
         """When no supplementary data is provided, new features are NaN
@@ -315,3 +623,108 @@ class TestBackwardCompat:
         assert math.isnan(features["implied_vol"])
         assert math.isnan(features["vix"])
         assert math.isnan(features["dxy"])
+
+        # New Tier 1 supplementary features should be NaN
+        assert math.isnan(features["vrp_regime"])
+        assert math.isnan(features["btc_eth_spread"])
+        assert math.isnan(features["smart_money_indicator"])
+
+        # Fear & Greed features should be NaN (no data provided)
+        assert math.isnan(features["fear_greed_index"])
+        assert math.isnan(features["fear_greed_change_7d"])
+
+        # OHLCV-derived features should NOT be NaN
+        assert not math.isnan(features["pivot_distance"])
+        assert not math.isnan(features["donchian_position"])
+
+        # Event calendar features should NOT be NaN (static calendar data)
+        assert not math.isnan(features["days_to_fomc"])
+        assert not math.isnan(features["is_fomc_week"])
+        assert not math.isnan(features["days_to_cpi"])
+        assert not math.isnan(features["post_fomc_hours"])
+
+    def test_core_feature_names_excludes_supplementary(self, extractor):
+        """Core features should not include any supplementary features."""
+        core = set(extractor.core_feature_names())
+        supplementary_expected = {
+            "funding_rate", "funding_rate_7d_avg",
+            "oi_change_1d", "oi_change_7d",
+            "implied_vol", "iv_rv_gap",
+            "vix", "vix_change_7d", "dxy", "yield_10y", "yield_curve",
+            "vrp_regime", "vrp_zscore", "vrp_momentum",
+            "btc_eth_spread", "btc_eth_spread_zscore",
+            "contrarian_signal", "smart_money_indicator",
+            "fear_greed_index", "fear_greed_change_7d",
+        }
+        assert core.isdisjoint(supplementary_expected)
+
+    def test_all_features_accounted_for(self, extractor):
+        """Every feature is either core or supplementary (nothing falls through)."""
+        all_features = set(extractor.feature_names())
+        core = set(extractor.core_feature_names())
+        supplementary = all_features - core
+
+        # supplementary features should match what we expect
+        expected_supplementary = {
+            "funding_rate", "funding_rate_7d_avg",
+            "oi_change_1d", "oi_change_7d",
+            "implied_vol", "iv_rv_gap",
+            "vix", "vix_change_7d", "dxy", "yield_10y", "yield_curve",
+            "vrp_regime", "vrp_zscore", "vrp_momentum",
+            "btc_eth_spread", "btc_eth_spread_zscore",
+            "contrarian_signal", "smart_money_indicator",
+            "fear_greed_index", "fear_greed_change_7d",
+        }
+        assert supplementary == expected_supplementary
+
+
+# ── Calendar module tests ──────────────────────────────
+
+
+class TestCalendarModule:
+    def test_days_until_fomc_on_fomc_day(self):
+        from sibyl.domains.crypto.data.calendar import days_until_next_fomc
+        # Jan 31, 2024 FOMC at 19:00 UTC — before the announcement
+        dt = datetime(2024, 1, 31, 12, 0, tzinfo=UTC)
+        days = days_until_next_fomc(dt)
+        assert days == 0
+
+    def test_days_until_fomc_between_meetings(self):
+        from sibyl.domains.crypto.data.calendar import days_until_next_fomc
+        # Feb 15, 2024 — between Jan 31 and Mar 20
+        dt = datetime(2024, 2, 15, 12, 0, tzinfo=UTC)
+        days = days_until_next_fomc(dt)
+        # Should be about 34 days to Mar 20
+        assert 30 <= days <= 30  # Capped at 30
+
+    def test_hours_since_last_fomc(self):
+        from sibyl.domains.crypto.data.calendar import hours_since_last_fomc
+        # 3 hours after Jan 31 announcement (19:00 UTC)
+        dt = datetime(2024, 1, 31, 22, 0, tzinfo=UTC)
+        hours = hours_since_last_fomc(dt)
+        assert hours == pytest.approx(3.0, abs=0.1)
+
+    def test_is_fomc_week_true(self):
+        from sibyl.domains.crypto.data.calendar import is_fomc_week
+        # Jan 31, 2024 (Wed) — FOMC week
+        dt = datetime(2024, 1, 29, 12, 0, tzinfo=UTC)  # Monday of that week
+        assert is_fomc_week(dt)
+
+    def test_is_fomc_week_false(self):
+        from sibyl.domains.crypto.data.calendar import is_fomc_week
+        # Feb 5, 2024 — NOT an FOMC week
+        dt = datetime(2024, 2, 5, 12, 0, tzinfo=UTC)
+        assert not is_fomc_week(dt)
+
+    def test_days_until_cpi(self):
+        from sibyl.domains.crypto.data.calendar import days_until_next_cpi
+        # Jan 10, 2024 — day before CPI (Jan 11)
+        dt = datetime(2024, 1, 10, 10, 0, tzinfo=UTC)
+        days = days_until_next_cpi(dt)
+        assert days <= 1
+
+    def test_far_future_caps_at_30(self):
+        from sibyl.domains.crypto.data.calendar import days_until_next_fomc
+        # Way past all known dates
+        dt = datetime(2030, 1, 1, tzinfo=UTC)
+        assert days_until_next_fomc(dt) == 30

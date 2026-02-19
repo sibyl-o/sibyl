@@ -739,3 +739,78 @@ class TestAutoSettlement:
         await trader.start()
         await trader._poll_cycle()  # Should not raise
         await trader.stop()
+
+
+# ============================================================
+# Signal registry
+# ============================================================
+
+
+class TestSignalRegistry:
+    async def test_signal_registry_populated_when_approved(self):
+        """Signal registry should be populated when a signal is approved."""
+        signal = _make_signal(
+            contract_id="KXBTC-260215-T100000",
+            model_prob=0.72,
+            confidence=0.85,
+            metadata={"iv": 0.65},
+        )
+        trader, mocks = _make_trader(
+            signals=[signal],
+            risk_approved=True,
+            contract_ids=["KXBTC-260215-T100000"],
+        )
+        await trader.start()
+        await trader._poll_cycle()
+
+        assert "KXBTC-260215-T100000" in trader._signal_registry
+        entry = trader._signal_registry["KXBTC-260215-T100000"]
+        assert entry["model_prob"] == 0.72
+        assert entry["confidence"] == 0.85
+        assert entry["side"] == "yes"
+        assert entry["metadata"] == {"iv": 0.65}
+        await trader.stop()
+
+    async def test_settlement_logging_in_settle_expired(self):
+        """Settlement events should be logged with paired signal data."""
+        signal = _make_signal(contract_id="KXBTC-EXPIRED")
+        trader, mocks = _make_trader(
+            signals=[signal],
+            contract_ids=["KXBTC-EXPIRED", "KXBTC-ACTIVE"],
+            with_logger=True,
+        )
+        mocks["pnl_tracker"].open_position_ids = {"KXBTC-EXPIRED"}
+        mocks["pnl_tracker"].settle_contract.return_value = 500
+
+        # Pre-populate signal registry
+        trader._signal_registry["KXBTC-EXPIRED"] = {
+            "model_prob": 0.70,
+            "confidence": 0.85,
+            "side": "yes",
+            "price_cents": 55,
+            "edge_cents": 8,
+            "metadata": {"model_version": "v1"},
+        }
+
+        settler = MagicMock(return_value=[("KXBTC-EXPIRED", True)])
+        trader._contract_settler = settler
+
+        # Patch logger to capture calls
+        trader._trade_logger.log_settlement = MagicMock()
+
+        await trader.start()
+        trader._settle_expired()
+
+        trader._trade_logger.log_settlement.assert_called_once_with(
+            contract_id="KXBTC-EXPIRED",
+            outcome_yes=True,
+            realized_pnl_cents=500,
+            predicted_prob=0.70,
+            side="yes",
+            entry_price_cents=55,
+            settlement_price_cents=100,
+            metadata={"model_version": "v1"},
+        )
+        # Signal registry entry should be consumed (popped)
+        assert "KXBTC-EXPIRED" not in trader._signal_registry
+        await trader.stop()

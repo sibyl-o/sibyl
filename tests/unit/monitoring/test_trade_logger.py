@@ -164,6 +164,83 @@ class TestEquitySnapshot:
 # ============================================================
 
 
+class TestSignalMetadata:
+    def test_metadata_included_when_present(self):
+        """log_signal includes metadata in event_data when signal has metadata."""
+        tl, handler = _make_logger_with_capture()
+        signal = _make_signal(metadata={"iv": 0.65, "regime": "trending"})
+        tl.log_signal(signal)
+        data = handler.records[0].event_data  # type: ignore[attr-defined]
+        assert "metadata" in data
+        assert data["metadata"]["iv"] == 0.65
+        assert data["metadata"]["regime"] == "trending"
+
+    def test_metadata_omitted_when_empty(self):
+        """log_signal omits metadata when signal has empty metadata."""
+        tl, handler = _make_logger_with_capture()
+        signal = _make_signal()  # default metadata={}
+        tl.log_signal(signal)
+        data = handler.records[0].event_data  # type: ignore[attr-defined]
+        assert "metadata" not in data
+
+
+# ============================================================
+# Settlement logging
+# ============================================================
+
+
+class TestSettlementLogging:
+    def test_all_fields(self):
+        """log_settlement with all optional fields populated."""
+        tl, handler = _make_logger_with_capture()
+        tl.log_settlement(
+            contract_id="KXBTC-260215-T100000",
+            outcome_yes=True,
+            realized_pnl_cents=500,
+            predicted_prob=0.72,
+            side="yes",
+            entry_price_cents=55,
+            settlement_price_cents=100,
+            metadata={"model_version": "v1"},
+        )
+        assert len(handler.records) == 1
+        assert handler.records[0].event == "settlement"  # type: ignore[attr-defined]
+        data = handler.records[0].event_data  # type: ignore[attr-defined]
+        assert data["contract_id"] == "KXBTC-260215-T100000"
+        assert data["outcome_yes"] is True
+        assert data["realized_pnl_cents"] == 500
+        assert data["predicted_prob"] == 0.72
+        assert data["side"] == "yes"
+        assert data["entry_price_cents"] == 55
+        assert data["settlement_price_cents"] == 100
+        assert data["metadata"] == {"model_version": "v1"}
+
+    def test_minimal_fields(self):
+        """log_settlement with only required fields."""
+        tl, handler = _make_logger_with_capture()
+        tl.log_settlement(
+            contract_id="KXETH-260215-T3000",
+            outcome_yes=False,
+            realized_pnl_cents=-200,
+        )
+        assert len(handler.records) == 1
+        data = handler.records[0].event_data  # type: ignore[attr-defined]
+        assert data["contract_id"] == "KXETH-260215-T3000"
+        assert data["outcome_yes"] is False
+        assert data["realized_pnl_cents"] == -200
+        assert data["settlement_price_cents"] == 0
+        # Optional fields should not appear
+        assert "predicted_prob" not in data
+        assert "side" not in data
+        assert "entry_price_cents" not in data
+        assert "metadata" not in data
+
+
+# ============================================================
+# JSON format
+# ============================================================
+
+
 class TestJsonFormat:
     def test_valid_json(self):
         tl, handler = _make_logger_with_capture()

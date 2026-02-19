@@ -86,6 +86,12 @@ class DirectionalConfig(StrategyConfig):
     enable_exits: bool = True  # Generate exit signals when edge reverses
     exit_edge_cents: int = 0  # Close when edge drops to this (0 = no edge left)
 
+    # Vol-targeting overlay (Ch. 6.5, 151 Trading Strategies)
+    # When > 0, scale Kelly size by vol_target / realized_vol (capped at 2x).
+    # Keeps portfolio variance roughly constant across market regimes.
+    # 0.0 disables vol-targeting.
+    vol_target: float = 0.0
+
 
 @dataclass
 class CachedPrediction:
@@ -271,6 +277,7 @@ class DirectionalStrategy(TradingStrategy):
             price_cents=price_cents,
             meta_prob=meta_prob,
             group=group,
+            realized_vol=prediction.full_output.get("vol"),
         )
         if quantity <= 0:
             return []
@@ -286,6 +293,7 @@ class DirectionalStrategy(TradingStrategy):
             confidence=prediction.confidence,
             strategy=self.name,
             meta_prob=meta_prob,
+            metadata=self._build_signal_metadata(prediction),
         )
 
         self._record_signal(contract_id)
@@ -359,6 +367,7 @@ class DirectionalStrategy(TradingStrategy):
                     model_prob=prediction.probability,
                     confidence=prediction.confidence,
                     strategy=self.name,
+                    metadata=self._build_signal_metadata(prediction),
                 )
         elif held_pos.side == Side.NO:
             # We hold NO. Inverted edge = -edge_cents.
@@ -382,9 +391,23 @@ class DirectionalStrategy(TradingStrategy):
                     model_prob=prediction.probability,
                     confidence=prediction.confidence,
                     strategy=self.name,
+                    metadata=self._build_signal_metadata(prediction),
                 )
 
         return None
+
+    @staticmethod
+    def _build_signal_metadata(prediction: CachedPrediction) -> dict[str, Any]:
+        """Extract model context from a prediction for JSONL logging."""
+        out = prediction.full_output
+        return {
+            "model_type": out.get("model_type", ""),
+            "spot": out.get("spot"),
+            "strike": out.get("strike"),
+            "vol": out.get("vol"),
+            "tte_years": out.get("tte_years"),
+            "top_features": out.get("top_features", {}),
+        }
 
     def _get_prediction(self, contract_id: str) -> CachedPrediction | None:
         """Get or compute a cached prediction for this contract.
@@ -593,6 +616,7 @@ class DirectionalStrategy(TradingStrategy):
         price_cents: int,
         meta_prob: float,
         group: str | None = None,
+        realized_vol: float | None = None,
     ) -> int:
         """Compute position size using correlation-aware Kelly criterion.
 
@@ -608,6 +632,10 @@ class DirectionalStrategy(TradingStrategy):
         1. Group budget — max allocation to a single underlying (e.g., all BTC)
         2. Portfolio budget — max effective allocation across all groups,
            adjusted for cross-group correlation
+
+        When vol_target > 0 and realized_vol is provided, the final Kelly
+        fraction is scaled by vol_target / realized_vol (capped at 2x) to
+        maintain roughly constant portfolio volatility.
         """
         if price_cents <= 0 or price_cents >= 100:
             return 0
@@ -658,6 +686,15 @@ class DirectionalStrategy(TradingStrategy):
                 marginal = (group_used + rho * other_allocs) / current_risk
                 max_kelly = portfolio_remaining / max(marginal, 0.01)
                 kelly_capped = min(kelly_capped, max_kelly)
+
+        # Vol-targeting overlay: scale Kelly by vol_target / realized_vol
+        if (
+            self._config.vol_target > 0
+            and realized_vol is not None
+            and realized_vol > 0
+        ):
+            vol_scalar = min(self._config.vol_target / realized_vol, 2.0)
+            kelly_capped *= vol_scalar
 
         bankroll_dollars = self._config.bankroll_cents / 100.0
         dollars_to_risk = kelly_capped * bankroll_dollars

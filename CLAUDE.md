@@ -49,12 +49,14 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | `src/sibyl/domains/nfl/market_scanner.py` | Kalshi NFL market discovery (scans series tickers, classifies contracts) |
 | `src/sibyl/domains/nfl/backtest.py` | Walk-forward backtesting harness with Kelly ROI and calibration |
 | `src/sibyl/domains/crypto/` | Crypto domain: plugin, parser, BS+ML models, features, trainer, backtest, contract generator |
-| `src/sibyl/domains/crypto/data/` | Crypto data pipeline: OHLCV fetcher, derivatives/IV/macro fetchers, parquet store, price service |
-| `src/sibyl/domains/crypto/features/` | 38-feature extractor: momentum, volatility, volume, regime, calendar, derivatives, IV, macro |
+| `src/sibyl/domains/crypto/data/` | Crypto data pipeline: OHLCV fetcher, derivatives/IV/macro/fear-greed fetchers, parquet store, price service |
+| `src/sibyl/domains/crypto/features/` | 53-feature extractor: momentum, volatility, volume, regime, calendar, derivatives, IV, macro, VRP, event calendar, cross-asset, S/R, contrarian, fear & greed |
+| `src/sibyl/domains/crypto/data/calendar.py` | FOMC/CPI event calendar (2024-2027) for event-proximity features |
 | `src/sibyl/trading/_legacy_parsing.py` | Extracted NFL regex parsing for backwards compat |
 | `src/sibyl/config/` | TOML config loader, schema (incl. TraderConfig) |
 | `src/sibyl/cli/` | Typer CLI entry point, component factory, `sibyl markets` command |
-| `deploy/` | Production deploy: systemd units, post-receive hook, bootstrap, PG tuning |
+| `src/sibyl/monitoring/report.py` | Performance reporting: checkpoint + trade log → summary stats |
+| `deploy/` | Production deploy: systemd units, post-receive hook, bootstraps (full + crypto-only), PG tuning |
 
 ## Key Classes
 
@@ -145,16 +147,17 @@ Optional: anthropic (Claude signal validator), pytest/ruff/mypy (dev)
 - nflfastR writes R `logical` → PostgreSQL `boolean` (not int) — UNION queries must match types
 - All R scripts use delete-season-then-insert pattern for idempotent loads
 
-## Stats (Sessions 1-21)
+## Stats (Sessions 1-25)
 
-- 113 source files (105 Python + 7 R + 1 SQL) + 16 deploy files, ~28.6K LOC src, ~23.5K LOC tests
-- 1434 unit tests + 58 integration tests (all passing)
+- 115 source files (107 Python + 7 R + 1 SQL) + 20 deploy files, ~29K LOC src, ~24K LOC tests
+- 1511 unit tests + 58 integration tests (all passing)
 - Integration tests excluded by default (`addopts`), opt-in via `uv run pytest -m integration`
 - ruff src: 0 errors
 - 2 domains: NFL (19 DB tables + 1 view, XGBoost), Crypto (BS baseline + XGBoost + Platt, parquet store)
-- Trained models: NFL v3 (418 features, 62.9% win acc, 0.691 AUC), Crypto v1 (38 features, 78.4% acc, 0.872 AUC)
-- Production infra: 8 systemd units, deploy hook, bootstrap script, PG tuning
+- Trained models: NFL v3 (418 features, 62.9% win acc, 0.691 AUC), Crypto v4 (53 features, 79.4% acc, 0.883 AUC)
+- Production infra: 8 systemd units, deploy hook, 2 bootstrap scripts (full + crypto-only), PG tuning
 - Strategy layer: domain-agnostic via DomainRegistry routing + domain context injection
+- Observability: signal metadata (JSONL), settlement-outcome pairing, calibration analysis (ECE), per-asset/daily P&L
 
 ## Documentation Sync
 

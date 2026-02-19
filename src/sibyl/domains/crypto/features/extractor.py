@@ -1,6 +1,6 @@
 """Crypto feature extractor for ML model training.
 
-Computes ~39 features from OHLCV + supplementary data for a given point in time.
+Computes ~53 features from OHLCV + supplementary data for a given point in time.
 
 Feature groups:
     - Momentum (8): returns at 1h, 4h, 1d, 3d, 7d, 14d, 30d, 90d
@@ -12,6 +12,12 @@ Feature groups:
     - Derivatives (4): funding rate, 7d avg funding, OI change 1d/7d
     - Implied vol (1): live Deribit IV
     - Macro (5): VIX, VIX change, DXY, 10Y yield, yield curve
+    - VRP (3): regime, z-score, momentum of volatility risk premium
+    - Event calendar (4): days to FOMC/CPI, FOMC week flag, post-FOMC hours
+    - Cross-asset (2): BTC/ETH spread and its z-score
+    - Support/Resistance (2): pivot distance, Donchian position
+    - Contrarian (2): contrarian signal, smart money indicator
+    - Fear & Greed (2): index level (normalized), 7-day change
 
 Usage:
     extractor = CryptoFeatureExtractor()
@@ -53,6 +59,8 @@ class CryptoFeatureExtractor:
         open_interest: pd.DataFrame | None = None,
         implied_vol: float | None = None,
         macro: dict[str, pd.DataFrame] | None = None,
+        cross_asset_prices: pd.DataFrame | None = None,
+        fear_greed: pd.DataFrame | None = None,
     ) -> dict[str, float]:
         """Extract features at a point in time.
 
@@ -65,6 +73,7 @@ class CryptoFeatureExtractor:
             open_interest: Optional DataFrame with columns: timestamp, oi.
             implied_vol: Optional current implied volatility (annualized).
             macro: Optional dict of series_id → DataFrame with columns: timestamp, value.
+            cross_asset_prices: Optional OHLCV DataFrame for the paired asset (BTC↔ETH).
 
         Returns:
             Dict of feature_name → value. Missing features are NaN.
@@ -114,6 +123,24 @@ class CryptoFeatureExtractor:
         # --- Macro features (5) ---
         features.update(self._macro_features(macro, as_of))
 
+        # --- VRP features (3) ---
+        features.update(self._vrp_features(implied_vol, vol_features, close))
+
+        # --- Event calendar features (4) ---
+        features.update(self._event_calendar_features(as_of))
+
+        # --- Cross-asset features (2) ---
+        features.update(self._cross_asset_features(close, cross_asset_prices, as_of))
+
+        # --- Support/Resistance features (2) ---
+        features.update(self._sr_features(close, high, low, current_price, metadata))
+
+        # --- Contrarian features (2) ---
+        features.update(self._contrarian_features(close, volume, open_interest, as_of))
+
+        # --- Fear & Greed features (2) ---
+        features.update(self._fear_greed_features(fear_greed, as_of))
+
         return features
 
     def feature_names(self) -> list[str]:
@@ -125,14 +152,23 @@ class CryptoFeatureExtractor:
 
         These are the features that should be non-NaN when sufficient
         price history is available.  Supplementary features (derivatives,
-        IV, macro) are expected to be NaN when their data sources are
-        not provided — XGBoost handles NaN natively.
+        IV, macro, VRP, event calendar, cross-asset, contrarian) are
+        expected to be NaN when their data sources are not provided —
+        XGBoost handles NaN natively.
         """
         supplementary = {
             "funding_rate", "funding_rate_7d_avg",
             "oi_change_1d", "oi_change_7d",
             "implied_vol", "iv_rv_gap",
             "vix", "vix_change_7d", "dxy", "yield_10y", "yield_curve",
+            # VRP requires implied vol
+            "vrp_regime", "vrp_zscore", "vrp_momentum",
+            # Cross-asset requires the other asset's data
+            "btc_eth_spread", "btc_eth_spread_zscore",
+            # Contrarian uses OI data
+            "contrarian_signal", "smart_money_indicator",
+            # Fear & Greed requires external API data
+            "fear_greed_index", "fear_greed_change_7d",
         }
         return [n for n in self.feature_names() if n not in supplementary]
 
@@ -160,6 +196,18 @@ class CryptoFeatureExtractor:
             "implied_vol",
             # Macro
             "vix", "vix_change_7d", "dxy", "yield_10y", "yield_curve",
+            # VRP (volatility risk premium)
+            "vrp_regime", "vrp_zscore", "vrp_momentum",
+            # Event calendar
+            "days_to_fomc", "is_fomc_week", "days_to_cpi", "post_fomc_hours",
+            # Cross-asset
+            "btc_eth_spread", "btc_eth_spread_zscore",
+            # Support/Resistance
+            "pivot_distance", "donchian_position",
+            # Contrarian
+            "contrarian_signal", "smart_money_indicator",
+            # Fear & Greed
+            "fear_greed_index", "fear_greed_change_7d",
         ]
         return {n: float("nan") for n in names}
 
@@ -456,5 +504,295 @@ class CryptoFeatureExtractor:
         yield_2y = _latest("DGS2")
         if yield_10y is not None and yield_2y is not None:
             features["yield_curve"] = yield_10y - yield_2y
+
+        return features
+
+    # --- New feature groups (151 Trading Strategies) ---
+
+    def _vrp_features(
+        self,
+        implied_vol: float | None,
+        vol_features: dict[str, float],
+        close: np.ndarray,
+    ) -> dict[str, float]:
+        """Volatility risk premium features (Ch. 7.4).
+
+        The VRP (IV - RV) is a well-documented risk premium.
+        - vrp_regime: categorical encoding (high=2, normal=1, low=0)
+        - vrp_zscore: z-score of current VRP vs trailing 30d distribution
+        - vrp_momentum: 5d change in VRP (acceleration of fear/complacency)
+        """
+        features: dict[str, float] = {
+            "vrp_regime": float("nan"),
+            "vrp_zscore": float("nan"),
+            "vrp_momentum": float("nan"),
+        }
+
+        rv_30d = vol_features.get("vol_30d")
+        if implied_vol is None or rv_30d is None or math.isnan(rv_30d) or rv_30d <= 0:
+            return features
+
+        # VRP ratio: IV / RV
+        vrp_ratio = implied_vol / rv_30d
+
+        # Regime encoding: high (fearful, IV >> RV), normal, low (complacent)
+        if vrp_ratio > 1.3:
+            features["vrp_regime"] = 2.0  # high VRP — market fearful
+        elif vrp_ratio < 0.8:
+            features["vrp_regime"] = 0.0  # low VRP — market complacent
+        else:
+            features["vrp_regime"] = 1.0  # normal
+
+        # Z-score requires trailing VRP distribution from rolling realized vol
+        log_returns = np.diff(np.log(close))
+        if len(log_returns) >= 35:
+            # Compute rolling 30d realized vol for the last 30 windows
+            trailing_rvs = []
+            for i in range(max(0, len(log_returns) - 60), len(log_returns) - 29):
+                trailing_rvs.append(float(np.std(log_returns[i : i + 30])))
+
+            if len(trailing_rvs) >= 5:
+                # VRP series: use current IV against each trailing RV
+                vrp_series = np.array([implied_vol / rv if rv > 0 else 0 for rv in trailing_rvs])
+                vrp_mean = float(np.mean(vrp_series))
+                vrp_std = float(np.std(vrp_series))
+                if vrp_std > 1e-10:
+                    features["vrp_zscore"] = (vrp_ratio - vrp_mean) / vrp_std
+
+        # VRP momentum: compare current VRP ratio to 5d-ago VRP ratio
+        if len(log_returns) >= 35:
+            rv_5d_ago = float(np.std(log_returns[-(30 + 5) : -5])) if len(log_returns) >= 35 else 0
+            if rv_5d_ago > 0:
+                vrp_5d_ago = implied_vol / rv_5d_ago
+                features["vrp_momentum"] = vrp_ratio - vrp_5d_ago
+
+        return features
+
+    def _event_calendar_features(self, as_of: datetime) -> dict[str, float]:
+        """FOMC/CPI event calendar features (Ch. 19.5).
+
+        Binary contracts expiring near macro events have fundamentally
+        different pricing dynamics due to elevated uncertainty.
+        """
+        from sibyl.domains.crypto.data.calendar import (
+            days_until_next_cpi,
+            days_until_next_fomc,
+            hours_since_last_fomc,
+            is_fomc_week,
+        )
+
+        return {
+            "days_to_fomc": float(days_until_next_fomc(as_of)),
+            "is_fomc_week": 1.0 if is_fomc_week(as_of) else 0.0,
+            "days_to_cpi": float(days_until_next_cpi(as_of)),
+            "post_fomc_hours": hours_since_last_fomc(as_of),
+        }
+
+    def _cross_asset_features(
+        self,
+        close: np.ndarray,
+        cross_asset_prices: pd.DataFrame | None,
+        as_of: datetime,
+    ) -> dict[str, float]:
+        """BTC/ETH relative spread features (Ch. 3.8 Pairs Trading).
+
+        When BTC and ETH diverge, the laggard tends to catch up.
+        """
+        features: dict[str, float] = {
+            "btc_eth_spread": float("nan"),
+            "btc_eth_spread_zscore": float("nan"),
+        }
+
+        if cross_asset_prices is None or cross_asset_prices.empty:
+            return features
+
+        as_of_ts = _ensure_ts(as_of, cross_asset_prices["timestamp"])
+        ca = cross_asset_prices[cross_asset_prices["timestamp"] <= as_of_ts]
+
+        if len(ca) < 2 or len(close) < 2:
+            return features
+
+        ca_close = ca["close"].values
+
+        # 1-day log return for each asset
+        if len(close) >= 2 and len(ca_close) >= 2:
+            ret_self = math.log(close[-1] / close[-2]) if close[-2] > 0 else 0.0
+            ret_cross = math.log(ca_close[-1] / ca_close[-2]) if ca_close[-2] > 0 else 0.0
+            features["btc_eth_spread"] = ret_self - ret_cross
+
+        # Z-score of spread over last 30 days
+        lookback = min(30, len(close) - 1, len(ca_close) - 1)
+        if lookback >= 7:
+            spreads = []
+            for i in range(1, lookback + 1):
+                idx = -i
+                idx_prev = -(i + 1)
+                if abs(idx_prev) <= len(close) and abs(idx_prev) <= len(ca_close):
+                    r_self = math.log(close[idx] / close[idx_prev]) if close[idx_prev] > 0 else 0.0
+                    r_cross = (
+                        math.log(ca_close[idx] / ca_close[idx_prev])
+                        if ca_close[idx_prev] > 0 else 0.0
+                    )
+                    spreads.append(r_self - r_cross)
+
+            if len(spreads) >= 7:
+                spread_arr = np.array(spreads)
+                s_mean = float(np.mean(spread_arr))
+                s_std = float(np.std(spread_arr))
+                if s_std > 1e-10:
+                    features["btc_eth_spread_zscore"] = (
+                        features["btc_eth_spread"] - s_mean
+                    ) / s_std
+
+        return features
+
+    def _sr_features(
+        self,
+        close: np.ndarray,
+        high: np.ndarray,
+        low: np.ndarray,
+        current_price: float,
+        metadata: ContractMetadata,
+    ) -> dict[str, float]:
+        """Support/Resistance features (Ch. 3.14, 3.15).
+
+        Pivot points and Donchian channels identify price levels where
+        reversals are likely — critical for strike-relative pricing.
+        """
+        features: dict[str, float] = {
+            "pivot_distance": float("nan"),
+            "donchian_position": float("nan"),
+        }
+
+        n = len(close)
+        if n < 2:
+            return features
+
+        # Pivot point: (yesterday's H + L + C) / 3, normalized by ATR
+        prev_h = float(high[-2])
+        prev_l = float(low[-2])
+        prev_c = float(close[-2])
+        pivot = (prev_h + prev_l + prev_c) / 3.0
+
+        # ATR(14) for normalization
+        if n >= 15:
+            tr_values = []
+            for i in range(-14, 0):
+                tr = max(
+                    high[i] - low[i],
+                    abs(high[i] - close[i - 1]),
+                    abs(low[i] - close[i - 1]),
+                )
+                tr_values.append(tr)
+            atr = float(np.mean(tr_values))
+            if atr > 0:
+                features["pivot_distance"] = (current_price - pivot) / atr
+
+        # Donchian position: where current price sits in N-day range [0, 1]
+        donchian_n = min(20, n)
+        if donchian_n >= 2:
+            n_high = float(np.max(high[-donchian_n:]))
+            n_low = float(np.min(low[-donchian_n:]))
+            channel_width = n_high - n_low
+            if channel_width > 0:
+                features["donchian_position"] = (current_price - n_low) / channel_width
+
+        return features
+
+    def _contrarian_features(
+        self,
+        close: np.ndarray,
+        volume: np.ndarray,
+        open_interest: pd.DataFrame | None,
+        as_of: datetime,
+    ) -> dict[str, float]:
+        """Contrarian activity filter features (Ch. 10.3.1).
+
+        Mean-reversion filtered by volume spikes and OI growth.
+        """
+        features: dict[str, float] = {
+            "contrarian_signal": float("nan"),
+            "smart_money_indicator": float("nan"),
+        }
+
+        n = len(close)
+        if n < 8:
+            return features
+
+        # Mean-reversion score: negative of 7d return (positive = oversold)
+        if close[-8] > 0:
+            ret_7d = math.log(close[-1] / close[-8])
+            mean_rev_score = -ret_7d
+        else:
+            return features
+
+        # Volume spike: current volume / 30d average volume - 1 (0 = average)
+        avg_vol_30 = float(np.mean(volume[-30:])) if n >= 30 else float(np.mean(volume))
+        vol_spike = (float(volume[-1]) / avg_vol_30 - 1.0) if avg_vol_30 > 0 else 0.0
+
+        # OI growth (from derivatives data)
+        oi_growth = 0.0
+        if open_interest is not None and not open_interest.empty:
+            as_of_ts = _ensure_ts(as_of, open_interest["timestamp"])
+            oi = open_interest[open_interest["timestamp"] <= as_of_ts]
+            if len(oi) >= 2:
+                latest_oi = float(oi["oi"].iloc[-1])
+                prev_oi = float(oi["oi"].iloc[-2])
+                if prev_oi > 0:
+                    oi_growth = (latest_oi - prev_oi) / prev_oi
+
+        # Contrarian signal: mean_reversion * max(0, volume_spike) * max(0, oi_growth)
+        # Only fires when there's a volume overreaction AND new money entering
+        features["contrarian_signal"] = (
+            mean_rev_score * max(0.0, vol_spike) * max(0.0, oi_growth)
+        )
+
+        # Smart money indicator:
+        # OI up + price down = accumulation (positive = bullish)
+        # OI down + price up = distribution (negative = bearish)
+        if open_interest is not None and not open_interest.empty:
+            as_of_ts = _ensure_ts(as_of, open_interest["timestamp"])
+            oi = open_interest[open_interest["timestamp"] <= as_of_ts]
+            if len(oi) >= 2:
+                price_change = close[-1] - close[-2] if n >= 2 else 0.0
+                oi_change = float(oi["oi"].iloc[-1]) - float(oi["oi"].iloc[-2])
+                # Positive when OI rises and price falls (accumulation)
+                # Negative when OI falls and price rises (distribution)
+                features["smart_money_indicator"] = -price_change * oi_change / max(
+                    abs(close[-2]) * max(abs(float(oi["oi"].iloc[-2])), 1.0), 1e-10,
+                )
+
+        return features
+
+    def _fear_greed_features(
+        self,
+        fear_greed: pd.DataFrame | None,
+        as_of: datetime,
+    ) -> dict[str, float]:
+        """Fear & Greed Index features.
+
+        - fear_greed_index: latest value normalized to 0.0-1.0
+        - fear_greed_change_7d: raw change over 7 days (-100 to +100)
+        """
+        features: dict[str, float] = {
+            "fear_greed_index": float("nan"),
+            "fear_greed_change_7d": float("nan"),
+        }
+
+        if fear_greed is None or fear_greed.empty:
+            return features
+
+        as_of_ts = _ensure_ts(as_of, fear_greed["timestamp"])
+        fg = fear_greed[fear_greed["timestamp"] <= as_of_ts]
+
+        if fg.empty:
+            return features
+
+        latest = int(fg["value"].iloc[-1])
+        features["fear_greed_index"] = latest / 100.0
+
+        if len(fg) >= 8:
+            past = int(fg["value"].iloc[-8])
+            features["fear_greed_change_7d"] = float(latest - past)
 
         return features

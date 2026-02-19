@@ -53,7 +53,7 @@ def run(
         "directional",
         help="Strategy: directional, arbitrage, stat_arb, market_maker, hybrid",
     ),
-    domain: str = typer.Option("nfl", help="Domain plugin to use"),
+    domain: str = typer.Option("", help="Domain plugin to use (default: from config or 'nfl')"),
     exchange: str = typer.Option("kalshi", help="Exchange to trade on"),
     paper: bool = typer.Option(True, help="Paper trading mode (simulated)"),
     config: str | None = typer.Option(None, help="Path to config file"),
@@ -65,6 +65,7 @@ def run(
     from sibyl.config.loader import load_config
 
     cfg = load_config(config)
+    domain = domain or cfg.trader.domain or "nfl"
     mode = "PAPER" if paper or cfg.paper_mode else "LIVE"
 
     console.print(f"[bold green]Sibyl[/] starting in [bold]{mode}[/] mode")
@@ -1209,9 +1210,10 @@ def fetch_data(
     derivatives: bool = typer.Option(True, help="Fetch funding rates + open interest"),
     iv: bool = typer.Option(True, help="Fetch implied volatility from Deribit"),
     macro: bool = typer.Option(True, help="Fetch macro indicators from FRED"),
+    fear_greed: bool = typer.Option(True, help="Fetch Fear & Greed Index"),
     data_dir: str = typer.Option("data/crypto", help="Output data directory"),
 ) -> None:
-    """Fetch crypto data: OHLCV, derivatives, IV, and macro indicators."""
+    """Fetch crypto data: OHLCV, derivatives, IV, macro, and Fear & Greed."""
     import asyncio
     from datetime import UTC, datetime
 
@@ -1224,7 +1226,8 @@ def fetch_data(
     console.print(f"  Range:       [cyan]{start} → now[/]")
     console.print(f"  Sources:     [cyan]{'OHLCV ' if ohlcv else ''}"
                   f"{'Derivatives ' if derivatives else ''}"
-                  f"{'IV ' if iv else ''}{'Macro' if macro else ''}[/]")
+                  f"{'IV ' if iv else ''}{'Macro ' if macro else ''}"
+                  f"{'F&G' if fear_greed else ''}[/]")
     console.print()
 
     from sibyl.domains.crypto.data.store import CryptoDataStore
@@ -1238,7 +1241,7 @@ def fetch_data(
             fetcher = CryptoDataFetcher()
             for asset in asset_list:
                 console.print(f"  Fetching OHLCV for [cyan]{asset}[/]...")
-                bars = await fetcher.fetch_ohlcv(asset, "1d", start_dt, end_dt)
+                bars = await fetcher.fetch_klines(asset, "1d", start_dt, end_dt)
                 n = store.save(asset, "1d", bars)
                 console.print(f"    → {n} bars saved")
 
@@ -1278,6 +1281,16 @@ def fetch_data(
             for series_id, points in all_macro.items():
                 n = store.save_macro(series_id, points)
                 console.print(f"    → {series_id}: {n} records")
+
+        if fear_greed:
+            from sibyl.domains.crypto.data.fear_greed_fetcher import FearGreedFetcher
+
+            fgf = FearGreedFetcher()
+            console.print("  Fetching Fear & Greed Index...")
+            fg_points = await fgf.fetch()
+            n = store.save_fear_greed(fg_points)
+            console.print(f"    → {n} records")
+            await fgf.close()
 
     try:
         asyncio.run(_fetch())

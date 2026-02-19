@@ -191,14 +191,27 @@ class CryptoModelTrainer:
             if not mdf.empty:
                 macro_data[sid] = mdf
 
+        # Fear & Greed data — asset-independent, load once
+        fear_greed_df = self._store.load_fear_greed()
+
+        # Pre-load all asset prices for cross-asset features
+        all_prices: dict[str, pd.DataFrame] = {}
         for asset in assets:
             df = self._store.load(asset, self._interval)
-            if df.empty:
+            if not df.empty:
+                all_prices[asset] = df.sort_values("timestamp").reset_index(drop=True)
+
+        for asset in assets:
+            if asset not in all_prices:
                 logger.warning("No data for %s, skipping", asset)
                 continue
 
-            prices = df.sort_values("timestamp").reset_index(drop=True)
+            prices = all_prices[asset]
             n = len(prices)
+
+            # Cross-asset data (BTC↔ETH)
+            cross_asset = "ETH" if asset == "BTC" else "BTC"
+            cross_asset_df = all_prices.get(cross_asset)
 
             # Load supplementary data for this asset
             funding_df = self._store.load_funding_rates(asset)
@@ -241,6 +254,10 @@ class CryptoModelTrainer:
                     {k: v[v["timestamp"] <= as_of_ts] for k, v in macro_data.items()}
                     if macro_data else None
                 )
+                fear_greed_slice = (
+                    fear_greed_df[fear_greed_df["timestamp"] <= as_of_ts]
+                    if not fear_greed_df.empty else None
+                )
 
                 for pct in strike_pcts:
                     strike = int(current_price * pct)
@@ -270,12 +287,21 @@ class CryptoModelTrainer:
                             },
                         )
 
+                        # Time-filter cross-asset data
+                        cross_slice = None
+                        if cross_asset_df is not None and not cross_asset_df.empty:
+                            cross_slice = cross_asset_df[
+                                cross_asset_df["timestamp"] <= as_of_ts
+                            ]
+
                         features = self._extractor.extract(
                             prices.iloc[: i + 1], meta, as_of,
                             funding_rates=funding_slice,
                             open_interest=oi_slice,
                             implied_vol=implied_vol,
                             macro=macro_slice,
+                            cross_asset_prices=cross_slice,
+                            fear_greed=fear_greed_slice,
                         )
                         row: dict[str, Any] = {**features}
                         row["label"] = label

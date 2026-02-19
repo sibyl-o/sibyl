@@ -63,3 +63,12 @@ class MacroPoint:
 
     timestamp: datetime
     value: float
+
+
+@dataclass(frozen=True, slots=True)
+class FearGreedPoint:
+    """Fear & Greed Index observation from alternative.me."""
+
+    timestamp: datetime
+    value: int  # 0-100
+    classification: str  # "Extreme Fear", "Fear", "Neutral", "Greed", "Extreme Greed"

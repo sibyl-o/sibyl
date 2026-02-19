@@ -14,6 +14,7 @@ Usage:
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -32,7 +33,8 @@ def load_checkpoint(path: str | Path) -> dict[str, Any]:
     p = Path(path)
     if not p.is_file():
         raise FileNotFoundError(f"Checkpoint not found: {p}")
-    return json.loads(p.read_text())
+    result: dict[str, Any] = json.loads(p.read_text())
+    return result
 
 
 def load_trade_log(
@@ -66,6 +68,148 @@ def load_trade_log(
     return entries
 
 
+def _extract_asset(contract_id: str) -> str:
+    """Extract asset symbol (BTC/ETH) from a contract ID."""
+    m = re.match(r"KX(BTC|ETH)", contract_id, re.IGNORECASE)
+    return m.group(1).upper() if m else "OTHER"
+
+
+def _compute_per_asset(
+    fills: list[dict[str, Any]],
+    signals: list[dict[str, Any]],
+) -> dict[str, dict[str, Any]]:
+    """Group P&L and signal counts by asset."""
+    assets: dict[str, dict[str, Any]] = {}
+
+    for f in fills:
+        data = f.get("data", {})
+        cid = data.get("contract_id", "")
+        asset = _extract_asset(cid)
+        if asset not in assets:
+            assets[asset] = {"realized_pnl_cents": 0, "fill_count": 0, "signal_count": 0}
+        assets[asset]["fill_count"] += 1
+        assets[asset]["realized_pnl_cents"] += data.get("pnl_cents", 0)
+
+    for s in signals:
+        data = s.get("data", {})
+        cid = data.get("contract_id", "")
+        asset = _extract_asset(cid)
+        if asset not in assets:
+            assets[asset] = {"realized_pnl_cents": 0, "fill_count": 0, "signal_count": 0}
+        assets[asset]["signal_count"] += 1
+
+    return assets
+
+
+def _compute_daily_pnl(
+    events: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Compute daily equity changes from equity_snapshot events."""
+    snapshots = [e for e in events if e.get("event") == "equity_snapshot"]
+    if not snapshots:
+        return []
+
+    by_date: dict[str, list[dict]] = {}
+    for s in snapshots:
+        ts = s.get("timestamp", "")
+        try:
+            dt = datetime.fromisoformat(ts)
+            date_str = dt.strftime("%Y-%m-%d")
+        except (ValueError, TypeError):
+            continue
+        by_date.setdefault(date_str, []).append(s)
+
+    days = []
+    prev_equity = None
+    cumulative = 0.0
+    for date_str in sorted(by_date.keys()):
+        day_snaps = by_date[date_str]
+        first_equity = day_snaps[0].get("data", {}).get("equity_cents", 0)
+        last_equity = day_snaps[-1].get("data", {}).get("equity_cents", 0)
+
+        if prev_equity is not None:
+            daily_return = (last_equity - prev_equity) / prev_equity * 100 if prev_equity else 0.0
+        else:
+            daily_return = (
+                (last_equity - first_equity) / first_equity * 100 if first_equity else 0.0
+            )
+
+        cumulative += daily_return
+        days.append({
+            "date": date_str,
+            "equity_cents": last_equity,
+            "daily_return_pct": round(daily_return, 3),
+            "cumulative_return_pct": round(cumulative, 3),
+        })
+        prev_equity = last_equity
+
+    return days
+
+
+def _compute_calibration(
+    events: list[dict[str, Any]],
+) -> dict[str, Any] | None:
+    """Compute calibration bins from settlement events.
+
+    Returns None if no settlement events exist.
+    """
+    settlements = [e for e in events if e.get("event") == "settlement"]
+    if not settlements:
+        return None
+
+    # 10 bins: 0-10%, 10-20%, ..., 90-100%
+    bins: dict[str, list[tuple[float, int]]] = {}
+    for s in settlements:
+        data = s.get("data", {})
+        pred = data.get("predicted_prob")
+        if pred is None:
+            continue
+        outcome = 1 if data.get("outcome_yes", False) else 0
+        bucket = min(int(pred * 10), 9)  # 0-9
+        label = f"{bucket * 10}-{(bucket + 1) * 10}%"
+        bins.setdefault(label, []).append((pred, outcome))
+
+    if not bins:
+        return None
+
+    bucket_stats = []
+    total_ece = 0.0
+    total_n = sum(len(v) for v in bins.values())
+
+    for label in sorted(bins.keys()):
+        pairs = bins[label]
+        n = len(pairs)
+        mean_pred = sum(p for p, _ in pairs) / n
+        mean_actual = sum(o for _, o in pairs) / n
+        total_ece += n * abs(mean_pred - mean_actual)
+        bucket_stats.append({
+            "bucket": label,
+            "count": n,
+            "mean_predicted": round(mean_pred, 4),
+            "mean_actual": round(mean_actual, 4),
+        })
+
+    ece = total_ece / total_n if total_n > 0 else 0.0
+
+    return {
+        "buckets": bucket_stats,
+        "ece": round(ece, 4),
+        "total_settlements": total_n,
+    }
+
+
+def _compute_risk_stats(
+    risk_breaches: list[dict[str, Any]],
+) -> dict[str, int]:
+    """Count risk breaches by layer."""
+    by_layer: dict[str, int] = {}
+    for r in risk_breaches:
+        data = r.get("data", {})
+        layer = data.get("layer", "unknown")
+        by_layer[layer] = by_layer.get(layer, 0) + 1
+    return by_layer
+
+
 def summarize(
     checkpoint: dict[str, Any] | None,
     events: list[dict[str, Any]],
@@ -77,7 +221,8 @@ def summarize(
         realized_pnl_cents, unrealized_pnl_cents,
         trade_count, winning_trades, win_rate,
         open_positions (count), fills (list of fill events),
-        first_event_time, last_event_time, duration_hours
+        first_event_time, last_event_time, duration_hours,
+        per_asset, daily_pnl, calibration, risk_stats
     """
     result: dict[str, Any] = {}
 
@@ -163,6 +308,18 @@ def summarize(
         result["last_event_time"] = None
         result["duration_hours"] = 0.0
 
+    # Per-asset P&L
+    result["per_asset"] = _compute_per_asset(fills, signals)
+
+    # Daily P&L table
+    result["daily_pnl"] = _compute_daily_pnl(events)
+
+    # Calibration analysis (from settlement events)
+    result["calibration"] = _compute_calibration(events)
+
+    # Risk filter stats
+    result["risk_stats"] = _compute_risk_stats(risk_breaches)
+
     return result
 
 
@@ -210,6 +367,20 @@ def format_report(summary: dict[str, Any]) -> str:
             f"Avg loss: {avg_loss / 100:+.2f}"
         )
 
+    # Per-asset P&L
+    per_asset = summary.get("per_asset", {})
+    if per_asset:
+        lines.append("-" * 50)
+        lines.append("Per-Asset P&L:")
+        for asset in sorted(per_asset.keys()):
+            a = per_asset[asset]
+            pnl = a.get("realized_pnl_cents", 0)
+            lines.append(
+                f"  {asset:>5s}: {pnl / 100:+8.2f}  "
+                f"fills={a.get('fill_count', 0)}  "
+                f"signals={a.get('signal_count', 0)}"
+            )
+
     lines.append("-" * 50)
 
     n_pos = summary.get("open_positions", 0)
@@ -217,12 +388,47 @@ def format_report(summary: dict[str, Any]) -> str:
     for cid, details in summary.get("position_details", {}).items():
         lines.append(f"  {cid}: {details['side']} x{details['quantity']}")
 
+    # Daily P&L
+    daily_pnl = summary.get("daily_pnl", [])
+    if daily_pnl:
+        lines.append("-" * 50)
+        lines.append("Daily P&L:")
+        lines.append(f"  {'Date':<12s} {'Equity':>10s} {'Daily':>8s} {'Cumul':>8s}")
+        for day in daily_pnl:
+            lines.append(
+                f"  {day['date']:<12s} "
+                f"${day['equity_cents'] / 100:>9.2f} "
+                f"{day['daily_return_pct']:>+7.2f}% "
+                f"{day['cumulative_return_pct']:>+7.2f}%"
+            )
+
+    # Calibration
+    calibration = summary.get("calibration")
+    if calibration:
+        lines.append("-" * 50)
+        lines.append(f"Calibration (ECE: {calibration['ece']:.4f}, "
+                      f"n={calibration['total_settlements']}):")
+        lines.append(f"  {'Bucket':<10s} {'Count':>5s} {'Predicted':>10s} {'Actual':>8s}")
+        for b in calibration["buckets"]:
+            lines.append(
+                f"  {b['bucket']:<10s} {b['count']:>5d} "
+                f"{b['mean_predicted']:>10.4f} {b['mean_actual']:>8.4f}"
+            )
+
+    # Risk filter stats
+    risk_stats = summary.get("risk_stats", {})
+    if risk_stats:
+        lines.append("-" * 50)
+        lines.append("Risk Filters:")
+        for layer in sorted(risk_stats.keys()):
+            lines.append(f"  {layer}: {risk_stats[layer]} blocked")
+
     duration = summary.get("duration_hours", 0.0)
     if duration > 0:
         lines.append("-" * 50)
         first = summary.get("first_event_time", "?")
         last = summary.get("last_event_time", "?")
-        lines.append(f"Duration:   {duration:.1f}h  ({first} → {last})")
+        lines.append(f"Duration:   {duration:.1f}h  ({first} -> {last})")
 
     lines.append("=" * 50)
     return "\n".join(lines)

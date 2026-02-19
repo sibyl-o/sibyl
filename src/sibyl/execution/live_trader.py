@@ -86,6 +86,7 @@ class LiveTrader:
         alert_manager: AlertManager | None = None,
         reconciler: Any | None = None,
         price_feed: Any | None = None,
+        signal_registry: dict[str, dict] | None = None,
     ):
         self._config = config
         self._client = client
@@ -103,6 +104,9 @@ class LiveTrader:
         # Optional (set[str]) -> list[tuple[str, bool]] callback for settling
         # expired contracts.  Returns (contract_id, favorable) pairs.
         self._contract_settler: Any = None
+
+        # Signal registry: maps contract_id → prediction data for settlement pairing
+        self._signal_registry: dict[str, dict] = signal_registry or {}
 
         # State
         self._running = False
@@ -172,6 +176,19 @@ class LiveTrader:
                 logger.info("Saved PnL checkpoint to %s", self._config.checkpoint_path)
             except Exception:
                 logger.warning("Failed to save checkpoint on shutdown", exc_info=True)
+
+        # Save signal registry for settlement pairing across restarts
+        if self._config.checkpoint_path and self._signal_registry:
+            import json
+            from pathlib import Path
+
+            reg_path = Path(self._config.checkpoint_path).parent / "signal_registry.json"
+            try:
+                reg_path.write_text(json.dumps(self._signal_registry, default=str))
+                logger.info("Saved signal registry (%d entries) to %s",
+                            len(self._signal_registry), reg_path)
+            except Exception:
+                logger.warning("Failed to save signal registry on shutdown", exc_info=True)
 
         if self._sd_notify:
             self._sd_notify("STOPPING=1")
@@ -314,6 +331,15 @@ class LiveTrader:
 
             if result.approved:
                 self._signals_approved += 1
+                # Register signal for settlement pairing
+                self._signal_registry[signal.contract_id] = {
+                    "model_prob": signal.model_prob,
+                    "confidence": signal.confidence,
+                    "side": signal.side.value,
+                    "price_cents": signal.price_cents,
+                    "edge_cents": signal.edge_cents,
+                    "metadata": getattr(signal, "metadata", {}),
+                }
                 order = await self._executor.submit_signal(result.signal)
                 self._cycle_signals.append({
                     "contract_id": signal.contract_id,
@@ -581,6 +607,21 @@ class LiveTrader:
                     outcome,
                     pnl,
                 )
+
+                # Emit settlement event with paired prediction data
+                sig_data = self._signal_registry.pop(contract_id, {})
+                if self._trade_logger:
+                    self._trade_logger.log_settlement(
+                        contract_id=contract_id,
+                        outcome_yes=favorable,
+                        realized_pnl_cents=pnl,
+                        predicted_prob=sig_data.get("model_prob"),
+                        side=sig_data.get("side", ""),
+                        entry_price_cents=sig_data.get("price_cents", 0),
+                        settlement_price_cents=100 if favorable else 0,
+                        metadata=sig_data.get("metadata"),
+                    )
+
                 # Remove from active contract list
                 if contract_id in self._config.contract_ids:
                     self._config.contract_ids.remove(contract_id)

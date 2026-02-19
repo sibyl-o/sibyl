@@ -18,6 +18,7 @@ Usage:
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 from typing import Any
 
 from sibyl.config.schema import SibylConfig
@@ -194,6 +195,7 @@ def create_strategy(
             group_kelly_cap=strat_cfg.group_kelly_cap,
             portfolio_kelly_cap=strat_cfg.portfolio_kelly_cap,
             cross_group_correlation=strat_cfg.cross_group_correlation,
+            vol_target=strat_cfg.vol_target,
         )
         return DirectionalStrategy(config=dc, registry=registry)
 
@@ -356,6 +358,7 @@ def create_live_trader(
         derivatives_fetcher = None
         iv_fetcher = None
         macro_fetcher = None
+        fear_greed_fetcher = None
         try:
             from sibyl.domains.crypto.data.derivatives_fetcher import (
                 DerivativesFetcher,
@@ -373,12 +376,18 @@ def create_live_trader(
             macro_fetcher = MacroFetcher()
         except Exception:
             pass
+        try:
+            from sibyl.domains.crypto.data.fear_greed_fetcher import FearGreedFetcher
+            fear_greed_fetcher = FearGreedFetcher()
+        except Exception:
+            pass
 
         crypto_price_service = CryptoPriceService(
             store, fetcher=fetcher, interval=interval,
             derivatives_fetcher=derivatives_fetcher,
             iv_fetcher=iv_fetcher,
             macro_fetcher=macro_fetcher,
+            fear_greed_fetcher=fear_greed_fetcher,
         )
         crypto_price_service.preload(["BTC", "ETH"])
         crypto_price_service.preload_supplementary(["BTC", "ETH"])
@@ -508,7 +517,8 @@ def create_live_trader(
                 except RuntimeError:
                     pass  # No event loop — prices update on first poll
 
-    # Load PnL checkpoint if available
+    # Load PnL checkpoint and signal registry if available
+    signal_registry: dict[str, dict] = {}
     if trader_config.checkpoint_path:
         try:
             pnl_tracker = PnLTracker.from_checkpoint(trader_config.checkpoint_path)
@@ -535,6 +545,20 @@ def create_live_trader(
         except FileNotFoundError:
             logger.info("No checkpoint at %s, starting fresh", trader_config.checkpoint_path)
 
+        # Load signal registry for settlement pairing
+        import json
+
+        reg_path = Path(trader_config.checkpoint_path).parent / "signal_registry.json"
+        if reg_path.is_file():
+            try:
+                signal_registry = json.loads(reg_path.read_text())
+                logger.info(
+                    "Loaded signal registry (%d entries) from %s",
+                    len(signal_registry), reg_path,
+                )
+            except Exception:
+                logger.warning("Failed to load signal registry", exc_info=True)
+
     trader = LiveTrader(
         config=trader_config,
         client=client,
@@ -547,6 +571,7 @@ def create_live_trader(
         alert_manager=alert_manager,
         reconciler=reconciler,
         price_feed=price_feed,
+        signal_registry=signal_registry,
     )
 
     if contract_refresher is not None:

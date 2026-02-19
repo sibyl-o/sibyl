@@ -69,8 +69,9 @@ class TestFetchAll:
 
 
 class TestMissingAPIKey:
-    async def test_missing_api_key_raises(self):
+    async def test_missing_api_key_raises(self, monkeypatch):
         """No API key raises ValueError."""
+        monkeypatch.delenv("FRED_API_KEY", raising=False)
         fetcher = MacroFetcher(api_key="")
         with pytest.raises(ValueError, match="FRED_API_KEY"):
             await fetcher.fetch_series("VIXCLS")

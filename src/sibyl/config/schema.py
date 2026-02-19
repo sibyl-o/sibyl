@@ -73,6 +73,8 @@ class DirectionalStrategyConfig:
     group_kelly_cap: float = 0.15
     portfolio_kelly_cap: float = 0.25
     cross_group_correlation: float = 0.7
+    # Vol-targeting: scale Kelly by vol_target / realized_vol (0 = disabled)
+    vol_target: float = 0.0
 
 
 @dataclass
@@ -152,6 +154,7 @@ class TraderConfig:
     """Live trader runtime configuration (maps to [trader] in TOML)."""
 
     mode: str = "paper"
+    domain: str = ""
     poll_interval_seconds: float = 5.0
     equity_snapshot_interval_seconds: float = 60.0
     max_contracts_per_cycle: int = 50

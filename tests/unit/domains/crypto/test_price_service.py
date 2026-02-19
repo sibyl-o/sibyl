@@ -329,3 +329,34 @@ class TestRefreshMacro:
         )
         await service.refresh_macro()
         assert macro_fetcher.fetch_series.call_count == 5  # All MACRO_SERIES
+
+
+# ── Data freshness ────────────────────────────────────────
+
+
+class TestGetDataFreshness:
+    def test_returns_none_when_never_refreshed(self):
+        """All sources return None when never refreshed."""
+        store = _make_store()
+        service = CryptoPriceService(store)
+
+        freshness = service.get_data_freshness()
+        assert freshness["ohlcv"] is None
+        assert freshness["derivatives"] is None
+        assert freshness["iv"] is None
+        assert freshness["macro"] is None
+
+    async def test_returns_seconds_when_refreshed(self):
+        """OHLCV freshness returns seconds since last refresh."""
+        store = _make_store(_make_ohlcv(10))
+        fetcher = AsyncMock()
+        fetcher.fetch_klines.return_value = []
+
+        service = CryptoPriceService(store, fetcher=fetcher)
+        await service.refresh("BTC")
+
+        freshness = service.get_data_freshness()
+        assert freshness["ohlcv"] is not None
+        assert isinstance(freshness["ohlcv"], float)
+        # Should be very recent (less than 5 seconds)
+        assert freshness["ohlcv"] < 5.0

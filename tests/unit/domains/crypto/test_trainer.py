@@ -135,7 +135,7 @@ class TestMLPipelineE2E:
         assert (model_dir / "model.json").exists()
         assert (model_dir / "features.json").exists()
         feature_names = json.loads((model_dir / "features.json").read_text())
-        assert len(feature_names) == 38
+        assert len(feature_names) == 53
 
         # Load into CryptoPredictionModel
         model = CryptoPredictionModel(model_dir=str(model_dir))
@@ -172,7 +172,7 @@ class TestMLPipelineE2E:
 
         assert result["model_type"] == "crypto_ml"
         assert 0.01 <= result["probability"] <= 0.99
-        assert result["n_features"] == 38
+        assert result["n_features"] == 53
 
     def test_plugin_loads_trained_model(self, tmp_path):
         """DomainPlugin.get_model() loads trained XGBoost when available."""

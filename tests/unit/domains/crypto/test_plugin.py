@@ -65,7 +65,25 @@ class TestCryptoPredictionContext:
         assert "prices" in ctx
         assert "as_of" in ctx
         assert len(ctx["prices"]) == 1
-        price_service.get_prices.assert_called_once_with("BTC")
+        # Called twice: once for BTC (primary), once for ETH (cross-asset)
+        assert price_service.get_prices.call_count == 2
+        price_service.get_prices.assert_any_call("BTC")
+        price_service.get_prices.assert_any_call("ETH")
+
+    def test_cross_asset_prices_in_context(self):
+        price_service = MagicMock()
+        price_service.get_prices.return_value = pd.DataFrame({
+            "timestamp": pd.to_datetime(["2026-02-14"]),
+            "open": [95000.0], "high": [96000.0], "low": [94000.0],
+            "close": [95500.0], "volume": [1000.0],
+        })
+        plugin = CryptoDomainPlugin(price_service=price_service)
+        metadata = ContractMetadata(
+            domain="crypto", contract_type="price_above", raw_id="KXBTC-260215-T95000",
+            extra={"asset": "BTC", "strike": 95000},
+        )
+        ctx = plugin.get_prediction_context(metadata)
+        assert "cross_asset_prices" in ctx
 
     def test_empty_when_service_returns_empty(self):
         price_service = MagicMock()
@@ -107,7 +125,10 @@ class TestCryptoPredictionContext:
             extra={"asset": "ETH", "strike": 3000},
         )
         plugin.get_prediction_context(metadata)
-        price_service.get_prices.assert_called_once_with("ETH")
+        # Called twice: once for ETH (primary), once for BTC (cross-asset)
+        assert price_service.get_prices.call_count == 2
+        price_service.get_prices.assert_any_call("ETH")
+        price_service.get_prices.assert_any_call("BTC")
 
 
 class TestRegistryIntegration:
