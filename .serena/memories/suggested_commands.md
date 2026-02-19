@@ -42,9 +42,15 @@ uv run sibyl validate --signal <json>
 uv run sibyl config --show
 uv run sibyl markets scan --demo          # Scan Kalshi for NFL markets
 uv run sibyl markets event KXSB-26 --demo # Inspect single event
-uv run sibyl fetch-data --assets BTC,ETH  # Fetch OHLCV + derivatives + IV + macro
-uv run sibyl train crypto                 # Train crypto model (38 features)
+uv run sibyl fetch-data --assets BTC,ETH  # Fetch OHLCV + derivatives + IV + macro + F&G
+uv run sibyl train crypto                 # Train crypto model (53 features)
+uv run sibyl train crypto --tune          # Train with hyperparameter grid search
+uv run sibyl train crypto --mlflow --experiment my-exp  # Train with MLflow tracking
+uv run sibyl train crypto --include-fg    # Include Fear & Greed features (opt-in)
 uv run sibyl backtest crypto              # Walk-forward backtest
+uv run sibyl flow crypto-data --assets BTC,ETH  # Prefect: parallel data fetch
+uv run sibyl flow crypto-train --val-year 2025  # Prefect: fetch → train → evaluate
+uv run sibyl flow crypto-daily            # Prefect: daily fetch + conditional retrain
 uv run sibyl report --config configs/paper_crypto.toml  # Performance report
 uv run sibyl soak --config configs/paper_crypto.toml    # Soak test
 uv run sibyl version
@@ -58,6 +64,10 @@ uv pip install -e ".[dev]"
 # Install with specific extras
 uv pip install -e ".[nfl]"
 uv pip install -e ".[claude]"
+uv pip install -e ".[prefect]"   # Prefect workflow orchestration
+uv pip install -e ".[duckdb]"    # DuckDB analytics layer
+# mlflow: install separately (conflicts with pyarrow>=23)
+pip install mlflow>=2.10
 ```
 
 ## Git

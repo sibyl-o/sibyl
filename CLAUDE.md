@@ -56,6 +56,7 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | `src/sibyl/config/` | TOML config loader, schema (incl. TraderConfig) |
 | `src/sibyl/cli/` | Typer CLI entry point, component factory, `sibyl markets` command |
 | `src/sibyl/monitoring/report.py` | Performance reporting: checkpoint + trade log → summary stats |
+| `src/sibyl/integrations/` | Optional integrations: MLflow tracking, DuckDB analytics, Prefect workflows |
 | `deploy/` | Production deploy: systemd units, post-receive hook, bootstraps (full + crypto-only), PG tuning |
 
 ## Key Classes
@@ -125,7 +126,8 @@ Simple commit messages. NEVER add Co-Authored-By or AI attribution headers.
 
 Core: httpx, websockets, cryptography, typer, rich, tomli
 ML/Data: xgboost, pandas, numpy, scikit-learn, pyarrow
-Optional: anthropic (Claude signal validator), pytest/ruff/mypy (dev)
+Optional: anthropic (Claude signal validator), prefect (workflows), duckdb (analytics), mlflow (experiment tracking — install separately, conflicts w/ pyarrow>=23)
+Dev: pytest, ruff, mypy
 
 ## Data Ingestion
 
@@ -147,17 +149,18 @@ Optional: anthropic (Claude signal validator), pytest/ruff/mypy (dev)
 - nflfastR writes R `logical` → PostgreSQL `boolean` (not int) — UNION queries must match types
 - All R scripts use delete-season-then-insert pattern for idempotent loads
 
-## Stats (Sessions 1-25)
+## Stats (Sessions 1-26)
 
-- 115 source files (107 Python + 7 R + 1 SQL) + 20 deploy files, ~29K LOC src, ~24K LOC tests
-- 1511 unit tests + 58 integration tests (all passing)
+- 119 source files (111 Python + 7 R + 1 SQL) + 20 deploy files, ~31K LOC src, ~26K LOC tests
+- 1554 unit tests + 58 integration tests (all passing)
 - Integration tests excluded by default (`addopts`), opt-in via `uv run pytest -m integration`
 - ruff src: 0 errors
 - 2 domains: NFL (19 DB tables + 1 view, XGBoost), Crypto (BS baseline + XGBoost + Platt, parquet store)
-- Trained models: NFL v3 (418 features, 62.9% win acc, 0.691 AUC), Crypto v4 (53 features, 79.4% acc, 0.883 AUC)
+- Trained models: NFL v3 (418 features, 62.9% win acc, 0.691 AUC), Crypto v3 (51 features, 79.9% acc, 0.885 AUC) — production
 - Production infra: 8 systemd units, deploy hook, 2 bootstrap scripts (full + crypto-only), PG tuning
 - Strategy layer: domain-agnostic via DomainRegistry routing + domain context injection
 - Observability: signal metadata (JSONL), settlement-outcome pairing, calibration analysis (ECE), per-asset/daily P&L
+- Integrations: MLflow experiment tracking, DuckDB query engine, Prefect workflow orchestration (all optional)
 
 ## Documentation Sync
 

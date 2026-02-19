@@ -29,7 +29,11 @@ sibyl ingest nfl injuries --seasons 2021,2022,2023,2024,2025
 sibyl ingest crypto prices                        # Fetch BTC+ETH OHLCV from Binance
 sibyl fetch-data --assets BTC,ETH --start 2020-01-01  # Fetch OHLCV + derivatives + IV + macro
 sibyl train crypto --data-dir data/crypto --val-season 2025
+sibyl train crypto --tune --mlflow --experiment my-exp  # Hyperparameter search + MLflow tracking
 sibyl backtest crypto --start-year 2022 --end-year 2025
+sibyl flow crypto-data --assets BTC,ETH                 # Prefect: parallel data fetch with retries
+sibyl flow crypto-train --val-year 2025                 # Prefect: fetch → train → evaluate
+sibyl flow crypto-daily                                 # Prefect: daily fetch + conditional retrain
 sibyl report --config configs/paper_crypto.toml    # Generate performance report
 sibyl soak --config configs/paper_crypto.toml      # Run soak test (paper trading validation)
 sibyl markets scan --domain crypto                # Discover live crypto markets on Kalshi

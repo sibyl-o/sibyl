@@ -30,6 +30,8 @@ nfl = [
     "numpy>=1.24",
     "pandas>=2.0",
 ]
+prefect = ["prefect>=3.0"]
+duckdb = ["duckdb>=1.1"]
 prod = [
     "sibyl[nfl,claude]",
 ]

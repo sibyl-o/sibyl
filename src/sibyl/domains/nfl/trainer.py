@@ -267,6 +267,7 @@ class NFLModelTrainer:
         *,
         hyperparams: dict[str, Any] | None = None,
         progress_cb: Any = None,
+        tracker: Any = None,
     ) -> dict[str, Any]:
         """Run the full training pipeline.
 
@@ -275,6 +276,7 @@ class NFLModelTrainer:
             val_season: Season to hold out for validation
             hyperparams: Optional XGBoost hyperparameters (overrides defaults)
             progress_cb: Optional callback(current, total) for progress
+            tracker: Optional MLflow tracker for experiment logging
 
         Returns:
             Dictionary with evaluation metrics
@@ -386,6 +388,21 @@ class NFLModelTrainer:
         metrics["win_auc"] = round(float(roc_auc_score(y_val["home_win"], win_probs)), 4)
         metrics["win_brier"] = round(float(brier_score_loss(y_val["home_win"], win_probs)), 4)
 
+        # Collect feature importance from win_prob model (primary)
+        feature_importance = {
+            f: float(v)
+            for f, v in zip(feature_names, win_prob_model.feature_importances_)
+        }
+
+        # Log to MLflow tracker if provided
+        if tracker is not None:
+            try:
+                tracker.log_params(params)
+                tracker.log_metrics(metrics)
+                tracker.log_feature_importance(feature_importance)
+            except Exception:
+                logger.warning("MLflow logging failed", exc_info=True)
+
         # Save artifacts
         self.output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -395,6 +412,13 @@ class NFLModelTrainer:
 
         with open(self.output_dir / "feature_names.json", "w") as f:
             json.dump(feature_names, f, indent=2)
+
+        # Save feature importance
+        sorted_importance = dict(
+            sorted(feature_importance.items(), key=lambda x: x[1], reverse=True)
+        )
+        with open(self.output_dir / "feature_importance.json", "w") as f:
+            json.dump(sorted_importance, f, indent=2)
 
         metadata = {
             "train_seasons": seasons,
@@ -416,4 +440,12 @@ class NFLModelTrainer:
             "win_acc=%.1f%%, saved to %s",
             spread_mae, total_mae, metrics["win_accuracy"] * 100, self.output_dir,
         )
+
+        # Log artifacts to MLflow
+        if tracker is not None:
+            try:
+                tracker.log_artifacts_dir(str(self.output_dir))
+            except Exception:
+                logger.warning("MLflow artifact logging failed", exc_info=True)
+
         return metrics

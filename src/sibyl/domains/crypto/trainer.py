@@ -13,6 +13,7 @@ Usage:
 
 from __future__ import annotations
 
+import itertools
 import json
 import logging
 import math
@@ -37,6 +38,23 @@ _EXPIRY_DAYS = [1, 3, 7, 14]
 # Decay halflife in days
 _DECAY_HALFLIFE_DAYS = 180
 
+# Default XGBoost hyperparameters
+_DEFAULT_PARAMS = {
+    "n_estimators": 300,
+    "max_depth": 6,
+    "learning_rate": 0.05,
+    "subsample": 0.8,
+    "colsample_bytree": 0.8,
+    "min_child_weight": 5,
+}
+
+# Hyperparameter grid for tuning
+_PARAM_GRID = {
+    "max_depth": [5, 6, 7],
+    "gamma": [0, 0.1, 0.5],
+    "min_child_weight": [3, 5, 10],
+}
+
 
 class CryptoModelTrainer:
     """Train XGBoost classifier for crypto binary contracts."""
@@ -60,6 +78,10 @@ class CryptoModelTrainer:
         strike_pcts: list[float] | None = None,
         expiry_days: list[int] | None = None,
         progress_cb: Any = None,
+        min_feature_importance: float = 0.005,
+        include_fear_greed: bool = False,
+        tune: bool = False,
+        tracker: Any = None,
     ) -> dict[str, Any]:
         """Train a model on historical crypto data.
 
@@ -69,6 +91,10 @@ class CryptoModelTrainer:
             strike_pcts: Strike grid as fractions of spot price.
             expiry_days: Expiry horizons in days.
             progress_cb: Optional callback(current, total) for progress.
+            min_feature_importance: Prune features below this threshold (0 = no pruning).
+            include_fear_greed: Include Fear & Greed features (default: False).
+            tune: Run hyperparameter grid search with temporal CV.
+            tracker: Optional MLflow tracker for experiment logging.
 
         Returns:
             Dict of evaluation metrics.
@@ -87,7 +113,10 @@ class CryptoModelTrainer:
 
         # Generate training samples
         logger.info("Generating training samples...")
-        samples = self._generate_samples(assets, strike_pcts, expiry_days, progress_cb)
+        samples = self._generate_samples(
+            assets, strike_pcts, expiry_days, progress_cb,
+            include_fear_greed=include_fear_greed,
+        )
 
         if samples.empty:
             raise ValueError("No training samples generated. Check data availability.")
@@ -118,15 +147,22 @@ class CryptoModelTrainer:
         # Sample weights: exponential decay
         weights = self._compute_weights(train_df["as_of"])
 
-        # Train XGBoost
+        # Hyperparameter selection
+        if tune:
+            logger.info("Running hyperparameter grid search...")
+            best_params = self._tune_hyperparams(
+                samples, feature_cols, val_year, weights_series=train_df["as_of"],
+            )
+            params = {**_DEFAULT_PARAMS, **best_params}
+            logger.info("Best params from tuning: %s", best_params)
+        else:
+            params = dict(_DEFAULT_PARAMS)
+
+        # Train XGBoost with early stopping
         logger.info("Training XGBoost (%d features)...", len(feature_cols))
         model = xgb.XGBClassifier(
-            n_estimators=300,
-            max_depth=6,
-            learning_rate=0.05,
-            subsample=0.8,
-            colsample_bytree=0.8,
-            min_child_weight=5,
+            **params,
+            early_stopping_rounds=15,
             eval_metric="logloss",
             random_state=42,
         )
@@ -136,6 +172,61 @@ class CryptoModelTrainer:
             eval_set=[(X_val, y_val)],
             verbose=False,
         )
+
+        best_iteration = getattr(model, "best_iteration", params["n_estimators"])
+        logger.info(
+            "Early stopping: used %d/%d trees",
+            best_iteration + 1, params["n_estimators"],
+        )
+
+        # Feature importance pruning
+        importance = {
+            f: float(v) for f, v in zip(feature_cols, model.feature_importances_)
+        }
+        pruned_features = feature_cols  # Default: all features
+
+        if min_feature_importance > 0:
+            pruned_features = [
+                f for f in feature_cols
+                if importance.get(f, 0) >= min_feature_importance
+            ]
+            n_pruned = len(feature_cols) - len(pruned_features)
+
+            if n_pruned > 0 and len(pruned_features) >= 5:
+                logger.info(
+                    "Pruning %d/%d features below %.4f importance, retraining...",
+                    n_pruned, len(feature_cols), min_feature_importance,
+                )
+
+                pruned_idx = [feature_cols.index(f) for f in pruned_features]
+                X_train_p = X_train[:, pruned_idx]
+                X_val_p = X_val[:, pruned_idx]
+
+                model = xgb.XGBClassifier(
+                    **params,
+                    early_stopping_rounds=15,
+                    eval_metric="logloss",
+                    random_state=42,
+                )
+                model.fit(
+                    X_train_p, y_train,
+                    sample_weight=weights,
+                    eval_set=[(X_val_p, y_val)],
+                    verbose=False,
+                )
+
+                # Update importance for pruned model
+                importance = {
+                    f: float(v)
+                    for f, v in zip(pruned_features, model.feature_importances_)
+                }
+                X_val = X_val_p
+
+                best_iteration = getattr(model, "best_iteration", params["n_estimators"])
+                logger.info(
+                    "Retrained with %d features, %d/%d trees",
+                    len(pruned_features), best_iteration + 1, params["n_estimators"],
+                )
 
         # Evaluate
         y_pred_proba = model.predict_proba(X_val)[:, 1]
@@ -151,20 +242,121 @@ class CryptoModelTrainer:
             "log_loss": float(log_loss(y_val, y_pred_proba)),
             "n_train": len(train_df),
             "n_val": len(val_df),
-            "n_features": len(feature_cols),
+            "n_features": len(pruned_features),
+            "n_features_original": len(feature_cols),
+            "n_pruned": len(feature_cols) - len(pruned_features),
+            "best_iteration": best_iteration,
             "val_year": val_year,
             "assets": assets,
         }
+
+        if tune:
+            metrics["tuned_params"] = best_params
 
         logger.info(
             "Training complete: accuracy=%.3f, AUC=%.3f, Brier=%.4f",
             metrics["accuracy"], metrics["auc"], metrics["brier"],
         )
 
+        # Log to MLflow tracker if provided
+        if tracker is not None:
+            try:
+                tracker.log_params(params)
+                tracker.log_metrics(metrics)
+                tracker.log_feature_importance(importance)
+            except Exception:
+                logger.warning("MLflow logging failed", exc_info=True)
+
         # Save model
-        self._save_model(model, feature_cols, metrics, platt_params)
+        self._save_model(model, pruned_features, metrics, platt_params, importance)
+
+        # Log artifacts to MLflow
+        if tracker is not None:
+            try:
+                tracker.log_artifacts_dir(str(self._output_dir))
+            except Exception:
+                logger.warning("MLflow artifact logging failed", exc_info=True)
 
         return metrics
+
+    def _tune_hyperparams(
+        self,
+        samples: pd.DataFrame,
+        feature_cols: list[str],
+        val_year: int,
+        *,
+        weights_series: pd.Series | None = None,
+    ) -> dict[str, Any]:
+        """Run temporal CV grid search over _PARAM_GRID.
+
+        Uses expanding-window cross-validation:
+            Fold 1: train up to val_year-2, val on val_year-1
+            Fold 2: train up to val_year-1, val on val_year
+
+        Returns best hyperparameters by mean AUC.
+        """
+        import xgboost as xgb
+        from sklearn.metrics import roc_auc_score
+
+        fold_years = [val_year - 1, val_year]
+        keys = list(_PARAM_GRID.keys())
+        combos = list(itertools.product(*[_PARAM_GRID[k] for k in keys]))
+
+        best_auc = -1.0
+        best_params: dict[str, Any] = {}
+
+        for combo in combos:
+            override = dict(zip(keys, combo))
+            fold_aucs = []
+
+            for fold_val_year in fold_years:
+                fold_val_start = pd.Timestamp(datetime(fold_val_year, 1, 1, tzinfo=UTC))
+                fold_val_end = pd.Timestamp(datetime(fold_val_year + 1, 1, 1, tzinfo=UTC))
+
+                fold_train = samples[samples["as_of"] < fold_val_start]
+                fold_val = samples[
+                    (samples["as_of"] >= fold_val_start)
+                    & (samples["as_of"] < fold_val_end)
+                ]
+
+                if fold_train.empty or fold_val.empty:
+                    continue
+
+                X_tr = fold_train[feature_cols].values
+                y_tr = fold_train["label"].values
+                X_v = fold_val[feature_cols].values
+                y_v = fold_val["label"].values
+
+                w = self._compute_weights(fold_train["as_of"])
+
+                model = xgb.XGBClassifier(
+                    **{**_DEFAULT_PARAMS, **override},
+                    early_stopping_rounds=15,
+                    eval_metric="logloss",
+                    random_state=42,
+                )
+                model.fit(
+                    X_tr, y_tr,
+                    sample_weight=w,
+                    eval_set=[(X_v, y_v)],
+                    verbose=False,
+                )
+
+                proba = model.predict_proba(X_v)[:, 1]
+                try:
+                    auc = roc_auc_score(y_v, proba)
+                    fold_aucs.append(auc)
+                except ValueError:
+                    pass
+
+            if fold_aucs:
+                mean_auc = np.mean(fold_aucs)
+                if mean_auc > best_auc:
+                    best_auc = mean_auc
+                    best_params = override
+
+        logger.info("Grid search best AUC=%.4f with params=%s", best_auc, best_params)
+        return best_params
 
     def _generate_samples(
         self,
@@ -172,6 +364,8 @@ class CryptoModelTrainer:
         strike_pcts: list[float],
         expiry_days: list[int],
         progress_cb: Any = None,
+        *,
+        include_fear_greed: bool = False,
     ) -> pd.DataFrame:
         """Generate labeled training samples from price data.
 
@@ -191,8 +385,8 @@ class CryptoModelTrainer:
             if not mdf.empty:
                 macro_data[sid] = mdf
 
-        # Fear & Greed data — asset-independent, load once
-        fear_greed_df = self._store.load_fear_greed()
+        # Fear & Greed data — asset-independent, load once (opt-in)
+        fear_greed_df = self._store.load_fear_greed() if include_fear_greed else pd.DataFrame()
 
         # Pre-load all asset prices for cross-asset features
         all_prices: dict[str, pd.DataFrame] = {}
@@ -375,6 +569,7 @@ class CryptoModelTrainer:
         feature_names: list[str],
         metrics: dict[str, Any],
         platt_params: dict[str, float] | None = None,
+        feature_importance: dict[str, float] | None = None,
     ) -> None:
         """Save model artifacts to output directory."""
         self._output_dir.mkdir(parents=True, exist_ok=True)
@@ -396,5 +591,15 @@ class CryptoModelTrainer:
             platt_path = self._output_dir / "platt.json"
             platt_path.write_text(json.dumps(platt_params, indent=2))
             logger.info("Platt calibration saved to %s", platt_path)
+
+        # Save feature importance
+        if feature_importance is not None:
+            importance_path = self._output_dir / "feature_importance.json"
+            # Sort by importance descending for readability
+            sorted_importance = dict(
+                sorted(feature_importance.items(), key=lambda x: x[1], reverse=True)
+            )
+            importance_path.write_text(json.dumps(sorted_importance, indent=2))
+            logger.info("Feature importance saved to %s", importance_path)
 
         logger.info("Model saved to %s", self._output_dir)

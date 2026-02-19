@@ -150,6 +150,22 @@ class ClaudeValidatorConfig:
 
 
 @dataclass
+class MLflowConfig:
+    """MLflow experiment tracking configuration."""
+
+    enabled: bool = False
+    tracking_uri: str = ""  # Empty = default local ./mlruns
+    experiment_name: str = "sibyl-training"
+
+
+@dataclass
+class IntegrationsConfig:
+    """Optional integrations configuration."""
+
+    mlflow: MLflowConfig = field(default_factory=MLflowConfig)
+
+
+@dataclass
 class TraderConfig:
     """Live trader runtime configuration (maps to [trader] in TOML)."""
 
@@ -180,5 +196,6 @@ class SibylConfig:
     monitoring: MonitoringConfig = field(default_factory=MonitoringConfig)
     domains: dict[str, DomainConfig] = field(default_factory=dict)
     claude_validator: ClaudeValidatorConfig = field(default_factory=ClaudeValidatorConfig)
+    integrations: IntegrationsConfig = field(default_factory=IntegrationsConfig)
     trader: TraderConfig = field(default_factory=TraderConfig)
     paper_mode: bool = True  # Default to paper trading (safe)

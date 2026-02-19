@@ -688,10 +688,20 @@ def train(
     val_season: int = typer.Option(2025, help="Validation season/year (temporal holdout)"),
     output: str | None = typer.Option(None, help="Output directory for model artifacts"),
     data_dir: str = typer.Option("data/crypto", help="Data directory (crypto)"),
+    mlflow: bool = typer.Option(False, "--mlflow", help="Enable MLflow experiment tracking"),
+    experiment: str = typer.Option("sibyl-training", help="MLflow experiment name"),
+    tune: bool = typer.Option(False, "--tune", help="Run hyperparameter grid search"),
+    include_fg: bool = typer.Option(
+        False, "--include-fg", help="Include Fear & Greed features (crypto)",
+    ),
 ) -> None:
     """Train prediction models for a domain."""
     if domain == "crypto":
-        _train_crypto(val_year=val_season, output=output, data_dir=data_dir)
+        _train_crypto(
+            val_year=val_season, output=output, data_dir=data_dir,
+            mlflow=mlflow, experiment=experiment,
+            tune=tune, include_fg=include_fg,
+        )
         return
 
     if domain != "nfl":
@@ -764,6 +774,10 @@ def _train_crypto(
     val_year: int = 2025,
     output: str | None = None,
     data_dir: str = "data/crypto",
+    mlflow: bool = False,
+    experiment: str = "sibyl-training",
+    tune: bool = False,
+    include_fg: bool = False,
 ) -> None:
     """Train crypto XGBoost model."""
     from sibyl.domains.crypto.trainer import CryptoModelTrainer
@@ -774,7 +788,28 @@ def _train_crypto(
     console.print(f"  Data dir:   [cyan]{data_dir}[/]")
     console.print(f"  Validation: [cyan]{val_year}[/]")
     console.print(f"  Output:     [cyan]{output_dir}[/]")
+    if tune:
+        console.print("  Tuning:     [cyan]enabled[/]")
+    if include_fg:
+        console.print("  Fear&Greed: [cyan]included[/]")
+    if mlflow:
+        console.print(f"  MLflow:     [cyan]{experiment}[/]")
     console.print()
+
+    # Set up MLflow tracker
+    tracker = None
+    tracker_ctx = None
+    if mlflow:
+        from sibyl.integrations import has_mlflow
+        if not has_mlflow():
+            console.print("[red]MLflow not installed. Run: uv pip install 'sibyl[mlflow]'[/]")
+            raise typer.Exit(1)
+        from sibyl.integrations.mlflow_tracking import SibylMLflowTracker
+        tracker_ctx = SibylMLflowTracker(
+            experiment_name=experiment,
+            run_name=Path(output_dir).name,
+            tags={"domain": "crypto", "val_year": str(val_year)},
+        )
 
     trainer = CryptoModelTrainer(data_dir=data_dir, output_dir=output_dir)
 
@@ -788,7 +823,18 @@ def _train_crypto(
                             description=f"Processing ({current}/{total})")
 
         try:
-            metrics = trainer.train(val_year=val_year, progress_cb=progress_cb)
+            if tracker_ctx is not None:
+                with tracker_ctx as tracker:
+                    metrics = trainer.train(
+                        val_year=val_year, progress_cb=progress_cb,
+                        tune=tune, include_fear_greed=include_fg,
+                        tracker=tracker,
+                    )
+            else:
+                metrics = trainer.train(
+                    val_year=val_year, progress_cb=progress_cb,
+                    tune=tune, include_fear_greed=include_fg,
+                )
         except Exception as e:
             console.print(f"[red]Training failed: {e}[/]")
             raise typer.Exit(1) from e
@@ -1298,6 +1344,88 @@ def fetch_data(
     except Exception as e:
         console.print(f"\n[red]Fetch failed: {e}[/]")
         raise typer.Exit(1) from e
+
+
+@app.command()
+def flow(
+    name: str = typer.Argument(help="Flow name: crypto-data, crypto-train, crypto-daily"),
+    assets: str = typer.Option("BTC,ETH", help="Comma-separated assets"),
+    start: str = typer.Option("2020-01-01", help="Start date (YYYY-MM-DD)"),
+    val_year: int = typer.Option(2025, help="Validation year (for train flow)"),
+    output: str = typer.Option("models/crypto_v5", help="Output dir (for train flow)"),
+    data_dir: str = typer.Option("data/crypto", help="Data directory"),
+    staleness_days: int = typer.Option(7, help="Model staleness threshold (for daily flow)"),
+    model_dir: str = typer.Option("models/crypto_latest", help="Model dir (for daily flow)"),
+    tune: bool = typer.Option(False, "--tune", help="Run hyperparameter tuning (train flow)"),
+    mlflow_enabled: bool = typer.Option(
+        False, "--mlflow", help="Enable MLflow tracking (train flow)",
+    ),
+    experiment: str = typer.Option("sibyl-training", help="MLflow experiment name"),
+) -> None:
+    """Run Prefect-orchestrated workflows."""
+    from sibyl.integrations import has_prefect
+
+    if not has_prefect():
+        console.print("[red]Prefect not installed. Run: uv pip install 'sibyl[prefect]'[/]")
+        raise typer.Exit(1)
+
+    asset_list = [a.strip().upper() for a in assets.split(",")]
+
+    if name == "crypto-data":
+        from sibyl.integrations.prefect_flows import crypto_data_flow
+
+        console.print("[bold green]Sibyl Flow[/] — crypto-data")
+        console.print(f"  Assets: [cyan]{asset_list}[/]")
+        console.print(f"  Start:  [cyan]{start}[/]")
+        console.print()
+        result = crypto_data_flow(assets=asset_list, data_dir=data_dir, start=start)
+        for key, value in sorted(result.items()):
+            console.print(f"  {key}: [cyan]{value}[/] records")
+
+    elif name == "crypto-train":
+        from sibyl.integrations.prefect_flows import crypto_train_flow
+
+        console.print("[bold green]Sibyl Flow[/] — crypto-train")
+        console.print(f"  Val year: [cyan]{val_year}[/]")
+        console.print(f"  Output:   [cyan]{output}[/]")
+        if tune:
+            console.print("  Tuning:   [cyan]enabled[/]")
+        if mlflow_enabled:
+            console.print(f"  MLflow:   [cyan]{experiment}[/]")
+        console.print()
+        metrics = crypto_train_flow(
+            val_year=val_year, output=output, data_dir=data_dir,
+            tune=tune, mlflow=mlflow_enabled, experiment=experiment,
+        )
+        for key, value in sorted(metrics.items()):
+            if isinstance(value, float):
+                console.print(f"  {key}: [cyan]{value:.4f}[/]")
+            else:
+                console.print(f"  {key}: [cyan]{value}[/]")
+
+    elif name == "crypto-daily":
+        from sibyl.integrations.prefect_flows import crypto_daily_flow
+
+        console.print("[bold green]Sibyl Flow[/] — crypto-daily")
+        console.print(f"  Model dir:      [cyan]{model_dir}[/]")
+        console.print(f"  Staleness days: [cyan]{staleness_days}[/]")
+        console.print()
+        result = crypto_daily_flow(
+            data_dir=data_dir, model_dir=model_dir,
+            staleness_days=staleness_days,
+        )
+        console.print(f"  Retrained: [cyan]{result['retrained']}[/]")
+        if result.get("metrics"):
+            for key, value in sorted(result["metrics"].items()):
+                if isinstance(value, float):
+                    console.print(f"  {key}: [cyan]{value:.4f}[/]")
+
+    else:
+        console.print(f"[red]Unknown flow: {name}[/]")
+        console.print("Valid flows: crypto-data, crypto-train, crypto-daily")
+        raise typer.Exit(1)
+
+    console.print("\n[bold green]Flow complete![/]")
 
 
 @app.command()

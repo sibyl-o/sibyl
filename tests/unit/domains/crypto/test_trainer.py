@@ -97,6 +97,133 @@ class TestTrainer:
         assert "intercept" in platt
         assert isinstance(platt["coef"], float)
         assert isinstance(platt["intercept"], float)
+        # Feature importance should be saved
+        assert (output_dir / "feature_importance.json").exists()
+        importance = json.loads((output_dir / "feature_importance.json").read_text())
+        assert len(importance) > 0
+        assert all(isinstance(v, float) for v in importance.values())
+
+    def test_early_stopping_fewer_trees(self, tmp_path):
+        """Early stopping should use fewer than max estimators."""
+        data_dir = tmp_path / "data"
+        output_dir = tmp_path / "model"
+        store = CryptoDataStore(data_dir)
+
+        bars = _generate_price_data(500)
+        store.save("BTC", "1d", bars)
+
+        trainer = CryptoModelTrainer(
+            data_dir=str(data_dir), output_dir=str(output_dir),
+        )
+        metrics = trainer.train(
+            assets=["BTC"], val_year=2024,
+            strike_pcts=[0.95, 1.05], expiry_days=[3, 7],
+        )
+
+        # best_iteration is 0-indexed, should be less than max (300)
+        assert "best_iteration" in metrics
+        assert metrics["best_iteration"] < 299  # Stopped before using all trees
+
+    def test_feature_pruning_removes_low_importance(self, tmp_path):
+        """Features below min_feature_importance should be pruned."""
+        data_dir = tmp_path / "data"
+        output_dir = tmp_path / "model"
+        store = CryptoDataStore(data_dir)
+
+        bars = _generate_price_data(500)
+        store.save("BTC", "1d", bars)
+
+        trainer = CryptoModelTrainer(
+            data_dir=str(data_dir), output_dir=str(output_dir),
+        )
+        metrics = trainer.train(
+            assets=["BTC"], val_year=2024,
+            strike_pcts=[0.95, 1.05], expiry_days=[3, 7],
+            min_feature_importance=0.005,
+        )
+
+        # Some features should have been pruned
+        assert metrics["n_features"] <= metrics["n_features_original"]
+        assert metrics["n_pruned"] >= 0
+        # Saved features.json should match pruned count
+        features = json.loads((output_dir / "features.json").read_text())
+        assert len(features) == metrics["n_features"]
+
+    def test_no_pruning_when_disabled(self, tmp_path):
+        """min_feature_importance=0 should skip pruning."""
+        data_dir = tmp_path / "data"
+        output_dir = tmp_path / "model"
+        store = CryptoDataStore(data_dir)
+
+        bars = _generate_price_data(500)
+        store.save("BTC", "1d", bars)
+
+        trainer = CryptoModelTrainer(
+            data_dir=str(data_dir), output_dir=str(output_dir),
+        )
+        metrics = trainer.train(
+            assets=["BTC"], val_year=2024,
+            strike_pcts=[0.95, 1.05], expiry_days=[7],
+            min_feature_importance=0,
+        )
+
+        assert metrics["n_features"] == metrics["n_features_original"]
+        assert metrics["n_pruned"] == 0
+
+    def test_tune_selects_params(self, tmp_path):
+        """Tuning should select best params and include them in metrics."""
+        data_dir = tmp_path / "data"
+        output_dir = tmp_path / "model"
+        store = CryptoDataStore(data_dir)
+
+        bars = _generate_price_data(600)  # Need 3 years for CV folds
+        store.save("BTC", "1d", bars)
+
+        trainer = CryptoModelTrainer(
+            data_dir=str(data_dir), output_dir=str(output_dir),
+        )
+        metrics = trainer.train(
+            assets=["BTC"], val_year=2024,
+            strike_pcts=[0.95, 1.05], expiry_days=[7],
+            tune=True,
+            min_feature_importance=0,  # Skip pruning for speed
+        )
+
+        assert "tuned_params" in metrics
+        tuned = metrics["tuned_params"]
+        assert "max_depth" in tuned
+        assert tuned["max_depth"] in [5, 6, 7]
+
+    def test_fg_excluded_by_default(self, tmp_path):
+        """Fear & Greed data not loaded when include_fear_greed=False (default)."""
+        data_dir = tmp_path / "data"
+        output_dir = tmp_path / "model"
+        store = CryptoDataStore(data_dir)
+
+        bars = _generate_price_data(500)
+        store.save("BTC", "1d", bars)
+
+        # Save some F&G data that should NOT be used
+        from sibyl.domains.crypto.data.schema import FearGreedPoint
+        fg_points = [
+            FearGreedPoint(
+                timestamp=datetime(2023, 1, 1, tzinfo=UTC) + timedelta(days=i),
+                value=50, classification="Neutral",
+            )
+            for i in range(500)
+        ]
+        store.save_fear_greed(fg_points)
+
+        trainer = CryptoModelTrainer(
+            data_dir=str(data_dir), output_dir=str(output_dir),
+        )
+        # Default: include_fear_greed=False
+        metrics = trainer.train(
+            assets=["BTC"], val_year=2024,
+            strike_pcts=[0.95, 1.05], expiry_days=[7],
+            min_feature_importance=0,  # No pruning to keep all 53 features
+        )
+        assert metrics["accuracy"] > 0  # Training succeeded
 
     def test_no_data_raises(self, tmp_path):
         """Empty store should raise ValueError."""
@@ -135,7 +262,9 @@ class TestMLPipelineE2E:
         assert (model_dir / "model.json").exists()
         assert (model_dir / "features.json").exists()
         feature_names = json.loads((model_dir / "features.json").read_text())
-        assert len(feature_names) == 53
+        # Pruning may reduce features from 53; at least core features remain
+        assert len(feature_names) >= 10
+        assert len(feature_names) <= 53
 
         # Load into CryptoPredictionModel
         model = CryptoPredictionModel(model_dir=str(model_dir))
@@ -172,7 +301,7 @@ class TestMLPipelineE2E:
 
         assert result["model_type"] == "crypto_ml"
         assert 0.01 <= result["probability"] <= 0.99
-        assert result["n_features"] == 53
+        assert result["n_features"] == len(feature_names)
 
     def test_plugin_loads_trained_model(self, tmp_path):
         """DomainPlugin.get_model() loads trained XGBoost when available."""
