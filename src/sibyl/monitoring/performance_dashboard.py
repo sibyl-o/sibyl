@@ -8,17 +8,11 @@ Supports multiple model versions and A/B test monitoring.
 
 import logging
 from datetime import datetime, timedelta
+from typing import Any
 
 import numpy as np
 import pandas as pd
-import plotly.express as px
-import plotly.graph_objects as go
-import psycopg2
-import streamlit as st
 
-from sibyl.domains.nfl.db import NFLDatabaseConfig
-
-logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 
@@ -34,20 +28,27 @@ class PerformanceDashboard:
     - A/B test monitoring
     """
 
-    def __init__(self):
-        cfg = NFLDatabaseConfig.from_env()
-        self.db_config = {
-            "host": cfg.host,
-            "port": cfg.port,
-            "database": cfg.dbname,
-            "user": cfg.user,
-            "password": cfg.password,
-        }
+    def __init__(self, db_config: dict[str, Any] | None = None):
+        if db_config is not None:
+            self.db_config = db_config
+        else:
+            from sibyl.domains.nfl.db import NFLDatabaseConfig
+
+            cfg = NFLDatabaseConfig.from_env()
+            self.db_config = {
+                "host": cfg.host,
+                "port": cfg.port,
+                "database": cfg.dbname,
+                "user": cfg.user,
+                "password": cfg.password,
+            }
 
     def load_performance_data(
         self, start_date: datetime, end_date: datetime, model_version: str | None = None
     ) -> pd.DataFrame:
         """Load performance data from database"""
+        import psycopg2
+
         conn = psycopg2.connect(**self.db_config)
         try:
             query = """
@@ -122,7 +123,7 @@ class PerformanceDashboard:
 
         # Sharpe ratio (daily)
         daily_profits = df.groupby("prediction_date")["profit"].sum()
-        if len(daily_profits) > 1:
+        if len(daily_profits) > 1 and daily_profits.std() > 0:
             sharpe_ratio = (daily_profits.mean() / daily_profits.std()) * np.sqrt(252)
         else:
             sharpe_ratio = 0
@@ -165,6 +166,10 @@ class PerformanceDashboard:
 
     def create_dashboard(self):
         """Create Streamlit dashboard"""
+        import plotly.express as px
+        import plotly.graph_objects as go
+        import streamlit as st
+
         st.set_page_config(
             page_title="NFL Props Performance Dashboard", page_icon="🏈", layout="wide"
         )

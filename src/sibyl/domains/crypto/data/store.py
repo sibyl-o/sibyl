@@ -14,6 +14,7 @@ from __future__ import annotations
 import logging
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 import pandas as pd
 
@@ -35,6 +36,24 @@ class CryptoDataStore:
     def __init__(self, data_dir: str | Path = "data/crypto") -> None:
         self._dir = Path(data_dir)
         self._dir.mkdir(parents=True, exist_ok=True)
+        self._query_engine: Any | None = None
+
+    @property
+    def data_dir(self) -> Path:
+        """Return the data directory path."""
+        return self._dir
+
+    @property
+    def query_engine(self) -> Any:
+        """Lazy-init DuckDB query engine. Returns None if duckdb unavailable."""
+        if self._query_engine is None:
+            try:
+                from sibyl.integrations.duckdb_store import DuckDBQueryEngine
+
+                self._query_engine = DuckDBQueryEngine(self._dir)
+            except ImportError:
+                return None
+        return self._query_engine
 
     def _path(self, asset: str, interval: str) -> Path:
         return self._dir / f"{asset.upper()}_{interval}.parquet"

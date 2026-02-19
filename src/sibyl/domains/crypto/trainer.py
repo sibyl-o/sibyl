@@ -372,10 +372,11 @@ class CryptoModelTrainer:
         For each day in the dataset, for each strike/expiry combination:
             - Extract features at that day
             - Look ahead to see if price exceeded strike at expiry
+
+        When duckdb is available, uses SQL LEAD() window for label generation
+        (faster than the O(N × S × E) Python loop).
         """
         all_rows: list[dict[str, Any]] = []
-
-        from sibyl.domains.base import ContractMetadata
 
         # Macro data is asset-independent — load once
         _MACRO_SERIES = ["VIXCLS", "DTWEXBGS", "DGS10", "DGS2", "DFF"]
@@ -395,6 +396,9 @@ class CryptoModelTrainer:
             if not df.empty:
                 all_prices[asset] = df.sort_values("timestamp").reset_index(drop=True)
 
+        # Check if DuckDB fast path is available
+        query_engine = self._store.query_engine
+
         for asset in assets:
             if asset not in all_prices:
                 logger.warning("No data for %s, skipping", asset)
@@ -412,103 +416,24 @@ class CryptoModelTrainer:
             oi_df = self._store.load_open_interest(asset)
             iv_df = self._store.load_iv(asset)
 
-            # Skip first 90 bars (need history) and last max(expiry_days) bars (need labels)
-            max_expiry = max(expiry_days)
             start_idx = 90
-            end_idx = n - max_expiry
 
-            total = max(0, end_idx - start_idx)
-            if progress_cb and total > 0:
-                progress_cb(0, total * len(strike_pcts) * len(expiry_days))
-
-            count = 0
-            for i in range(start_idx, end_idx):
-                as_of = prices.iloc[i]["timestamp"].to_pydatetime()
-                as_of_ts = pd.Timestamp(as_of)
-                current_price = float(prices.iloc[i]["close"])
-
-                if current_price <= 0:
-                    continue
-
-                # Time-filter supplementary data to avoid lookahead bias
-                funding_slice = (
-                    funding_df[funding_df["timestamp"] <= as_of_ts]
-                    if not funding_df.empty else None
-                )
-                oi_slice = (
-                    oi_df[oi_df["timestamp"] <= as_of_ts]
-                    if not oi_df.empty else None
-                )
-                implied_vol = None
-                if not iv_df.empty:
-                    iv_before = iv_df[iv_df["timestamp"] <= as_of_ts]
-                    if not iv_before.empty:
-                        implied_vol = float(iv_before.iloc[-1]["vol"])
-                macro_slice = (
-                    {k: v[v["timestamp"] <= as_of_ts] for k, v in macro_data.items()}
-                    if macro_data else None
-                )
-                fear_greed_slice = (
-                    fear_greed_df[fear_greed_df["timestamp"] <= as_of_ts]
-                    if not fear_greed_df.empty else None
-                )
-
-                for pct in strike_pcts:
-                    strike = int(current_price * pct)
-                    if strike <= 0:
-                        continue
-
-                    for days in expiry_days:
-                        future_idx = i + days
-                        if future_idx >= n:
-                            continue
-
-                        future_price = float(prices.iloc[future_idx]["close"])
-                        label = 1 if future_price > strike else 0
-
-                        # Build metadata for feature extraction
-                        expiry_dt = as_of + timedelta(days=days)
-                        meta = ContractMetadata(
-                            domain="crypto",
-                            contract_type="price_above",
-                            raw_id=f"TRAIN-{asset}-{strike}-{days}d",
-                            extra={
-                                "asset": asset,
-                                "strike": strike,
-                                "expiry_year": expiry_dt.year,
-                                "expiry_month": expiry_dt.month,
-                                "expiry_day": expiry_dt.day,
-                            },
-                        )
-
-                        # Time-filter cross-asset data
-                        cross_slice = None
-                        if cross_asset_df is not None and not cross_asset_df.empty:
-                            cross_slice = cross_asset_df[
-                                cross_asset_df["timestamp"] <= as_of_ts
-                            ]
-
-                        features = self._extractor.extract(
-                            prices.iloc[: i + 1], meta, as_of,
-                            funding_rates=funding_slice,
-                            open_interest=oi_slice,
-                            implied_vol=implied_vol,
-                            macro=macro_slice,
-                            cross_asset_prices=cross_slice,
-                            fear_greed=fear_greed_slice,
-                        )
-                        row: dict[str, Any] = {**features}
-                        row["label"] = label
-                        row["as_of"] = as_of
-                        row["asset"] = asset
-                        row["strike"] = strike
-                        row["expiry_days"] = days
-
-                        all_rows.append(row)
-                        count += 1
-
-                        if progress_cb and count % 500 == 0:
-                            progress_cb(count, total * len(strike_pcts) * len(expiry_days))
+            if query_engine is not None:
+                # DuckDB fast path: pre-compute all labels via SQL LEAD()
+                all_rows.extend(self._generate_samples_duckdb(
+                    query_engine, asset, prices, n, strike_pcts, expiry_days,
+                    start_idx, macro_data, fear_greed_df,
+                    cross_asset_df, funding_df, oi_df, iv_df,
+                    progress_cb, include_fear_greed,
+                ))
+            else:
+                # Pandas fallback: nested Python loops
+                all_rows.extend(self._generate_samples_pandas(
+                    asset, prices, n, strike_pcts, expiry_days,
+                    start_idx, macro_data, fear_greed_df,
+                    cross_asset_df, funding_df, oi_df, iv_df,
+                    progress_cb, include_fear_greed,
+                ))
 
         if not all_rows:
             return pd.DataFrame()
@@ -522,6 +447,248 @@ class CryptoModelTrainer:
 
         logger.info("Generated %d valid training samples", len(result))
         return result
+
+    def _generate_samples_duckdb(
+        self,
+        engine: Any,
+        asset: str,
+        prices: pd.DataFrame,
+        n: int,
+        strike_pcts: list[float],
+        expiry_days: list[int],
+        start_idx: int,
+        macro_data: dict[str, pd.DataFrame],
+        fear_greed_df: pd.DataFrame,
+        cross_asset_df: pd.DataFrame | None,
+        funding_df: pd.DataFrame,
+        oi_df: pd.DataFrame,
+        iv_df: pd.DataFrame,
+        progress_cb: Any,
+        include_fear_greed: bool,
+    ) -> list[dict[str, Any]]:
+        """Fast label generation via DuckDB LEAD(), then feature extraction."""
+        from sibyl.domains.base import ContractMetadata
+
+        logger.info("Using DuckDB fast path for %s label generation", asset)
+        labels_df = engine.generate_labels_batch(
+            asset, self._interval, strike_pcts, expiry_days, start_idx,
+        )
+
+        if labels_df.empty:
+            return []
+
+        total = len(labels_df)
+        if progress_cb:
+            progress_cb(0, total)
+
+        rows: list[dict[str, Any]] = []
+        count = 0
+
+        # Group by idx to reuse supplementary data slicing per timestamp
+        for idx, group in labels_df.groupby("idx"):
+            idx_int = int(idx)
+            as_of = prices.iloc[idx_int]["timestamp"].to_pydatetime()
+            as_of_ts = pd.Timestamp(as_of)
+            current_price = float(prices.iloc[idx_int]["close"])
+
+            if current_price <= 0:
+                continue
+
+            # Time-filter supplementary data (once per timestamp)
+            funding_slice = (
+                funding_df[funding_df["timestamp"] <= as_of_ts]
+                if not funding_df.empty else None
+            )
+            oi_slice = (
+                oi_df[oi_df["timestamp"] <= as_of_ts]
+                if not oi_df.empty else None
+            )
+            implied_vol = None
+            if not iv_df.empty:
+                iv_before = iv_df[iv_df["timestamp"] <= as_of_ts]
+                if not iv_before.empty:
+                    implied_vol = float(iv_before.iloc[-1]["vol"])
+            macro_slice = (
+                {k: v[v["timestamp"] <= as_of_ts] for k, v in macro_data.items()}
+                if macro_data else None
+            )
+            fear_greed_slice = (
+                fear_greed_df[fear_greed_df["timestamp"] <= as_of_ts]
+                if not fear_greed_df.empty and include_fear_greed else None
+            )
+            cross_slice = None
+            if cross_asset_df is not None and not cross_asset_df.empty:
+                cross_slice = cross_asset_df[
+                    cross_asset_df["timestamp"] <= as_of_ts
+                ]
+
+            for _, label_row in group.iterrows():
+                strike_pct = float(label_row["strike_pct"])
+                days = int(label_row["expiry_days"])
+                label = int(label_row["label"])
+                strike = int(current_price * strike_pct)
+                if strike <= 0:
+                    continue
+
+                expiry_dt = as_of + timedelta(days=days)
+                meta = ContractMetadata(
+                    domain="crypto",
+                    contract_type="price_above",
+                    raw_id=f"TRAIN-{asset}-{strike}-{days}d",
+                    extra={
+                        "asset": asset,
+                        "strike": strike,
+                        "expiry_year": expiry_dt.year,
+                        "expiry_month": expiry_dt.month,
+                        "expiry_day": expiry_dt.day,
+                    },
+                )
+
+                features = self._extractor.extract(
+                    prices.iloc[: idx_int + 1], meta, as_of,
+                    funding_rates=funding_slice,
+                    open_interest=oi_slice,
+                    implied_vol=implied_vol,
+                    macro=macro_slice,
+                    cross_asset_prices=cross_slice,
+                    fear_greed=fear_greed_slice,
+                )
+                row: dict[str, Any] = {**features}
+                row["label"] = label
+                row["as_of"] = as_of
+                row["asset"] = asset
+                row["strike"] = strike
+                row["expiry_days"] = days
+
+                rows.append(row)
+                count += 1
+
+                if progress_cb and count % 500 == 0:
+                    progress_cb(count, total)
+
+        logger.info("DuckDB path: generated %d samples for %s", len(rows), asset)
+        return rows
+
+    def _generate_samples_pandas(
+        self,
+        asset: str,
+        prices: pd.DataFrame,
+        n: int,
+        strike_pcts: list[float],
+        expiry_days: list[int],
+        start_idx: int,
+        macro_data: dict[str, pd.DataFrame],
+        fear_greed_df: pd.DataFrame,
+        cross_asset_df: pd.DataFrame | None,
+        funding_df: pd.DataFrame,
+        oi_df: pd.DataFrame,
+        iv_df: pd.DataFrame,
+        progress_cb: Any,
+        include_fear_greed: bool,
+    ) -> list[dict[str, Any]]:
+        """Original pandas-based label generation (fallback when no DuckDB)."""
+        from sibyl.domains.base import ContractMetadata
+
+        rows: list[dict[str, Any]] = []
+        # Don't cap at n - max_expiry; let per-expiry check handle bounds
+        # so shorter expiries generate valid labels at the tail.
+        min_expiry = min(expiry_days)
+        end_idx = n - min_expiry
+
+        total = max(0, end_idx - start_idx)
+        if progress_cb and total > 0:
+            progress_cb(0, total * len(strike_pcts) * len(expiry_days))
+
+        count = 0
+        for i in range(start_idx, end_idx):
+            as_of = prices.iloc[i]["timestamp"].to_pydatetime()
+            as_of_ts = pd.Timestamp(as_of)
+            current_price = float(prices.iloc[i]["close"])
+
+            if current_price <= 0:
+                continue
+
+            # Time-filter supplementary data to avoid lookahead bias
+            funding_slice = (
+                funding_df[funding_df["timestamp"] <= as_of_ts]
+                if not funding_df.empty else None
+            )
+            oi_slice = (
+                oi_df[oi_df["timestamp"] <= as_of_ts]
+                if not oi_df.empty else None
+            )
+            implied_vol = None
+            if not iv_df.empty:
+                iv_before = iv_df[iv_df["timestamp"] <= as_of_ts]
+                if not iv_before.empty:
+                    implied_vol = float(iv_before.iloc[-1]["vol"])
+            macro_slice = (
+                {k: v[v["timestamp"] <= as_of_ts] for k, v in macro_data.items()}
+                if macro_data else None
+            )
+            fear_greed_slice = (
+                fear_greed_df[fear_greed_df["timestamp"] <= as_of_ts]
+                if not fear_greed_df.empty and include_fear_greed else None
+            )
+
+            for pct in strike_pcts:
+                strike = int(current_price * pct)
+                if strike <= 0:
+                    continue
+
+                for days in expiry_days:
+                    future_idx = i + days
+                    if future_idx >= n:
+                        continue
+
+                    future_price = float(prices.iloc[future_idx]["close"])
+                    label = 1 if future_price > strike else 0
+
+                    # Build metadata for feature extraction
+                    expiry_dt = as_of + timedelta(days=days)
+                    meta = ContractMetadata(
+                        domain="crypto",
+                        contract_type="price_above",
+                        raw_id=f"TRAIN-{asset}-{strike}-{days}d",
+                        extra={
+                            "asset": asset,
+                            "strike": strike,
+                            "expiry_year": expiry_dt.year,
+                            "expiry_month": expiry_dt.month,
+                            "expiry_day": expiry_dt.day,
+                        },
+                    )
+
+                    # Time-filter cross-asset data
+                    cross_slice = None
+                    if cross_asset_df is not None and not cross_asset_df.empty:
+                        cross_slice = cross_asset_df[
+                            cross_asset_df["timestamp"] <= as_of_ts
+                        ]
+
+                    features = self._extractor.extract(
+                        prices.iloc[: i + 1], meta, as_of,
+                        funding_rates=funding_slice,
+                        open_interest=oi_slice,
+                        implied_vol=implied_vol,
+                        macro=macro_slice,
+                        cross_asset_prices=cross_slice,
+                        fear_greed=fear_greed_slice,
+                    )
+                    row: dict[str, Any] = {**features}
+                    row["label"] = label
+                    row["as_of"] = as_of
+                    row["asset"] = asset
+                    row["strike"] = strike
+                    row["expiry_days"] = days
+
+                    rows.append(row)
+                    count += 1
+
+                    if progress_cb and count % 500 == 0:
+                        progress_cb(count, total * len(strike_pcts) * len(expiry_days))
+
+        return rows
 
     def _compute_weights(self, timestamps: pd.Series) -> np.ndarray:
         """Exponential decay weights: recent samples weighted more heavily."""

@@ -9,16 +9,11 @@ Tracks whether confidence intervals are properly calibrated.
 import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from typing import Any
 
 import numpy as np
 import pandas as pd
-import plotly.graph_objects as go
-import psycopg2
-from scipy import stats
 
-from sibyl.domains.nfl.db import NFLDatabaseConfig
-
-logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 
@@ -44,15 +39,20 @@ class CalibrationTracker:
     - Model-specific tracking
     """
 
-    def __init__(self):
-        cfg = NFLDatabaseConfig.from_env()
-        self.db_config = {
-            "host": cfg.host,
-            "port": cfg.port,
-            "database": cfg.dbname,
-            "user": cfg.user,
-            "password": cfg.password,
-        }
+    def __init__(self, db_config: dict[str, Any] | None = None):
+        if db_config is not None:
+            self.db_config = db_config
+        else:
+            from sibyl.domains.nfl.db import NFLDatabaseConfig
+
+            cfg = NFLDatabaseConfig.from_env()
+            self.db_config = {
+                "host": cfg.host,
+                "port": cfg.port,
+                "database": cfg.dbname,
+                "user": cfg.user,
+                "password": cfg.password,
+            }
 
     def load_predictions_with_outcomes(
         self,
@@ -62,6 +62,8 @@ class CalibrationTracker:
         prop_type: str | None = None,
     ) -> pd.DataFrame:
         """Load predictions with actual outcomes"""
+        import psycopg2
+
         conn = psycopg2.connect(**self.db_config)
         try:
             query = """
@@ -119,9 +121,11 @@ class CalibrationTracker:
         return df
 
     def calculate_coverage(
-        self, df: pd.DataFrame, confidence_levels: list[float] = [0.50, 0.68, 0.90, 0.95]
+        self, df: pd.DataFrame, confidence_levels: list[float] | None = None,
     ) -> dict[float, CalibrationMetrics]:
         """Calculate coverage for different confidence levels"""
+        if confidence_levels is None:
+            confidence_levels = [0.50, 0.68, 0.90, 0.95]
 
         metrics = {}
 
@@ -137,6 +141,8 @@ class CalibrationTracker:
                 lower_col, upper_col = "q05", "q95"
             else:
                 # For other levels, use normal approximation
+                from scipy import stats
+
                 z_score = stats.norm.ppf(upper_q)
                 df[f"lower_{conf_level}"] = df["prediction"] - z_score * df["uncertainty"]
                 df[f"upper_{conf_level}"] = df["prediction"] + z_score * df["uncertainty"]
@@ -185,8 +191,10 @@ class CalibrationTracker:
 
         return pd.DataFrame(calibration_data)
 
-    def create_reliability_diagram(self, df: pd.DataFrame, n_bins: int = 10) -> go.Figure:
+    def create_reliability_diagram(self, df: pd.DataFrame, n_bins: int = 10) -> Any:
         """Create reliability diagram"""
+        import plotly.graph_objects as go
+        from scipy import stats
 
         # Calculate predicted probabilities for different thresholds
         # For props, we'll use the probability of going over certain values
@@ -246,8 +254,9 @@ class CalibrationTracker:
 
         return fig
 
-    def create_calibration_plot(self, df: pd.DataFrame) -> go.Figure:
+    def create_calibration_plot(self, df: pd.DataFrame) -> Any:
         """Create comprehensive calibration plot"""
+        import plotly.graph_objects as go
 
         quantile_cal = self.calculate_quantile_calibration(df)
 
@@ -335,8 +344,10 @@ class CalibrationTracker:
 
     def save_calibration_metrics(
         self, metrics: dict[float, CalibrationMetrics], model_version: str
-    ):
+    ) -> None:
         """Save calibration metrics to database"""
+        import psycopg2
+
         conn = psycopg2.connect(**self.db_config)
         try:
             cur = conn.cursor()

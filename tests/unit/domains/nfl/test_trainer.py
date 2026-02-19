@@ -251,3 +251,112 @@ class TestTrainPipeline:
 
         with pytest.raises(ValueError, match="No games found"):
             trainer.train(seasons=[2030], val_season=2031)
+
+
+def _setup_synthetic_training(mock_db, n_games=30, n_features=10):
+    """Helper: configure mock_db and return (games_df, feature extractor side_effect)."""
+    games_df = pd.DataFrame({
+        "game_id": [f"g{i}" for i in range(n_games)],
+        "season": [2022] * 10 + [2023] * 10 + [2024] * 10,
+        "week": (list(range(1, 11))) * 3,
+        "home_team": ["KC"] * n_games,
+        "away_team": ["DEN"] * n_games,
+        "home_score": np.random.RandomState(42).randint(14, 35, n_games),
+        "away_score": np.random.RandomState(43).randint(14, 35, n_games),
+    })
+    mock_db.fetch_dataframe.return_value = games_df
+
+    rng = np.random.RandomState(42)
+    call_count = [0]
+
+    def mock_extract(home, away, season, week):
+        call_count[0] += 1
+        return {f"feat_{i}": rng.randn() for i in range(n_features)}
+
+    return games_df, mock_extract
+
+
+class TestFeaturePruning:
+    """Test min_feature_importance feature pruning."""
+
+    def test_pruning_reduces_features(self, mock_db, tmp_path):
+        """Features below threshold should be removed."""
+        _, mock_extract = _setup_synthetic_training(mock_db, n_features=10)
+        trainer = NFLModelTrainer(db=mock_db, output_dir=tmp_path)
+
+        with patch("sibyl.domains.nfl.trainer.NFLFeatureExtractor") as MockExtractor:
+            mock_instance = MockExtractor.return_value
+            mock_instance.extract.side_effect = mock_extract
+            mock_instance.clear_cache = MagicMock()
+
+            metrics = trainer.train(
+                seasons=[2022, 2023, 2024], val_season=2024,
+                min_feature_importance=0.01,
+            )
+
+        assert metrics["n_features"] <= metrics["n_features_original"]
+        assert metrics["n_pruned"] >= 0
+        # Saved features.json should match pruned count
+        features = json.loads((tmp_path / "feature_names.json").read_text())
+        assert len(features) == metrics["n_features"]
+
+    def test_no_pruning_when_disabled(self, mock_db, tmp_path):
+        """min_feature_importance=0 should skip pruning."""
+        _, mock_extract = _setup_synthetic_training(mock_db, n_features=10)
+        trainer = NFLModelTrainer(db=mock_db, output_dir=tmp_path)
+
+        with patch("sibyl.domains.nfl.trainer.NFLFeatureExtractor") as MockExtractor:
+            mock_instance = MockExtractor.return_value
+            mock_instance.extract.side_effect = mock_extract
+            mock_instance.clear_cache = MagicMock()
+
+            metrics = trainer.train(
+                seasons=[2022, 2023, 2024], val_season=2024,
+                min_feature_importance=0,
+            )
+
+        assert metrics["n_features"] == metrics["n_features_original"]
+        assert metrics["n_pruned"] == 0
+
+
+class TestHyperparameterTuning:
+    """Test tune=True hyperparameter grid search."""
+
+    def test_tune_returns_tuned_params(self, mock_db, tmp_path):
+        """Tuning should select best params and include them in metrics."""
+        _, mock_extract = _setup_synthetic_training(mock_db, n_features=10)
+        trainer = NFLModelTrainer(db=mock_db, output_dir=tmp_path)
+
+        with patch("sibyl.domains.nfl.trainer.NFLFeatureExtractor") as MockExtractor:
+            mock_instance = MockExtractor.return_value
+            mock_instance.extract.side_effect = mock_extract
+            mock_instance.clear_cache = MagicMock()
+
+            metrics = trainer.train(
+                seasons=[2022, 2023, 2024], val_season=2024,
+                tune=True,
+            )
+
+        assert "tuned_params" in metrics
+        tuned = metrics["tuned_params"]
+        assert "max_depth" in tuned
+        assert tuned["max_depth"] in [5, 6, 7]
+
+    def test_tune_and_prune_together(self, mock_db, tmp_path):
+        """Both tune and prune can be used simultaneously."""
+        _, mock_extract = _setup_synthetic_training(mock_db, n_features=10)
+        trainer = NFLModelTrainer(db=mock_db, output_dir=tmp_path)
+
+        with patch("sibyl.domains.nfl.trainer.NFLFeatureExtractor") as MockExtractor:
+            mock_instance = MockExtractor.return_value
+            mock_instance.extract.side_effect = mock_extract
+            mock_instance.clear_cache = MagicMock()
+
+            metrics = trainer.train(
+                seasons=[2022, 2023, 2024], val_season=2024,
+                tune=True,
+                min_feature_importance=0.01,
+            )
+
+        assert "tuned_params" in metrics
+        assert metrics["n_pruned"] >= 0

@@ -14,6 +14,7 @@ Usage:
 
 from __future__ import annotations
 
+import itertools
 import json
 import logging
 import threading
@@ -49,6 +50,13 @@ class NFLModelTrainer:
         "colsample_bytree": 0.8,
         "reg_alpha": 0.1,
         "reg_lambda": 1.0,
+    }
+
+    # Hyperparameter grid for tuning (same as crypto trainer)
+    _PARAM_GRID = {
+        "max_depth": [5, 6, 7],
+        "gamma": [0, 0.1, 0.5],
+        "min_child_weight": [3, 5, 10],
     }
 
     MAX_WORKERS = 8
@@ -268,6 +276,8 @@ class NFLModelTrainer:
         hyperparams: dict[str, Any] | None = None,
         progress_cb: Any = None,
         tracker: Any = None,
+        min_feature_importance: float = 0.0,
+        tune: bool = False,
     ) -> dict[str, Any]:
         """Run the full training pipeline.
 
@@ -277,6 +287,8 @@ class NFLModelTrainer:
             hyperparams: Optional XGBoost hyperparameters (overrides defaults)
             progress_cb: Optional callback(current, total) for progress
             tracker: Optional MLflow tracker for experiment logging
+            min_feature_importance: Prune features below this threshold (0 = no pruning).
+            tune: Run hyperparameter grid search with temporal CV.
 
         Returns:
             Dictionary with evaluation metrics
@@ -315,84 +327,83 @@ class NFLModelTrainer:
         feature_names = list(X_train.columns)
         sample_weights = self._compute_sample_weights(games_df, X_train, val_season)
 
+        # Hyperparameter tuning
+        if tune:
+            logger.info("Running hyperparameter grid search...")
+            best_params = self._tune_hyperparams(
+                X_train, y_train, games_df, val_season, sample_weights,
+            )
+            params = {**params, **best_params}
+            logger.info("Best params from tuning: %s", best_params)
+
         # Step 5: Train 3 models
         logger.info("Step 5/5: Training models...")
         metrics: dict[str, Any] = {}
 
-        def _fit_with_early_stopping(
-            model, X_tr, y_tr, X_v, y_v, label: str,
-            *, sample_weight: np.ndarray | None = None,
-        ):
-            """Try fitting with early stopping; fall back to plain fit on failure."""
-            try:
-                model.fit(
-                    X_tr, y_tr,
-                    eval_set=[(X_v, y_v)],
-                    sample_weight=sample_weight,
-                    verbose=False,
-                )
-            except Exception as e:
-                logger.warning(
-                    "%s: early stopping failed (%s), retraining without eval_set",
-                    label, e,
-                )
-                # Remove early_stopping_rounds and refit
-                model.set_params(early_stopping_rounds=None)
-                model.fit(X_tr, y_tr, sample_weight=sample_weight, verbose=False)
+        spread_model, total_model, win_prob_model = self._train_three_models(
+            xgb, params, X_train, X_val, y_train, y_val, sample_weights,
+        )
 
-        # --- Spread model (regression) ---
-        spread_model = xgb.XGBRegressor(
-            **params, early_stopping_rounds=50, random_state=42,
+        # Evaluate and collect metrics
+        self._evaluate_models(
+            spread_model, total_model, win_prob_model,
+            X_val, y_val, metrics,
         )
-        _fit_with_early_stopping(
-            spread_model, X_train, y_train["spread"], X_val, y_val["spread"], "spread",
-            sample_weight=sample_weights,
-        )
-        spread_pred = spread_model.predict(X_val)
-        spread_mae = float(np.mean(np.abs(spread_pred - y_val["spread"])))
-        spread_rmse = float(np.sqrt(np.mean((spread_pred - y_val["spread"]) ** 2)))
-        metrics["spread_mae"] = round(spread_mae, 2)
-        metrics["spread_rmse"] = round(spread_rmse, 2)
-
-        # --- Total model (regression) ---
-        total_model = xgb.XGBRegressor(
-            **params, early_stopping_rounds=50, random_state=42,
-        )
-        _fit_with_early_stopping(
-            total_model, X_train, y_train["total"], X_val, y_val["total"], "total",
-            sample_weight=sample_weights,
-        )
-        total_pred = total_model.predict(X_val)
-        total_mae = float(np.mean(np.abs(total_pred - y_val["total"])))
-        total_rmse = float(np.sqrt(np.mean((total_pred - y_val["total"]) ** 2)))
-        metrics["total_mae"] = round(total_mae, 2)
-        metrics["total_rmse"] = round(total_rmse, 2)
-
-        # --- Win probability model (classification) ---
-        win_prob_model = xgb.XGBClassifier(
-            **params,
-            early_stopping_rounds=50,
-            random_state=42,
-            eval_metric="logloss",
-        )
-        _fit_with_early_stopping(
-            win_prob_model, X_train, y_train["home_win"], X_val, y_val["home_win"], "win_prob",
-            sample_weight=sample_weights,
-        )
-        win_probs = win_prob_model.predict_proba(X_val)[:, 1]
-        win_preds = (win_probs >= 0.5).astype(int)
-
-        from sklearn.metrics import accuracy_score, brier_score_loss, roc_auc_score
-
-        metrics["win_accuracy"] = round(float(accuracy_score(y_val["home_win"], win_preds)), 4)
-        metrics["win_auc"] = round(float(roc_auc_score(y_val["home_win"], win_probs)), 4)
-        metrics["win_brier"] = round(float(brier_score_loss(y_val["home_win"], win_probs)), 4)
 
         # Collect feature importance from win_prob model (primary)
         feature_importance = {
             f: float(v)
             for f, v in zip(feature_names, win_prob_model.feature_importances_)
         }
+
+        # Feature importance pruning
+        pruned_features = feature_names
+        n_pruned = 0
+
+        if min_feature_importance > 0:
+            pruned_features = [
+                f for f in feature_names
+                if feature_importance.get(f, 0) >= min_feature_importance
+            ]
+            n_pruned = len(feature_names) - len(pruned_features)
+
+            if n_pruned > 0 and len(pruned_features) >= 5:
+                logger.info(
+                    "Pruning %d/%d features below %.4f importance, retraining...",
+                    n_pruned, len(feature_names), min_feature_importance,
+                )
+
+                X_train_p = X_train[pruned_features]
+                X_val_p = X_val[pruned_features]
+
+                spread_model, total_model, win_prob_model = self._train_three_models(
+                    xgb, params, X_train_p, X_val_p, y_train, y_val, sample_weights,
+                )
+
+                # Re-evaluate with pruned features
+                metrics = {}
+                self._evaluate_models(
+                    spread_model, total_model, win_prob_model,
+                    X_val_p, y_val, metrics,
+                )
+
+                # Update importance for pruned model
+                feature_importance = {
+                    f: float(v)
+                    for f, v in zip(pruned_features, win_prob_model.feature_importances_)
+                }
+
+                logger.info(
+                    "Retrained with %d features (pruned %d)",
+                    len(pruned_features), n_pruned,
+                )
+
+        if tune:
+            metrics["tuned_params"] = best_params
+
+        metrics["n_features"] = len(pruned_features)
+        metrics["n_features_original"] = len(feature_names)
+        metrics["n_pruned"] = n_pruned
 
         # Log to MLflow tracker if provided
         if tracker is not None:
@@ -411,7 +422,7 @@ class NFLModelTrainer:
         win_prob_model.save_model(str(self.output_dir / "win_prob_model.json"))
 
         with open(self.output_dir / "feature_names.json", "w") as f:
-            json.dump(feature_names, f, indent=2)
+            json.dump(pruned_features, f, indent=2)
 
         # Save feature importance
         sorted_importance = dict(
@@ -420,12 +431,16 @@ class NFLModelTrainer:
         with open(self.output_dir / "feature_importance.json", "w") as f:
             json.dump(sorted_importance, f, indent=2)
 
+        spread_rmse = metrics["spread_rmse"]
+        total_rmse = metrics["total_rmse"]
         metadata = {
             "train_seasons": seasons,
             "val_season": val_season,
             "n_train": len(X_train),
             "n_val": len(X_val),
-            "n_features": len(feature_names),
+            "n_features": len(pruned_features),
+            "n_features_original": len(feature_names),
+            "n_pruned": n_pruned,
             "hyperparams": params,
             "metrics": metrics,
             "spread_uncertainty": spread_rmse,
@@ -433,12 +448,13 @@ class NFLModelTrainer:
             "training_time_seconds": round(time.time() - start_time, 1),
         }
         with open(self.output_dir / "metadata.json", "w") as f:
-            json.dump(metadata, f, indent=2)
+            json.dump(metadata, f, indent=2, default=str)
 
         logger.info(
             "Training complete: spread_mae=%.2f, total_mae=%.2f, "
             "win_acc=%.1f%%, saved to %s",
-            spread_mae, total_mae, metrics["win_accuracy"] * 100, self.output_dir,
+            metrics["spread_mae"], metrics["total_mae"],
+            metrics["win_accuracy"] * 100, self.output_dir,
         )
 
         # Log artifacts to MLflow
@@ -449,3 +465,178 @@ class NFLModelTrainer:
                 logger.warning("MLflow artifact logging failed", exc_info=True)
 
         return metrics
+
+    def _train_three_models(
+        self,
+        xgb: Any,
+        params: dict[str, Any],
+        X_train: pd.DataFrame,
+        X_val: pd.DataFrame,
+        y_train: pd.DataFrame,
+        y_val: pd.DataFrame,
+        sample_weights: np.ndarray,
+    ) -> tuple[Any, Any, Any]:
+        """Train spread, total, and win_prob models."""
+        spread_model = xgb.XGBRegressor(
+            **params, early_stopping_rounds=50, random_state=42,
+        )
+        self._fit_with_early_stopping(
+            spread_model, X_train, y_train["spread"], X_val, y_val["spread"], "spread",
+            sample_weight=sample_weights,
+        )
+
+        total_model = xgb.XGBRegressor(
+            **params, early_stopping_rounds=50, random_state=42,
+        )
+        self._fit_with_early_stopping(
+            total_model, X_train, y_train["total"], X_val, y_val["total"], "total",
+            sample_weight=sample_weights,
+        )
+
+        win_prob_model = xgb.XGBClassifier(
+            **params,
+            early_stopping_rounds=50,
+            random_state=42,
+            eval_metric="logloss",
+        )
+        self._fit_with_early_stopping(
+            win_prob_model, X_train, y_train["home_win"], X_val, y_val["home_win"], "win_prob",
+            sample_weight=sample_weights,
+        )
+
+        return spread_model, total_model, win_prob_model
+
+    @staticmethod
+    def _fit_with_early_stopping(
+        model: Any,
+        X_tr: pd.DataFrame,
+        y_tr: pd.Series,
+        X_v: pd.DataFrame,
+        y_v: pd.Series,
+        label: str,
+        *,
+        sample_weight: np.ndarray | None = None,
+    ) -> None:
+        """Try fitting with early stopping; fall back to plain fit on failure."""
+        try:
+            model.fit(
+                X_tr, y_tr,
+                eval_set=[(X_v, y_v)],
+                sample_weight=sample_weight,
+                verbose=False,
+            )
+        except Exception as e:
+            logger.warning(
+                "%s: early stopping failed (%s), retraining without eval_set",
+                label, e,
+            )
+            model.set_params(early_stopping_rounds=None)
+            model.fit(X_tr, y_tr, sample_weight=sample_weight, verbose=False)
+
+    @staticmethod
+    def _evaluate_models(
+        spread_model: Any,
+        total_model: Any,
+        win_prob_model: Any,
+        X_val: pd.DataFrame,
+        y_val: pd.DataFrame,
+        metrics: dict[str, Any],
+    ) -> None:
+        """Evaluate all 3 models and populate metrics dict."""
+        from sklearn.metrics import accuracy_score, brier_score_loss, roc_auc_score
+
+        spread_pred = spread_model.predict(X_val)
+        spread_mae = float(np.mean(np.abs(spread_pred - y_val["spread"])))
+        spread_rmse = float(np.sqrt(np.mean((spread_pred - y_val["spread"]) ** 2)))
+        metrics["spread_mae"] = round(spread_mae, 2)
+        metrics["spread_rmse"] = round(spread_rmse, 2)
+
+        total_pred = total_model.predict(X_val)
+        total_mae = float(np.mean(np.abs(total_pred - y_val["total"])))
+        total_rmse = float(np.sqrt(np.mean((total_pred - y_val["total"]) ** 2)))
+        metrics["total_mae"] = round(total_mae, 2)
+        metrics["total_rmse"] = round(total_rmse, 2)
+
+        win_probs = win_prob_model.predict_proba(X_val)[:, 1]
+        win_preds = (win_probs >= 0.5).astype(int)
+        metrics["win_accuracy"] = round(float(accuracy_score(y_val["home_win"], win_preds)), 4)
+        metrics["win_auc"] = round(float(roc_auc_score(y_val["home_win"], win_probs)), 4)
+        metrics["win_brier"] = round(float(brier_score_loss(y_val["home_win"], win_probs)), 4)
+
+    def _tune_hyperparams(
+        self,
+        X_train: pd.DataFrame,
+        y_train: pd.DataFrame,
+        games_df: pd.DataFrame,
+        val_season: int,
+        sample_weights: np.ndarray,
+    ) -> dict[str, Any]:
+        """Run temporal CV grid search over _PARAM_GRID.
+
+        Uses expanding-window cross-validation by season:
+            Fold 1: train on seasons < val_season-1, val on val_season-1
+            Fold 2: train on seasons < val_season, val on val_season
+
+        Returns best hyperparameters by mean win AUC.
+        """
+        import xgboost as xgb
+        from sklearn.metrics import roc_auc_score
+
+        game_seasons = games_df.set_index("game_id")["season"]
+        fold_val_seasons = [val_season - 1, val_season]
+        keys = list(self._PARAM_GRID.keys())
+        combos = list(itertools.product(*[self._PARAM_GRID[k] for k in keys]))
+
+        best_auc = -1.0
+        best_params: dict[str, Any] = {}
+
+        for combo in combos:
+            override = dict(zip(keys, combo))
+            fold_aucs = []
+
+            for fold_val in fold_val_seasons:
+                # Get game IDs for this fold
+                fold_train_ids = game_seasons[game_seasons < fold_val].index
+                fold_val_ids = game_seasons[game_seasons == fold_val].index
+
+                fold_train_ids = fold_train_ids.intersection(X_train.index)
+                fold_val_ids = fold_val_ids.intersection(X_train.index)
+
+                if len(fold_train_ids) == 0 or len(fold_val_ids) == 0:
+                    continue
+
+                X_tr = X_train.loc[fold_train_ids]
+                y_tr = y_train.loc[fold_train_ids]
+                X_v = X_train.loc[fold_val_ids]
+                y_v = y_train.loc[fold_val_ids]
+
+                w = self._compute_sample_weights(games_df, X_tr, fold_val)
+
+                model = xgb.XGBClassifier(
+                    **{**self.DEFAULT_HYPERPARAMS, **override},
+                    early_stopping_rounds=50,
+                    eval_metric="logloss",
+                    random_state=42,
+                )
+                self._fit_with_early_stopping(
+                    model, X_tr, y_tr["home_win"], X_v, y_v["home_win"], "tune",
+                    sample_weight=w,
+                )
+
+                proba = model.predict_proba(X_v)[:, 1]
+                try:
+                    auc = roc_auc_score(y_v["home_win"], proba)
+                    fold_aucs.append(auc)
+                except ValueError:
+                    pass
+
+            if fold_aucs:
+                mean_auc = float(np.mean(fold_aucs))
+                if mean_auc > best_auc:
+                    best_auc = mean_auc
+                    best_params = override
+
+        logger.info(
+            "Grid search best AUC=%.4f with params=%s", best_auc, best_params,
+        )
+        return best_params

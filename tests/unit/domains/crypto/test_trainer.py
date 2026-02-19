@@ -328,3 +328,83 @@ class TestMLPipelineE2E:
 
         assert isinstance(model, CryptoPredictionModel)
         assert model.is_ml
+
+
+class TestDuckDBFastPath:
+    """Verify DuckDB and pandas paths produce equivalent training samples."""
+
+    def test_duckdb_pandas_label_parity(self, tmp_path):
+        """Labels from DuckDB LEAD() must match labels from Python loop."""
+        duckdb = pytest.importorskip("duckdb")
+
+        data_dir = tmp_path / "data"
+        store = CryptoDataStore(data_dir)
+        bars = _generate_price_data(200)
+        store.save("BTC", "1d", bars)
+
+        trainer = CryptoModelTrainer(
+            data_dir=str(data_dir), output_dir=str(tmp_path / "model"),
+        )
+
+        strike_pcts = [0.95, 1.05]
+        expiry_days_list = [3, 7]
+
+        # Force pandas path (bypass DuckDB)
+        orig_engine = store.query_engine
+        store._query_engine = "disabled"  # Truthy but not a real engine
+        # Reset so _generate_samples picks up the store's engine
+        trainer._store._query_engine = None
+
+        # Monkey-patch to force pandas
+        class _FakeStore:
+            """Minimal wrapper that disables query_engine."""
+            def __init__(self, real):
+                self._real = real
+            def __getattr__(self, name):
+                if name == "query_engine":
+                    return None
+                return getattr(self._real, name)
+
+        real_store = trainer._store
+        trainer._store = _FakeStore(real_store)
+        pandas_samples = trainer._generate_samples(
+            ["BTC"], strike_pcts, expiry_days_list,
+        )
+        trainer._store = real_store  # Restore real store (with DuckDB)
+
+        # Force DuckDB path
+        assert real_store.query_engine is not None
+        duckdb_samples = trainer._generate_samples(
+            ["BTC"], strike_pcts, expiry_days_list,
+        )
+
+        # Same number of samples
+        assert len(pandas_samples) == len(duckdb_samples), (
+            f"pandas={len(pandas_samples)}, duckdb={len(duckdb_samples)}"
+        )
+
+        # Sort both by (as_of, strike, expiry_days) for comparison
+        sort_cols = ["as_of", "strike", "expiry_days"]
+        pdf = pandas_samples.sort_values(sort_cols).reset_index(drop=True)
+        ddf = duckdb_samples.sort_values(sort_cols).reset_index(drop=True)
+
+        # Labels must be identical
+        assert list(pdf["label"]) == list(ddf["label"])
+
+    def test_store_query_engine_available(self, tmp_path):
+        """CryptoDataStore.query_engine returns DuckDBQueryEngine when available."""
+        pytest.importorskip("duckdb")
+
+        store = CryptoDataStore(tmp_path / "data")
+        engine = store.query_engine
+        assert engine is not None
+        assert type(engine).__name__ == "DuckDBQueryEngine"
+
+    def test_store_query_engine_cached(self, tmp_path):
+        """query_engine property returns same instance on repeated access."""
+        pytest.importorskip("duckdb")
+
+        store = CryptoDataStore(tmp_path / "data")
+        engine1 = store.query_engine
+        engine2 = store.query_engine
+        assert engine1 is engine2
