@@ -335,7 +335,7 @@ class TestDuckDBFastPath:
 
     def test_duckdb_pandas_label_parity(self, tmp_path):
         """Labels from DuckDB LEAD() must match labels from Python loop."""
-        duckdb = pytest.importorskip("duckdb")
+        pytest.importorskip("duckdb")
 
         data_dir = tmp_path / "data"
         store = CryptoDataStore(data_dir)
@@ -350,7 +350,6 @@ class TestDuckDBFastPath:
         expiry_days_list = [3, 7]
 
         # Force pandas path (bypass DuckDB)
-        orig_engine = store.query_engine
         store._query_engine = "disabled"  # Truthy but not a real engine
         # Reset so _generate_samples picks up the store's engine
         trainer._store._query_engine = None

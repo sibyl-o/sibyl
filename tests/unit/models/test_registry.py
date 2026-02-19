@@ -3,12 +3,10 @@
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
 
 import pytest
 
 from sibyl.models.registry import ModelEntry, ModelRegistry, _parse_version
-
 
 # ---------------------------------------------------------------------------
 # Helpers

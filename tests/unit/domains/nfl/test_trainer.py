@@ -177,7 +177,7 @@ class TestTrainPipeline:
             mock_instance.extract.side_effect = mock_extract
             mock_instance.clear_cache = MagicMock()
 
-            metrics = trainer.train(
+            trainer.train(
                 seasons=[2023, 2024], val_season=2024
             )
 

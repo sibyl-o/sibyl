@@ -215,8 +215,18 @@ class TestFormatReport:
             "last_event_time": None,
             "duration_hours": 0.0,
             "daily_pnl": [
-                {"date": "2026-01-01", "equity_cents": 10100, "daily_return_pct": 1.0, "cumulative_return_pct": 1.0},
-                {"date": "2026-01-02", "equity_cents": 10200, "daily_return_pct": 0.99, "cumulative_return_pct": 1.99},
+                {
+                    "date": "2026-01-01",
+                    "equity_cents": 10100,
+                    "daily_return_pct": 1.0,
+                    "cumulative_return_pct": 1.0,
+                },
+                {
+                    "date": "2026-01-02",
+                    "equity_cents": 10200,
+                    "daily_return_pct": 0.99,
+                    "cumulative_return_pct": 1.99,
+                },
             ],
         }
         output = format_report(summary)
@@ -362,10 +372,26 @@ class TestComputeDailyPnl:
         from sibyl.monitoring.report import _compute_daily_pnl
 
         events = [
-            {"event": "equity_snapshot", "timestamp": "2026-01-01T10:00:00+00:00", "data": {"equity_cents": 10000}},
-            {"event": "equity_snapshot", "timestamp": "2026-01-01T22:00:00+00:00", "data": {"equity_cents": 10200}},
-            {"event": "equity_snapshot", "timestamp": "2026-01-02T10:00:00+00:00", "data": {"equity_cents": 10300}},
-            {"event": "equity_snapshot", "timestamp": "2026-01-02T22:00:00+00:00", "data": {"equity_cents": 10400}},
+            {
+                "event": "equity_snapshot",
+                "timestamp": "2026-01-01T10:00:00+00:00",
+                "data": {"equity_cents": 10000},
+            },
+            {
+                "event": "equity_snapshot",
+                "timestamp": "2026-01-01T22:00:00+00:00",
+                "data": {"equity_cents": 10200},
+            },
+            {
+                "event": "equity_snapshot",
+                "timestamp": "2026-01-02T10:00:00+00:00",
+                "data": {"equity_cents": 10300},
+            },
+            {
+                "event": "equity_snapshot",
+                "timestamp": "2026-01-02T22:00:00+00:00",
+                "data": {"equity_cents": 10400},
+            },
         ]
 
         result = _compute_daily_pnl(events)
@@ -444,10 +470,34 @@ class TestComputeRiskStats:
         from sibyl.monitoring.report import _compute_risk_stats
 
         risk_breaches = [
-            {"event": "risk_breach", "data": {"layer": "position_limits", "reason": "limit exceeded"}},
-            {"event": "risk_breach", "data": {"layer": "position_limits", "reason": "limit exceeded"}},
-            {"event": "risk_breach", "data": {"layer": "cooldown", "reason": "in cooldown"}},
-            {"event": "risk_breach", "data": {"layer": "kill_switch", "reason": "triggered"}},
+            {
+                "event": "risk_breach",
+                "data": {
+                    "layer": "position_limits",
+                    "reason": "limit exceeded",
+                },
+            },
+            {
+                "event": "risk_breach",
+                "data": {
+                    "layer": "position_limits",
+                    "reason": "limit exceeded",
+                },
+            },
+            {
+                "event": "risk_breach",
+                "data": {
+                    "layer": "cooldown",
+                    "reason": "in cooldown",
+                },
+            },
+            {
+                "event": "risk_breach",
+                "data": {
+                    "layer": "kill_switch",
+                    "reason": "triggered",
+                },
+            },
         ]
 
         result = _compute_risk_stats(risk_breaches)
@@ -467,7 +517,14 @@ class TestSummarizeEnhanced:
     def test_summarize_includes_per_asset(self):
         """summarize includes per_asset key."""
         events = [
-            {"timestamp": "2026-01-01T00:00:00+00:00", "event": "fill", "data": {"contract_id": "KXBTC-260215-T100000", "pnl_cents": 50}},
+            {
+                "timestamp": "2026-01-01T00:00:00+00:00",
+                "event": "fill",
+                "data": {
+                    "contract_id": "KXBTC-260215-T100000",
+                    "pnl_cents": 50,
+                },
+            },
         ]
         summary = summarize(None, events)
         assert "per_asset" in summary
@@ -476,7 +533,11 @@ class TestSummarizeEnhanced:
     def test_summarize_includes_daily_pnl(self):
         """summarize includes daily_pnl key."""
         events = [
-            {"timestamp": "2026-01-01T10:00:00+00:00", "event": "equity_snapshot", "data": {"equity_cents": 10000}},
+            {
+                "timestamp": "2026-01-01T10:00:00+00:00",
+                "event": "equity_snapshot",
+                "data": {"equity_cents": 10000},
+            },
         ]
         summary = summarize(None, events)
         assert "daily_pnl" in summary
@@ -484,7 +545,14 @@ class TestSummarizeEnhanced:
     def test_summarize_includes_calibration(self):
         """summarize includes calibration key."""
         events = [
-            {"timestamp": "2026-01-01T00:00:00+00:00", "event": "settlement", "data": {"predicted_prob": 0.7, "outcome_yes": True}},
+            {
+                "timestamp": "2026-01-01T00:00:00+00:00",
+                "event": "settlement",
+                "data": {
+                    "predicted_prob": 0.7,
+                    "outcome_yes": True,
+                },
+            },
         ]
         summary = summarize(None, events)
         assert "calibration" in summary
@@ -493,7 +561,14 @@ class TestSummarizeEnhanced:
     def test_summarize_includes_risk_stats(self):
         """summarize includes risk_stats key."""
         events = [
-            {"timestamp": "2026-01-01T00:00:00+00:00", "event": "risk_breach", "data": {"layer": "cooldown", "reason": "too soon"}},
+            {
+                "timestamp": "2026-01-01T00:00:00+00:00",
+                "event": "risk_breach",
+                "data": {
+                    "layer": "cooldown",
+                    "reason": "too soon",
+                },
+            },
         ]
         summary = summarize(None, events)
         assert "risk_stats" in summary

@@ -385,7 +385,9 @@ class TestIntegration:
         assert extractor_4.lookback_window == 4
         assert extractor_6.lookback_window == 6
 
-    def test_defaults_when_no_data(self, extractor: PlayFeatureExtractor, mock_db: MagicMock) -> None:
+    def test_defaults_when_no_data(
+        self, extractor: PlayFeatureExtractor, mock_db: MagicMock,
+    ) -> None:
         """Test all extractors return sensible defaults when no games found."""
         extractor._get_recent_game_ids = MagicMock(return_value=[])
 

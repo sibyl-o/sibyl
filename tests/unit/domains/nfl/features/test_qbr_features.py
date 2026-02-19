@@ -26,7 +26,8 @@ class TestFeatureKeys:
 
     def test_expected_feature_count(self, mock_db):
         """QBRFeatureExtractor returns ~18 features."""
-        # Sequence: _get_starting_qb → _compute_season → _compute_component → _compute_any_a → _is_qualified
+        # _get_starting_qb → _compute_season → _compute_component
+        # → _compute_any_a → _is_qualified
         mock_db.fetch_one.side_effect = [
             ("00-0012345", "Patrick Mahomes", 75.5, 10),  # _get_starting_qb
             (75.0, 14.0),  # _compute_season_features
@@ -70,7 +71,8 @@ class TestANYAComputation:
 
     def test_any_a_formula(self, mock_db):
         """ANY/A computed correctly from play-by-play data."""
-        # Sequence: _get_starting_qb → _compute_season → _compute_component → _compute_any_a → _is_qualified
+        # _get_starting_qb → _compute_season → _compute_component
+        # → _compute_any_a → _is_qualified
         mock_db.fetch_one.side_effect = [
             ("00-0012345", "QB Name", 70.0, 9),  # _get_starting_qb
             (70.0, 10.0),  # _compute_season_features

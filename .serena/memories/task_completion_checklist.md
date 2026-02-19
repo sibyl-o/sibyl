@@ -6,7 +6,7 @@ When a coding task is completed, run these steps in order:
    ```bash
    uv run pytest tests/ -q
    ```
-   Unit tests only (integration excluded by default via addopts). Current count: 1554 unit + 58 integration (all passing).
+   Unit tests only (integration excluded by default via addopts). Current count: 1625 unit + 58 integration (all passing).
    For all tests: `uv run pytest tests/ -o "addopts=" -q`
 
 2. **Check imports**:
@@ -25,6 +25,7 @@ When a coding task is completed, run these steps in order:
    ```bash
    uv run ruff check src/ tests/
    ```
+   **Important**: Always lint both `src/` and `tests/` — tests have the same rules (line-length=100, E/F/I/W/UP).
 
 5. **Type check** (in CI — must pass):
    ```bash
@@ -72,5 +73,30 @@ When a coding task is completed, run these steps in order:
 ### Phase 5: Cleanup (Completed)
 - Optional dep groups: `[prefect]`, `[duckdb]` in pyproject.toml
 - CLAUDE.md, MEMORY.md, Serena memories synced
-- Test count: 1554 unit + 58 integration (all passing)
+- Test count: 1587 unit + 58 integration (all passing)
 - ruff: 0 errors
+
+---
+
+## Session 27: DuckDB Integration, NFL Parity, Monitoring Tests, v5 Training (Completed)
+
+- DuckDB fast path wired into crypto trainer `_generate_samples()` (2-3x speedup on label generation)
+- Fixed pandas sample generation off-by-few: `end_idx = n - min(expiry_days)` (was max)
+- `CryptoDataStore.query_engine` lazy property for optional DuckDB integration
+- NFL trainer gains feature pruning (`min_feature_importance`) + hyperparameter tuning (`tune=True`) — parity with crypto
+- Monitoring modules (calibration_tracker, performance_dashboard) refactored: deferred imports, DI constructors
+- +33 new tests (14 calibration, 12 dashboard, 3 DuckDB parity, 4 NFL tuning/pruning)
+- Bootstrap/deploy configs: crypto_v3 → crypto_v5
+- **Crypto v5 trained**: 80.8% acc, 0.892 AUC, 33 features (pruned 20/53), tuned (depth=5, gamma=0.5, mcw=3)
+- Test count: 1625 unit + 58 integration (all passing)
+
+---
+
+## Session 28: Local Model Registry (Completed)
+
+- `src/sibyl/models/registry.py`: `ModelEntry` dataclass + `ModelRegistry` (JSON-backed catalog)
+- CLI: `sibyl model list/show/compare/promote/scan`
+- Training auto-registers new models as `experimental`
+- `models/registry.json`: catalogs all 6 models with full metadata
+- +38 tests in `tests/unit/models/test_registry.py`
+- Test count: 1625 unit + 58 integration (all passing)

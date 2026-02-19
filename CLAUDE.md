@@ -53,8 +53,9 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | `src/sibyl/domains/crypto/features/` | 53-feature extractor: momentum, volatility, volume, regime, calendar, derivatives, IV, macro, VRP, event calendar, cross-asset, S/R, contrarian, fear & greed |
 | `src/sibyl/domains/crypto/data/calendar.py` | FOMC/CPI event calendar (2024-2027) for event-proximity features |
 | `src/sibyl/trading/_legacy_parsing.py` | Extracted NFL regex parsing for backwards compat |
+| `src/sibyl/models/` | Local model registry (JSON-backed catalog, lifecycle management, CLI commands) |
 | `src/sibyl/config/` | TOML config loader, schema (incl. TraderConfig) |
-| `src/sibyl/cli/` | Typer CLI entry point, component factory, `sibyl markets` command |
+| `src/sibyl/cli/` | Typer CLI entry point, component factory, `sibyl markets` + `sibyl model` commands |
 | `src/sibyl/monitoring/report.py` | Performance reporting: checkpoint + trade log → summary stats |
 | `src/sibyl/integrations/` | Optional integrations: MLflow tracking, DuckDB analytics, Prefect workflows |
 | `deploy/` | Production deploy: systemd units, post-receive hook, bootstraps (full + crypto-only), PG tuning |
@@ -145,16 +146,17 @@ Dev: pytest, ruff, mypy
 
 ### Database Notes
 
+- PostgreSQL runs in Docker container `nfl-analytics-pg-1` on localhost:5544 (start with `sudo systemctl start docker`)
 - `rosters_weekly` is the storage table; `rosters` is a VIEW aliasing `gsis_id` → `player_id`
 - nflfastR writes R `logical` → PostgreSQL `boolean` (not int) — UNION queries must match types
 - All R scripts use delete-season-then-insert pattern for idempotent loads
 
-## Stats (Sessions 1-27)
+## Stats (Sessions 1-28)
 
-- 119 source files (111 Python + 7 R + 1 SQL) + 20 deploy files, ~34K LOC src, ~26K LOC tests
-- 1587 unit tests + 58 integration tests (all passing)
+- 121 source files (113 Python + 7 R + 1 SQL) + 18 deploy files, ~35K LOC src, ~27K LOC tests
+- 1625 unit tests + 58 integration tests (all passing)
 - Integration tests excluded by default (`addopts`), opt-in via `uv run pytest -m integration`
-- ruff src: 0 errors
+- ruff src/ tests/: 0 errors
 - 2 domains: NFL (19 DB tables + 1 view, XGBoost), Crypto (BS baseline + XGBoost + Platt, parquet store)
 - Trained models: NFL v3 (418 features, 62.9% win acc, 0.691 AUC), Crypto v5 (33 features, 80.8% acc, 0.892 AUC) — production
 - Production infra: 8 systemd units, deploy hook, 2 bootstrap scripts (full + crypto-only), PG tuning

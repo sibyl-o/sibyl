@@ -131,7 +131,7 @@ class TestNFLDatabase:
 
         db = NFLDatabase()
         with pytest.raises(ValueError):
-            with db.get_connection() as conn:
+            with db.get_connection():
                 raise ValueError("Test error")
 
         # Verify connection was still returned to pool
@@ -238,7 +238,9 @@ class TestNFLDatabase:
         result = db.fetch_dataframe("SELECT * FROM test", ("param",))
 
         assert result == mock_df
-        mock_pd.read_sql_query.assert_called_once_with("SELECT * FROM test", mock_conn, params=("param",))
+        mock_pd.read_sql_query.assert_called_once_with(
+            "SELECT * FROM test", mock_conn, params=("param",),
+        )
         mock_pool.putconn.assert_called_once_with(mock_conn)
 
     @patch("sibyl.domains.nfl.db.psycopg2.pool.ThreadedConnectionPool")

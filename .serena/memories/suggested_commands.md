@@ -43,7 +43,7 @@ uv run sibyl config --show
 uv run sibyl markets scan --demo          # Scan Kalshi for NFL markets
 uv run sibyl markets event KXSB-26 --demo # Inspect single event
 uv run sibyl fetch-data --assets BTC,ETH  # Fetch OHLCV + derivatives + IV + macro + F&G
-uv run sibyl train crypto                 # Train crypto model (53 features)
+uv run sibyl train crypto                 # Train crypto model (v5: 33 features after pruning)
 uv run sibyl train crypto --tune          # Train with hyperparameter grid search
 uv run sibyl train crypto --mlflow --experiment my-exp  # Train with MLflow tracking
 uv run sibyl train crypto --include-fg    # Include Fear & Greed features (opt-in)
@@ -53,6 +53,12 @@ uv run sibyl flow crypto-train --val-year 2025  # Prefect: fetch → train → e
 uv run sibyl flow crypto-daily            # Prefect: daily fetch + conditional retrain
 uv run sibyl report --config configs/paper_crypto.toml  # Performance report
 uv run sibyl soak --config configs/paper_crypto.toml    # Soak test
+uv run sibyl model list                   # List all registered models
+uv run sibyl model list --domain crypto   # Filter by domain
+uv run sibyl model show crypto_v5         # Full model details
+uv run sibyl model compare crypto_v3 crypto_v5  # Side-by-side comparison
+uv run sibyl model promote crypto_v6      # Promote to production
+uv run sibyl model scan                   # Re-scan models directory
 uv run sibyl version
 ```
 

@@ -13,7 +13,7 @@ import pytest
 
 duckdb = pytest.importorskip("duckdb")
 
-from sibyl.integrations.duckdb_store import DuckDBQueryEngine
+from sibyl.integrations.duckdb_store import DuckDBQueryEngine  # noqa: E402
 
 
 def _write_price_parquet(path, n=200, start_price=50000.0):

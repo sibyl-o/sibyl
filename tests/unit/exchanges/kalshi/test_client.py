@@ -68,7 +68,11 @@ def _mock_response(status_code: int = 200, json_data: dict | None = None) -> htt
 class MockTransport(httpx.AsyncBaseTransport):
     """Mock httpx transport that returns pre-configured responses."""
 
-    def __init__(self, responses: dict[str, httpx.Response] | None = None, default_response: httpx.Response | None = None):
+    def __init__(
+        self,
+        responses: dict[str, httpx.Response] | None = None,
+        default_response: httpx.Response | None = None,
+    ):
         self._responses = responses or {}
         self._default = default_response or _mock_response()
         self.requests: list[httpx.Request] = []
@@ -179,7 +183,8 @@ class TestCancelOrder:
     async def test_cancel_order(self, client_and_transport):
         """Cancel a resting order."""
         client, transport = client_and_transport
-        transport._responses["DELETE /trade-api/v2/portfolio/orders/order-123"] = _mock_response(200, {
+        key = "DELETE /trade-api/v2/portfolio/orders/order-123"
+        transport._responses[key] = _mock_response(200, {
             "order": {
                 "order_id": "order-123",
                 "ticker": "TEST-01",
@@ -397,7 +402,11 @@ class TestBatchOperations:
         })
 
         orders = [
-            Order(order_id=f"my-{i}", contract_id=f"C-{i}", side=Side.YES, price_cents=50, quantity=1, strategy="test")
+            Order(
+                order_id=f"my-{i}", contract_id=f"C-{i}",
+                side=Side.YES, price_cents=50, quantity=1,
+                strategy="test",
+            )
             for i in range(3)
         ]
         results = await client.batch_place_orders(orders)

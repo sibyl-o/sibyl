@@ -84,7 +84,10 @@ class TestSignalLogging:
     def test_with_risk_result(self):
         tl, handler = _make_logger_with_capture()
         signal = _make_signal()
-        result = RiskCheckResult(approved=False, signal=signal, reason="kill switch active", layer="kill_switch")
+        result = RiskCheckResult(
+            approved=False, signal=signal,
+            reason="kill switch active", layer="kill_switch",
+        )
         tl.log_signal(signal, result)
         data = handler.records[0].event_data  # type: ignore[attr-defined]
         assert data["risk_approved"] is False

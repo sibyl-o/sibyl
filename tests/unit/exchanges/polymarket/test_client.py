@@ -44,7 +44,11 @@ def client(auth: PolymarketAuth) -> PolymarketClient:
     return PolymarketClient(auth=auth, config=PolymarketClientConfig(max_retries=0))
 
 
-def _mock_response(status_code: int = 200, json_data: dict | list | None = None, text: str = "") -> httpx.Response:
+def _mock_response(
+    status_code: int = 200,
+    json_data: dict | list | None = None,
+    text: str = "",
+) -> httpx.Response:
     """Create a mock httpx Response."""
     resp = httpx.Response(
         status_code=status_code,
@@ -273,7 +277,10 @@ class TestBatchPlaceOrdersHardened:
     async def test_batch_partial_response(self, client: PolymarketClient) -> None:
         """If API returns fewer items than submitted, remainder marked REJECTED."""
         orders = [
-            Order(order_id=f"o{i}", contract_id="token-abc", side=Side.YES, price_cents=55, quantity=10)
+            Order(
+                order_id=f"o{i}", contract_id="token-abc",
+                side=Side.YES, price_cents=55, quantity=10,
+            )
             for i in range(5)
         ]
         # API only returns 3 results
@@ -360,7 +367,10 @@ class TestBatchPlaceOrders:
     @pytest.mark.asyncio
     async def test_batch_within_limit(self, client: PolymarketClient) -> None:
         orders = [
-            Order(order_id=f"o{i}", contract_id="token-abc", side=Side.YES, price_cents=55, quantity=10)
+            Order(
+                order_id=f"o{i}", contract_id="token-abc",
+                side=Side.YES, price_cents=55, quantity=10,
+            )
             for i in range(5)
         ]
         response_data = [
@@ -379,7 +389,10 @@ class TestBatchPlaceOrders:
     async def test_batch_exceeds_limit_splits(self, client: PolymarketClient) -> None:
         """Orders exceeding MAX_BATCH_SIZE are split into chunks."""
         orders = [
-            Order(order_id=f"o{i}", contract_id="token-abc", side=Side.YES, price_cents=55, quantity=10)
+            Order(
+                order_id=f"o{i}", contract_id="token-abc",
+                side=Side.YES, price_cents=55, quantity=10,
+            )
             for i in range(20)  # Exceeds 15
         ]
 
@@ -397,7 +410,7 @@ class TestBatchPlaceOrders:
         client._clob_http = AsyncMock()
         client._clob_http.request = AsyncMock(side_effect=make_response)
 
-        results = await client.batch_place_orders(orders)
+        await client.batch_place_orders(orders)
         # Should have called request twice: 15 + 5
         assert client._clob_http.request.call_count == 2
 

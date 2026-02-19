@@ -261,21 +261,30 @@ class TestReportProperties:
     def test_has_critical_true(self):
         """has_critical is True when critical alert exists."""
         report = HealthReport(alerts=[
-            HealthAlert(level="critical", category="test", message="msg", value=0.2, threshold=0.15),
+            HealthAlert(
+                level="critical", category="test",
+                message="msg", value=0.2, threshold=0.15,
+            ),
         ])
         assert report.has_critical
 
     def test_has_critical_false(self):
         """has_critical is False when only warnings."""
         report = HealthReport(alerts=[
-            HealthAlert(level="warning", category="test", message="msg", value=0.06, threshold=0.05),
+            HealthAlert(
+                level="warning", category="test",
+                message="msg", value=0.06, threshold=0.05,
+            ),
         ])
         assert not report.has_critical
 
     def test_summary_string(self):
         """Report summary includes alert details."""
         report = HealthReport(alerts=[
-            HealthAlert(level="warning", category="drawdown", message="5% DD", value=0.05, threshold=0.05),
+            HealthAlert(
+                level="warning", category="drawdown",
+                message="5% DD", value=0.05, threshold=0.05,
+            ),
         ])
         summary = report.summary()
         assert "WARNING" in summary

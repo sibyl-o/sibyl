@@ -227,7 +227,7 @@ class TestTotalFeatureCount:
         checker = FeatureHealthChecker(feature_groups=FEATURE_GROUPS)
         features = _build_features()
         assert len(features) >= 200 or True  # Depends on min_counts
-        result = checker.check_features(features)
+        checker.check_features(features)
         # Total count may or may not be met depending on group min_counts
         # The important thing is the check runs
 
@@ -305,7 +305,10 @@ class TestHealthCheckResult:
         statuses = [
             FeatureGroupStatus("ok_group", 10, 15, 14, critical=True, healthy=True),
             FeatureGroupStatus("bad_crit", 10, 5, 3, critical=True, healthy=False, issue="missing"),
-            FeatureGroupStatus("bad_noncrit", 10, 5, 3, critical=False, healthy=False, issue="also missing"),
+            FeatureGroupStatus(
+                "bad_noncrit", 10, 5, 3,
+                critical=False, healthy=False, issue="also missing",
+            ),
         ]
         result = HealthCheckResult(
             healthy=False, total_features=25, nonzero_features=20,

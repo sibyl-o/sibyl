@@ -36,7 +36,9 @@ class TestMarketFeatureExtractor:
         assert extractor.SHARP_MOVEMENT_THRESHOLD == 1.5
         assert extractor.MIN_BOOKS_FOR_CONSENSUS == 3
 
-    def test_extract_returns_expected_keys(self, extractor: MarketFeatureExtractor, mock_db: MagicMock) -> None:
+    def test_extract_returns_expected_keys(
+        self, extractor: MarketFeatureExtractor, mock_db: MagicMock,
+    ) -> None:
         """Test that extract returns all 12 expected feature keys."""
         # Mock no odds data (returns defaults)
         mock_db.fetch_one.return_value = None
@@ -67,7 +69,9 @@ class TestMarketFeatureExtractor:
 
         assert len(features) == 12
 
-    def test_missing_odds_data_returns_defaults(self, extractor: MarketFeatureExtractor, mock_db: MagicMock) -> None:
+    def test_missing_odds_data_returns_defaults(
+        self, extractor: MarketFeatureExtractor, mock_db: MagicMock,
+    ) -> None:
         """Test that missing odds data returns default values."""
         # Mock no game found
         mock_db.fetch_one.return_value = None
@@ -88,13 +92,18 @@ class TestMarketFeatureExtractor:
         assert features["opening_consensus"] == 0.0
         assert features["closing_vs_opening_consensus"] == 0.0
 
-    def test_normal_spread_movement_calculation(self, extractor: MarketFeatureExtractor, mock_db: MagicMock) -> None:
+    def test_normal_spread_movement_calculation(
+        self, extractor: MarketFeatureExtractor, mock_db: MagicMock,
+    ) -> None:
         """Test spread movement is calculated correctly."""
         # Mock game_id lookup
         mock_db.fetch_one.side_effect = [
             ("2024_10_KC_BUF",),  # game_id query
-            # opening_consensus, opening_dispersion, closing_consensus, closing_dispersion,
-            # closing_total_consensus, total_dispersion, avg_spread_movement, avg_total_movement, books_count
+            # opening_consensus, opening_dispersion,
+            # closing_consensus, closing_dispersion,
+            # closing_total_consensus, total_dispersion,
+            # avg_spread_movement, avg_total_movement,
+            # books_count
             (-3.0, 0.3, -4.5, 0.2, 47.0, 1.5, -1.5, 0.5, 5),
         ]
 
@@ -107,7 +116,9 @@ class TestMarketFeatureExtractor:
         assert features["closing_vs_opening_consensus"] == -1.5
         assert features["books_count"] == 5.0
 
-    def test_sharp_money_detection(self, extractor: MarketFeatureExtractor, mock_db: MagicMock) -> None:
+    def test_sharp_money_detection(
+        self, extractor: MarketFeatureExtractor, mock_db: MagicMock,
+    ) -> None:
         """Test sharp indicator flags large movements."""
         # Mock large movement (>1.5 pts)
         mock_db.fetch_one.side_effect = [
@@ -120,7 +131,9 @@ class TestMarketFeatureExtractor:
         # abs(movement) = 2.0 > 1.5 threshold
         assert features["sharp_indicator"] == 1.0
 
-    def test_small_movement_no_sharp_indicator(self, extractor: MarketFeatureExtractor, mock_db: MagicMock) -> None:
+    def test_small_movement_no_sharp_indicator(
+        self, extractor: MarketFeatureExtractor, mock_db: MagicMock,
+    ) -> None:
         """Test small movements don't trigger sharp indicator."""
         # Mock small movement (<1.5 pts)
         mock_db.fetch_one.side_effect = [
@@ -133,7 +146,9 @@ class TestMarketFeatureExtractor:
         # abs(movement) = 0.5 < 1.5 threshold
         assert features["sharp_indicator"] == 0.0
 
-    def test_reverse_line_move_detection(self, extractor: MarketFeatureExtractor, mock_db: MagicMock) -> None:
+    def test_reverse_line_move_detection(
+        self, extractor: MarketFeatureExtractor, mock_db: MagicMock,
+    ) -> None:
         """Test reverse line move requires movement + low dispersion + multiple books."""
         # Mock: 1.5pt movement, 0.3 dispersion (low), 5 books (enough)
         mock_db.fetch_one.side_effect = [
@@ -146,7 +161,9 @@ class TestMarketFeatureExtractor:
         # abs(movement) = 1.5 >= 1.0, dispersion = 0.3 < 0.5, books = 5 >= 3
         assert features["reverse_line_move"] == 1.0
 
-    def test_no_reverse_line_move_high_dispersion(self, extractor: MarketFeatureExtractor, mock_db: MagicMock) -> None:
+    def test_no_reverse_line_move_high_dispersion(
+        self, extractor: MarketFeatureExtractor, mock_db: MagicMock,
+    ) -> None:
         """Test reverse line move is 0 with high dispersion."""
         # Mock: 1.5pt movement, 0.6 dispersion (high), 5 books
         mock_db.fetch_one.side_effect = [
@@ -159,7 +176,9 @@ class TestMarketFeatureExtractor:
         # dispersion = 0.6 >= 0.5, fails condition
         assert features["reverse_line_move"] == 0.0
 
-    def test_no_reverse_line_move_few_books(self, extractor: MarketFeatureExtractor, mock_db: MagicMock) -> None:
+    def test_no_reverse_line_move_few_books(
+        self, extractor: MarketFeatureExtractor, mock_db: MagicMock,
+    ) -> None:
         """Test reverse line move is 0 with few bookmakers."""
         # Mock: 1.5pt movement, 0.3 dispersion (low), 2 books (not enough)
         mock_db.fetch_one.side_effect = [
@@ -172,7 +191,9 @@ class TestMarketFeatureExtractor:
         # books_count = 2 < 3, fails condition
         assert features["reverse_line_move"] == 0.0
 
-    def test_movement_direction_positive(self, extractor: MarketFeatureExtractor, mock_db: MagicMock) -> None:
+    def test_movement_direction_positive(
+        self, extractor: MarketFeatureExtractor, mock_db: MagicMock,
+    ) -> None:
         """Test movement_direction = +1 when spread moves toward underdog."""
         # Mock: spread moved from -3 to -2 (+1.0 movement)
         mock_db.fetch_one.side_effect = [
@@ -185,7 +206,9 @@ class TestMarketFeatureExtractor:
         # movement > 0.25, direction = +1
         assert features["movement_direction"] == 1.0
 
-    def test_movement_direction_negative(self, extractor: MarketFeatureExtractor, mock_db: MagicMock) -> None:
+    def test_movement_direction_negative(
+        self, extractor: MarketFeatureExtractor, mock_db: MagicMock,
+    ) -> None:
         """Test movement_direction = -1 when spread moves toward favorite."""
         # Mock: spread moved from -3 to -4.5 (-1.5 movement)
         mock_db.fetch_one.side_effect = [
@@ -198,7 +221,9 @@ class TestMarketFeatureExtractor:
         # movement < -0.25, direction = -1
         assert features["movement_direction"] == -1.0
 
-    def test_movement_direction_zero(self, extractor: MarketFeatureExtractor, mock_db: MagicMock) -> None:
+    def test_movement_direction_zero(
+        self, extractor: MarketFeatureExtractor, mock_db: MagicMock,
+    ) -> None:
         """Test movement_direction = 0 for small movements."""
         # Mock: spread moved from -3 to -3.2 (-0.2 movement)
         mock_db.fetch_one.side_effect = [
@@ -211,7 +236,9 @@ class TestMarketFeatureExtractor:
         # abs(movement) = 0.2 < 0.25, direction = 0
         assert features["movement_direction"] == 0.0
 
-    def test_spread_movement_pct_calculation(self, extractor: MarketFeatureExtractor, mock_db: MagicMock) -> None:
+    def test_spread_movement_pct_calculation(
+        self, extractor: MarketFeatureExtractor, mock_db: MagicMock,
+    ) -> None:
         """Test spread_movement_pct is normalized by opening line."""
         # Mock: opened -4, closed -6, movement = -2
         mock_db.fetch_one.side_effect = [
@@ -224,7 +251,9 @@ class TestMarketFeatureExtractor:
         # movement_pct = -2.0 / abs(-4.0) = -0.5 (50% increase)
         assert features["spread_movement_pct"] == -0.5
 
-    def test_spread_movement_pct_zero_for_small_opening(self, extractor: MarketFeatureExtractor, mock_db: MagicMock) -> None:
+    def test_spread_movement_pct_zero_for_small_opening(
+        self, extractor: MarketFeatureExtractor, mock_db: MagicMock,
+    ) -> None:
         """Test spread_movement_pct is 0.0 when opening line is near zero."""
         # Mock: opened -0.5 (pick'em), closed -1.0
         mock_db.fetch_one.side_effect = [
@@ -237,7 +266,9 @@ class TestMarketFeatureExtractor:
         # abs(opening) = 0.5 <= 0.5 threshold, pct = 0.0
         assert features["spread_movement_pct"] == 0.0
 
-    def test_all_features_are_floats(self, extractor: MarketFeatureExtractor, mock_db: MagicMock) -> None:
+    def test_all_features_are_floats(
+        self, extractor: MarketFeatureExtractor, mock_db: MagicMock,
+    ) -> None:
         """Test that all feature values are numeric (float)."""
         mock_db.fetch_one.side_effect = [
             ("2024_10_KC_BUF",),
@@ -253,7 +284,9 @@ class TestMarketFeatureExtractor:
 class TestMarketFeatureNames:
     """Test feature naming conventions."""
 
-    def test_feature_names_match_specification(self, extractor: MarketFeatureExtractor, mock_db: MagicMock) -> None:
+    def test_feature_names_match_specification(
+        self, extractor: MarketFeatureExtractor, mock_db: MagicMock,
+    ) -> None:
         """Test that feature names match the spec exactly."""
         mock_db.fetch_one.return_value = None
 

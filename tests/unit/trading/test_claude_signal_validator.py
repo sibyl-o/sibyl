@@ -54,7 +54,9 @@ def _mock_claude_response(data: dict) -> MagicMock:
     return response
 
 
-def _make_validator_with_mock(response_data: dict | None = None) -> tuple[ClaudeSignalValidator, MagicMock]:
+def _make_validator_with_mock(
+    response_data: dict | None = None,
+) -> tuple[ClaudeSignalValidator, MagicMock]:
     """Create a validator with a mocked Anthropic client.
 
     Returns (validator, mock_client) so tests can assert on calls.

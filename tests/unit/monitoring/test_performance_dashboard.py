@@ -39,8 +39,8 @@ def sample_performance_data():
     bet_amount = [100.0] * n
     # Win if prediction direction matches actual direction relative to line
     win = [
-        1 if (p > l and a > l) or (p < l and a < l) else 0
-        for p, a, l in zip(predicted, actual, lines)
+        1 if (p > line and a > line) or (p < line and a < line) else 0
+        for p, a, line in zip(predicted, actual, lines)
     ]
     profit = [b * 0.91 if w == 1 else -b for b, w in zip(bet_amount, win)]
 

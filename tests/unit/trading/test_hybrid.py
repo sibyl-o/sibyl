@@ -308,7 +308,7 @@ class TestMMMode:
         md = _market_data(contract_id=contract_id, last=55, bid=54, ask=56)
         ob = _orderbook(contract_id=contract_id, bid=54, ask=56)
 
-        signals = await hybrid.on_market_data(contract_id, md, ob)
+        await hybrid.on_market_data(contract_id, md, ob)
 
         # If MM mode activated, fair value should be set on internal MM
         if contract_id in hybrid.market_maker._fair_values:

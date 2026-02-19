@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
-
 from sibyl.domains.crypto.contract_generator import generate_paper_contracts
 from sibyl.domains.crypto.parser import CryptoContractParser
 
@@ -49,7 +47,6 @@ class TestGeneratePaperContracts:
         """Custom expiry_days should produce contracts at each horizon."""
         parser = CryptoContractParser()
         contracts = generate_paper_contracts({"BTC": 97000.0}, expiry_days=[1, 30])
-        now = datetime.now(UTC)
         days_seen = set()
         for cid in contracts:
             meta = parser.parse(cid)
@@ -77,7 +74,10 @@ class TestGeneratePaperContracts:
         for cid in contracts:
             meta = parser.parse(cid)
             if meta and "strike" in meta.extra:
-                assert meta.extra["strike"] % 500 == 0, f"BTC strike {meta.extra['strike']} not rounded to 500"
+                strike = meta.extra["strike"]
+                assert strike % 500 == 0, (
+                    f"BTC strike {strike} not rounded to 500"
+                )
 
     def test_eth_strike_rounding(self):
         """ETH strikes should be rounded to nearest 10."""
@@ -86,7 +86,10 @@ class TestGeneratePaperContracts:
         for cid in contracts:
             meta = parser.parse(cid)
             if meta and "strike" in meta.extra:
-                assert meta.extra["strike"] % 10 == 0, f"ETH strike {meta.extra['strike']} not rounded to 10"
+                strike = meta.extra["strike"]
+                assert strike % 10 == 0, (
+                    f"ETH strike {strike} not rounded to 10"
+                )
 
     def test_empty_spot_prices(self):
         contracts = generate_paper_contracts({})
