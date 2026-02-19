@@ -87,7 +87,7 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 - 1625 unit tests + 58 integration tests (all passing)
 - ruff: 0 errors
 - 2 domains: NFL (19 tables + 1 view, XGBoost), Crypto (BS + XGBoost + Platt, parquet)
-- Trained models: NFL v3 (418 features, 62.9% win acc, 0.691 AUC), Crypto v5 (33 features, 80.8% acc, 0.892 AUC)
+- Trained models: NFL v4 (92 features, 62.5% win acc, 0.677 AUC), Crypto v5 (33 features, 80.8% acc, 0.892 AUC)
 - Correlation-aware Kelly sizing, FIFO mark-to-market P&L, signal immutability
 - Production deploy infra: 8 systemd units, post-receive hook, bootstraps (full + crypto-only), PG tuning
 - Crypto deploy: service decoupled from PG, config.paper-crypto.toml, bootstrap-crypto.sh (no PG/R/NFL)
