@@ -1662,7 +1662,7 @@ def model_compare(
 
     for key in all_keys:
         row_values = []
-        raw_values = []
+        raw_values: list[float | None] = []
         for mid in model_ids_list:
             val = comparison[mid].get(key)
             if isinstance(val, float):
@@ -1676,7 +1676,9 @@ def model_compare(
                 raw_values.append(None)
 
         if show_delta and len(raw_values) == 2 and all(isinstance(v, float) for v in raw_values):
-            delta = raw_values[1] - raw_values[0]
+            v1, v0 = raw_values[1], raw_values[0]
+            assert isinstance(v1, float) and isinstance(v0, float)
+            delta = v1 - v0
             # Determine if delta is good or bad
             is_improvement = (delta < 0) if key in lower_is_better else (delta > 0)
             color = "green" if is_improvement else "red"

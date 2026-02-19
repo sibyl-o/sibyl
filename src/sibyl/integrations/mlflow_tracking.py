@@ -119,7 +119,7 @@ class SibylMLflowTracker:
     def run_id(self) -> str | None:
         """Return current run ID, or None."""
         if self._run is not None:
-            return self._run.info.run_id
+            return str(self._run.info.run_id)
         return None
 
     @staticmethod

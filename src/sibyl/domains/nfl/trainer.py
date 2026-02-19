@@ -53,7 +53,7 @@ class NFLModelTrainer:
     }
 
     # Hyperparameter grid for tuning (same as crypto trainer)
-    _PARAM_GRID = {
+    _PARAM_GRID: dict[str, list[int | float]] = {
         "max_depth": [5, 6, 7],
         "gamma": [0, 0.1, 0.5],
         "min_child_weight": [3, 5, 10],
@@ -585,7 +585,8 @@ class NFLModelTrainer:
         game_seasons = games_df.set_index("game_id")["season"]
         fold_val_seasons = [val_season - 1, val_season]
         keys = list(self._PARAM_GRID.keys())
-        combos = list(itertools.product(*[self._PARAM_GRID[k] for k in keys]))
+        grid_values: list[list[int | float]] = [self._PARAM_GRID[k] for k in keys]
+        combos = list(itertools.product(*grid_values))
 
         best_auc = -1.0
         best_params: dict[str, Any] = {}

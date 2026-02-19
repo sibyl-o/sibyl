@@ -49,7 +49,7 @@ _DEFAULT_PARAMS = {
 }
 
 # Hyperparameter grid for tuning
-_PARAM_GRID = {
+_PARAM_GRID: dict[str, list[int | float]] = {
     "max_depth": [5, 6, 7],
     "gamma": [0, 0.1, 0.5],
     "min_child_weight": [3, 5, 10],
@@ -300,7 +300,8 @@ class CryptoModelTrainer:
 
         fold_years = [val_year - 1, val_year]
         keys = list(_PARAM_GRID.keys())
-        combos = list(itertools.product(*[_PARAM_GRID[k] for k in keys]))
+        grid_values: list[list[int | float]] = [_PARAM_GRID[k] for k in keys]
+        combos = list(itertools.product(*grid_values))
 
         best_auc = -1.0
         best_params: dict[str, Any] = {}

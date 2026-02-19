@@ -216,7 +216,8 @@ def crypto_data_flow(
         logger.info("Data fetch complete: %s", results)
         return results
 
-    return _flow()
+    result: dict[str, Any] = _flow()
+    return result
 
 
 def crypto_train_flow(
@@ -272,9 +273,11 @@ def crypto_train_flow(
         )
 
         logger.info("Training flow complete: %s", metrics)
-        return metrics
+        result: dict[str, Any] = metrics
+        return result
 
-    return _flow()
+    result: dict[str, Any] = _flow()
+    return result
 
 
 def crypto_daily_flow(
@@ -330,4 +333,5 @@ def crypto_daily_flow(
 
         return {"fetched": fetch_results, "retrained": False}
 
-    return _flow()
+    result: dict[str, Any] = _flow()
+    return result
