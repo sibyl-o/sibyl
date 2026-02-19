@@ -152,7 +152,7 @@ Dev: pytest, ruff, mypy
 ## Stats (Sessions 1-26)
 
 - 119 source files (111 Python + 7 R + 1 SQL) + 20 deploy files, ~31K LOC src, ~26K LOC tests
-- 1554 unit tests + 58 integration tests (all passing)
+- 1587 unit tests + 58 integration tests (all passing)
 - Integration tests excluded by default (`addopts`), opt-in via `uv run pytest -m integration`
 - ruff src: 0 errors
 - 2 domains: NFL (19 DB tables + 1 view, XGBoost), Crypto (BS baseline + XGBoost + Platt, parquet store)
