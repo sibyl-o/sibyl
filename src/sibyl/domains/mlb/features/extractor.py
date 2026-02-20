@@ -1,0 +1,186 @@
+"""MLB feature extractor orchestrator.
+
+Calls all 6 sub-extractors and merges results into a single feature dict.
+Exceptions in individual sub-extractors are caught and logged so a failure
+in one group never prevents the remaining groups from running.
+
+Feature groups (~80 features):
+    - Pitching (20): starter ERA/WHIP/K9/BB9/FIP/IP, bullpen ERA, diffs, statcast
+    - Batting (20):  team OPS/SLG/OBP/AVG/HR/BB/SO rates, ISO, diffs, xwOBA
+    - Situational (15): home field, day/night, DH, interleague, win%, schedule
+    - Momentum (12): win streaks, run diffs, Pythagorean win%, scoring trend
+    - Injuries (5):  IL counts, starter health, IL diff
+    - Market (8):    opening/current line, line movement, totals, implied prob
+
+Usage:
+    extractor = MLBFeatureExtractor()
+    features = extractor.extract(game, games_df=games_df, pitching_df=pitch_df, ...)
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import Any
+
+import pandas as pd
+
+from sibyl.domains.mlb.features.batting import BattingFeatureExtractor
+from sibyl.domains.mlb.features.injuries import InjuryFeatureExtractor
+from sibyl.domains.mlb.features.market import MarketFeatureExtractor
+from sibyl.domains.mlb.features.momentum import MomentumFeatureExtractor
+from sibyl.domains.mlb.features.pitching import PitchingFeatureExtractor
+from sibyl.domains.mlb.features.situational import SituationalFeatureExtractor
+
+logger = logging.getLogger(__name__)
+
+
+class MLBFeatureExtractor:
+    """Orchestrates all 6 MLB sub-extractors.
+
+    Sub-extractor failures are caught and logged — the remaining groups
+    still run and their features are included.  XGBoost handles NaN
+    natively so a failed group results in NaN features rather than
+    a hard crash.
+
+    Args:
+        db: Optional MLBDatabase instance. Reserved for future use when
+            sub-extractors may need to query the DB directly.
+    """
+
+    def __init__(self, db: Any = None) -> None:
+        self._db = db
+        self._pitching = PitchingFeatureExtractor()
+        self._batting = BattingFeatureExtractor()
+        self._situational = SituationalFeatureExtractor()
+        self._momentum = MomentumFeatureExtractor()
+        self._injuries = InjuryFeatureExtractor()
+        self._market = MarketFeatureExtractor()
+
+    def extract(
+        self,
+        game: dict,
+        *,
+        games_df: pd.DataFrame | None = None,
+        pitching_df: pd.DataFrame | None = None,
+        batting_df: pd.DataFrame | None = None,
+        statcast_df: pd.DataFrame | None = None,
+        rosters_df: pd.DataFrame | None = None,
+        standings_df: pd.DataFrame | None = None,
+        odds_df: pd.DataFrame | None = None,
+    ) -> dict[str, float | None]:
+        """Extract all features for a single game.
+
+        Args:
+            game: Dict with game metadata (home_team, away_team, season,
+                game_date, home_starter_id, away_starter_id, etc.).
+            games_df: Historical game results for win% and momentum.
+            pitching_df: Season pitching statistics.
+            batting_df: Season batting statistics.
+            statcast_df: Optional Statcast quality-of-contact data.
+            rosters_df: Roster data with IL status.
+            standings_df: Optional standings for games-back features.
+            odds_df: Optional betting odds for market features.
+
+        Returns:
+            Dict mapping feature_name -> float | None. Missing features
+            (due to extractor failure or absent data) are NaN.
+        """
+        features: dict[str, float | None] = {}
+
+        features.update(
+            self._safe_merge(
+                "pitching",
+                self._pitching.extract,
+                game, pitching_df, statcast_df,
+            )
+        )
+        features.update(
+            self._safe_merge(
+                "batting",
+                self._batting.extract,
+                game, batting_df, statcast_df,
+            )
+        )
+        features.update(
+            self._safe_merge(
+                "situational",
+                self._situational.extract,
+                game, games_df, standings_df,
+            )
+        )
+        features.update(
+            self._safe_merge(
+                "momentum",
+                self._momentum.extract,
+                game, games_df,
+            )
+        )
+        features.update(
+            self._safe_merge(
+                "injuries",
+                self._injuries.extract,
+                game, rosters_df,
+            )
+        )
+        features.update(
+            self._safe_merge(
+                "market",
+                self._market.extract,
+                game, odds_df,
+            )
+        )
+
+        return features
+
+    def feature_names(self) -> list[str]:
+        """Return sorted canonical list of all feature names."""
+        return sorted(self._empty_features().keys())
+
+    def core_feature_names(self) -> list[str]:
+        """Return feature names that should be non-NaN for a complete game row.
+
+        Supplementary features (market, statcast xwoba, statcast whiff)
+        require external data sources that may be unavailable.  Core features
+        are derived from the game record + standard season stats.
+        """
+        supplementary = {
+            # Market features (require odds API)
+            "opening_line", "current_line", "line_movement", "line_movement_pct",
+            "opening_total", "current_total", "total_movement", "implied_home_prob",
+            # Statcast (optional)
+            "home_starter_whiff_pct", "away_starter_whiff_pct",
+            "home_team_xwoba", "away_team_xwoba",
+            # Standings (optional)
+            "home_games_back", "away_games_back",
+        }
+        return [n for n in self.feature_names() if n not in supplementary]
+
+    def _safe_merge(
+        self,
+        name: str,
+        fn: Any,
+        *args: Any,
+        **kwargs: Any,
+    ) -> dict[str, float | None]:
+        """Call fn(*args, **kwargs) and return the result dict.
+
+        On any exception, logs a warning and returns an empty dict so the
+        remaining extractors still run.
+        """
+        try:
+            return fn(*args, **kwargs)  # type: ignore[no-any-return]
+        except Exception as exc:
+            logger.warning("MLB %s extractor failed: %s", name, exc)
+            return {}
+
+    def _empty_features(self) -> dict[str, None]:
+        """Return all feature names mapped to None (canonical name source)."""
+        # Instantiate each sub-extractor to get its feature list
+        all_names: list[str] = []
+        all_names.extend(self._pitching._feature_names())
+        all_names.extend(self._batting._feature_names())
+        all_names.extend(self._situational._feature_names())
+        all_names.extend(self._momentum._feature_names())
+        all_names.extend(self._injuries._feature_names())
+        all_names.extend(self._market._feature_names())
+        return {n: None for n in all_names}

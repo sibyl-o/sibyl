@@ -1,0 +1,240 @@
+"""Tests for MLBFeatureExtractor orchestrator."""
+
+from __future__ import annotations
+
+import math
+from datetime import date
+
+import pandas as pd
+import pytest
+
+from sibyl.domains.mlb.features.extractor import MLBFeatureExtractor
+
+
+@pytest.fixture()
+def sample_game() -> dict:
+    return {
+        "game_id": 1001,
+        "home_team": "NYY",
+        "away_team": "BOS",
+        "season": 2025,
+        "game_date": date(2025, 7, 1),
+        "home_starter_id": 123,
+        "away_starter_id": 789,
+        "day_night": "N",
+        "doubleheader": "N",
+        "game_number": 1,
+        "series_game_number": 1,
+    }
+
+
+@pytest.fixture()
+def pitching_df() -> pd.DataFrame:
+    return pd.DataFrame({
+        "player_id": [123, 789],
+        "team": ["NYY", "BOS"],
+        "era": [3.50, 2.80],
+        "whip": [1.10, 0.95],
+        "k9": [9.5, 11.0],
+        "bb9": [2.5, 2.0],
+        "fip": [3.30, 2.60],
+        "ip": [180.0, 200.0],
+        "gs": [30, 32],
+        "season": [2025, 2025],
+    })
+
+
+@pytest.fixture()
+def batting_df() -> pd.DataFrame:
+    return pd.DataFrame({
+        "player_id": [1, 2],
+        "team": ["NYY", "BOS"],
+        "season": [2025, 2025],
+        "pa": [500, 500],
+        "ab": [450, 450],
+        "hits": [135, 140],
+        "hr": [30, 35],
+        "bb": [60, 55],
+        "so": [100, 95],
+        "avg": [0.300, 0.311],
+        "obp": [0.380, 0.385],
+        "slg": [0.520, 0.540],
+        "ops": [0.900, 0.925],
+    })
+
+
+@pytest.fixture()
+def rosters_df() -> pd.DataFrame:
+    return pd.DataFrame({
+        "season": [2025, 2025, 2025, 2025],
+        "team": ["NYY", "NYY", "BOS", "BOS"],
+        "player_id": [123, 456, 789, 111],
+        "full_name": ["P1", "P2", "P3", "P4"],
+        "position": ["SP", "RP", "SP", "RP"],
+        "status": ["Active", "10-Day IL", "Active", "Active"],
+    })
+
+
+class TestMLBFeatureExtractor:
+    def test_extract_returns_all_feature_groups(
+        self, sample_game, pitching_df, batting_df, rosters_df
+    ):
+        ext = MLBFeatureExtractor()
+        features = ext.extract(
+            sample_game,
+            pitching_df=pitching_df,
+            batting_df=batting_df,
+            rosters_df=rosters_df,
+        )
+        # Spot-check one feature from each group
+        assert "home_starter_era" in features       # pitching
+        assert "home_team_ops" in features           # batting
+        assert "home_field" in features              # situational
+        assert "home_win_streak" in features         # momentum
+        assert "home_il_count" in features           # injuries
+        assert "opening_line" in features            # market
+
+    def test_feature_names_sorted(self):
+        ext = MLBFeatureExtractor()
+        names = ext.feature_names()
+        assert names == sorted(names)
+
+    def test_feature_names_count(self):
+        """Should have ~80 features across all groups."""
+        ext = MLBFeatureExtractor()
+        names = ext.feature_names()
+        assert len(names) >= 70, f"Expected >=70 features, got {len(names)}"
+
+    def test_core_feature_names_excludes_supplementary(self):
+        ext = MLBFeatureExtractor()
+        core = set(ext.core_feature_names())
+        supplementary = {
+            "opening_line", "current_line", "line_movement", "line_movement_pct",
+            "opening_total", "current_total", "total_movement", "implied_home_prob",
+            "home_starter_whiff_pct", "away_starter_whiff_pct",
+            "home_team_xwoba", "away_team_xwoba",
+            "home_games_back", "away_games_back",
+        }
+        assert core.isdisjoint(supplementary)
+
+    def test_safe_merge_catches_exception(self, sample_game):
+        """A sub-extractor crash should not propagate — other groups still run."""
+        ext = MLBFeatureExtractor()
+
+        # Poison the pitching extractor to always raise
+        def bad_extract(*args, **kwargs):
+            raise RuntimeError("intentional test failure")
+
+        ext._pitching.extract = bad_extract
+
+        features = ext.extract(
+            sample_game,
+            pitching_df=pd.DataFrame({"x": [1]}),
+        )
+        # Pitching features should be absent (safe_merge returned {})
+        assert "home_starter_era" not in features
+        # But situational should still be present (home_field always 1.0)
+        assert features.get("home_field") == 1.0
+
+    def test_all_nan_when_no_data(self, sample_game):
+        """With all DataFrames None, data-dependent features are NaN.
+
+        Constant situational flags (home_field, day_night, is_doubleheader,
+        game_number, games_into_series, is_september, days_to_deadline) are
+        derived from the game dict itself, not from any external DataFrame,
+        so they are always populated.
+        """
+        _ALWAYS_POPULATED = {
+            "home_field", "day_night", "is_doubleheader", "game_number",
+            "games_into_series", "is_september", "days_to_deadline",
+            "is_interleague",
+        }
+        ext = MLBFeatureExtractor()
+        features = ext.extract(sample_game)
+        for key, val in features.items():
+            if key in _ALWAYS_POPULATED:
+                continue
+            assert val is None or math.isnan(val), f"{key}={val} should be NaN"
+
+    def test_market_nan_without_odds(self, sample_game):
+        ext = MLBFeatureExtractor()
+        features = ext.extract(sample_game, odds_df=None)
+        assert math.isnan(features["opening_line"])
+        assert math.isnan(features["implied_home_prob"])
+
+    def test_pitching_wired_correctly(self, sample_game, pitching_df):
+        ext = MLBFeatureExtractor()
+        features = ext.extract(sample_game, pitching_df=pitching_df)
+        assert features["home_starter_era"] == pytest.approx(3.50)
+        assert features["away_starter_era"] == pytest.approx(2.80)
+
+    def test_batting_wired_correctly(self, sample_game, batting_df):
+        ext = MLBFeatureExtractor()
+        features = ext.extract(sample_game, batting_df=batting_df)
+        assert features["home_team_ops"] == pytest.approx(0.900)
+        assert features["away_team_ops"] == pytest.approx(0.925)
+
+    def test_injuries_wired_correctly(self, sample_game, rosters_df):
+        ext = MLBFeatureExtractor()
+        features = ext.extract(sample_game, rosters_df=rosters_df)
+        # NYY has one player on IL (456)
+        assert features["home_il_count"] == pytest.approx(1.0)
+
+    def test_situational_wired_correctly(self, sample_game):
+        ext = MLBFeatureExtractor()
+        features = ext.extract(sample_game)
+        assert features["home_field"] == 1.0
+        assert features["day_night"] == 1.0  # night game
+
+    def test_no_duplicate_feature_names(self):
+        ext = MLBFeatureExtractor()
+        names = ext.feature_names()
+        assert len(names) == len(set(names))
+
+    def test_empty_features_dict_canonical(self):
+        """_empty_features has all names as keys mapped to None."""
+        ext = MLBFeatureExtractor()
+        empty = ext._empty_features()
+        assert all(v is None for v in empty.values())
+        assert len(empty) == len(ext.feature_names())
+
+    def test_full_pipeline_has_non_nan_for_core_features(
+        self, sample_game, pitching_df, batting_df, rosters_df
+    ):
+        """When all main DataFrames are provided, core features should not be NaN."""
+        # Build minimal games_df so win% + momentum compute
+        games_rows = [
+            {
+                "season": 2025,
+                "game_date": date(2025, 6, i + 1),
+                "home_team": "NYY",
+                "away_team": "BOS",
+                "home_score": 5,
+                "away_score": 3,
+                "status": "Final",
+            }
+            for i in range(10)
+        ]
+        games_df = pd.DataFrame(games_rows)
+
+        ext = MLBFeatureExtractor()
+        features = ext.extract(
+            sample_game,
+            games_df=games_df,
+            pitching_df=pitching_df,
+            batting_df=batting_df,
+            rosters_df=rosters_df,
+        )
+
+        core = ext.core_feature_names()
+        nan_core = [
+            n for n in core
+            if features.get(n) is None or (
+                isinstance(features.get(n), float) and math.isnan(features[n])
+            )
+        ]
+        # Allow a few potentially missing (bullpen needs non-starter pitchers)
+        # but the majority should be non-NaN
+        assert len(nan_core) < len(core) * 0.5, (
+            f"Too many NaN core features: {nan_core}"
+        )
