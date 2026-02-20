@@ -149,6 +149,34 @@ class MLBDatabase:
                 cur.executemany(query, params_list)
             conn.commit()
 
+    def execute_many_dicts(
+        self,
+        query: str,
+        params_list: list[dict[str, Any]],
+    ) -> None:
+        """Execute a parameterised statement for each dict in params_list.
+
+        Unlike :meth:`execute_many` (which delegates to ``executemany``),
+        this method iterates with individual ``cur.execute`` calls so that
+        ``%(key)s`` placeholders are resolved against dict params reliably
+        across all supported psycopg2 versions.
+
+        Uses a single connection and commits once after all rows are
+        processed, making this efficient for batch inserts.
+
+        Args:
+            query: SQL statement with ``%(name)s`` placeholders.
+            params_list: Sequence of parameter dicts; each dict must
+                contain all keys referenced in *query*.
+        """
+        if not params_list:
+            return
+        with self._get_conn() as conn:
+            with conn.cursor() as cur:
+                for params in params_list:
+                    cur.execute(query, params)
+            conn.commit()
+
     def ensure_schema(self) -> None:
         """Create all MLB tables and indexes if they do not already exist.
 
