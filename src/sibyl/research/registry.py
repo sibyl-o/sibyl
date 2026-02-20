@@ -12,7 +12,8 @@ VALID_STATUSES = frozenset(
     {"proposed", "evaluating", "implementing", "implemented", "rejected", "deferred"}
 )
 VALID_CATEGORIES = frozenset(
-    {"calibration", "ensemble", "sizing", "drift", "regime", "execution"}
+    {"calibration", "ensemble", "sizing", "drift", "regime", "execution",
+     "risk", "feature_selection", "backtesting"}
 )
 VALID_EFFORTS = frozenset({"low", "medium", "high"})
 VALID_EV_IMPACTS = frozenset({"marginal", "moderate", "significant"})

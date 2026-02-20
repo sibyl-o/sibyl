@@ -387,6 +387,62 @@ class TestDictToEntry:
 # Real registry.json loading test
 # ---------------------------------------------------------------------------
 
+class TestNewCategories:
+    """Tests for the 3 new categories added in session 35."""
+
+    def test_valid_categories_includes_new(self):
+        assert "risk" in VALID_CATEGORIES
+        assert "feature_selection" in VALID_CATEGORIES
+        assert "backtesting" in VALID_CATEGORIES
+
+    def test_register_risk_category(self, registry: ResearchRegistry):
+        entry = _make_entry(item_id="risk-item", category="risk")
+        registry.register(entry)
+        assert registry.get("risk-item").category == "risk"
+
+    def test_register_feature_selection_category(self, registry: ResearchRegistry):
+        entry = _make_entry(item_id="fs-item", category="feature_selection")
+        registry.register(entry)
+        assert registry.get("fs-item").category == "feature_selection"
+
+    def test_register_backtesting_category(self, registry: ResearchRegistry):
+        entry = _make_entry(item_id="bt-item", category="backtesting")
+        registry.register(entry)
+        assert registry.get("bt-item").category == "backtesting"
+
+    def test_filter_by_risk_category(self, registry: ResearchRegistry):
+        registry.register(_make_entry(item_id="risk-1", category="risk", priority=1))
+        registry.register(_make_entry(item_id="risk-2", category="risk", priority=2))
+        registry.register(_make_entry(item_id="other", category="calibration", priority=1))
+        items = registry.list_items(category="risk")
+        assert len(items) == 2
+        assert all(e.category == "risk" for e in items)
+
+    def test_filter_by_feature_selection_category(self, registry: ResearchRegistry):
+        registry.register(_make_entry(item_id="fs-1", category="feature_selection"))
+        registry.register(_make_entry(item_id="other", category="ensemble"))
+        items = registry.list_items(category="feature_selection")
+        assert len(items) == 1
+        assert items[0].item_id == "fs-1"
+
+    def test_filter_by_backtesting_category(self, registry: ResearchRegistry):
+        registry.register(_make_entry(item_id="bt-1", category="backtesting"))
+        registry.register(_make_entry(item_id="other", category="drift"))
+        items = registry.list_items(category="backtesting")
+        assert len(items) == 1
+        assert items[0].item_id == "bt-1"
+
+    def test_all_nine_categories_accepted(self, registry: ResearchRegistry):
+        """All 9 categories (6 original + 3 new) are accepted."""
+        all_categories = [
+            "calibration", "ensemble", "sizing", "drift", "regime", "execution",
+            "risk", "feature_selection", "backtesting",
+        ]
+        for i, cat in enumerate(all_categories):
+            registry.register(_make_entry(item_id=f"cat-{i}", category=cat))
+        assert len(registry.list_items()) == len(all_categories)
+
+
 class TestRealRegistry:
     def test_load_production_registry(self):
         """Verify the actual research/registry.json is well-formed."""
@@ -396,7 +452,7 @@ class TestRealRegistry:
 
         registry = ResearchRegistry(path=path)
         items = registry.list_items()
-        assert len(items) >= 12  # 12 items defined in plan
+        assert len(items) >= 33  # 12 original + 21 new items (session 35)
 
         # Verify all statuses are valid
         for item in items:
@@ -408,6 +464,46 @@ class TestRealRegistry:
         for item in items:
             for dep in item.depends_on:
                 assert dep in all_ids, f"{item.item_id} depends on unknown '{dep}'"
+
+    def test_production_registry_new_categories_present(self):
+        """Verify new categories are populated in the production registry."""
+        path = Path("research/registry.json")
+        if not path.exists():
+            pytest.skip("research/registry.json not found (running from non-project root)")
+
+        registry = ResearchRegistry(path=path)
+        risk_items = registry.list_items(category="risk")
+        assert len(risk_items) >= 2  # evt-cvar, liquidity-scoring, drawdown-prediction
+
+        fs_items = registry.list_items(category="feature_selection")
+        assert len(fs_items) >= 2  # boruta-shap, target-permutation
+
+        bt_items = registry.list_items(category="backtesting")
+        assert len(bt_items) >= 2  # cpcv-backtest, tail-gan
+
+    def test_production_registry_cross_domain_coverage(self):
+        """Verify items span all 5 domains."""
+        path = Path("research/registry.json")
+        if not path.exists():
+            pytest.skip("research/registry.json not found (running from non-project root)")
+
+        registry = ResearchRegistry(path=path)
+        all_domains = set()
+        for item in registry.list_items():
+            all_domains.update(item.domains)
+        assert all_domains >= {"crypto", "nfl", "mlb", "nhl", "economics"}
+
+    def test_production_registry_blocks_consistency(self):
+        """Verify that blocks references point to existing items."""
+        path = Path("research/registry.json")
+        if not path.exists():
+            pytest.skip("research/registry.json not found (running from non-project root)")
+
+        registry = ResearchRegistry(path=path)
+        all_ids = {e.item_id for e in registry.list_items()}
+        for item in registry.list_items():
+            for blocked in item.blocks:
+                assert blocked in all_ids, f"{item.item_id} blocks unknown '{blocked}'"
 
 
 # ---------------------------------------------------------------------------

@@ -10,6 +10,8 @@ uv run pytest tests/unit/risk/ -o "addopts=" -q
 uv run pytest tests/unit/trading/ -o "addopts=" -q
 uv run pytest tests/unit/domains/nfl/ -o "addopts=" -q
 uv run pytest tests/unit/domains/nfl/features/ -o "addopts=" -q
+uv run pytest tests/unit/domains/nhl/ -q
+uv run pytest tests/unit/domains/nhl/features/ -q
 
 # Single test file
 uv run pytest tests/unit/trading/test_strategy.py -v
@@ -37,13 +39,15 @@ uv run mypy src/sibyl/
 ```bash
 uv run sibyl --help
 uv run sibyl run --strategy directional --domain nfl --paper
+uv run sibyl run --config configs/paper_crypto.toml --domain crypto --paper  # Crypto paper trading
+uv run sibyl run --config configs/paper_crypto.toml --domain crypto --paper -y  # Headless (tmux/systemd)
 uv run sibyl monitor --dashboard
 uv run sibyl validate --signal <json>
 uv run sibyl config --show
 uv run sibyl markets scan --demo          # Scan Kalshi for NFL markets
 uv run sibyl markets event KXSB-26 --demo # Inspect single event
 uv run sibyl fetch-data --assets BTC,ETH  # Fetch OHLCV + derivatives + IV + macro + F&G
-uv run sibyl train crypto                 # Train crypto model (v5: 33 features after pruning)
+uv run sibyl train crypto                 # Train crypto model (v6: 36 features after pruning)
 uv run sibyl train crypto --tune          # Train with hyperparameter grid search
 uv run sibyl train crypto --mlflow --experiment my-exp  # Train with MLflow tracking
 uv run sibyl train crypto --include-fg    # Include Fear & Greed features (opt-in)
@@ -55,10 +59,19 @@ uv run sibyl report --config configs/paper_crypto.toml  # Performance report
 uv run sibyl soak --config configs/paper_crypto.toml    # Soak test
 uv run sibyl model list                   # List all registered models
 uv run sibyl model list --domain crypto   # Filter by domain
-uv run sibyl model show crypto_v5         # Full model details
-uv run sibyl model compare crypto_v3 crypto_v5  # Side-by-side comparison
+uv run sibyl model show crypto_v6         # Full model details
+uv run sibyl model compare crypto_v5 crypto_v6  # Side-by-side comparison
 uv run sibyl model promote crypto_v6      # Promote to production
 uv run sibyl model scan                   # Re-scan models directory
+uv run sibyl research list                # List all ML research items
+uv run sibyl research list --domain crypto # Filter by domain
+uv run sibyl research show venn-abers      # Full details + papers + code targets
+uv run sibyl research roadmap              # Phase-grouped view with dependencies
+uv run sibyl research status venn-abers evaluating  # Update status
+uv run sibyl research benchmark venn-abers auc=0.901 brier=0.131  # Record results
+uv run sibyl train nhl                    # Train NHL model
+uv run sibyl train nhl --tune             # Train with hyperparameter grid search
+uv run sibyl ingest nhl --seasons 2024 2025 2026  # Ingest NHL data
 uv run sibyl version
 ```
 

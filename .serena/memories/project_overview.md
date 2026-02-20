@@ -15,7 +15,7 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 ### Domain Plugin System
 - `DomainPlugin` ABC → `PredictionModel` + `ContractParser`
 - Contracts routed via `ContractParser.can_handle()`
-- Four domains: NFL (`domains/nfl/`), Crypto (`domains/crypto/`), Economics (`domains/economics/`), MLB (`domains/mlb/` — in progress)
+- Five domains: NFL (`domains/nfl/`), Crypto (`domains/crypto/`), Economics (`domains/economics/`), MLB (`domains/mlb/`), NHL (`domains/nhl/`)
 
 ### Exchange Abstraction
 - `markets/` — ABCs (MarketClient, Order, Position)
@@ -54,7 +54,8 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 | `src/sibyl/domains/economics/` | Economics domain: plugin, parser, rule-based model, 17-feature extractor, contract generator |
 | `src/sibyl/domains/shared/` | Shared utilities: FOMC/CPI calendar (used by crypto + economics) |
 | `src/sibyl/config/` | TOML config loader, schema (incl. TraderConfig) |
-| `src/sibyl/domains/mlb/` | MLB domain: plugin, parser, model, DB schema, API fetcher, Statcast, ingestion |
+| `src/sibyl/domains/mlb/` | MLB domain: plugin, parser, XGBoost model (win/spread/total), trainer, 6 sub-extractors (~80 features), DB (6 tables), API fetcher, Statcast, ingestion |
+| `src/sibyl/domains/nhl/` | NHL domain: plugin, parser, XGBoost model (win/puck_line/total), trainer, 7 sub-extractors (~80+ features), DB (5 tables), NHL Stats API fetcher, ingestion |
 | `src/sibyl/research/` | Research registry: JSON-backed ML enhancement tracker (12 items), CLI commands |
 | `research/` | Research artifacts: registry.json (catalog), papers/ (12 topic notes), benchmarks/ (gitignored) |
 | `src/sibyl/cli/` | Typer CLI entry point, component factory, `sibyl markets` + `sibyl model` + `sibyl research` commands |
@@ -86,12 +87,12 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 - Position retention: checkpoint positions merged into contract list on restore + refresh (prevents orphaned positions)
 - Auto-settlement: `_contract_settler` callback settles expired contracts at intrinsic value (side-aware, FIFO avg entry)
 
-## Stats (Sessions 1-34)
-- 150 source files (141 Python + 7 R + 2 SQL) + 22 deploy files (in deploy/)
-- ~37K LOC src, ~33K LOC tests
-- 2090 unit tests + 58 integration tests (all passing)
+## Stats (Sessions 1-35)
+- 174 source files (159 Python + 7 R + 3 SQL) + 20 deploy files (in deploy/)
+- ~41K LOC src, ~39K LOC tests
+- 2557 unit tests + 58 integration tests (all passing)
 - ruff: 0 errors
-- 4 domains: NFL (19 tables + 1 view, XGBoost), Crypto (BS + XGBoost + Platt, parquet), Economics (rule-based, FRED), MLB (in progress)
+- 5 domains: NFL (19 tables + 1 view, XGBoost), Crypto (BS + XGBoost + Platt, parquet), Economics (rule-based, FRED), MLB (6 tables, XGBoost, ~80 features), NHL (5 tables, XGBoost, ~80+ features)
 - Research registry: 12 ML enhancement items across 4 priority phases, `sibyl research` CLI
 - Trained models: NFL v4 (92 features, 62.5% win acc, 0.677 AUC), Crypto v6 (36 features, 80.78% acc, 0.893 AUC)
 - Correlation-aware Kelly sizing, FIFO mark-to-market P&L, signal immutability
@@ -107,4 +108,5 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 - **Session 29**: Fixed 9 mypy CI errors (no-any-return, call-overload, arg-type) across 5 files; deploy count 18→20 (Debian bootstrap + systemd service) (`src/sibyl/models/registry.py`) — JSON-backed catalog of all 6 models, CLI commands (`sibyl model list/show/compare/promote/scan`), auto-registration from training pipeline, +38 tests
 - **Session 31**: Crypto v6 training — all 56 features including 3 new microstructure (IBS, return_skewness, sma_cross). 36 features survived pruning. Tuned: depth=5, gamma=0.5, mcw=10. v6 beats v5: AUC +0.0014, Brier -0.0009. v5 deprecated, all configs updated to v6.
 - **Session 34**: Zero-trade bugfix — crypto paper trading bootstrap deadlock. Factory bootstrap error handling, refresher always created, PaperPriceFeed.refresh_assets() breaks empty-contract deadlock, signal chain logging in directional.py. +12 tests.
+- **Session 35**: NHL domain (5th domain) — 18 source files, 17 test files, +490 tests. Parser (6 contract types: moneyline/puck_line/total/stanley_cup/conference/division), XGBoost model (win_prob/puck_line/total), 7 feature sub-extractors (~80+ features), DB (5 tables), NHL Stats API fetcher, trainer, factory+CLI wired.
 - **Session 30**: Market expansion — 3 new crypto microstructure features (IBS, return_skewness, sma_cross → 56 total), new Economics domain (parser, rule-based model, 17-feature extractor, plugin, contract generator), shared calendar module refactored from crypto, FRED data wiring in factory, paper trading config, +76 tests
