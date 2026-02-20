@@ -1,0 +1,228 @@
+"""
+MLB prediction model — self-contained XGBoost inference skeleton.
+
+Loads 3 XGBoost model artifacts (win probability, spread, total runs) and
+dispatches predictions by contract type. Uses math.erfc for normal CDF
+(same approach as crypto and NFL models — no scipy dependency).
+
+Futures contracts (world_series, pennant, division) return 0.5 / 0.0
+until a dedicated futures model is trained.
+
+Usage:
+    from sibyl.domains.mlb.model import MLBPredictionModel
+
+    model = MLBPredictionModel(model_dir="path/to/mlb_v1")
+    model.load()
+    prob = model.predict("KXMLB-26-WIN-NYY", metadata, season=2026)
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import math
+from pathlib import Path
+from typing import Any
+
+from sibyl.domains.base import ContractMetadata, PredictionModel
+
+logger = logging.getLogger(__name__)
+
+# Contract types that are long-horizon futures with no trained model yet.
+_FUTURES_CONTRACT_TYPES = frozenset({"world_series", "pennant", "division"})
+
+# Default standard deviations for run-line and total models.
+# Run line in MLB is narrower than NFL spread (~2 runs typical margin).
+_DEFAULT_SPREAD_STD = 3.8
+_DEFAULT_TOTAL_STD = 3.2
+
+
+def _normal_cdf(x: float, loc: float = 0.0, scale: float = 1.0) -> float:
+    """Standard normal CDF without scipy.
+
+    Uses math.erfc: Phi(z) = 0.5 * erfc(-z / sqrt(2))
+    """
+    z = (x - loc) / scale
+    return 0.5 * math.erfc(-z / math.sqrt(2))
+
+
+class MLBPredictionModel(PredictionModel):
+    """Self-contained XGBoost model skeleton for MLB game outcome predictions.
+
+    Loads model artifacts from JSON files (no pickle) when model_dir is
+    provided and the directory exists. Falls back to 0.5 / 0.0 (no-edge)
+    when not loaded.
+
+    Probability conversion:
+        win    — directly from XGBClassifier output
+        spread — normal CDF: P(home covers line)
+        total  — normal CDF: P(total runs > line) or < line for under
+        futures — 0.5 (uniform prior, no trained model)
+    """
+
+    def __init__(self, model_dir: str = "", db: Any = None) -> None:
+        self._model_dir = model_dir
+        self._db = db
+        self._win_prob_model: Any = None
+        self._spread_model: Any = None
+        self._total_model: Any = None
+        self._feature_names: list[str] | None = None
+        self._spread_std: float = _DEFAULT_SPREAD_STD
+        self._total_std: float = _DEFAULT_TOTAL_STD
+        self._loaded: bool = False
+
+    def load(self) -> None:
+        """Load XGBoost model artifacts from model_dir.
+
+        Loads 3 JSON models (win_prob, spread, total), feature names,
+        and optional metadata with uncertainty estimates.
+
+        No-op if model_dir is missing or does not exist.
+        """
+        if self._loaded:
+            return
+
+        if not self._model_dir:
+            logger.debug("No model_dir configured for MLB model — not loaded")
+            return
+
+        model_path = Path(self._model_dir)
+        if not model_path.exists():
+            logger.info("MLB model directory %s not found, model not loaded", model_path)
+            return
+
+        try:
+            import xgboost as xgb
+        except ImportError:
+            logger.warning(
+                "xgboost not installed. Install with: pip install 'sibyl[mlb]'"
+            )
+            return
+
+        try:
+            self._win_prob_model = xgb.XGBClassifier()
+            self._win_prob_model.load_model(str(model_path / "win_prob_model.json"))
+
+            self._spread_model = xgb.XGBRegressor()
+            self._spread_model.load_model(str(model_path / "spread_model.json"))
+
+            self._total_model = xgb.XGBRegressor()
+            self._total_model.load_model(str(model_path / "total_model.json"))
+
+            with open(model_path / "feature_names.json") as f:
+                self._feature_names = json.load(f)
+
+            meta_path = model_path / "metadata.json"
+            if meta_path.exists():
+                with open(meta_path) as f:
+                    metadata = json.load(f)
+                self._spread_std = float(metadata.get("spread_uncertainty", _DEFAULT_SPREAD_STD))
+                self._total_std = float(metadata.get("total_uncertainty", _DEFAULT_TOTAL_STD))
+
+            self._loaded = True
+            logger.info(
+                "Loaded MLB models from %s (%d features, spread_std=%.1f, total_std=%.1f)",
+                model_path,
+                len(self._feature_names or []),
+                self._spread_std,
+                self._total_std,
+            )
+
+        except Exception:
+            logger.exception("Failed to load MLB models from %s", model_path)
+
+    def unload(self) -> None:
+        """Release model resources."""
+        self._win_prob_model = None
+        self._spread_model = None
+        self._total_model = None
+        self._feature_names = None
+        self._loaded = False
+
+    def predict(self, contract_id: str, metadata: ContractMetadata, **context: Any) -> float:
+        """Predict probability for an MLB contract.
+
+        Returns 0.5 (no-edge) if the model is not loaded or the contract
+        is a futures type without a dedicated model.
+        """
+        result = self.predict_full(contract_id, metadata, **context)
+        return float(result.get("probability", 0.5))
+
+    def predict_full(
+        self, contract_id: str, metadata: ContractMetadata, **context: Any
+    ) -> dict[str, Any]:
+        """Produce full prediction including probability and confidence.
+
+        Returns:
+            dict with at minimum:
+                probability: float (0.0-1.0)
+                confidence:  float (0.0-1.0)
+        """
+        # Futures — no trained model, return uniform prior.
+        if metadata.contract_type in _FUTURES_CONTRACT_TYPES:
+            return {"probability": 0.5, "confidence": 0.0}
+
+        if not self._loaded:
+            return {"probability": 0.5, "confidence": 0.0}
+
+        # Feature extraction would live here once the MLB feature pipeline
+        # is implemented (Task 7-12). For now return stub values that
+        # dispatch correctly through _contract_probability.
+        home_win_prob = 0.5
+        home_spread = 0.0
+        total_runs = (self._total_std * 2) + 7.0  # placeholder total ~13.4
+
+        prob = self._contract_probability(
+            metadata.contract_type,
+            home_win_prob,
+            home_spread,
+            total_runs,
+            metadata.extra,
+        )
+
+        confidence = max(0.1, 1.0 - (self._spread_std / 10.0))
+
+        return {
+            "probability": prob,
+            "confidence": confidence,
+        }
+
+    def _contract_probability(
+        self,
+        contract_type: str,
+        home_win_prob: float,
+        home_spread: float,
+        total_runs: float,
+        extra: dict[str, Any],
+    ) -> float:
+        """Convert model outputs to a contract probability.
+
+        Args:
+            contract_type: "win", "spread", "total", or futures type.
+            home_win_prob: P(home team wins) from XGBClassifier.
+            home_spread:   Predicted run differential (home - away).
+            total_runs:    Predicted total runs in the game.
+            extra:         Contract metadata extras (line, direction, etc.).
+
+        Returns:
+            Probability (0.01-0.99) clamped to avoid extremes.
+        """
+        if contract_type == "win":
+            raw = home_win_prob
+
+        elif contract_type == "spread":
+            # P(home covers line): home_spread > line
+            line = float(extra.get("line", 0.0))
+            raw = _normal_cdf(home_spread, loc=line, scale=self._spread_std)
+
+        elif contract_type == "total":
+            line = float(extra.get("line", 8.5))
+            direction = str(extra.get("direction", "over"))
+            # P(total > line) for over; complement for under
+            p_over = _normal_cdf(total_runs, loc=line, scale=self._total_std)
+            raw = p_over if direction == "over" else 1.0 - p_over
+
+        else:
+            raw = 0.5
+
+        return max(0.01, min(0.99, raw))

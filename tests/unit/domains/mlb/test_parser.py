@@ -1,0 +1,253 @@
+"""Tests for MLB contract parser."""
+
+from __future__ import annotations
+
+import pytest
+
+from sibyl.domains.mlb.parser import MLBContractParser
+
+
+@pytest.fixture
+def parser() -> MLBContractParser:
+    return MLBContractParser()
+
+
+class TestCanHandle:
+    def test_win_contract(self, parser: MLBContractParser) -> None:
+        assert parser.can_handle("KXMLB-26-WIN-NYY")
+
+    def test_spread_contract(self, parser: MLBContractParser) -> None:
+        assert parser.can_handle("KXMLB-26-SPREAD-LAD-1.5")
+
+    def test_total_contract(self, parser: MLBContractParser) -> None:
+        assert parser.can_handle("KXMLB-26-TOTAL-O8.5")
+
+    def test_world_series_contract(self, parser: MLBContractParser) -> None:
+        assert parser.can_handle("KXMLB-26-WS-NYY")
+
+    def test_pennant_contract(self, parser: MLBContractParser) -> None:
+        assert parser.can_handle("KXMLB-26-PENNANT-AL-HOU")
+
+    def test_division_contract(self, parser: MLBContractParser) -> None:
+        assert parser.can_handle("KXMLB-26-DIV-ALE-NYY")
+
+    def test_case_insensitive(self, parser: MLBContractParser) -> None:
+        assert parser.can_handle("kxmlb-26-win-nyy")
+
+    def test_nfl_rejected(self, parser: MLBContractParser) -> None:
+        assert not parser.can_handle("KXNFL-26-WIN-KC")
+
+    def test_crypto_rejected(self, parser: MLBContractParser) -> None:
+        assert not parser.can_handle("KXBTC-260215-T95000")
+
+    def test_economics_rejected(self, parser: MLBContractParser) -> None:
+        assert not parser.can_handle("KXCPI-26FEB")
+
+    def test_empty_string(self, parser: MLBContractParser) -> None:
+        assert not parser.can_handle("")
+
+    def test_partial_prefix_rejected(self, parser: MLBContractParser) -> None:
+        assert not parser.can_handle("KXML-26-WIN-NYY")
+
+
+class TestParseWin:
+    def test_basic_win(self, parser: MLBContractParser) -> None:
+        meta = parser.parse("KXMLB-26-WIN-NYY")
+        assert meta is not None
+        assert meta.domain == "mlb"
+        assert meta.contract_type == "win"
+        assert meta.extra["team"] == "NYY"
+        assert meta.extra["season"] == 2026
+        assert meta.extra["game_key"] == "2026-WIN-NYY"
+
+    def test_win_two_char_team(self, parser: MLBContractParser) -> None:
+        meta = parser.parse("KXMLB-26-WIN-SF")
+        assert meta is not None
+        assert meta.extra["team"] == "SF"
+
+    def test_win_team_uppercase_normalized(self, parser: MLBContractParser) -> None:
+        meta = parser.parse("KXMLB-26-WIN-lad")
+        assert meta is not None
+        assert meta.extra["team"] == "LAD"
+
+    def test_win_raw_id_preserved(self, parser: MLBContractParser) -> None:
+        contract_id = "KXMLB-26-WIN-BOS"
+        meta = parser.parse(contract_id)
+        assert meta is not None
+        assert meta.raw_id == contract_id
+
+    def test_win_year_2025(self, parser: MLBContractParser) -> None:
+        meta = parser.parse("KXMLB-25-WIN-ATL")
+        assert meta is not None
+        assert meta.extra["season"] == 2025
+
+
+class TestParseSpread:
+    def test_basic_spread_positive(self, parser: MLBContractParser) -> None:
+        meta = parser.parse("KXMLB-26-SPREAD-LAD-1.5")
+        assert meta is not None
+        assert meta.domain == "mlb"
+        assert meta.contract_type == "spread"
+        assert meta.extra["team"] == "LAD"
+        assert meta.extra["season"] == 2026
+        assert meta.extra["line"] == pytest.approx(1.5)
+
+    def test_spread_negative_line(self, parser: MLBContractParser) -> None:
+        meta = parser.parse("KXMLB-26-SPREAD-NYY--1.5")
+        assert meta is not None
+        assert meta.extra["line"] == pytest.approx(-1.5)
+
+    def test_spread_integer_line(self, parser: MLBContractParser) -> None:
+        meta = parser.parse("KXMLB-26-SPREAD-HOU-2")
+        assert meta is not None
+        assert meta.extra["line"] == pytest.approx(2.0)
+
+    def test_spread_game_key_includes_line(self, parser: MLBContractParser) -> None:
+        meta = parser.parse("KXMLB-26-SPREAD-BOS-1.5")
+        assert meta is not None
+        assert "1.5" in meta.extra["game_key"]
+        assert "BOS" in meta.extra["game_key"]
+
+    def test_spread_two_char_team(self, parser: MLBContractParser) -> None:
+        meta = parser.parse("KXMLB-26-SPREAD-SF-1.5")
+        assert meta is not None
+        assert meta.extra["team"] == "SF"
+
+
+class TestParseTotal:
+    def test_total_over(self, parser: MLBContractParser) -> None:
+        meta = parser.parse("KXMLB-26-TOTAL-O8.5")
+        assert meta is not None
+        assert meta.domain == "mlb"
+        assert meta.contract_type == "total"
+        assert meta.extra["direction"] == "over"
+        assert meta.extra["line"] == pytest.approx(8.5)
+        assert meta.extra["season"] == 2026
+
+    def test_total_under(self, parser: MLBContractParser) -> None:
+        meta = parser.parse("KXMLB-26-TOTAL-U7.0")
+        assert meta is not None
+        assert meta.extra["direction"] == "under"
+        assert meta.extra["line"] == pytest.approx(7.0)
+
+    def test_total_lowercase_direction(self, parser: MLBContractParser) -> None:
+        meta = parser.parse("KXMLB-26-TOTAL-o9.0")
+        assert meta is not None
+        assert meta.extra["direction"] == "over"
+
+    def test_total_integer_line(self, parser: MLBContractParser) -> None:
+        meta = parser.parse("KXMLB-26-TOTAL-O9")
+        assert meta is not None
+        assert meta.extra["line"] == pytest.approx(9.0)
+
+    def test_total_game_key_format(self, parser: MLBContractParser) -> None:
+        meta = parser.parse("KXMLB-26-TOTAL-O8.5")
+        assert meta is not None
+        assert "O" in meta.extra["game_key"]
+        assert "8.5" in meta.extra["game_key"]
+
+
+class TestParseWorldSeries:
+    def test_world_series_basic(self, parser: MLBContractParser) -> None:
+        meta = parser.parse("KXMLB-26-WS-NYY")
+        assert meta is not None
+        assert meta.domain == "mlb"
+        assert meta.contract_type == "world_series"
+        assert meta.extra["team"] == "NYY"
+        assert meta.extra["season"] == 2026
+        assert meta.extra["game_key"] == "2026-WS-NYY"
+
+    def test_world_series_two_char_team(self, parser: MLBContractParser) -> None:
+        meta = parser.parse("KXMLB-26-WS-SF")
+        assert meta is not None
+        assert meta.extra["team"] == "SF"
+
+    def test_world_series_year(self, parser: MLBContractParser) -> None:
+        meta = parser.parse("KXMLB-25-WS-LAD")
+        assert meta is not None
+        assert meta.extra["season"] == 2025
+
+
+class TestParsePennant:
+    def test_pennant_al(self, parser: MLBContractParser) -> None:
+        meta = parser.parse("KXMLB-26-PENNANT-AL-HOU")
+        assert meta is not None
+        assert meta.domain == "mlb"
+        assert meta.contract_type == "pennant"
+        assert meta.extra["team"] == "HOU"
+        assert meta.extra["league"] == "AL"
+        assert meta.extra["season"] == 2026
+
+    def test_pennant_nl(self, parser: MLBContractParser) -> None:
+        meta = parser.parse("KXMLB-26-PENNANT-NL-LAD")
+        assert meta is not None
+        assert meta.extra["league"] == "NL"
+        assert meta.extra["team"] == "LAD"
+
+    def test_pennant_game_key_format(self, parser: MLBContractParser) -> None:
+        meta = parser.parse("KXMLB-26-PENNANT-AL-NYY")
+        assert meta is not None
+        assert "PENNANT" in meta.extra["game_key"]
+        assert "AL" in meta.extra["game_key"]
+        assert "NYY" in meta.extra["game_key"]
+
+    def test_pennant_two_char_team(self, parser: MLBContractParser) -> None:
+        meta = parser.parse("KXMLB-26-PENNANT-NL-SF")
+        assert meta is not None
+        assert meta.extra["team"] == "SF"
+
+
+class TestParseDivision:
+    def test_division_ale(self, parser: MLBContractParser) -> None:
+        meta = parser.parse("KXMLB-26-DIV-ALE-NYY")
+        assert meta is not None
+        assert meta.domain == "mlb"
+        assert meta.contract_type == "division"
+        assert meta.extra["team"] == "NYY"
+        assert meta.extra["division"] == "ALE"
+        assert meta.extra["season"] == 2026
+
+    def test_division_nlw(self, parser: MLBContractParser) -> None:
+        meta = parser.parse("KXMLB-26-DIV-NLW-LAD")
+        assert meta is not None
+        assert meta.extra["division"] == "NLW"
+        assert meta.extra["team"] == "LAD"
+
+    def test_division_alc(self, parser: MLBContractParser) -> None:
+        meta = parser.parse("KXMLB-26-DIV-ALC-MIN")
+        assert meta is not None
+        assert meta.extra["division"] == "ALC"
+
+    def test_division_game_key_format(self, parser: MLBContractParser) -> None:
+        meta = parser.parse("KXMLB-26-DIV-ALE-BOS")
+        assert meta is not None
+        assert "DIV" in meta.extra["game_key"]
+        assert "ALE" in meta.extra["game_key"]
+        assert "BOS" in meta.extra["game_key"]
+
+    def test_division_two_char_team(self, parser: MLBContractParser) -> None:
+        meta = parser.parse("KXMLB-26-DIV-NLW-SF")
+        assert meta is not None
+        assert meta.extra["team"] == "SF"
+
+
+class TestParseUnknown:
+    def test_unknown_contract_type_returns_none(self, parser: MLBContractParser) -> None:
+        # Has KXMLB prefix but unknown pattern
+        assert parser.parse("KXMLB-26-UNKNOWN-NYY") is None
+
+    def test_missing_team_returns_none(self, parser: MLBContractParser) -> None:
+        assert parser.parse("KXMLB-26-WIN-") is None
+
+    def test_non_mlb_prefix_returns_none(self, parser: MLBContractParser) -> None:
+        assert parser.parse("KXNFL-26-WIN-KC") is None
+
+    def test_empty_returns_none(self, parser: MLBContractParser) -> None:
+        assert parser.parse("") is None
+
+    def test_totally_invalid_returns_none(self, parser: MLBContractParser) -> None:
+        assert parser.parse("NOT-A-CONTRACT") is None
+
+    def test_pennant_invalid_league_returns_none(self, parser: MLBContractParser) -> None:
+        # Only AL and NL are valid leagues
+        assert parser.parse("KXMLB-26-PENNANT-NX-NYY") is None
