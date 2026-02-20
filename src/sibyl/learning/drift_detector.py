@@ -1,0 +1,88 @@
+"""Calibration drift detector — ADWIN-based distribution shift monitor.
+
+Feeds absolute prediction error ``|predicted_prob - outcome|`` into River's
+ADWIN algorithm.  When the error stream's mean shifts upward, ``is_drifting``
+becomes True and ``scale_factor`` drops to the configured value (default 0.5).
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from pathlib import Path
+
+from river.drift import ADWIN
+
+from sibyl.learning.settlement_bus import SettlementEvent
+
+logger = logging.getLogger(__name__)
+
+
+class CalibrationDriftDetector:
+    """ADWIN-based drift detector for calibration error streams."""
+
+    def __init__(self, delta: float = 0.002, scale_factor: float = 0.5) -> None:
+        self._delta = delta
+        self._scale_factor = scale_factor
+        self._adwin = ADWIN(delta=delta)
+        self._is_drifting = False
+        self._drift_count = 0
+        self._n_updates = 0
+
+    # -- SettlementSubscriber protocol ------------------------------------
+
+    def on_settlement(self, event: SettlementEvent) -> None:
+        error = abs(event.predicted_prob - float(event.outcome))
+        self._adwin.update(error)
+        if self._adwin.drift_detected:
+            if not self._is_drifting:
+                self._drift_count += 1
+                logger.warning(
+                    "ADWIN drift detected after %d updates (drift episode #%d)",
+                    self._n_updates + 1,
+                    self._drift_count,
+                )
+            self._is_drifting = True
+        self._n_updates += 1
+
+    # -- Properties -------------------------------------------------------
+
+    @property
+    def is_drifting(self) -> bool:
+        return self._is_drifting
+
+    @property
+    def scale_factor(self) -> float:
+        return self._scale_factor if self._is_drifting else 1.0
+
+    @property
+    def drift_count(self) -> int:
+        return self._drift_count
+
+    @property
+    def n_updates(self) -> int:
+        return self._n_updates
+
+    # -- Persistence ------------------------------------------------------
+
+    def save(self, path: Path) -> None:
+        data = {
+            "delta": self._delta,
+            "scale_factor": self._scale_factor,
+            "is_drifting": self._is_drifting,
+            "drift_count": self._drift_count,
+            "n_updates": self._n_updates,
+        }
+        path.write_text(json.dumps(data, indent=2))
+
+    @classmethod
+    def load(cls, path: Path) -> CalibrationDriftDetector:
+        data = json.loads(path.read_text())
+        detector = cls(
+            delta=data["delta"],
+            scale_factor=data["scale_factor"],
+        )
+        detector._is_drifting = data.get("is_drifting", False)
+        detector._drift_count = data.get("drift_count", 0)
+        detector._n_updates = data.get("n_updates", 0)
+        return detector
