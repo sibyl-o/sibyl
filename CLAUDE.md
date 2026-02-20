@@ -53,6 +53,9 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | `src/sibyl/domains/crypto/features/` | 56-feature extractor: momentum, volatility, volume, regime, calendar, microstructure (IBS, skew, SMA cross), derivatives, IV, macro, VRP, event calendar, cross-asset, S/R, contrarian, fear & greed |
 | `src/sibyl/domains/shared/` | Shared utilities: FOMC/CPI calendar (used by crypto + economics) |
 | `src/sibyl/domains/economics/` | Economics domain: plugin, parser, rule-based model, 17-feature extractor, contract generator |
+| `src/sibyl/domains/mlb/` | MLB domain: plugin, parser, XGBoost model (win/spread/total), trainer, 6 sub-extractors (~80 features), DB (6 tables), API fetcher, Statcast, ingestion |
+| `src/sibyl/domains/mlb/features/` | 80-feature extractor: pitching (20), batting (20), situational (15), momentum (12), injuries (5), market (8) |
+| `src/sibyl/domains/mlb/data/` | MLB Stats API client, pybaseball Statcast wrapper, ingestion pipeline (delete-season-then-insert) |
 | `src/sibyl/trading/_legacy_parsing.py` | Extracted NFL regex parsing for backwards compat |
 | `src/sibyl/models/` | Local model registry (JSON-backed catalog, lifecycle management, CLI commands) |
 | `src/sibyl/research/` | Research registry (JSON-backed ML enhancement tracker, 12 items, CLI commands) |
@@ -69,9 +72,11 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 - `MarketClient` (ABC) → `KalshiClient`, `PolymarketClient` (live), `PaperMarketClient` (sim)
 - `RiskManager.check_signal()` — gates ALL signals through risk hierarchy
 - `LiveTrader.run()` — main async orchestration loop (systemd watchdog, SIGTERM/SIGUSR1 handlers)
-- `DomainPlugin` (ABC) → `NFLDomainPlugin`, `CryptoDomainPlugin`, `EconomicsDomainPlugin`
-- `PredictionModel` (ABC) → `NFLPredictionModel` (XGBoost game-level), `NFLFuturesModel` (Elo+MC), `CryptoPredictionModel` (XGBoost ML + BS fallback, Platt calibration), `EconomicsPredictionModel` (rule-based, FRED data)
-- `ContractParser` (ABC) — maps contract IDs to domains (10 NFL patterns + crypto KXBTC/KXETH + economics KXCPI/KXGDP/KXRATECUTCOUNT/KXPAYROLLS)
+- `DomainPlugin` (ABC) → `NFLDomainPlugin`, `CryptoDomainPlugin`, `EconomicsDomainPlugin`, `MLBDomainPlugin`
+- `PredictionModel` (ABC) → `NFLPredictionModel` (XGBoost game-level), `NFLFuturesModel` (Elo+MC), `CryptoPredictionModel` (XGBoost ML + BS fallback, Platt calibration), `EconomicsPredictionModel` (rule-based, FRED data), `MLBPredictionModel` (XGBoost win/spread/total)
+- `ContractParser` (ABC) — maps contract IDs to domains (10 NFL patterns + crypto KXBTC/KXETH + economics KXCPI/KXGDP/KXRATECUTCOUNT/KXPAYROLLS + MLB KXMLB-*)
+- `MLBModelTrainer` — query games → extract features (parallel, shared DataFrames) → temporal CV → 3 XGBoost models → pruning → Platt calibration
+- `MLBFeatureExtractor` — orchestrates 6 sub-extractors with _safe_merge (~80 features)
 - `EloRatings` — power ratings with HFA, regression, offseason adjustments
 - `SeasonSimulator` — Monte Carlo season simulation (playoffs, win totals, SB probabilities)
 - `NFLMarketScanner` — discovers live NFL markets on Kalshi across 7 series tickers
@@ -114,7 +119,7 @@ Auth: HMAC-SHA256 (base64url-encoded secret)
 
 ## Domain Plugin Development
 
-Three domains implemented (NFL, crypto, economics). To add another domain (e.g., politics):
+Four domains implemented (NFL, crypto, economics, MLB). To add another domain (e.g., politics):
 
 1. Create `src/sibyl/domains/politics/`
 2. Implement `PoliticsDomainPlugin(DomainPlugin)` in `plugin.py`
@@ -124,7 +129,7 @@ Three domains implemented (NFL, crypto, economics). To add another domain (e.g.,
 6. Add `elif domain == "politics"` in `cli/factory.py:create_domain_plugin()`
 7. Add tests in `tests/unit/domains/politics/`
 
-Reference implementations: crypto (ML model), economics (rule-based model).
+Reference implementations: crypto (ML model), economics (rule-based model), MLB (full sports pipeline with DB + features + trainer).
 
 ## Git Commit Style
 
@@ -134,7 +139,7 @@ Simple commit messages. NEVER add Co-Authored-By or AI attribution headers.
 
 Core: httpx, websockets, cryptography, typer, rich, tomli
 ML/Data: xgboost, pandas, numpy, scikit-learn, pyarrow
-Optional: anthropic (Claude signal validator), prefect (workflows), duckdb (analytics), mlflow (experiment tracking — install separately, conflicts w/ pyarrow>=23)
+Optional: anthropic (Claude signal validator), prefect (workflows), duckdb (analytics), mlflow (experiment tracking — install separately, conflicts w/ pyarrow>=23), pybaseball (MLB Statcast data)
 Dev: pytest, ruff, mypy
 
 ## Data Ingestion
@@ -158,13 +163,13 @@ Dev: pytest, ruff, mypy
 - nflfastR writes R `logical` → PostgreSQL `boolean` (not int) — UNION queries must match types
 - All R scripts use delete-season-then-insert pattern for idempotent loads
 
-## Stats (Sessions 1-32)
+## Stats (Sessions 1-33)
 
-- 132 source files (124 Python + 7 R + 1 SQL) + 20 deploy files, ~37K LOC src, ~29K LOC tests
-- 1906 unit tests + 58 integration tests (all passing)
+- 150 source files (140 Python + 7 R + 3 SQL) + 20 deploy files, ~40K LOC src, ~32K LOC tests
+- 2078 unit tests + 58 integration tests (all passing)
 - Integration tests excluded by default (`addopts`), opt-in via `uv run pytest -m integration`
 - ruff src/ tests/: 0 errors
-- 3 domains: NFL (19 DB tables + 1 view, XGBoost), Crypto (BS baseline + XGBoost + Platt, parquet store), Economics (rule-based, FRED)
+- 4 domains: NFL (19 DB tables + 1 view, XGBoost), Crypto (BS baseline + XGBoost + Platt, parquet store), Economics (rule-based, FRED), MLB (6 DB tables, XGBoost win/spread/total, ~80 features, trainer + factory wired)
 - Trained models: NFL v4 (92 features, 62.5% win acc, 0.677 AUC), Crypto v6 (36 features, 80.78% acc, 0.893 AUC) — production
 - Production infra: 9 systemd units, deploy hook, 3 bootstrap scripts (full + crypto-only + Debian), PG tuning
 - Strategy layer: domain-agnostic via DomainRegistry routing + domain context injection
