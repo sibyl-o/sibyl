@@ -3,9 +3,11 @@
 from sibyl.domains.mlb.model import MLBPredictionModel
 from sibyl.domains.mlb.parser import MLBContractParser
 from sibyl.domains.mlb.plugin import MLBDomainPlugin
+from sibyl.domains.mlb.trainer import MLBModelTrainer
 
 __all__ = [
     "MLBDomainPlugin",
+    "MLBModelTrainer",
     "MLBPredictionModel",
     "MLBContractParser",
 ]

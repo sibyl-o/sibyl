@@ -126,7 +126,18 @@ def create_domain_plugin(
             econ_plugin.configure({"model_dir": domain_cfg.model_dir, **domain_cfg.extra})
         return econ_plugin
 
-    raise ValueError(f"Unknown domain: {domain!r}. Valid: nfl, crypto, economics")
+    if domain == "mlb":
+        from sibyl.domains.mlb.plugin import MLBDomainPlugin
+
+        domain_cfg = config.domains.get("mlb")
+        plugin = MLBDomainPlugin(
+            model_dir=domain_cfg.model_dir if domain_cfg else "",
+        )
+        if domain_cfg:
+            plugin.configure({"model_dir": domain_cfg.model_dir, **domain_cfg.extra})
+        return plugin
+
+    raise ValueError(f"Unknown domain: {domain!r}. Valid: nfl, crypto, economics, mlb")
 
 
 def create_domain_registry(

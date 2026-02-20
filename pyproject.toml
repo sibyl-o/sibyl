@@ -32,6 +32,7 @@ nfl = [
 ]
 prefect = ["prefect>=3.0"]
 duckdb = ["duckdb>=1.1"]
+mlb = ["pybaseball>=2.2"]
 prod = [
     "sibyl[nfl,claude]",
 ]
