@@ -80,6 +80,22 @@ class TestCreateDomainPlugin:
         plugin = create_domain_plugin("nfl", cfg)
         assert plugin._model_dir == "/my/models"
 
+    def test_nhl_returns_plugin(self):
+        cfg = _cfg(domains={"nhl": DomainConfig(enabled=True, model_dir="/tmp/nhl")})
+        plugin = create_domain_plugin("nhl", cfg)
+        assert plugin.name == "nhl"
+
+    def test_nhl_uses_model_dir(self):
+        cfg = _cfg(domains={"nhl": DomainConfig(model_dir="/my/nhl_v1")})
+        plugin = create_domain_plugin("nhl", cfg)
+        assert plugin._model_dir == "/my/nhl_v1"
+
+    def test_nhl_no_domain_config(self):
+        cfg = _cfg(domains={})
+        plugin = create_domain_plugin("nhl", cfg)
+        assert plugin.name == "nhl"
+        assert plugin._model_dir == ""
+
     def test_unknown_domain_raises(self):
         cfg = _cfg()
         with pytest.raises(ValueError, match="Unknown domain"):

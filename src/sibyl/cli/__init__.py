@@ -367,8 +367,12 @@ def ingest(
         _ingest_mlb(seasons, console)
         return
 
+    if domain == "nhl":
+        _ingest_nhl(seasons, console)
+        return
+
     if domain != "nfl":
-        console.print(f"[red]Unknown domain: {domain}. Valid: nfl, crypto, mlb[/]")
+        console.print(f"[red]Unknown domain: {domain}. Valid: nfl, crypto, mlb, nhl[/]")
         raise typer.Exit(1)
 
     # R-based ingestion sources
@@ -656,6 +660,25 @@ def _ingest_mlb(seasons_str: str | None, console: Console) -> None:
     db.close()
 
 
+def _ingest_nhl(seasons_str: str | None, console: Console) -> None:
+    """Handle NHL data ingestion commands."""
+    from sibyl.domains.nhl.data.ingestion import NHLIngestion
+    from sibyl.domains.nhl.db import NHLDatabase
+
+    db = NHLDatabase()
+    db.ensure_schema()
+    ingestion = NHLIngestion(db)
+    season_list = [int(s.strip()) for s in seasons_str.split(",")] if seasons_str else [2026]
+    console.print(f"[bold green]Ingesting[/] NHL data for seasons {season_list}")
+    for s in season_list:
+        console.print(f"  Ingesting season {s}...")
+        counts = ingestion.ingest_season(s)
+        for table_name, count in counts.items():
+            console.print(f"    {table_name}: [cyan]{count}[/] rows")
+    console.print("[green]NHL ingestion complete[/]")
+    db.close()
+
+
 @app.command()
 def db(
     action: str = typer.Argument(help="Action: init, status"),
@@ -732,7 +755,7 @@ def db(
 
 @app.command()
 def train(
-    domain: str = typer.Argument("nfl", help="Domain to train (nfl, crypto, mlb)"),
+    domain: str = typer.Argument("nfl", help="Domain to train (nfl, crypto, mlb, nhl)"),
     seasons: str = typer.Option("2022,2023,2024", help="Comma-separated training seasons (NFL)"),
     val_season: int = typer.Option(2025, help="Validation season/year (temporal holdout)"),
     output: str | None = typer.Option(None, help="Output directory for model artifacts"),
@@ -760,8 +783,15 @@ def train(
         )
         return
 
+    if domain == "nhl":
+        _train_nhl(
+            seasons=seasons, val_season=val_season, output=output,
+            mlflow=mlflow, experiment=experiment, tune=tune,
+        )
+        return
+
     if domain != "nfl":
-        console.print(f"[red]Unknown domain: {domain}. Valid: nfl, crypto, mlb[/]")
+        console.print(f"[red]Unknown domain: {domain}. Valid: nfl, crypto, mlb, nhl[/]")
         raise typer.Exit(1)
 
     season_list = [int(s.strip()) for s in seasons.split(",")]
@@ -1032,6 +1062,97 @@ def _train_mlb(
 
     # Auto-register in model registry
     _auto_register_model(output_dir, "mlb", metrics)
+
+
+def _train_nhl(
+    seasons: str = "2023,2024,2025",
+    val_season: int = 2026,
+    output: str | None = None,
+    mlflow: bool = False,
+    experiment: str = "sibyl-training",
+    tune: bool = False,
+) -> None:
+    """Train NHL XGBoost model."""
+    from sibyl.domains.nhl.db import NHLDatabase
+    from sibyl.domains.nhl.trainer import NHLModelTrainer
+
+    db = NHLDatabase()
+    season_list = [int(s.strip()) for s in seasons.split(",")]
+    output_dir = output or "models/nhl_v1"
+
+    console.print("[bold green]Sibyl Train[/] -- NHL domain")
+    console.print(f"  Seasons:    [cyan]{season_list}[/]")
+    console.print(f"  Validation: [cyan]{val_season}[/]")
+    console.print(f"  Output:     [cyan]{output_dir}[/]")
+    if tune:
+        console.print("  Tuning:     [cyan]enabled[/]")
+    if mlflow:
+        console.print(f"  MLflow:     [cyan]{experiment}[/]")
+    console.print()
+
+    # Set up MLflow tracker
+    tracker = None
+    tracker_ctx = None
+    if mlflow:
+        from sibyl.integrations import has_mlflow
+        if not has_mlflow():
+            console.print("[red]MLflow not installed. Run: pip install mlflow[/]")
+            raise typer.Exit(1)
+        from sibyl.integrations.mlflow_tracking import SibylMLflowTracker
+        tracker_ctx = SibylMLflowTracker(
+            experiment_name=experiment,
+            run_name=Path(output_dir).name,
+            tags={"domain": "nhl", "val_season": str(val_season)},
+        )
+
+    trainer = NHLModelTrainer(db=db, output_dir=output_dir)
+
+    from rich.progress import Progress
+
+    with Progress(console=console) as progress:
+        task = progress.add_task("Training NHL model...", total=None)
+
+        def progress_cb(current: int, total: int) -> None:
+            progress.update(task, total=total, completed=current,
+                            description=f"Extracting features ({current}/{total})")
+
+        try:
+            if tracker_ctx is not None:
+                with tracker_ctx as tracker:
+                    metrics = trainer.train(
+                        seasons=season_list, val_season=val_season,
+                        progress_cb=progress_cb, tune=tune,
+                        min_feature_importance=0.005,
+                        tracker=tracker,
+                    )
+            else:
+                metrics = trainer.train(
+                    seasons=season_list, val_season=val_season,
+                    progress_cb=progress_cb, tune=tune,
+                    min_feature_importance=0.005,
+                )
+        except Exception as e:
+            console.print(f"[red]Training failed: {e}[/]")
+            raise typer.Exit(1) from e
+        finally:
+            db.close()
+
+    console.print()
+    table = Table(title="NHL Training Results")
+    table.add_column("Metric", style="cyan")
+    table.add_column("Value", justify="right")
+
+    for key, value in metrics.items():
+        if isinstance(value, float):
+            table.add_row(key, f"{value:.4f}")
+        else:
+            table.add_row(key, str(value))
+
+    console.print(table)
+    console.print(f"\n[green]Artifacts saved to {output_dir}[/]")
+
+    # Auto-register in model registry
+    _auto_register_model(output_dir, "nhl", metrics)
 
 
 @app.command()

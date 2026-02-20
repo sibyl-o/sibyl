@@ -16,7 +16,7 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 
 ### Domain Plugin System
 
-Domains (NFL, crypto, politics) register as plugins. The core system routes contracts to the correct domain via `ContractParser.can_handle()`:
+Domains (NFL, crypto, economics, MLB, NHL) register as plugins. The core system routes contracts to the correct domain via `ContractParser.can_handle()`:
 
 ```
 Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
@@ -56,6 +56,9 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | `src/sibyl/domains/mlb/` | MLB domain: plugin, parser, XGBoost model (win/spread/total), trainer, 6 sub-extractors (~80 features), DB (6 tables), API fetcher, Statcast, ingestion |
 | `src/sibyl/domains/mlb/features/` | 80-feature extractor: pitching (20), batting (20), situational (15), momentum (12), injuries (5), market (8) |
 | `src/sibyl/domains/mlb/data/` | MLB Stats API client, pybaseball Statcast wrapper, ingestion pipeline (delete-season-then-insert) |
+| `src/sibyl/domains/nhl/` | NHL domain: plugin, parser, XGBoost model (win/puck_line/total), trainer, 7 sub-extractors (~80 features), DB (5 tables), NHL Stats API fetcher, ingestion |
+| `src/sibyl/domains/nhl/features/` | 80+ feature extractor: goaltending (22), offense (19), defense (18), situational (21), momentum (12), matchup (17), market (20) |
+| `src/sibyl/domains/nhl/data/` | NHL Stats API client (api-web.nhle.com, no auth), ingestion pipeline (delete-season-then-insert) |
 | `src/sibyl/trading/_legacy_parsing.py` | Extracted NFL regex parsing for backwards compat |
 | `src/sibyl/models/` | Local model registry (JSON-backed catalog, lifecycle management, CLI commands) |
 | `src/sibyl/research/` | Research registry (JSON-backed ML enhancement tracker, 12 items, CLI commands) |
@@ -72,11 +75,13 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 - `MarketClient` (ABC) → `KalshiClient`, `PolymarketClient` (live), `PaperMarketClient` (sim)
 - `RiskManager.check_signal()` — gates ALL signals through risk hierarchy
 - `LiveTrader.run()` — main async orchestration loop (systemd watchdog, SIGTERM/SIGUSR1 handlers)
-- `DomainPlugin` (ABC) → `NFLDomainPlugin`, `CryptoDomainPlugin`, `EconomicsDomainPlugin`, `MLBDomainPlugin`
-- `PredictionModel` (ABC) → `NFLPredictionModel` (XGBoost game-level), `NFLFuturesModel` (Elo+MC), `CryptoPredictionModel` (XGBoost ML + BS fallback, Platt calibration), `EconomicsPredictionModel` (rule-based, FRED data), `MLBPredictionModel` (XGBoost win/spread/total)
-- `ContractParser` (ABC) — maps contract IDs to domains (10 NFL patterns + crypto KXBTC/KXETH + economics KXCPI/KXGDP/KXRATECUTCOUNT/KXPAYROLLS + MLB KXMLB-*)
+- `DomainPlugin` (ABC) → `NFLDomainPlugin`, `CryptoDomainPlugin`, `EconomicsDomainPlugin`, `MLBDomainPlugin`, `NHLDomainPlugin`
+- `PredictionModel` (ABC) → `NFLPredictionModel` (XGBoost game-level), `NFLFuturesModel` (Elo+MC), `CryptoPredictionModel` (XGBoost ML + BS fallback, Platt calibration), `EconomicsPredictionModel` (rule-based, FRED data), `MLBPredictionModel` (XGBoost win/spread/total), `NHLPredictionModel` (XGBoost win/puck_line/total)
+- `ContractParser` (ABC) — maps contract IDs to domains (10 NFL patterns + crypto KXBTC/KXETH + economics KXCPI/KXGDP/KXRATECUTCOUNT/KXPAYROLLS + MLB KXMLB-* + NHL KXNHLGAME-*/KXNHL-*)
 - `MLBModelTrainer` — query games → extract features (parallel, shared DataFrames) → temporal CV → 3 XGBoost models → pruning → Platt calibration
 - `MLBFeatureExtractor` — orchestrates 6 sub-extractors with _safe_merge (~80 features)
+- `NHLModelTrainer` — mirrors MLB: query games → 7 sub-extractors (parallel) → temporal CV → 3 XGBoost models → pruning → Platt calibration
+- `NHLFeatureExtractor` — orchestrates 7 sub-extractors with _safe_merge (~80+ features): goaltending, offense, defense, situational, momentum, matchup, market
 - `EloRatings` — power ratings with HFA, regression, offseason adjustments
 - `SeasonSimulator` — Monte Carlo season simulation (playoffs, win totals, SB probabilities)
 - `NFLMarketScanner` — discovers live NFL markets on Kalshi across 7 series tickers
@@ -119,7 +124,7 @@ Auth: HMAC-SHA256 (base64url-encoded secret)
 
 ## Domain Plugin Development
 
-Four domains implemented (NFL, crypto, economics, MLB). To add another domain (e.g., politics):
+Five domains implemented (NFL, crypto, economics, MLB, NHL). To add another domain (e.g., politics):
 
 1. Create `src/sibyl/domains/politics/`
 2. Implement `PoliticsDomainPlugin(DomainPlugin)` in `plugin.py`
@@ -129,7 +134,7 @@ Four domains implemented (NFL, crypto, economics, MLB). To add another domain (e
 6. Add `elif domain == "politics"` in `cli/factory.py:create_domain_plugin()`
 7. Add tests in `tests/unit/domains/politics/`
 
-Reference implementations: crypto (ML model), economics (rule-based model), MLB (full sports pipeline with DB + features + trainer).
+Reference implementations: crypto (ML model), economics (rule-based model), MLB (full sports pipeline with DB + features + trainer), NHL (full sports pipeline mirroring MLB).
 
 ## Git Commit Style
 
@@ -163,13 +168,13 @@ Dev: pytest, ruff, mypy
 - nflfastR writes R `logical` → PostgreSQL `boolean` (not int) — UNION queries must match types
 - All R scripts use delete-season-then-insert pattern for idempotent loads
 
-## Stats (Sessions 1-33)
+## Stats (Sessions 1-35)
 
-- 150 source files (141 Python + 7 R + 2 SQL) + 22 deploy files, ~37K LOC src, ~33K LOC tests
-- 2090 unit tests + 58 integration tests (all passing)
+- 177 source files (159 Python + 7 R + 2 SQL + 9 SQL schema) + 22 deploy files, ~42K LOC src, ~42K LOC tests
+- 2557 unit tests + 58 integration tests (all passing)
 - Integration tests excluded by default (`addopts`), opt-in via `uv run pytest -m integration`
 - ruff src/ tests/: 0 errors
-- 4 domains: NFL (19 DB tables + 1 view, XGBoost), Crypto (BS baseline + XGBoost + Platt, parquet store), Economics (rule-based, FRED), MLB (6 DB tables, XGBoost win/spread/total, ~80 features, trainer + factory wired)
+- 5 domains: NFL (19 DB tables + 1 view, XGBoost), Crypto (BS baseline + XGBoost + Platt, parquet store), Economics (rule-based, FRED), MLB (6 DB tables, XGBoost win/spread/total, ~80 features), NHL (5 DB tables, XGBoost win/puck_line/total, ~80+ features, 7 sub-extractors)
 - Trained models: NFL v4 (92 features, 62.5% win acc, 0.677 AUC), Crypto v6 (36 features, 80.78% acc, 0.893 AUC) — production
 - Production infra: 9 systemd units, deploy hook, 3 bootstrap scripts (full + crypto-only + Debian), PG tuning
 - Strategy layer: domain-agnostic via DomainRegistry routing + domain context injection

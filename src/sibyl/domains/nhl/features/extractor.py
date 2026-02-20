@@ -1,0 +1,193 @@
+"""NHL feature extractor orchestrator.
+
+Calls all 7 sub-extractors and merges results into a single feature dict.
+Exceptions in individual sub-extractors are caught and logged so a failure
+in one group never prevents the remaining groups from running.
+
+Feature groups (~75 features):
+    - Goaltending (15): starter SV%/GAA/GSAA/SO/GS, backup GAA, diffs
+    - Offense (12):     GF/game, PP%, shots, shooting%, PP goals/game, diffs
+    - Defense (10):     GA/game, SA/game, PK%, team +/-, diffs
+    - Situational (12): home ice, rest, B2B, win%, schedule, playoff hunt
+    - Momentum (10):    win streaks, goal diffs, Pythagorean win%, scoring trend
+    - Matchup (8):      H2H record, division/conference flags, div/conf win%
+    - Market (8):       opening/current line, line movement, totals, implied prob
+
+Usage:
+    extractor = NHLFeatureExtractor()
+    features = extractor.extract(
+        game, games_df=games_df, goalie_df=goalie_df, ...
+    )
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import Any
+
+import pandas as pd
+
+from sibyl.domains.nhl.features.defense import DefenseFeatureExtractor
+from sibyl.domains.nhl.features.goaltending import GoaltendingFeatureExtractor
+from sibyl.domains.nhl.features.market import MarketFeatureExtractor
+from sibyl.domains.nhl.features.matchup import MatchupFeatureExtractor
+from sibyl.domains.nhl.features.momentum import MomentumFeatureExtractor
+from sibyl.domains.nhl.features.offense import OffenseFeatureExtractor
+from sibyl.domains.nhl.features.situational import SituationalFeatureExtractor
+
+logger = logging.getLogger(__name__)
+
+
+class NHLFeatureExtractor:
+    """Orchestrates all 7 NHL sub-extractors.
+
+    Sub-extractor failures are caught and logged -- the remaining groups
+    still run and their features are included.  XGBoost handles NaN
+    natively so a failed group results in NaN features rather than
+    a hard crash.
+
+    Args:
+        db: Optional NHLDatabase instance. Reserved for future use when
+            sub-extractors may need to query the DB directly.
+    """
+
+    def __init__(self, db: Any = None) -> None:
+        self._db = db
+        self._goaltending = GoaltendingFeatureExtractor()
+        self._offense = OffenseFeatureExtractor()
+        self._defense = DefenseFeatureExtractor()
+        self._situational = SituationalFeatureExtractor()
+        self._momentum = MomentumFeatureExtractor()
+        self._matchup = MatchupFeatureExtractor()
+        self._market = MarketFeatureExtractor()
+
+    def extract(
+        self,
+        game: dict,
+        *,
+        games_df: pd.DataFrame | None = None,
+        goalie_df: pd.DataFrame | None = None,
+        skater_df: pd.DataFrame | None = None,
+        rosters_df: pd.DataFrame | None = None,
+        standings_df: pd.DataFrame | None = None,
+        odds_df: pd.DataFrame | None = None,
+    ) -> dict[str, float | None]:
+        """Extract all features for a single game.
+
+        Args:
+            game: Dict with game metadata (home_team, away_team, season,
+                game_date, home_starter_id, away_starter_id, etc.).
+            games_df: Historical game results for win% and momentum.
+            goalie_df: Season goalie statistics.
+            skater_df: Season skater statistics.
+            rosters_df: Roster data (reserved for future injury features).
+            standings_df: Optional standings for playoff hunt features.
+            odds_df: Optional betting odds for market features.
+
+        Returns:
+            Dict mapping feature_name -> float | None. Missing features
+            (due to extractor failure or absent data) are NaN.
+        """
+        features: dict[str, float | None] = {}
+
+        features.update(
+            self._safe_merge(
+                "goaltending",
+                self._goaltending.extract,
+                game, goalie_df, games_df,
+            )
+        )
+        features.update(
+            self._safe_merge(
+                "offense",
+                self._offense.extract,
+                game, games_df, skater_df,
+            )
+        )
+        features.update(
+            self._safe_merge(
+                "defense",
+                self._defense.extract,
+                game, games_df, skater_df,
+            )
+        )
+        features.update(
+            self._safe_merge(
+                "situational",
+                self._situational.extract,
+                game, games_df, standings_df,
+            )
+        )
+        features.update(
+            self._safe_merge(
+                "momentum",
+                self._momentum.extract,
+                game, games_df,
+            )
+        )
+        features.update(
+            self._safe_merge(
+                "matchup",
+                self._matchup.extract,
+                game, games_df,
+            )
+        )
+        features.update(
+            self._safe_merge(
+                "market",
+                self._market.extract,
+                game, odds_df,
+            )
+        )
+
+        return features
+
+    def feature_names(self) -> list[str]:
+        """Return sorted canonical list of all feature names."""
+        return sorted(self._empty_features().keys())
+
+    def core_feature_names(self) -> list[str]:
+        """Return feature names that should be non-NaN for a complete game row.
+
+        Supplementary features (market, standings-based playoff hunt)
+        require external data sources that may be unavailable. Core features
+        are derived from the game record + standard season stats.
+        """
+        supplementary = {
+            # Market features (require odds API)
+            "opening_line", "current_line", "line_movement", "line_movement_pct",
+            "opening_total", "current_total", "total_movement", "implied_home_prob",
+            # Standings-based (optional)
+            "is_playoff_hunt",
+        }
+        return [n for n in self.feature_names() if n not in supplementary]
+
+    def _safe_merge(
+        self,
+        name: str,
+        fn: Any,
+        *args: Any,
+        **kwargs: Any,
+    ) -> dict[str, float | None]:
+        """Call fn(*args, **kwargs) and return the result dict.
+
+        On any exception, logs a warning and returns an empty dict so the
+        remaining extractors still run.
+        """
+        try:
+            return fn(*args, **kwargs)  # type: ignore[no-any-return]
+        except Exception as exc:
+            logger.warning("NHL %s extractor failed: %s", name, exc)
+            return {}
+
+    def _empty_features(self) -> dict[str, None]:
+        """Return all feature names mapped to None (canonical name source)."""
+        all_names: list[str] = []
+        all_names.extend(self._goaltending._feature_names())
+        all_names.extend(self._offense._feature_names())
+        all_names.extend(self._defense._feature_names())
+        all_names.extend(self._situational._feature_names())
+        all_names.extend(self._momentum._feature_names())
+        all_names.extend(self._matchup._feature_names())
+        all_names.extend(self._market._feature_names())
+        return {n: None for n in all_names}

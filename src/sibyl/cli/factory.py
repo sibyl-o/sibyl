@@ -137,7 +137,18 @@ def create_domain_plugin(
             plugin.configure({"model_dir": domain_cfg.model_dir, **domain_cfg.extra})
         return plugin
 
-    raise ValueError(f"Unknown domain: {domain!r}. Valid: nfl, crypto, economics, mlb")
+    if domain == "nhl":
+        from sibyl.domains.nhl.plugin import NHLDomainPlugin
+
+        domain_cfg = config.domains.get("nhl")
+        nhl_plugin = NHLDomainPlugin(
+            model_dir=domain_cfg.model_dir if domain_cfg else "",
+        )
+        if domain_cfg:
+            nhl_plugin.configure({"model_dir": domain_cfg.model_dir, **domain_cfg.extra})
+        return nhl_plugin
+
+    raise ValueError(f"Unknown domain: {domain!r}. Valid: nfl, crypto, economics, mlb, nhl")
 
 
 def create_domain_registry(
