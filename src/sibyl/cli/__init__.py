@@ -1413,7 +1413,7 @@ def flow(
     assets: str = typer.Option("BTC,ETH", help="Comma-separated assets"),
     start: str = typer.Option("2020-01-01", help="Start date (YYYY-MM-DD)"),
     val_year: int = typer.Option(2025, help="Validation year (for train flow)"),
-    output: str = typer.Option("models/crypto_v5", help="Output dir (for train flow)"),
+    output: str = typer.Option("models/crypto_v6", help="Output dir (for train flow)"),
     data_dir: str = typer.Option("data/crypto", help="Data directory"),
     staleness_days: int = typer.Option(7, help="Model staleness threshold (for daily flow)"),
     model_dir: str = typer.Option("models/crypto_latest", help="Model dir (for daily flow)"),

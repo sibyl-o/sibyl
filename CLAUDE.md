@@ -154,14 +154,14 @@ Dev: pytest, ruff, mypy
 - nflfastR writes R `logical` → PostgreSQL `boolean` (not int) — UNION queries must match types
 - All R scripts use delete-season-then-insert pattern for idempotent loads
 
-## Stats (Sessions 1-30)
+## Stats (Sessions 1-31)
 
 - 130 source files (122 Python + 7 R + 1 SQL) + 20 deploy files, ~37K LOC src, ~28K LOC tests
 - 1701 unit tests + 58 integration tests (all passing)
 - Integration tests excluded by default (`addopts`), opt-in via `uv run pytest -m integration`
 - ruff src/ tests/: 0 errors
 - 3 domains: NFL (19 DB tables + 1 view, XGBoost), Crypto (BS baseline + XGBoost + Platt, parquet store), Economics (rule-based, FRED)
-- Trained models: NFL v4 (92 features, 62.5% win acc, 0.677 AUC), Crypto v5 (33 features, 80.8% acc, 0.892 AUC) — production (extractor now has 56 features; retrain as v6 to use new microstructure features)
+- Trained models: NFL v4 (92 features, 62.5% win acc, 0.677 AUC), Crypto v6 (36 features, 80.78% acc, 0.893 AUC) — production
 - Production infra: 9 systemd units, deploy hook, 3 bootstrap scripts (full + crypto-only + Debian), PG tuning
 - Strategy layer: domain-agnostic via DomainRegistry routing + domain context injection
 - Observability: signal metadata (JSONL), settlement-outcome pairing, calibration analysis (ECE), per-asset/daily P&L

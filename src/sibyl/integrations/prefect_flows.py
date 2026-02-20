@@ -12,7 +12,7 @@ Usage:
 
     # Via CLI
     sibyl flow crypto-data --assets BTC,ETH
-    sibyl flow crypto-train --val-year 2025 --output models/crypto_v5
+    sibyl flow crypto-train --val-year 2025 --output models/crypto_v6
 
 Requires: uv pip install 'sibyl[prefect]'
 """
@@ -222,7 +222,7 @@ def crypto_data_flow(
 
 def crypto_train_flow(
     val_year: int = 2025,
-    output: str = "models/crypto_v5",
+    output: str = "models/crypto_v6",
     data_dir: str = "data/crypto",
     tune: bool = False,
     mlflow: bool = False,

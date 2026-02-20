@@ -54,7 +54,7 @@ fi
 log "Creating directory structure..."
 mkdir -p \
     "$SIBYL_HOME/releases" \
-    "$SIBYL_HOME/shared/models/crypto_v5" \
+    "$SIBYL_HOME/shared/models/crypto_v6" \
     "$SIBYL_HOME/shared/logs" \
     "$SIBYL_HOME/shared/state" \
     "$SIBYL_HOME/shared/data" \
@@ -154,7 +154,7 @@ echo "============================================="
 echo ""
 echo "Next steps:"
 echo "  1. Edit /etc/sibyl/env with Kalshi credentials and FRED API key"
-echo "  2. Copy your trained model to /opt/sibyl/shared/models/crypto_v5/"
+echo "  2. Copy your trained model to /opt/sibyl/shared/models/crypto_v6/"
 echo "  3. Set up SSH key for deploy user:"
 echo "     sudo -u sibyl mkdir -p $SIBYL_HOME/.ssh"
 echo "     # Copy your public key into $SIBYL_HOME/.ssh/authorized_keys"

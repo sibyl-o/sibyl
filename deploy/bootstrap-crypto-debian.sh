@@ -84,7 +84,7 @@ fi
 log "Creating directory structure..."
 mkdir -p \
     "$SIBYL_HOME/releases" \
-    "$SIBYL_HOME/shared/models/crypto_v5" \
+    "$SIBYL_HOME/shared/models/crypto_v6" \
     "$SIBYL_HOME/shared/logs" \
     "$SIBYL_HOME/shared/state" \
     "$SIBYL_HOME/shared/data" \
