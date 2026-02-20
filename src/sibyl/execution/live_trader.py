@@ -35,9 +35,11 @@ import functools
 import logging
 import signal as _signal
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Any
 
 from sibyl.execution.trade_executor import TradeExecutor
+from sibyl.learning.settlement_bus import SettlementBus, SettlementEvent
 from sibyl.markets.base import MarketClient, MarketData, MarketError, Order, OrderBook
 from sibyl.monitoring.alert_manager import AlertManager
 from sibyl.monitoring.pnl_tracker import PnLTracker
@@ -87,6 +89,7 @@ class LiveTrader:
         reconciler: Any | None = None,
         price_feed: Any | None = None,
         signal_registry: dict[str, dict] | None = None,
+        settlement_bus: SettlementBus | None = None,
     ):
         self._config = config
         self._client = client
@@ -104,6 +107,8 @@ class LiveTrader:
         # Optional (set[str]) -> list[tuple[str, bool]] callback for settling
         # expired contracts.  Returns (contract_id, favorable) pairs.
         self._contract_settler: Any = None
+
+        self._settlement_bus = settlement_bus
 
         # Signal registry: maps contract_id → prediction data for settlement pairing
         self._signal_registry: dict[str, dict] = signal_registry or {}
@@ -629,6 +634,19 @@ class LiveTrader:
                         entry_price_cents=sig_data.get("price_cents", 0),
                         settlement_price_cents=100 if favorable else 0,
                         metadata=sig_data.get("metadata"),
+                    )
+
+                if self._settlement_bus:
+                    self._settlement_bus.publish(
+                        SettlementEvent(
+                            contract_id=contract_id,
+                            predicted_prob=sig_data.get("model_prob", 0.5),
+                            outcome=favorable,
+                            realized_pnl_cents=pnl,
+                            side=sig_data.get("side", ""),
+                            domain="",
+                            settled_at=datetime.now(UTC),
+                        )
                     )
 
                 # Remove from active contract list

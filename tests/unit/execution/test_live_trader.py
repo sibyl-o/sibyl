@@ -9,6 +9,7 @@ import pytest
 
 from sibyl.execution.live_trader import LiveTrader, LiveTraderConfig
 from sibyl.execution.trade_executor import TradeExecutor
+from sibyl.learning.settlement_bus import SettlementBus, SettlementEvent
 from sibyl.markets.base import (
     MarketClient,
     MarketData,
@@ -81,6 +82,7 @@ def _make_trader(
     with_logger: bool = False,
     with_alerts: bool = False,
     with_drawdown: bool = False,
+    settlement_bus: SettlementBus | None = None,
 ) -> tuple[LiveTrader, dict]:
     """Create a LiveTrader with fully mocked dependencies."""
     config = LiveTraderConfig(
@@ -162,6 +164,7 @@ def _make_trader(
         drawdown_monitor=drawdown,
         trade_logger=trade_logger,
         alert_manager=alert_mgr,
+        settlement_bus=settlement_bus,
     )
 
     mocks = {
@@ -814,3 +817,57 @@ class TestSignalRegistry:
         # Signal registry entry should be consumed (popped)
         assert "KXBTC-EXPIRED" not in trader._signal_registry
         await trader.stop()
+
+
+# ============================================================
+# Settlement bus integration
+# ============================================================
+
+
+class TestSettlementBusIntegration:
+    """SettlementBus receives events when contracts settle."""
+
+    async def test_settlement_publishes_event(self):
+        received: list[SettlementEvent] = []
+
+        class _Collector:
+            def on_settlement(self, event: SettlementEvent) -> None:
+                received.append(event)
+
+        bus = SettlementBus()
+        bus.subscribe(_Collector())
+
+        trader, mocks = _make_trader(
+            contract_ids=["TEST-01"],
+            settlement_bus=bus,
+        )
+        trader._contract_settler = lambda ids: [("TEST-01", True)]
+        trader._signal_registry["TEST-01"] = {
+            "model_prob": 0.65,
+            "confidence": 0.8,
+            "side": "YES",
+            "price_cents": 50,
+            "edge_cents": 5,
+            "metadata": {},
+        }
+        mocks["pnl_tracker"].open_position_ids = {"TEST-01"}
+        mocks["pnl_tracker"].settle_contract.return_value = 500
+
+        trader._settle_expired()
+
+        assert len(received) == 1
+        assert received[0].contract_id == "TEST-01"
+        assert received[0].predicted_prob == 0.65
+        assert received[0].outcome is True
+        assert received[0].realized_pnl_cents == 500
+
+    async def test_no_bus_does_not_raise(self):
+        trader, mocks = _make_trader(contract_ids=["TEST-01"])
+        trader._contract_settler = lambda ids: [("TEST-01", True)]
+        trader._signal_registry["TEST-01"] = {
+            "model_prob": 0.65, "confidence": 0.8, "side": "YES",
+            "price_cents": 50, "edge_cents": 5, "metadata": {},
+        }
+        mocks["pnl_tracker"].open_position_ids = {"TEST-01"}
+        mocks["pnl_tracker"].settle_contract.return_value = 500
+        trader._settle_expired()  # should not raise
