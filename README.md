@@ -43,7 +43,7 @@ sibyl db status
 
 ## Architecture
 
-Sibyl supports multiple prediction domains (NFL, crypto, politics) via a plugin system, and multiple exchanges (Kalshi, Polymarket) via an exchange abstraction layer.
+Sibyl supports multiple prediction domains (NFL, crypto, economics, MLB, NHL) via a plugin system, and multiple exchanges (Kalshi, Polymarket) via an exchange abstraction layer.
 
 ```
 Contract → DomainRegistry → PredictionModel → Strategy → RiskManager → Exchange

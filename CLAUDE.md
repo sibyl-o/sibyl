@@ -170,7 +170,7 @@ Dev: pytest, ruff, mypy
 
 ## Stats (Sessions 1-35)
 
-- 177 source files (159 Python + 7 R + 2 SQL + 9 SQL schema) + 22 deploy files, ~42K LOC src, ~42K LOC tests
+- 174 source files (159 Python + 7 R + 3 SQL) + 20 deploy files, ~41K LOC src, ~39K LOC tests
 - 2557 unit tests + 58 integration tests (all passing)
 - Integration tests excluded by default (`addopts`), opt-in via `uv run pytest -m integration`
 - ruff src/ tests/: 0 errors
