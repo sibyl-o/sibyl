@@ -59,9 +59,10 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | `src/sibyl/domains/nhl/` | NHL domain: plugin, parser, XGBoost model (win/puck_line/total), trainer, 7 sub-extractors (~80 features), DB (5 tables), NHL Stats API fetcher, ingestion |
 | `src/sibyl/domains/nhl/features/` | 80+ feature extractor: goaltending (22), offense (19), defense (18), situational (21), momentum (12), matchup (17), market (20) |
 | `src/sibyl/domains/nhl/data/` | NHL Stats API client (api-web.nhle.com, no auth), ingestion pipeline (delete-season-then-insert) |
+| `src/sibyl/learning/` | Online learning: SettlementBus (pub/sub), BayesianCalibrationTracker (Beta posteriors per decile), CalibrationDriftDetector (ADWIN from River) |
 | `src/sibyl/trading/_legacy_parsing.py` | Extracted NFL regex parsing for backwards compat |
 | `src/sibyl/models/` | Local model registry (JSON-backed catalog, lifecycle management, CLI commands) |
-| `src/sibyl/research/` | Research registry (JSON-backed ML enhancement tracker, 12 items, CLI commands) |
+| `src/sibyl/research/` | Research registry (JSON-backed ML enhancement tracker, 33 items across 9 categories, CLI commands) |
 | `research/` | Research artifacts: `registry.json` (catalog), `papers/` (12 topic notes), `benchmarks/` (gitignored) |
 | `src/sibyl/config/` | TOML config loader, schema (incl. TraderConfig) |
 | `src/sibyl/cli/` | Typer CLI entry point, component factory, `sibyl markets` + `sibyl model` + `sibyl research` commands |
@@ -88,8 +89,12 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 - `NFLBacktester` — walk-forward train/predict/evaluate with Kelly ROI and calibration
 - `CryptoPriceService` — rolling OHLCV cache for crypto spot data (parquet-backed)
 - `PaperPriceFeed` — BS-derived contract price updates for paper trading
-- `ResearchRegistry` — JSON-backed ML research tracker (12 items, dependency graph, benchmarks)
+- `ResearchRegistry` — JSON-backed ML research tracker (33 items across 9 categories, dependency graph, benchmarks)
 - `ResearchEntry` — dataclass: item_id, status lifecycle, code_targets, papers, benchmark results
+- `SettlementBus` — pub/sub for settlement events, subscribers implement `on_settlement(event)` protocol
+- `BayesianCalibrationTracker` — per-bucket Beta posteriors, adjusts model probabilities online after settlements
+- `CalibrationDriftDetector` — ADWIN-based drift monitor, latches `is_drifting` when error distribution shifts
+- `DriftGate` — risk layer that scales position sizes to 0.5x when calibration drift is detected
 
 ## Prices
 
@@ -142,7 +147,7 @@ Simple commit messages. NEVER add Co-Authored-By or AI attribution headers.
 
 ## Dependencies
 
-Core: httpx, websockets, cryptography, typer, rich, tomli
+Core: httpx, websockets, cryptography, typer, rich, tomli, river (ADWIN drift detection), typing-extensions
 ML/Data: xgboost, pandas, numpy, scikit-learn, pyarrow
 Optional: anthropic (Claude signal validator), prefect (workflows), duckdb (analytics), mlflow (experiment tracking — install separately, conflicts w/ pyarrow>=23), pybaseball (MLB Statcast data)
 Dev: pytest, ruff, mypy
@@ -170,8 +175,8 @@ Dev: pytest, ruff, mypy
 
 ## Stats (Sessions 1-35)
 
-- 174 source files (159 Python + 7 R + 3 SQL) + 20 deploy files, ~41K LOC src, ~39K LOC tests
-- 2557 unit tests + 58 integration tests (all passing)
+- 179 source files (164 Python + 7 R + 3 SQL) + 20 deploy files, ~41K LOC src, ~39K LOC tests
+- 2649 unit tests + 58 integration tests (all passing)
 - Integration tests excluded by default (`addopts`), opt-in via `uv run pytest -m integration`
 - ruff src/ tests/: 0 errors
 - 5 domains: NFL (19 DB tables + 1 view, XGBoost), Crypto (BS baseline + XGBoost + Platt, parquet store), Economics (rule-based, FRED), MLB (6 DB tables, XGBoost win/spread/total, ~80 features), NHL (5 DB tables, XGBoost win/puck_line/total, ~80+ features, 7 sub-extractors)
@@ -180,7 +185,7 @@ Dev: pytest, ruff, mypy
 - Strategy layer: domain-agnostic via DomainRegistry routing + domain context injection
 - Observability: signal metadata (JSONL), settlement-outcome pairing, calibration analysis (ECE), per-asset/daily P&L
 - Integrations: MLflow experiment tracking, DuckDB query engine, Prefect workflow orchestration (all optional)
-- Research registry: 12 ML enhancement items tracked across 4 priority phases, `sibyl research` CLI
+- Research registry: 33 ML enhancement items tracked across 4 priority phases and 9 categories, `sibyl research` CLI
 
 ## Documentation Sync
 

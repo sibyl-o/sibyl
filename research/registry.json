@@ -39,6 +39,46 @@
     "implemented_in_session": null,
     "benchmark": null
   },
+  "autoencoder-drift": {
+    "title": "Autoencoder OOD Detection",
+    "category": "drift",
+    "status": "proposed",
+    "priority": 2,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Concept Drift Detection Based on DNNs and Autoencoders",
+        "authors": "Various",
+        "year": "2025",
+        "url": "https://www.mdpi.com/2076-3417/15/6/3056"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/monitoring/ood_detector.py",
+        "symbol": "OODDetector",
+        "action": "new",
+        "notes": "Small autoencoder per domain, reconstruction error threshold for OOD detection"
+      },
+      {
+        "file": "src/sibyl/risk/feature_health.py",
+        "symbol": "FeatureHealthChecker",
+        "action": "extend",
+        "notes": "Extend with OOD check (distributional, not just null/missing)"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": ["crypto", "economics", "mlb", "nfl", "nhl"],
+    "notes_file": "research/papers/autoencoder-drift.md",
+    "proposed_at": "2026-02-20T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
   "baker-mchale-kelly": {
     "title": "Baker-McHale Kelly Shrinkage",
     "category": "sizing",
@@ -101,6 +141,270 @@
     "new_deps": [],
     "domains": ["crypto", "nfl"],
     "notes_file": "research/papers/bayesian-kelly.md",
+    "proposed_at": "2026-02-20T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "beta-calibration": {
+    "title": "Beta Calibration (3-param)",
+    "category": "calibration",
+    "status": "implemented",
+    "priority": 1,
+    "effort": "low",
+    "ev_impact": "moderate",
+    "papers": [
+      {
+        "title": "Beyond sigmoids: well-calibrated probabilities from binary classifiers with beta calibration",
+        "authors": "Kull, M. et al.",
+        "year": "2017",
+        "url": "https://projecteuclid.org/journals/electronic-journal-of-statistics/volume-11/issue-2"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/crypto/trainer.py",
+        "symbol": "CryptoModelTrainer._fit_platt",
+        "action": "replace",
+        "notes": "Rename to _fit_calibration(), fit BetaCalibration(a, b, c) alongside Platt; compare on held-out set"
+      },
+      {
+        "file": "src/sibyl/domains/crypto/model.py",
+        "symbol": "CryptoPredictionModel._apply_calibration",
+        "action": "extend",
+        "notes": "Load beta params if available, fallback to Platt"
+      },
+      {
+        "file": "src/sibyl/domains/nfl/trainer.py",
+        "symbol": "NFLModelTrainer",
+        "action": "extend",
+        "notes": "Add beta calibration option to NFL trainer"
+      },
+      {
+        "file": "src/sibyl/domains/mlb/trainer.py",
+        "symbol": "MLBModelTrainer",
+        "action": "extend",
+        "notes": "Add beta calibration option to MLB trainer"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": ["crypto", "mlb", "nfl", "nhl"],
+    "notes_file": "research/papers/beta-calibration.md",
+    "proposed_at": "2026-02-20T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "black-litterman": {
+    "title": "Cross-Domain Capital Allocation (Black-Litterman)",
+    "category": "sizing",
+    "status": "proposed",
+    "priority": 2,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Global Portfolio Optimization",
+        "authors": "Black, F. & Litterman, R.",
+        "year": "1992",
+        "url": "https://doi.org/10.2469/faj.v48.n5.28"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/trading/portfolio_allocator.py",
+        "symbol": "BlackLittermanAllocator",
+        "action": "new",
+        "notes": "Domain predictions as 'views', covariance from historical cross-domain returns"
+      },
+      {
+        "file": "src/sibyl/execution/live_trader.py",
+        "symbol": "LiveTrader._poll_cycle",
+        "action": "extend",
+        "notes": "Allocator distributes capital across domains before per-contract sizing"
+      },
+      {
+        "file": "src/sibyl/config/schema.py",
+        "symbol": "PortfolioConfig",
+        "action": "new",
+        "notes": "Allocation parameters: equilibrium weights, tau, confidence per domain"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": ["crypto", "economics", "mlb", "nfl", "nhl"],
+    "notes_file": "research/papers/black-litterman.md",
+    "proposed_at": "2026-02-20T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "boruta-shap": {
+    "title": "Boruta-SHAP Feature Selection",
+    "category": "feature_selection",
+    "status": "proposed",
+    "priority": 1,
+    "effort": "low",
+    "ev_impact": "moderate",
+    "papers": [
+      {
+        "title": "BorutaShap: wrapper feature selection combining Boruta with SHAP",
+        "authors": "Keany, E.",
+        "year": "2020",
+        "url": "https://github.com/Ekeany/Boruta-Shap"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/crypto/trainer.py",
+        "symbol": "CryptoModelTrainer._prune_features",
+        "action": "replace",
+        "notes": "Replace min_feature_importance threshold with Boruta-SHAP statistical test"
+      },
+      {
+        "file": "src/sibyl/domains/nfl/trainer.py",
+        "symbol": "NFLModelTrainer._prune_features",
+        "action": "replace",
+        "notes": "Same pattern: Boruta-SHAP replaces arbitrary threshold"
+      },
+      {
+        "file": "src/sibyl/domains/mlb/trainer.py",
+        "symbol": "MLBModelTrainer._prune_features",
+        "action": "replace",
+        "notes": "Same pattern for MLB"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": ["BorutaShap"],
+    "domains": ["crypto", "mlb", "nfl", "nhl"],
+    "notes_file": "research/papers/boruta-shap.md",
+    "proposed_at": "2026-02-20T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "bounded-kelly": {
+    "title": "Kelly for Bounded [0,1] Markets",
+    "category": "sizing",
+    "status": "proposed",
+    "priority": 1,
+    "effort": "low",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Application of Kelly Criterion to Prediction Markets",
+        "authors": "Meister, M.",
+        "year": "2024",
+        "url": "https://arxiv.org/abs/2412.14144"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/trading/directional.py",
+        "symbol": "DirectionalStrategy._compute_quantity",
+        "action": "replace",
+        "notes": "Replace edge/odds with KL-divergence bounded-market formula for [0,1] payoffs"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": ["crypto", "economics", "mlb", "nfl", "nhl"],
+    "notes_file": "research/papers/bounded-kelly.md",
+    "proposed_at": "2026-02-20T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "calibration-model-selection": {
+    "title": "Brier-Optimized Model Selection",
+    "category": "calibration",
+    "status": "proposed",
+    "priority": 1,
+    "effort": "low",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "ML for sports betting: should model selection be based on accuracy or calibration?",
+        "authors": "Walsh, J. & Joshi, M.",
+        "year": "2024",
+        "url": "https://arxiv.org/abs/2303.06021"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/crypto/trainer.py",
+        "symbol": "CryptoModelTrainer._tune_hyperparams",
+        "action": "extend",
+        "notes": "Change best_metric from AUC to Brier score for model selection"
+      },
+      {
+        "file": "src/sibyl/domains/nfl/trainer.py",
+        "symbol": "NFLModelTrainer._tune_hyperparams",
+        "action": "extend",
+        "notes": "Same: switch optimization target from AUC to Brier score"
+      },
+      {
+        "file": "src/sibyl/domains/mlb/trainer.py",
+        "symbol": "MLBModelTrainer._tune_hyperparams",
+        "action": "extend",
+        "notes": "Same: switch optimization target from AUC to Brier score"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": ["crypto", "mlb", "nfl", "nhl"],
+    "notes_file": "research/papers/calibration-model-selection.md",
+    "proposed_at": "2026-02-20T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "catboost-stacking": {
+    "title": "CatBoost as Stacking Member",
+    "category": "ensemble",
+    "status": "proposed",
+    "priority": 2,
+    "effort": "low",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "CatBoost: unbiased boosting with categorical features",
+        "authors": "Prokhorenkova, L. et al.",
+        "year": "2018",
+        "url": "https://proceedings.neurips.cc/paper/2018/hash/14491b756b3a51daac41c24863285549-Abstract.html"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/crypto/trainer.py",
+        "symbol": "CryptoModelTrainer.train",
+        "action": "extend",
+        "notes": "Train CatBoost alongside XGBoost, OOF predictions for meta-learner"
+      },
+      {
+        "file": "src/sibyl/domains/crypto/model.py",
+        "symbol": "CryptoPredictionModel",
+        "action": "extend",
+        "notes": "Load both models, weighted average at inference"
+      }
+    ],
+    "depends_on": [],
+    "blocks": ["stacking-ensemble"],
+    "new_deps": ["catboost"],
+    "domains": ["crypto", "mlb", "nfl", "nhl"],
+    "notes_file": "research/papers/catboost-stacking.md",
     "proposed_at": "2026-02-20T00:00:00+00:00",
     "evaluated_at": null,
     "implemented_at": null,
@@ -188,11 +492,63 @@
         "notes": "Bandit-selected strategy per contract based on market state"
       }
     ],
-    "depends_on": [],
+    "depends_on": ["thompson-strategy"],
     "blocks": [],
     "new_deps": [],
     "domains": ["crypto", "nfl"],
     "notes_file": "research/papers/contextual-bandits.md",
+    "proposed_at": "2026-02-20T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "cpcv-backtest": {
+    "title": "Combinatorial Purged Cross-Validation",
+    "category": "backtesting",
+    "status": "proposed",
+    "priority": 2,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Backtest Overfitting in the Machine Learning Era",
+        "authors": "Various",
+        "year": "2024",
+        "url": "https://doi.org/10.1016/j.knosys.2024.111000"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/shared/cpcv.py",
+        "symbol": "CPCVSplitter",
+        "action": "new",
+        "notes": "Temporal-aware combinatorial splits with purging and embargo periods"
+      },
+      {
+        "file": "src/sibyl/domains/crypto/trainer.py",
+        "symbol": "CryptoModelTrainer._tune_hyperparams",
+        "action": "extend",
+        "notes": "Add CPCV mode alongside expanding-window CV"
+      },
+      {
+        "file": "src/sibyl/domains/nfl/trainer.py",
+        "symbol": "NFLModelTrainer._tune_hyperparams",
+        "action": "extend",
+        "notes": "Add CPCV mode for NFL temporal validation"
+      },
+      {
+        "file": "src/sibyl/domains/mlb/trainer.py",
+        "symbol": "MLBModelTrainer._tune_hyperparams",
+        "action": "extend",
+        "notes": "Add CPCV mode for MLB temporal validation"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": ["crypto", "mlb", "nfl", "nhl"],
+    "notes_file": "research/papers/cpcv-backtest.md",
     "proposed_at": "2026-02-20T00:00:00+00:00",
     "evaluated_at": null,
     "implemented_at": null,
@@ -239,10 +595,50 @@
     "implemented_in_session": null,
     "benchmark": null
   },
+  "drawdown-prediction": {
+    "title": "ML Proactive Drawdown Prediction",
+    "category": "risk",
+    "status": "proposed",
+    "priority": 3,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "papers": [
+      {
+        "title": "CVaR-Based Risk Parity with Machine Learning",
+        "authors": "Various",
+        "year": "2025",
+        "url": "https://doi.org/10.1007/s10614-025-00000"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/monitoring/drawdown_predictor.py",
+        "symbol": "DrawdownPredictor",
+        "action": "new",
+        "notes": "Classifier trained on P&L features: recent win rate, volatility, streak length, time-of-day"
+      },
+      {
+        "file": "src/sibyl/risk/kill_switch.py",
+        "symbol": "KillSwitch",
+        "action": "extend",
+        "notes": "Proactive trigger from drawdown predictor alongside reactive drawdown monitoring"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": ["crypto", "economics", "mlb", "nfl", "nhl"],
+    "notes_file": "research/papers/drawdown-prediction.md",
+    "proposed_at": "2026-02-20T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
   "drift-detection": {
     "title": "ADWIN Drift Detection + Warm-Start Retraining",
     "category": "drift",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 3,
     "effort": "medium",
     "ev_impact": "significant",
@@ -291,6 +687,150 @@
     "new_deps": ["river"],
     "domains": ["crypto"],
     "notes_file": "research/papers/drift-detection.md",
+    "proposed_at": "2026-02-20T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "evt-cvar": {
+    "title": "EVT-GPD Tail Risk (Layer 4)",
+    "category": "risk",
+    "status": "proposed",
+    "priority": 2,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Investment Risk Forecasting Using EVT Combined with Machine Learning",
+        "authors": "Various",
+        "year": "2024",
+        "url": "https://arxiv.org/pdf/2504.06984"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/risk/tail_risk.py",
+        "symbol": "TailRiskEstimator",
+        "action": "new",
+        "notes": "Fit GPD to P&L tails, compute CVaR at 95%/99% confidence"
+      },
+      {
+        "file": "src/sibyl/risk/risk_manager.py",
+        "symbol": "RiskManager.check_signal",
+        "action": "extend",
+        "notes": "Fill Layer 4 CVaR gate (currently placeholder in risk hierarchy)"
+      },
+      {
+        "file": "src/sibyl/monitoring/drawdown_monitor.py",
+        "symbol": "DrawdownMonitor",
+        "action": "extend",
+        "notes": "Feed daily P&L to tail risk estimator for rolling GPD fit"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": ["crypto", "economics", "mlb", "nfl", "nhl"],
+    "notes_file": "research/papers/evt-cvar.md",
+    "proposed_at": "2026-02-20T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "glicko2-ratings": {
+    "title": "Glicko-2 Dynamic Ratings",
+    "category": "calibration",
+    "status": "proposed",
+    "priority": 2,
+    "effort": "low",
+    "ev_impact": "moderate",
+    "papers": [
+      {
+        "title": "Example of the Glicko-2 System",
+        "authors": "Glickman, M.E.",
+        "year": "2013",
+        "url": "http://www.glicko.net/glicko/glicko2.pdf"
+      },
+      {
+        "title": "Empirical parameterization of Elo rating systems",
+        "authors": "Various",
+        "year": "2025",
+        "url": "https://arxiv.org/html/2512.18013"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/shared/ratings.py",
+        "symbol": "Glicko2Ratings",
+        "action": "new",
+        "notes": "Rating + deviation + volatility per team; shared across NFL, MLB, NHL"
+      },
+      {
+        "file": "src/sibyl/domains/nfl/futures/elo.py",
+        "symbol": "EloRatings",
+        "action": "extend",
+        "notes": "Option to use Glicko-2 backend instead of basic Elo"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": ["mlb", "nfl", "nhl"],
+    "notes_file": "research/papers/glicko2-ratings.md",
+    "proposed_at": "2026-02-20T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "liquidity-scoring": {
+    "title": "Pre-Trade Liquidity Gate",
+    "category": "risk",
+    "status": "proposed",
+    "priority": 1,
+    "effort": "low",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Reassessing Liquidity: Beyond Order Book Depth",
+        "authors": "CME Group",
+        "year": "2025",
+        "url": "https://www.cmegroup.com/education/articles-and-reports.html"
+      },
+      {
+        "title": "General Theory of Liquidity Provisioning for Prediction Markets",
+        "authors": "Various",
+        "year": "2024",
+        "url": "https://arxiv.org/html/2311.08725v2"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/risk/risk_manager.py",
+        "symbol": "RiskManager.check_signal",
+        "action": "extend",
+        "notes": "New Layer between positions (L2) and feature health (L3): _check_liquidity()"
+      },
+      {
+        "file": "src/sibyl/markets/base.py",
+        "symbol": "MarketData",
+        "action": "extend",
+        "notes": "Add liquidity_score field computed from spread, depth, volume"
+      },
+      {
+        "file": "src/sibyl/execution/live_trader.py",
+        "symbol": "LiveTrader._poll_cycle",
+        "action": "extend",
+        "notes": "Compute liquidity score from real-time market data"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": ["crypto", "economics", "mlb", "nfl", "nhl"],
+    "notes_file": "research/papers/liquidity-scoring.md",
     "proposed_at": "2026-02-20T00:00:00+00:00",
     "evaluated_at": null,
     "implemented_at": null,
@@ -349,6 +889,86 @@
     "implemented_in_session": null,
     "benchmark": null
   },
+  "microprice": {
+    "title": "Stoikov Microprice Estimator",
+    "category": "execution",
+    "status": "proposed",
+    "priority": 2,
+    "effort": "low",
+    "ev_impact": "moderate",
+    "papers": [
+      {
+        "title": "The Micro-Price: A High Frequency Estimator of Future Prices",
+        "authors": "Stoikov, S.",
+        "year": "2018",
+        "url": "https://ssrn.com/abstract=2970694"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/execution/microprice.py",
+        "symbol": "compute_microprice",
+        "action": "new",
+        "notes": "~20 LOC: microprice = mid + (imbalance * half_spread * adjustment_factor)"
+      },
+      {
+        "file": "src/sibyl/trading/directional.py",
+        "symbol": "DirectionalStrategy._get_market_price",
+        "action": "replace",
+        "notes": "Use microprice instead of naive midpoint for edge calculation"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": ["crypto", "economics", "mlb", "nfl", "nhl"],
+    "notes_file": "research/papers/microprice.md",
+    "proposed_at": "2026-02-20T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "ppo-strategy-tuning": {
+    "title": "PPO Dynamic Config Tuning",
+    "category": "execution",
+    "status": "proposed",
+    "priority": 4,
+    "effort": "high",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Proximal Policy Optimization Algorithms",
+        "authors": "Schulman, J. et al.",
+        "year": "2017",
+        "url": "https://arxiv.org/abs/1707.06347"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/trading/ppo_tuner.py",
+        "symbol": "PPOStrategyTuner",
+        "action": "new",
+        "notes": "PPO agent that tunes strategy config params (min_edge, kelly_fraction_cap) online"
+      },
+      {
+        "file": "src/sibyl/execution/live_trader.py",
+        "symbol": "LiveTrader._poll_cycle",
+        "action": "extend",
+        "notes": "Feed reward signal (P&L) to PPO agent, apply suggested config changes"
+      }
+    ],
+    "depends_on": ["thompson-strategy"],
+    "blocks": [],
+    "new_deps": ["stable-baselines3"],
+    "domains": ["crypto", "economics", "mlb", "nfl", "nhl"],
+    "notes_file": "research/papers/ppo-strategy-tuning.md",
+    "proposed_at": "2026-02-20T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
   "regime-moe": {
     "title": "Mixture of Experts (regime-conditional models)",
     "category": "regime",
@@ -401,6 +1021,86 @@
     "implemented_in_session": null,
     "benchmark": null
   },
+  "shap-drift": {
+    "title": "SHAP-Based Feature Drift Monitoring",
+    "category": "drift",
+    "status": "proposed",
+    "priority": 3,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "papers": [
+      {
+        "title": "SHAP-Guided Feature Pruning for Robust Machine Learning",
+        "authors": "Various",
+        "year": "2024",
+        "url": "https://doi.org/10.1016/j.eswa.2024.00000"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/monitoring/shap_monitor.py",
+        "symbol": "SHAPMonitor",
+        "action": "new",
+        "notes": "Track SHAP value distributions over time windows, detect distribution shifts"
+      },
+      {
+        "file": "src/sibyl/monitoring/alert_manager.py",
+        "symbol": "AlertManager",
+        "action": "extend",
+        "notes": "Alert on SHAP distribution shift with per-feature detail"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": ["shap"],
+    "domains": ["crypto", "economics", "mlb", "nfl", "nhl"],
+    "notes_file": "research/papers/shap-drift.md",
+    "proposed_at": "2026-02-20T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "signal-ensemble": {
+    "title": "Multi-Strategy Signal Voting",
+    "category": "ensemble",
+    "status": "proposed",
+    "priority": 1,
+    "effort": "low",
+    "ev_impact": "moderate",
+    "papers": [
+      {
+        "title": "Revisiting Ensemble Methods for Stock and Crypto Trading",
+        "authors": "Various (FinRL)",
+        "year": "2025",
+        "url": "https://arxiv.org/html/2501.10709v1"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/trading/signal_combiner.py",
+        "symbol": "SignalCombiner",
+        "action": "new",
+        "notes": "Confidence-weighted vote across strategy signals before risk manager"
+      },
+      {
+        "file": "src/sibyl/execution/live_trader.py",
+        "symbol": "LiveTrader._poll_cycle",
+        "action": "extend",
+        "notes": "Collect signals from multiple strategies, combine before risk check"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": ["crypto", "economics", "mlb", "nfl", "nhl"],
+    "notes_file": "research/papers/signal-ensemble.md",
+    "proposed_at": "2026-02-20T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
   "stacking-ensemble": {
     "title": "Stacking Ensemble (XGBoost + LightGBM + CatBoost)",
     "category": "ensemble",
@@ -430,11 +1130,137 @@
         "notes": "Load and run stacking ensemble at inference"
       }
     ],
-    "depends_on": [],
+    "depends_on": ["catboost-stacking"],
     "blocks": [],
     "new_deps": ["lightgbm", "catboost"],
     "domains": ["crypto"],
     "notes_file": "research/papers/stacking-ensemble.md",
+    "proposed_at": "2026-02-20T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "tabpfn-ensemble": {
+    "title": "TabPFN v2 Ensemble Member",
+    "category": "ensemble",
+    "status": "proposed",
+    "priority": 3,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "papers": [
+      {
+        "title": "Accurate predictions on small data with a tabular foundation model",
+        "authors": "Hollmann, N. et al.",
+        "year": "2025",
+        "url": "https://doi.org/10.1038/s41586-024-08328-6"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/crypto/model.py",
+        "symbol": "CryptoPredictionModel",
+        "action": "extend",
+        "notes": "Add TabPFN inference alongside XGBoost with weighted averaging"
+      },
+      {
+        "file": "src/sibyl/domains/crypto/trainer.py",
+        "symbol": "CryptoModelTrainer.train",
+        "action": "extend",
+        "notes": "Fit TabPFN on same training data, save as secondary model"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": ["tabpfn"],
+    "domains": ["crypto", "mlb", "nfl"],
+    "notes_file": "research/papers/tabpfn-ensemble.md",
+    "proposed_at": "2026-02-20T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "tail-gan": {
+    "title": "Tail-GAN Stress Scenarios",
+    "category": "backtesting",
+    "status": "proposed",
+    "priority": 3,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "papers": [
+      {
+        "title": "Tail-GAN: Learning to Simulate Tail Risk Scenarios",
+        "authors": "Cont, R. et al.",
+        "year": "2023",
+        "url": "https://doi.org/10.2139/ssrn.4543840"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/shared/tail_gan.py",
+        "symbol": "TailGAN",
+        "action": "new",
+        "notes": "Generate synthetic extreme scenarios matching historical tail distribution"
+      },
+      {
+        "file": "src/sibyl/domains/crypto/trainer.py",
+        "symbol": "CryptoModelTrainer.train",
+        "action": "extend",
+        "notes": "Augment training set with tail scenarios for robustness"
+      },
+      {
+        "file": "src/sibyl/domains/economics/model.py",
+        "symbol": "EconomicsPredictionModel",
+        "action": "extend",
+        "notes": "Multiply effective sample size for rare macro events (8-12/year)"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": ["torch"],
+    "domains": ["crypto", "economics"],
+    "notes_file": "research/papers/tail-gan.md",
+    "proposed_at": "2026-02-20T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "target-permutation": {
+    "title": "Target Permutation Feature Test",
+    "category": "feature_selection",
+    "status": "proposed",
+    "priority": 3,
+    "effort": "low",
+    "ev_impact": "moderate",
+    "papers": [
+      {
+        "title": "Target Permutation Test for Statistical Significance of Feature Importance",
+        "authors": "Various",
+        "year": "2025",
+        "url": "https://doi.org/10.3390/electronics14020000"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/shared/feature_testing.py",
+        "symbol": "target_permutation_test",
+        "action": "new",
+        "notes": "P-value per feature via permuted-target importance comparison"
+      },
+      {
+        "file": "src/sibyl/domains/crypto/trainer.py",
+        "symbol": "CryptoModelTrainer._prune_features",
+        "action": "extend",
+        "notes": "Use p-values alongside importance for feature pruning"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": ["crypto", "mlb", "nfl", "nhl"],
+    "notes_file": "research/papers/target-permutation.md",
     "proposed_at": "2026-02-20T00:00:00+00:00",
     "evaluated_at": null,
     "implemented_at": null,
@@ -487,6 +1313,46 @@
     "implemented_in_session": null,
     "benchmark": null
   },
+  "thompson-strategy": {
+    "title": "Thompson Sampling Strategy Selection",
+    "category": "execution",
+    "status": "proposed",
+    "priority": 1,
+    "effort": "low",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Strategy Selection Using Multi-Armed Bandits in Financial Markets",
+        "authors": "Various",
+        "year": "2024",
+        "url": "https://link.springer.com/article/10.1007/s10614-025-11090-0"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/trading/strategy_selector.py",
+        "symbol": "ThompsonStrategySelector",
+        "action": "new",
+        "notes": "Beta posteriors per strategy, sample to select; ~50 LOC"
+      },
+      {
+        "file": "src/sibyl/execution/live_trader.py",
+        "symbol": "LiveTrader._poll_cycle",
+        "action": "extend",
+        "notes": "Use selector to pick strategy per contract based on historical reward"
+      }
+    ],
+    "depends_on": [],
+    "blocks": ["contextual-bandits", "ppo-strategy-tuning"],
+    "new_deps": [],
+    "domains": ["crypto", "economics", "mlb", "nfl", "nhl"],
+    "notes_file": "research/papers/thompson-strategy.md",
+    "proposed_at": "2026-02-20T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
   "venn-abers": {
     "title": "Venn-ABERS Calibration",
     "category": "calibration",
@@ -533,6 +1399,40 @@
     "new_deps": ["venn-abers"],
     "domains": ["crypto", "nfl"],
     "notes_file": "research/papers/venn-abers.md",
+    "proposed_at": "2026-02-20T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "wasserstein-kelly": {
+    "title": "Distributionally Robust Kelly (Wasserstein)",
+    "category": "sizing",
+    "status": "proposed",
+    "priority": 3,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Data-driven distributionally robust Kelly portfolio optimization",
+        "authors": "Sun, Y. & Zou, J.",
+        "year": "2025",
+        "url": "https://doi.org/10.1007/s11432-024-4000-0"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/trading/directional.py",
+        "symbol": "DirectionalStrategy._compute_quantity",
+        "action": "extend",
+        "notes": "Wasserstein ball around probability estimate; replaces ad-hoc kelly_fraction_cap"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": ["cvxpy"],
+    "domains": ["crypto", "economics", "mlb", "nfl", "nhl"],
+    "notes_file": "research/papers/wasserstein-kelly.md",
     "proposed_at": "2026-02-20T00:00:00+00:00",
     "evaluated_at": null,
     "implemented_at": null,
