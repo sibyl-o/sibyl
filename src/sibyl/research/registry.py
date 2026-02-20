@@ -1,0 +1,217 @@
+"""JSON-backed research registry for tracking ML enhancement items."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+VALID_STATUSES = frozenset(
+    {"proposed", "evaluating", "implementing", "implemented", "rejected", "deferred"}
+)
+VALID_CATEGORIES = frozenset(
+    {"calibration", "ensemble", "sizing", "drift", "regime", "execution"}
+)
+VALID_EFFORTS = frozenset({"low", "medium", "high"})
+VALID_EV_IMPACTS = frozenset({"marginal", "moderate", "significant"})
+
+
+@dataclass
+class ResearchEntry:
+    """A tracked ML research item with code mappings and status."""
+
+    # Identity
+    item_id: str
+    title: str
+    category: str
+
+    # Status lifecycle
+    status: str  # proposed | evaluating | implementing | implemented | rejected | deferred
+    priority: int  # 1=highest, 4=lowest (maps to phases)
+
+    # Effort & impact
+    effort: str  # low | medium | high
+    ev_impact: str  # marginal | moderate | significant
+
+    # Academic references
+    papers: list[dict[str, str]] = field(default_factory=list)
+
+    # Code mapping — which files/symbols this modifies
+    code_targets: list[dict[str, str]] = field(default_factory=list)
+
+    # Dependencies on other research items
+    depends_on: list[str] = field(default_factory=list)
+    blocks: list[str] = field(default_factory=list)
+
+    # Implementation details
+    new_deps: list[str] = field(default_factory=list)
+    domains: list[str] = field(default_factory=list)
+    notes_file: str = ""
+
+    # Timestamps
+    proposed_at: str = ""
+    evaluated_at: str | None = None
+    implemented_at: str | None = None
+    implemented_in_session: int | None = None
+
+    # Benchmark results (populated during evaluation)
+    benchmark: dict[str, Any] | None = None
+
+
+class ResearchRegistry:
+    """JSON-backed catalog of research items with query/update operations."""
+
+    def __init__(self, path: str | Path = "research/registry.json") -> None:
+        self._path = Path(path)
+        self._entries: dict[str, ResearchEntry] = {}
+        if self._path.exists():
+            self._load()
+
+    @property
+    def path(self) -> Path:
+        return self._path
+
+    def register(self, entry: ResearchEntry) -> None:
+        """Add or update a research entry."""
+        if entry.status not in VALID_STATUSES:
+            msg = f"Invalid status '{entry.status}'. Valid: {sorted(VALID_STATUSES)}"
+            raise ValueError(msg)
+        if entry.category not in VALID_CATEGORIES:
+            msg = f"Invalid category '{entry.category}'. Valid: {sorted(VALID_CATEGORIES)}"
+            raise ValueError(msg)
+        self._entries[entry.item_id] = entry
+        self._save()
+
+    def get(self, item_id: str) -> ResearchEntry | None:
+        """Get a research entry by ID."""
+        return self._entries.get(item_id)
+
+    def list_items(
+        self,
+        *,
+        status: str | None = None,
+        category: str | None = None,
+        domain: str | None = None,
+        priority: int | None = None,
+    ) -> list[ResearchEntry]:
+        """List items with optional filters."""
+        entries = list(self._entries.values())
+        if status:
+            entries = [e for e in entries if e.status == status]
+        if category:
+            entries = [e for e in entries if e.category == category]
+        if domain:
+            entries = [e for e in entries if domain in e.domains]
+        if priority is not None:
+            entries = [e for e in entries if e.priority == priority]
+        return sorted(entries, key=lambda e: (e.priority, e.item_id))
+
+    def update_status(self, item_id: str, status: str, **kwargs: Any) -> None:
+        """Update an item's status and optionally other fields."""
+        entry = self._entries.get(item_id)
+        if entry is None:
+            msg = f"Research item '{item_id}' not found"
+            raise KeyError(msg)
+        if status not in VALID_STATUSES:
+            msg = f"Invalid status '{status}'. Valid: {sorted(VALID_STATUSES)}"
+            raise ValueError(msg)
+
+        entry.status = status
+        now = datetime.now(UTC).isoformat()
+
+        if status == "evaluating":
+            entry.evaluated_at = now
+        elif status == "implemented":
+            entry.implemented_at = now
+            if "session" in kwargs:
+                entry.implemented_in_session = kwargs["session"]
+
+        self._save()
+
+    def add_benchmark(self, item_id: str, benchmark: dict[str, Any]) -> None:
+        """Record benchmark results for an item."""
+        entry = self._entries.get(item_id)
+        if entry is None:
+            msg = f"Research item '{item_id}' not found"
+            raise KeyError(msg)
+        entry.benchmark = benchmark
+        self._save()
+
+    def get_roadmap(self) -> dict[int, list[ResearchEntry]]:
+        """Return items grouped by priority phase."""
+        roadmap: dict[int, list[ResearchEntry]] = {}
+        for entry in self._entries.values():
+            if entry.status in ("rejected", "deferred"):
+                continue
+            roadmap.setdefault(entry.priority, []).append(entry)
+        for items in roadmap.values():
+            items.sort(key=lambda e: e.item_id)
+        return dict(sorted(roadmap.items()))
+
+    def get_dependencies(self, item_id: str) -> list[ResearchEntry]:
+        """Get all items that this item depends on."""
+        entry = self._entries.get(item_id)
+        if entry is None:
+            return []
+        return [
+            self._entries[dep_id]
+            for dep_id in entry.depends_on
+            if dep_id in self._entries
+        ]
+
+    def get_blocked_by(self, item_id: str) -> list[ResearchEntry]:
+        """Get items that are blocked by this item."""
+        return [
+            e for e in self._entries.values()
+            if item_id in e.depends_on
+        ]
+
+    def save(self) -> None:
+        """Public save method."""
+        self._save()
+
+    def _load(self) -> None:
+        """Load registry from JSON file."""
+        data = json.loads(self._path.read_text())
+        for item_id, entry_data in data.items():
+            entry_data["item_id"] = item_id
+            self._entries[item_id] = _dict_to_entry(entry_data)
+
+    def _save(self) -> None:
+        """Persist registry to JSON file (atomic write)."""
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        data = {}
+        for item_id, entry in sorted(self._entries.items()):
+            d = asdict(entry)
+            d.pop("item_id")  # Key is already the dict key
+            data[item_id] = d
+        tmp = self._path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data, indent=2, default=str) + "\n")
+        tmp.rename(self._path)
+
+
+def _dict_to_entry(d: dict[str, Any]) -> ResearchEntry:
+    """Convert a dict to a ResearchEntry, handling missing fields gracefully."""
+    return ResearchEntry(
+        item_id=d["item_id"],
+        title=d.get("title", ""),
+        category=d.get("category", ""),
+        status=d.get("status", "proposed"),
+        priority=d.get("priority", 4),
+        effort=d.get("effort", "medium"),
+        ev_impact=d.get("ev_impact", "moderate"),
+        papers=d.get("papers", []),
+        code_targets=d.get("code_targets", []),
+        depends_on=d.get("depends_on", []),
+        blocks=d.get("blocks", []),
+        new_deps=d.get("new_deps", []),
+        domains=d.get("domains", []),
+        notes_file=d.get("notes_file", ""),
+        proposed_at=d.get("proposed_at", ""),
+        evaluated_at=d.get("evaluated_at"),
+        implemented_at=d.get("implemented_at"),
+        implemented_in_session=d.get("implemented_in_session"),
+        benchmark=d.get("benchmark"),
+    )

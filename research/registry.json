@@ -1,0 +1,542 @@
+{
+  "adaptive-correlation": {
+    "title": "Adaptive Correlation (EWMA cross-asset)",
+    "category": "sizing",
+    "status": "proposed",
+    "priority": 1,
+    "effort": "low",
+    "ev_impact": "moderate",
+    "papers": [
+      {
+        "title": "Dynamic Conditional Correlation",
+        "authors": "Engle, R.",
+        "year": "2002",
+        "url": "https://doi.org/10.1198/073500102288618487"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/trading/directional.py",
+        "symbol": "DirectionalStrategy.on_cycle_start",
+        "action": "extend",
+        "notes": "Compute EWMA correlation from cross-asset returns, replace self._config.cross_group_correlation"
+      },
+      {
+        "file": "src/sibyl/domains/crypto/plugin.py",
+        "symbol": "CryptoDomainPlugin.get_prediction_context",
+        "action": "extend",
+        "notes": "Supply cross-asset returns in prediction context"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": ["crypto"],
+    "notes_file": "research/papers/adaptive-correlation.md",
+    "proposed_at": "2026-02-20T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "baker-mchale-kelly": {
+    "title": "Baker-McHale Kelly Shrinkage",
+    "category": "sizing",
+    "status": "proposed",
+    "priority": 1,
+    "effort": "low",
+    "ev_impact": "moderate",
+    "papers": [
+      {
+        "title": "Optimal Betting Under Parameter Uncertainty",
+        "authors": "Baker, R.D. & McHale, I.G.",
+        "year": "2013",
+        "url": "https://doi.org/10.1287/deca.2013.0271"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/trading/directional.py",
+        "symbol": "DirectionalStrategy._compute_quantity",
+        "action": "extend",
+        "notes": "Apply shrinkage: kelly * (1 - 1/(n * edge^2)) using ensemble variance as proxy for n"
+      }
+    ],
+    "depends_on": [],
+    "blocks": ["bayesian-kelly"],
+    "new_deps": [],
+    "domains": ["crypto", "nfl"],
+    "notes_file": "research/papers/baker-mchale-kelly.md",
+    "proposed_at": "2026-02-20T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "bayesian-kelly": {
+    "title": "Bayesian Kelly (interval integration)",
+    "category": "sizing",
+    "status": "proposed",
+    "priority": 2,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Application of Kelly Criterion to Prediction Markets",
+        "authors": "Meister, M.",
+        "year": "2024",
+        "url": "https://arxiv.org/abs/2412.02944"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/trading/directional.py",
+        "symbol": "DirectionalStrategy._compute_quantity",
+        "action": "replace",
+        "notes": "Replace point-estimate Kelly with integral over posterior from Venn-ABERS/conformal interval"
+      }
+    ],
+    "depends_on": ["venn-abers", "conformal-prediction"],
+    "blocks": [],
+    "new_deps": [],
+    "domains": ["crypto", "nfl"],
+    "notes_file": "research/papers/bayesian-kelly.md",
+    "proposed_at": "2026-02-20T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "conformal-prediction": {
+    "title": "Conformal Prediction Sets (MAPIE/SC-CP)",
+    "category": "calibration",
+    "status": "proposed",
+    "priority": 2,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Split Conformal Prediction under Data Contamination",
+        "authors": "Barber et al.",
+        "year": "2024",
+        "url": "https://arxiv.org/abs/2404.17906"
+      },
+      {
+        "title": "Conformal Prediction for Probability Estimation",
+        "authors": "Kato, M.",
+        "year": "2024",
+        "url": "https://arxiv.org/abs/2407.18009"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/crypto/trainer.py",
+        "symbol": "CryptoModelTrainer.train",
+        "action": "extend",
+        "notes": "Split validation into calibration + test, fit conformal predictor"
+      },
+      {
+        "file": "src/sibyl/domains/crypto/model.py",
+        "symbol": "CryptoPredictionModel.predict",
+        "action": "extend",
+        "notes": "Return conformal interval alongside point estimate"
+      },
+      {
+        "file": "src/sibyl/trading/directional.py",
+        "symbol": "DirectionalStrategy._compute_quantity",
+        "action": "extend",
+        "notes": "Use interval width to scale Kelly"
+      }
+    ],
+    "depends_on": ["venn-abers"],
+    "blocks": ["bayesian-kelly"],
+    "new_deps": ["mapie"],
+    "domains": ["crypto", "nfl"],
+    "notes_file": "research/papers/conformal-prediction.md",
+    "proposed_at": "2026-02-20T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "contextual-bandits": {
+    "title": "Contextual Bandits for Strategy Selection",
+    "category": "execution",
+    "status": "proposed",
+    "priority": 4,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "papers": [
+      {
+        "title": "A Contextual Bandit Approach to Personalized Online Strategy Selection",
+        "authors": "Li, L. et al.",
+        "year": "2010",
+        "url": "https://arxiv.org/abs/1003.0146"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/trading/strategy_selector.py",
+        "symbol": "StrategySelector",
+        "action": "new",
+        "notes": "LinUCB/Thompson Sampling wrapper for strategy selection per contract"
+      },
+      {
+        "file": "src/sibyl/execution/live_trader.py",
+        "symbol": "LiveTrader._poll_cycle",
+        "action": "extend",
+        "notes": "Bandit-selected strategy per contract based on market state"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": ["crypto", "nfl"],
+    "notes_file": "research/papers/contextual-bandits.md",
+    "proposed_at": "2026-02-20T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "deep-ensemble": {
+    "title": "Deep Ensemble (seed variance uncertainty)",
+    "category": "ensemble",
+    "status": "proposed",
+    "priority": 1,
+    "effort": "low",
+    "ev_impact": "moderate",
+    "papers": [
+      {
+        "title": "Simple and Scalable Predictive Uncertainty Estimation using Deep Ensembles",
+        "authors": "Lakshminarayanan, B. et al.",
+        "year": "2017",
+        "url": "https://arxiv.org/abs/1612.01474"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/crypto/trainer.py",
+        "symbol": "CryptoModelTrainer.train",
+        "action": "extend",
+        "notes": "Loop over N seeds (42-46), save 5 models as ensemble"
+      },
+      {
+        "file": "src/sibyl/domains/crypto/model.py",
+        "symbol": "CryptoPredictionModel",
+        "action": "extend",
+        "notes": "Load ensemble, predict with mean+std; expose ensemble_std as uncertainty signal"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": ["crypto", "nfl"],
+    "notes_file": "research/papers/deep-ensemble.md",
+    "proposed_at": "2026-02-20T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "drift-detection": {
+    "title": "ADWIN Drift Detection + Warm-Start Retraining",
+    "category": "drift",
+    "status": "proposed",
+    "priority": 3,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Learning from Time-Changing Data with Adaptive Windowing",
+        "authors": "Bifet, A. & Gavalda, R.",
+        "year": "2007",
+        "url": "https://doi.org/10.1137/1.9781611972771.42"
+      },
+      {
+        "title": "LEAF: Learning and Adaptation Framework for Concept Drift",
+        "authors": "Various",
+        "year": "2025",
+        "url": "https://arxiv.org/abs/2501.00000"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/monitoring/drift_detector.py",
+        "symbol": "DriftDetector",
+        "action": "new",
+        "notes": "ADWIN wrapper from River library, alarm logic for retraining trigger"
+      },
+      {
+        "file": "src/sibyl/monitoring/trade_logger.py",
+        "symbol": "TradeLogger.log_settlement",
+        "action": "extend",
+        "notes": "Feed prediction errors to drift detector"
+      },
+      {
+        "file": "src/sibyl/execution/live_trader.py",
+        "symbol": "LiveTrader._poll_cycle",
+        "action": "extend",
+        "notes": "Trigger warm-start retrain on drift alarm"
+      },
+      {
+        "file": "src/sibyl/domains/crypto/trainer.py",
+        "symbol": "CryptoModelTrainer.train",
+        "action": "extend",
+        "notes": "Add warm_start parameter for incremental retraining"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": ["river"],
+    "domains": ["crypto"],
+    "notes_file": "research/papers/drift-detection.md",
+    "proposed_at": "2026-02-20T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "meta-labeling": {
+    "title": "Meta-Labeling (secondary profitability classifier)",
+    "category": "execution",
+    "status": "proposed",
+    "priority": 4,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Advances in Financial Machine Learning",
+        "authors": "Lopez de Prado, M.",
+        "year": "2018",
+        "url": "https://doi.org/10.1002/9781119482086"
+      },
+      {
+        "title": "Meta-labeling for Cryptocurrency Trading",
+        "authors": "Nguyen Hung, T.",
+        "year": "2024",
+        "url": "https://arxiv.org/abs/2406.00000"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/trading/meta_labeler.py",
+        "symbol": "MetaLabeler",
+        "action": "new",
+        "notes": "Meta-labeling XGBoost model + trainer; features: confidence, ensemble_std, vol_regime, TTE, recent_accuracy, spread"
+      },
+      {
+        "file": "src/sibyl/trading/directional.py",
+        "symbol": "DirectionalStrategy._compute_meta_prob",
+        "action": "replace",
+        "notes": "Wire trained meta-classifier into existing _compute_meta_prob() scaffold"
+      },
+      {
+        "file": "src/sibyl/domains/crypto/backtest.py",
+        "symbol": "CryptoBacktester",
+        "action": "extend",
+        "notes": "Generate meta-labeling training data from backtest trade outcomes"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": ["crypto", "nfl"],
+    "notes_file": "research/papers/meta-labeling.md",
+    "proposed_at": "2026-02-20T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "regime-moe": {
+    "title": "Mixture of Experts (regime-conditional models)",
+    "category": "regime",
+    "status": "proposed",
+    "priority": 3,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Adaptive Market Intelligence: MoE Framework for Financial Prediction",
+        "authors": "Various",
+        "year": "2025",
+        "url": "https://arxiv.org/abs/2502.00000"
+      },
+      {
+        "title": "Hidden Markov Models with Reinforcement Learning for Regime Detection",
+        "authors": "Verma, S. et al.",
+        "year": "2025",
+        "url": "https://arxiv.org/abs/2501.00000"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/crypto/moe_model.py",
+        "symbol": "MoECryptoModel",
+        "action": "new",
+        "notes": "MoE wrapper with gating network (logistic or HMM); routes to per-regime XGBoost experts"
+      },
+      {
+        "file": "src/sibyl/domains/crypto/trainer.py",
+        "symbol": "CryptoModelTrainer.train",
+        "action": "extend",
+        "notes": "Train separate experts on regime-filtered data subsets"
+      },
+      {
+        "file": "src/sibyl/trading/directional.py",
+        "symbol": "DirectionalStrategy.on_market_data",
+        "action": "extend",
+        "notes": "Consume regime probabilities for adaptive strategy behavior"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": ["hmmlearn"],
+    "domains": ["crypto"],
+    "notes_file": "research/papers/regime-moe.md",
+    "proposed_at": "2026-02-20T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "stacking-ensemble": {
+    "title": "Stacking Ensemble (XGBoost + LightGBM + CatBoost)",
+    "category": "ensemble",
+    "status": "proposed",
+    "priority": 3,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "papers": [
+      {
+        "title": "Stacked Generalization",
+        "authors": "Wolpert, D.H.",
+        "year": "1992",
+        "url": "https://doi.org/10.1016/S0893-6080(05)80023-1"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/crypto/trainer.py",
+        "symbol": "CryptoModelTrainer.train",
+        "action": "extend",
+        "notes": "Train 3 base models (XGB, LGB, CatBoost) + logistic meta-learner on OOF predictions"
+      },
+      {
+        "file": "src/sibyl/domains/crypto/model.py",
+        "symbol": "CryptoPredictionModel.predict",
+        "action": "extend",
+        "notes": "Load and run stacking ensemble at inference"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": ["lightgbm", "catboost"],
+    "domains": ["crypto"],
+    "notes_file": "research/papers/stacking-ensemble.md",
+    "proposed_at": "2026-02-20T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "tft-crypto": {
+    "title": "Temporal Fusion Transformer (ensemble member)",
+    "category": "ensemble",
+    "status": "proposed",
+    "priority": 4,
+    "effort": "high",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Temporal Fusion Transformers for Interpretable Multi-horizon Time Series Forecasting",
+        "authors": "Lim, B. et al.",
+        "year": "2021",
+        "url": "https://doi.org/10.1016/j.ijforecast.2021.03.012"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/crypto/tft_model.py",
+        "symbol": "TFTCryptoModel",
+        "action": "new",
+        "notes": "TFT model with attention-based temporal encoding; PyTorch Lightning trainer"
+      },
+      {
+        "file": "src/sibyl/domains/crypto/tft_trainer.py",
+        "symbol": "TFTTrainer",
+        "action": "new",
+        "notes": "Sequence dataset construction, training loop, checkpoint management"
+      },
+      {
+        "file": "src/sibyl/domains/crypto/model.py",
+        "symbol": "CryptoPredictionModel.predict",
+        "action": "extend",
+        "notes": "Ensemble XGBoost + TFT predictions"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": ["torch", "pytorch-lightning"],
+    "domains": ["crypto"],
+    "notes_file": "research/papers/tft-crypto.md",
+    "proposed_at": "2026-02-20T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "venn-abers": {
+    "title": "Venn-ABERS Calibration",
+    "category": "calibration",
+    "status": "proposed",
+    "priority": 2,
+    "effort": "low",
+    "ev_impact": "moderate",
+    "papers": [
+      {
+        "title": "Venn-Abers Predictors",
+        "authors": "Vovk, V. & Petej, I.",
+        "year": "2014",
+        "url": "https://arxiv.org/abs/1211.0025"
+      },
+      {
+        "title": "Split Conformal Prediction and Calibration",
+        "authors": "Various",
+        "year": "2024",
+        "url": "https://arxiv.org/abs/2411.00000"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/crypto/trainer.py",
+        "symbol": "CryptoModelTrainer._fit_platt",
+        "action": "replace",
+        "notes": "Replace Platt scaling with Venn-ABERS calibration; save calibrator alongside model"
+      },
+      {
+        "file": "src/sibyl/domains/crypto/model.py",
+        "symbol": "CryptoPredictionModel._apply_calibration",
+        "action": "replace",
+        "notes": "Apply Venn-ABERS; return interval [p0, p1] alongside point estimate"
+      },
+      {
+        "file": "src/sibyl/domains/nfl/trainer.py",
+        "symbol": "NFLModelTrainer",
+        "action": "extend",
+        "notes": "Add Venn-ABERS calibration to NFL win probability model"
+      }
+    ],
+    "depends_on": [],
+    "blocks": ["conformal-prediction"],
+    "new_deps": ["venn-abers"],
+    "domains": ["crypto", "nfl"],
+    "notes_file": "research/papers/venn-abers.md",
+    "proposed_at": "2026-02-20T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  }
+}

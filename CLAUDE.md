@@ -55,8 +55,10 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | `src/sibyl/domains/economics/` | Economics domain: plugin, parser, rule-based model, 17-feature extractor, contract generator |
 | `src/sibyl/trading/_legacy_parsing.py` | Extracted NFL regex parsing for backwards compat |
 | `src/sibyl/models/` | Local model registry (JSON-backed catalog, lifecycle management, CLI commands) |
+| `src/sibyl/research/` | Research registry (JSON-backed ML enhancement tracker, 12 items, CLI commands) |
+| `research/` | Research artifacts: `registry.json` (catalog), `papers/` (12 topic notes), `benchmarks/` (gitignored) |
 | `src/sibyl/config/` | TOML config loader, schema (incl. TraderConfig) |
-| `src/sibyl/cli/` | Typer CLI entry point, component factory, `sibyl markets` + `sibyl model` commands |
+| `src/sibyl/cli/` | Typer CLI entry point, component factory, `sibyl markets` + `sibyl model` + `sibyl research` commands |
 | `src/sibyl/monitoring/report.py` | Performance reporting: checkpoint + trade log → summary stats |
 | `src/sibyl/integrations/` | Optional integrations: MLflow tracking, DuckDB analytics, Prefect workflows |
 | `deploy/` | Production deploy: systemd units, post-receive hook, bootstraps (full + crypto-only + Debian), PG tuning |
@@ -76,6 +78,8 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 - `NFLBacktester` — walk-forward train/predict/evaluate with Kelly ROI and calibration
 - `CryptoPriceService` — rolling OHLCV cache for crypto spot data (parquet-backed)
 - `PaperPriceFeed` — BS-derived contract price updates for paper trading
+- `ResearchRegistry` — JSON-backed ML research tracker (12 items, dependency graph, benchmarks)
+- `ResearchEntry` — dataclass: item_id, status lifecycle, code_targets, papers, benchmark results
 
 ## Prices
 
@@ -154,10 +158,10 @@ Dev: pytest, ruff, mypy
 - nflfastR writes R `logical` → PostgreSQL `boolean` (not int) — UNION queries must match types
 - All R scripts use delete-season-then-insert pattern for idempotent loads
 
-## Stats (Sessions 1-31)
+## Stats (Sessions 1-32)
 
-- 130 source files (122 Python + 7 R + 1 SQL) + 20 deploy files, ~37K LOC src, ~28K LOC tests
-- 1701 unit tests + 58 integration tests (all passing)
+- 132 source files (124 Python + 7 R + 1 SQL) + 20 deploy files, ~37K LOC src, ~29K LOC tests
+- 1906 unit tests + 58 integration tests (all passing)
 - Integration tests excluded by default (`addopts`), opt-in via `uv run pytest -m integration`
 - ruff src/ tests/: 0 errors
 - 3 domains: NFL (19 DB tables + 1 view, XGBoost), Crypto (BS baseline + XGBoost + Platt, parquet store), Economics (rule-based, FRED)
@@ -166,6 +170,7 @@ Dev: pytest, ruff, mypy
 - Strategy layer: domain-agnostic via DomainRegistry routing + domain context injection
 - Observability: signal metadata (JSONL), settlement-outcome pairing, calibration analysis (ECE), per-asset/daily P&L
 - Integrations: MLflow experiment tracking, DuckDB query engine, Prefect workflow orchestration (all optional)
+- Research registry: 12 ML enhancement items tracked across 4 priority phases, `sibyl research` CLI
 
 ## Documentation Sync
 
