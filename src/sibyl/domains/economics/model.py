@@ -29,6 +29,7 @@ from typing import Any
 
 from sibyl.domains.base import ContractMetadata, PredictionModel
 from sibyl.domains.economics.features import EconomicsFeatureExtractor
+from sibyl.learning.calibration import BayesianCalibrationTracker
 
 logger = logging.getLogger(__name__)
 
@@ -49,6 +50,7 @@ class EconomicsPredictionModel(PredictionModel):
     def __init__(self, model_dir: str = "") -> None:
         self._model_dir = model_dir
         self._extractor = EconomicsFeatureExtractor()
+        self.calibration_tracker: BayesianCalibrationTracker | None = None
 
     def predict(
         self, contract_id: str, metadata: ContractMetadata, **context: Any,
@@ -90,6 +92,9 @@ class EconomicsPredictionModel(PredictionModel):
 
         # Clamp to [0.02, 0.98] — never be absolutely certain about macro events
         prob = max(0.02, min(0.98, prob))
+
+        if self.calibration_tracker is not None:
+            prob = self.calibration_tracker.adjusted_prob(prob)
 
         # Confidence scales with how far from 0.5 we are, capped at max
         confidence = min(abs(prob - 0.5) * 2, _MAX_CONFIDENCE)

@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from sibyl.domains.base import ContractMetadata, PredictionModel
+from sibyl.learning.calibration import BayesianCalibrationTracker
 
 logger = logging.getLogger(__name__)
 
@@ -64,6 +65,7 @@ class NFLPredictionModel(PredictionModel):
         self._loaded: bool = False
         self._current_season: int | None = None
         self._current_week: int | None = None
+        self.calibration_tracker: BayesianCalibrationTracker | None = None
 
     def set_week(self, season: int, week: int) -> None:
         """Set the current season/week for feature extraction."""
@@ -188,6 +190,9 @@ class NFLPredictionModel(PredictionModel):
                 metadata.contract_type, metadata,
                 home_win_prob, home_spread, total_points,
             )
+
+            if self.calibration_tracker is not None:
+                prob = self.calibration_tracker.adjusted_prob(prob)
 
             confidence = max(0.1, 1.0 - (self._spread_std / 20.0))
 

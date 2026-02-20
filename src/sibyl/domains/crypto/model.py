@@ -23,6 +23,7 @@ from typing import Any
 import numpy as np
 
 from sibyl.domains.base import ContractMetadata, PredictionModel
+from sibyl.learning.calibration import BayesianCalibrationTracker
 
 logger = logging.getLogger(__name__)
 
@@ -69,6 +70,7 @@ class CryptoPredictionModel(PredictionModel):
         self._feature_names: list[str] = []
         self._extractor: Any = None
         self._platt: dict[str, float] | None = None
+        self.calibration_tracker: BayesianCalibrationTracker | None = None
 
     def load(self) -> None:
         """Load XGBoost model if available, otherwise use BS baseline."""
@@ -205,6 +207,9 @@ class CryptoPredictionModel(PredictionModel):
                 1.0 + math.exp(-(self._platt["coef"] * logit + self._platt["intercept"]))
             )
             prob = calibrated
+
+        if self.calibration_tracker is not None:
+            prob = self.calibration_tracker.adjusted_prob(prob)
 
         contract_type = metadata.contract_type
         if contract_type == "price_below":

@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any
 
 from sibyl.domains.base import ContractMetadata, PredictionModel
+from sibyl.learning.calibration import BayesianCalibrationTracker
 
 logger = logging.getLogger(__name__)
 
@@ -70,6 +71,7 @@ class MLBPredictionModel(PredictionModel):
         self._spread_std: float = _DEFAULT_SPREAD_STD
         self._total_std: float = _DEFAULT_TOTAL_STD
         self._loaded: bool = False
+        self.calibration_tracker: BayesianCalibrationTracker | None = None
 
     def load(self) -> None:
         """Load XGBoost model artifacts from model_dir.
@@ -179,6 +181,9 @@ class MLBPredictionModel(PredictionModel):
             total_runs,
             metadata.extra,
         )
+
+        if self.calibration_tracker is not None:
+            prob = self.calibration_tracker.adjusted_prob(prob)
 
         confidence = max(0.1, 1.0 - (self._spread_std / 10.0))
 
