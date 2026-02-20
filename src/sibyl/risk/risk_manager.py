@@ -38,6 +38,7 @@ from sibyl.risk.feature_health import (
 )
 from sibyl.risk.kill_switch import KillSwitch, KillSwitchConfig, KillSwitchEvent
 from sibyl.risk.position_limits import LimitCheckResult, LimitConfig, PositionLimitChecker
+from sibyl.risk.drift_gate import DriftGate, DriftGateResult
 from sibyl.trading.signal import Signal
 
 logger = logging.getLogger(__name__)
@@ -59,6 +60,7 @@ class RiskManagerConfig:
     enforce_feature_health: bool = True
     enforce_kill_switch: bool = True
     enforce_position_limits: bool = True
+    enforce_drift_gate: bool = True
 
 
 @dataclass
@@ -100,6 +102,7 @@ class RiskManager:
         config: RiskManagerConfig | None = None,
         correlation_groups: dict[str, str] | None = None,
         feature_groups: dict[str, dict] | None = None,
+        drift_gate: DriftGate | None = None,
     ):
         self.config = config or RiskManagerConfig()
 
@@ -122,6 +125,9 @@ class RiskManager:
             config=self.config.limit_config,
             correlation_groups=correlation_groups,
         )
+
+        # Drift gate (optional)
+        self._drift_gate = drift_gate
 
         # Stats
         self._total_checks = 0
@@ -193,6 +199,13 @@ class RiskManager:
             if result is not None:
                 self._record_block("kill_switch")
                 return result
+
+        # Drift gate: scale quantity if calibration drift detected
+        if self.config.enforce_drift_gate and self._drift_gate is not None:
+            drift_result = self._drift_gate.check(signal)
+            if drift_result.is_drifting:
+                signal = copy.copy(signal)
+                signal.quantity = max(1, int(signal.quantity * drift_result.scale))
 
         # Layers 1-3: Position limits
         # Work on a copy so the original signal is not mutated

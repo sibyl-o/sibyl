@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+from unittest.mock import MagicMock
+
 from sibyl.domains.nfl.plugin import NFL_FEATURE_GROUPS as FEATURE_GROUPS
+from sibyl.learning.drift_detector import CalibrationDriftDetector
 from sibyl.markets.base import Position, Side
+from sibyl.risk.drift_gate import DriftGate
 from sibyl.risk.risk_manager import RiskManager, RiskManagerConfig
 from sibyl.trading.signal import Signal
 
@@ -379,3 +383,62 @@ class TestBankrollSync:
         r2 = rm.check_signal(sig2)
         assert r2.approved
         assert not r2.reduced
+
+
+# ============================================================
+# Drift gate layer
+# ============================================================
+
+
+class TestDriftGateLayer:
+    """Drift gate scales signal quantity when drift is active."""
+
+    def test_no_drift_passes_full_quantity(self):
+        detector = MagicMock(spec=CalibrationDriftDetector)
+        detector.is_drifting = False
+        gate = DriftGate(detector=detector)
+        rm = RiskManager(
+            bankroll_cents=100_000,
+            feature_groups=FEATURE_GROUPS,
+            drift_gate=gate,
+        )
+        result = rm.check_signal(_signal(quantity=10), features=_healthy_features(), positions=[])
+        assert result.approved
+        assert result.signal.quantity == 10
+
+    def test_drift_active_scales_quantity(self):
+        detector = MagicMock(spec=CalibrationDriftDetector)
+        detector.is_drifting = True
+        detector.scale_factor = 0.5
+        detector._n_updates = 100
+        gate = DriftGate(detector=detector)
+        rm = RiskManager(
+            bankroll_cents=100_000,
+            feature_groups=FEATURE_GROUPS,
+            drift_gate=gate,
+        )
+        result = rm.check_signal(_signal(quantity=10), features=_healthy_features(), positions=[])
+        assert result.approved
+        assert result.signal.quantity == 5  # 10 * 0.5
+
+    def test_drift_gate_disabled_via_config(self):
+        detector = MagicMock(spec=CalibrationDriftDetector)
+        detector.is_drifting = True
+        detector.scale_factor = 0.5
+        detector._n_updates = 100
+        gate = DriftGate(detector=detector)
+        config = RiskManagerConfig(enforce_drift_gate=False)
+        rm = RiskManager(
+            bankroll_cents=100_000,
+            config=config,
+            feature_groups=FEATURE_GROUPS,
+            drift_gate=gate,
+        )
+        result = rm.check_signal(_signal(quantity=10), features=_healthy_features(), positions=[])
+        assert result.approved
+        assert result.signal.quantity == 10  # no scaling — gate disabled
+
+    def test_no_drift_gate_provided_is_fine(self):
+        rm = RiskManager(bankroll_cents=100_000, feature_groups=FEATURE_GROUPS)
+        result = rm.check_signal(_signal(), features=_healthy_features(), positions=[])
+        assert result.approved  # works without drift gate (backward-compatible)
