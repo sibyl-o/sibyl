@@ -66,7 +66,7 @@ class TestExtract:
         assert set(features.keys()) == set(expected_names)
 
     def test_feature_count(self, extractor):
-        assert len(extractor.feature_names()) == 53
+        assert len(extractor.feature_names()) == 56
 
     def test_insufficient_data_returns_nan(self, extractor):
         prices = _make_prices(1)
@@ -178,6 +178,140 @@ class TestCalendarFeatures:
         assert -1 <= features["hour_sin"] <= 1
         assert -1 <= features["dow_sin"] <= 1
         assert -1 <= features["month_sin"] <= 1
+
+
+class TestMicrostructureFeatures:
+    """Tests for IBS, return skewness, and SMA cross (151 Trading Strategies)."""
+
+    def test_ibs_bounded(self, extractor):
+        """IBS should be in [0, 1]."""
+        prices = _make_prices(100)
+        meta = _make_meta()
+        as_of = datetime(2024, 4, 1, tzinfo=UTC)
+        features = extractor.extract(prices, meta, as_of)
+
+        assert not math.isnan(features["ibs"])
+        assert 0.0 <= features["ibs"] <= 1.0
+
+    def test_ibs_at_low(self):
+        """When close == low, IBS should be 0."""
+        extractor = CryptoFeatureExtractor()
+        n = 5
+        dates = [datetime(2024, 1, 1, tzinfo=UTC) + timedelta(days=i) for i in range(n)]
+        prices = pd.DataFrame({
+            "timestamp": pd.to_datetime(dates, utc=True),
+            "open": [100.0] * n,
+            "high": [110.0] * n,
+            "low": [90.0] * n,
+            "close": [90.0] * n,  # Close at low
+            "volume": [1000.0] * n,
+        })
+        meta = _make_meta()
+        as_of = datetime(2024, 1, 5, tzinfo=UTC)
+        features = extractor.extract(prices, meta, as_of)
+        assert features["ibs"] == pytest.approx(0.0)
+
+    def test_ibs_at_high(self):
+        """When close == high, IBS should be 1."""
+        extractor = CryptoFeatureExtractor()
+        n = 5
+        dates = [datetime(2024, 1, 1, tzinfo=UTC) + timedelta(days=i) for i in range(n)]
+        prices = pd.DataFrame({
+            "timestamp": pd.to_datetime(dates, utc=True),
+            "open": [100.0] * n,
+            "high": [110.0] * n,
+            "low": [90.0] * n,
+            "close": [110.0] * n,  # Close at high
+            "volume": [1000.0] * n,
+        })
+        meta = _make_meta()
+        as_of = datetime(2024, 1, 5, tzinfo=UTC)
+        features = extractor.extract(prices, meta, as_of)
+        assert features["ibs"] == pytest.approx(1.0)
+
+    def test_ibs_zero_range(self):
+        """Zero-range bar (high==low) should return 0.5 (neutral)."""
+        extractor = CryptoFeatureExtractor()
+        n = 5
+        dates = [datetime(2024, 1, 1, tzinfo=UTC) + timedelta(days=i) for i in range(n)]
+        prices = pd.DataFrame({
+            "timestamp": pd.to_datetime(dates, utc=True),
+            "open": [100.0] * n,
+            "high": [100.0] * n,
+            "low": [100.0] * n,
+            "close": [100.0] * n,
+            "volume": [1000.0] * n,
+        })
+        meta = _make_meta()
+        as_of = datetime(2024, 1, 5, tzinfo=UTC)
+        features = extractor.extract(prices, meta, as_of)
+        assert features["ibs"] == pytest.approx(0.5)
+
+    def test_return_skewness_finite(self, extractor):
+        """Return skewness should be a finite number with enough data."""
+        prices = _make_prices(100)
+        meta = _make_meta()
+        as_of = datetime(2024, 4, 1, tzinfo=UTC)
+        features = extractor.extract(prices, meta, as_of)
+
+        assert not math.isnan(features["return_skewness"])
+        assert math.isfinite(features["return_skewness"])
+
+    def test_return_skewness_insufficient_data(self, extractor):
+        """Return skewness needs 21 bars; should be NaN with fewer."""
+        prices = _make_prices(15)
+        meta = _make_meta()
+        as_of = datetime(2024, 1, 15, tzinfo=UTC)
+        features = extractor.extract(prices, meta, as_of)
+
+        assert math.isnan(features["return_skewness"])
+
+    def test_sma_cross_binary(self, extractor):
+        """SMA cross should be 0 or 1."""
+        prices = _make_prices(100)
+        meta = _make_meta()
+        as_of = datetime(2024, 4, 1, tzinfo=UTC)
+        features = extractor.extract(prices, meta, as_of)
+
+        assert features["sma_cross"] in (0.0, 1.0)
+
+    def test_sma_cross_uptrend(self):
+        """Monotonically rising prices should give sma_cross=1."""
+        extractor = CryptoFeatureExtractor()
+        n = 250
+        dates = [datetime(2024, 1, 1, tzinfo=UTC) + timedelta(days=i) for i in range(n)]
+        closes = np.array([50000.0 + i * 100 for i in range(n)])
+        prices = pd.DataFrame({
+            "timestamp": pd.to_datetime(dates, utc=True),
+            "open": closes,
+            "high": closes + 50,
+            "low": closes - 50,
+            "close": closes,
+            "volume": [1000.0] * n,
+        })
+        meta = _make_meta()
+        as_of = datetime(2024, 9, 7, tzinfo=UTC)
+        features = extractor.extract(prices, meta, as_of)
+        assert features["sma_cross"] == 1.0
+
+    def test_sma_cross_downtrend(self):
+        """Monotonically falling prices should give sma_cross=0."""
+        extractor = CryptoFeatureExtractor()
+        n = 250
+        dates = [datetime(2024, 1, 1, tzinfo=UTC) + timedelta(days=i) for i in range(n)]
+        closes = np.array([100000.0 - i * 100 for i in range(n)])
+        prices = pd.DataFrame({
+            "timestamp": pd.to_datetime(dates, utc=True),
+            "open": closes,
+            "high": closes + 50,
+            "low": closes - 50,
+            "close": closes,
+            "volume": [1000.0] * n,
+        })
+        meta = _make_meta()
+        as_of = datetime(2024, 9, 7, tzinfo=UTC)
+        features = extractor.extract(prices, meta, as_of)
+        assert features["sma_cross"] == 0.0
 
 
 # ── Supplementary feature tests ────────────────────────
@@ -683,14 +817,14 @@ class TestBackwardCompat:
 
 class TestCalendarModule:
     def test_days_until_fomc_on_fomc_day(self):
-        from sibyl.domains.crypto.data.calendar import days_until_next_fomc
+        from sibyl.domains.shared.calendar import days_until_next_fomc
         # Jan 31, 2024 FOMC at 19:00 UTC — before the announcement
         dt = datetime(2024, 1, 31, 12, 0, tzinfo=UTC)
         days = days_until_next_fomc(dt)
         assert days == 0
 
     def test_days_until_fomc_between_meetings(self):
-        from sibyl.domains.crypto.data.calendar import days_until_next_fomc
+        from sibyl.domains.shared.calendar import days_until_next_fomc
         # Feb 15, 2024 — between Jan 31 and Mar 20
         dt = datetime(2024, 2, 15, 12, 0, tzinfo=UTC)
         days = days_until_next_fomc(dt)
@@ -698,33 +832,33 @@ class TestCalendarModule:
         assert 30 <= days <= 30  # Capped at 30
 
     def test_hours_since_last_fomc(self):
-        from sibyl.domains.crypto.data.calendar import hours_since_last_fomc
+        from sibyl.domains.shared.calendar import hours_since_last_fomc
         # 3 hours after Jan 31 announcement (19:00 UTC)
         dt = datetime(2024, 1, 31, 22, 0, tzinfo=UTC)
         hours = hours_since_last_fomc(dt)
         assert hours == pytest.approx(3.0, abs=0.1)
 
     def test_is_fomc_week_true(self):
-        from sibyl.domains.crypto.data.calendar import is_fomc_week
+        from sibyl.domains.shared.calendar import is_fomc_week
         # Jan 31, 2024 (Wed) — FOMC week
         dt = datetime(2024, 1, 29, 12, 0, tzinfo=UTC)  # Monday of that week
         assert is_fomc_week(dt)
 
     def test_is_fomc_week_false(self):
-        from sibyl.domains.crypto.data.calendar import is_fomc_week
+        from sibyl.domains.shared.calendar import is_fomc_week
         # Feb 5, 2024 — NOT an FOMC week
         dt = datetime(2024, 2, 5, 12, 0, tzinfo=UTC)
         assert not is_fomc_week(dt)
 
     def test_days_until_cpi(self):
-        from sibyl.domains.crypto.data.calendar import days_until_next_cpi
+        from sibyl.domains.shared.calendar import days_until_next_cpi
         # Jan 10, 2024 — day before CPI (Jan 11)
         dt = datetime(2024, 1, 10, 10, 0, tzinfo=UTC)
         days = days_until_next_cpi(dt)
         assert days <= 1
 
     def test_far_future_caps_at_30(self):
-        from sibyl.domains.crypto.data.calendar import days_until_next_fomc
+        from sibyl.domains.shared.calendar import days_until_next_fomc
         # Way past all known dates
         dt = datetime(2030, 1, 1, tzinfo=UTC)
         assert days_until_next_fomc(dt) == 30

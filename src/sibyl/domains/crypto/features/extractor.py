@@ -1,6 +1,6 @@
 """Crypto feature extractor for ML model training.
 
-Computes ~53 features from OHLCV + supplementary data for a given point in time.
+Computes ~56 features from OHLCV + supplementary data for a given point in time.
 
 Feature groups:
     - Momentum (8): returns at 1h, 4h, 1d, 3d, 7d, 14d, 30d, 90d
@@ -9,6 +9,7 @@ Feature groups:
     - Contract-specific (4): moneyness, TTE, normalized distance, iv-rv gap
     - Regime (3): RSI, trend strength, drawdown from ATH
     - Calendar (3): hour-of-day, day-of-week, month
+    - Microstructure (3): IBS, return skewness, SMA cross (151 Strategies)
     - Derivatives (4): funding rate, 7d avg funding, OI change 1d/7d
     - Implied vol (1): live Deribit IV
     - Macro (5): VIX, VIX change, DXY, 10Y yield, yield curve
@@ -114,6 +115,9 @@ class CryptoFeatureExtractor:
         # --- Calendar features (3) ---
         features.update(self._calendar_features(as_of))
 
+        # --- Microstructure features (3) ---
+        features.update(self._microstructure_features(close, high, low))
+
         # --- Derivatives features (4) ---
         features.update(self._derivatives_features(funding_rates, open_interest, as_of))
 
@@ -189,6 +193,8 @@ class CryptoFeatureExtractor:
             "rsi_14", "trend_strength", "drawdown_from_ath",
             # Calendar
             "hour_sin", "dow_sin", "month_sin",
+            # Microstructure (151 Trading Strategies)
+            "ibs", "return_skewness", "sma_cross",
             # Derivatives
             "funding_rate", "funding_rate_7d_avg",
             "oi_change_1d", "oi_change_7d",
@@ -507,6 +513,56 @@ class CryptoFeatureExtractor:
 
         return features
 
+    def _microstructure_features(
+        self, close: np.ndarray, high: np.ndarray, low: np.ndarray,
+    ) -> dict[str, float]:
+        """Microstructure features from 151 Trading Strategies.
+
+        - ibs: Internal Bar Strength (Ch. 4.4) — (close-low)/(high-low).
+          IBS < 0.2 is a proven mean-reversion signal (next bar likely up).
+        - return_skewness: Rolling 20-bar skewness of returns (Ch. 9.5).
+          Captures asymmetric tail risk beyond what volatility measures.
+        - sma_cross: Binary SMA(50) vs SMA(200) indicator (Ch. 3.12).
+          1 if short MA > long MA (uptrend), 0 otherwise.
+        """
+        features: dict[str, float] = {
+            "ibs": float("nan"),
+            "return_skewness": float("nan"),
+            "sma_cross": float("nan"),
+        }
+        n = len(close)
+
+        # IBS: (close - low) / (high - low) for the latest bar
+        if n >= 1:
+            bar_range = float(high[-1] - low[-1])
+            if bar_range > 0:
+                features["ibs"] = float((close[-1] - low[-1]) / bar_range)
+            else:
+                features["ibs"] = 0.5  # No range → neutral
+
+        # Return skewness: rolling 20-bar skewness
+        if n >= 21:
+            log_returns = np.diff(np.log(close[-21:]))  # 20 returns from 21 prices
+            mean_r = np.mean(log_returns)
+            std_r = np.std(log_returns)
+            if std_r > 1e-10:
+                features["return_skewness"] = float(
+                    np.mean(((log_returns - mean_r) / std_r) ** 3)
+                )
+
+        # SMA cross: SMA(50) vs SMA(200) — binary trend regime
+        if n >= 200:
+            sma_50 = float(np.mean(close[-50:]))
+            sma_200 = float(np.mean(close[-200:]))
+            features["sma_cross"] = 1.0 if sma_50 > sma_200 else 0.0
+        elif n >= 50:
+            # Fallback: compare SMA(50) to full-history SMA if < 200 bars
+            sma_50 = float(np.mean(close[-50:]))
+            sma_all = float(np.mean(close))
+            features["sma_cross"] = 1.0 if sma_50 > sma_all else 0.0
+
+        return features
+
     # --- New feature groups (151 Trading Strategies) ---
 
     def _vrp_features(
@@ -574,7 +630,7 @@ class CryptoFeatureExtractor:
         Binary contracts expiring near macro events have fundamentally
         different pricing dynamics due to elevated uncertainty.
         """
-        from sibyl.domains.crypto.data.calendar import (
+        from sibyl.domains.shared.calendar import (
             days_until_next_cpi,
             days_until_next_fomc,
             hours_since_last_fomc,

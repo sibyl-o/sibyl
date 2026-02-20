@@ -117,7 +117,16 @@ def create_domain_plugin(
             crypto_plugin.configure({"model_dir": domain_cfg.model_dir, **domain_cfg.extra})
         return crypto_plugin
 
-    raise ValueError(f"Unknown domain: {domain!r}. Valid: nfl, crypto")
+    if domain == "economics":
+        from sibyl.domains.economics.plugin import EconomicsDomainPlugin
+
+        domain_cfg = config.domains.get("economics")
+        econ_plugin = EconomicsDomainPlugin()
+        if domain_cfg:
+            econ_plugin.configure({"model_dir": domain_cfg.model_dir, **domain_cfg.extra})
+        return econ_plugin
+
+    raise ValueError(f"Unknown domain: {domain!r}. Valid: nfl, crypto, economics")
 
 
 def create_domain_registry(
@@ -405,6 +414,10 @@ def create_live_trader(
         config, domain_names, price_service=crypto_price_service,
     )
 
+    # Wire FRED macro data into economics plugin
+    if "economics" in domain_names:
+        _wire_economics_macro(registry, config)
+
     # Feature groups from first domain (for risk health checking)
     feature_groups = None
     for dname in domain_names:
@@ -483,6 +496,19 @@ def create_live_trader(
                     return _refresh
 
                 contract_refresher = _make_refresher(crypto_price_service)
+
+    # Auto-generate economics contracts if enabled
+    if paper and "economics" in domain_names:
+        from sibyl.domains.economics.contract_generator import (
+            generate_paper_contracts as generate_econ_contracts,
+        )
+
+        econ_contracts = generate_econ_contracts()
+        if econ_contracts:
+            contract_ids = contract_ids + econ_contracts
+            logger.info(
+                "Auto-generated %d economics paper contracts", len(econ_contracts),
+            )
 
     trader_config = LiveTraderConfig(
         mode=mode,
@@ -583,6 +609,72 @@ def create_live_trader(
         trader._contract_settler = settler
 
     return trader
+
+
+def _wire_economics_macro(
+    registry: DomainRegistry, config: SibylConfig,
+) -> None:
+    """Load FRED macro data and inject into the economics plugin.
+
+    Tries to load from existing parquet files (if ``sibyl fetch-data`` has
+    been run).  Falls back to an async FRED fetch if no local data exists
+    and ``FRED_API_KEY`` is set.
+    """
+    import pandas as pd
+
+    plugin = registry._plugins.get("economics")
+    if plugin is None:
+        return
+
+    from sibyl.domains.crypto.data.macro_fetcher import MACRO_SERIES
+
+    # Try loading from parquet first (shared data directory)
+    econ_cfg = config.domains.get("economics")
+    data_dir = "data/crypto"
+    if econ_cfg and "data_dir" in econ_cfg.extra:
+        data_dir = econ_cfg.extra["data_dir"]
+
+    from sibyl.domains.crypto.data.store import CryptoDataStore
+
+    store = CryptoDataStore(data_dir)
+    macro: dict[str, pd.DataFrame] = {}
+    for series_id in MACRO_SERIES:
+        df = store.load_macro(series_id)
+        if not df.empty:
+            macro[series_id] = df
+
+    # If no local data, attempt a live FRED fetch
+    if not macro:
+        try:
+            import asyncio
+            import os
+
+            if os.environ.get("FRED_API_KEY"):
+                from sibyl.domains.crypto.data.macro_fetcher import MacroFetcher
+
+                fetcher = MacroFetcher()
+                raw = asyncio.run(fetcher.fetch_all())
+                asyncio.run(fetcher.close())
+                for sid, points in raw.items():
+                    if points:
+                        df = pd.DataFrame(
+                            {
+                                "timestamp": [p.timestamp for p in points],
+                                "value": [p.value for p in points],
+                            },
+                        )
+                        macro[sid] = df
+                        store.save_macro(sid, points)
+                logger.info("Fetched FRED macro data for economics: %d series", len(macro))
+        except Exception:
+            logger.warning("Failed to fetch FRED data for economics", exc_info=True)
+
+    if macro:
+        plugin.set_macro_data(macro)
+        logger.info(
+            "Loaded macro data for economics: %s",
+            {k: len(v) for k, v in macro.items()},
+        )
 
 
 def _make_crypto_settler(price_service):

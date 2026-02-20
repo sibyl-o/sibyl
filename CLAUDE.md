@@ -50,15 +50,16 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | `src/sibyl/domains/nfl/backtest.py` | Walk-forward backtesting harness with Kelly ROI and calibration |
 | `src/sibyl/domains/crypto/` | Crypto domain: plugin, parser, BS+ML models, features, trainer, backtest, contract generator |
 | `src/sibyl/domains/crypto/data/` | Crypto data pipeline: OHLCV fetcher, derivatives/IV/macro/fear-greed fetchers, parquet store, price service |
-| `src/sibyl/domains/crypto/features/` | 53-feature extractor: momentum, volatility, volume, regime, calendar, derivatives, IV, macro, VRP, event calendar, cross-asset, S/R, contrarian, fear & greed |
-| `src/sibyl/domains/crypto/data/calendar.py` | FOMC/CPI event calendar (2024-2027) for event-proximity features |
+| `src/sibyl/domains/crypto/features/` | 56-feature extractor: momentum, volatility, volume, regime, calendar, microstructure (IBS, skew, SMA cross), derivatives, IV, macro, VRP, event calendar, cross-asset, S/R, contrarian, fear & greed |
+| `src/sibyl/domains/shared/` | Shared utilities: FOMC/CPI calendar (used by crypto + economics) |
+| `src/sibyl/domains/economics/` | Economics domain: plugin, parser, rule-based model, 17-feature extractor, contract generator |
 | `src/sibyl/trading/_legacy_parsing.py` | Extracted NFL regex parsing for backwards compat |
 | `src/sibyl/models/` | Local model registry (JSON-backed catalog, lifecycle management, CLI commands) |
 | `src/sibyl/config/` | TOML config loader, schema (incl. TraderConfig) |
 | `src/sibyl/cli/` | Typer CLI entry point, component factory, `sibyl markets` + `sibyl model` commands |
 | `src/sibyl/monitoring/report.py` | Performance reporting: checkpoint + trade log → summary stats |
 | `src/sibyl/integrations/` | Optional integrations: MLflow tracking, DuckDB analytics, Prefect workflows |
-| `deploy/` | Production deploy: systemd units, post-receive hook, bootstraps (full + crypto-only), PG tuning |
+| `deploy/` | Production deploy: systemd units, post-receive hook, bootstraps (full + crypto-only + Debian), PG tuning |
 
 ## Key Classes
 
@@ -66,9 +67,9 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 - `MarketClient` (ABC) → `KalshiClient`, `PolymarketClient` (live), `PaperMarketClient` (sim)
 - `RiskManager.check_signal()` — gates ALL signals through risk hierarchy
 - `LiveTrader.run()` — main async orchestration loop (systemd watchdog, SIGTERM/SIGUSR1 handlers)
-- `DomainPlugin` (ABC) → `NFLDomainPlugin`, `CryptoDomainPlugin`
-- `PredictionModel` (ABC) → `NFLPredictionModel` (XGBoost game-level), `NFLFuturesModel` (Elo+MC), `CryptoPredictionModel` (XGBoost ML + BS fallback, Platt calibration)
-- `ContractParser` (ABC) — maps contract IDs to domains (10 NFL patterns + crypto KXBTC/KXETH)
+- `DomainPlugin` (ABC) → `NFLDomainPlugin`, `CryptoDomainPlugin`, `EconomicsDomainPlugin`
+- `PredictionModel` (ABC) → `NFLPredictionModel` (XGBoost game-level), `NFLFuturesModel` (Elo+MC), `CryptoPredictionModel` (XGBoost ML + BS fallback, Platt calibration), `EconomicsPredictionModel` (rule-based, FRED data)
+- `ContractParser` (ABC) — maps contract IDs to domains (10 NFL patterns + crypto KXBTC/KXETH + economics KXCPI/KXGDP/KXRATECUTCOUNT/KXPAYROLLS)
 - `EloRatings` — power ratings with HFA, regression, offseason adjustments
 - `SeasonSimulator` — Monte Carlo season simulation (playoffs, win totals, SB probabilities)
 - `NFLMarketScanner` — discovers live NFL markets on Kalshi across 7 series tickers
@@ -109,7 +110,7 @@ Auth: HMAC-SHA256 (base64url-encoded secret)
 
 ## Domain Plugin Development
 
-Crypto domain implemented as reference. To add another domain (e.g., politics):
+Three domains implemented (NFL, crypto, economics). To add another domain (e.g., politics):
 
 1. Create `src/sibyl/domains/politics/`
 2. Implement `PoliticsDomainPlugin(DomainPlugin)` in `plugin.py`
@@ -118,6 +119,8 @@ Crypto domain implemented as reference. To add another domain (e.g., politics):
 5. Register in `__init__.py`
 6. Add `elif domain == "politics"` in `cli/factory.py:create_domain_plugin()`
 7. Add tests in `tests/unit/domains/politics/`
+
+Reference implementations: crypto (ML model), economics (rule-based model).
 
 ## Git Commit Style
 
@@ -151,15 +154,15 @@ Dev: pytest, ruff, mypy
 - nflfastR writes R `logical` → PostgreSQL `boolean` (not int) — UNION queries must match types
 - All R scripts use delete-season-then-insert pattern for idempotent loads
 
-## Stats (Sessions 1-28)
+## Stats (Sessions 1-30)
 
-- 121 source files (113 Python + 7 R + 1 SQL) + 18 deploy files, ~35K LOC src, ~27K LOC tests
-- 1625 unit tests + 58 integration tests (all passing)
+- 130 source files (122 Python + 7 R + 1 SQL) + 20 deploy files, ~37K LOC src, ~28K LOC tests
+- 1701 unit tests + 58 integration tests (all passing)
 - Integration tests excluded by default (`addopts`), opt-in via `uv run pytest -m integration`
 - ruff src/ tests/: 0 errors
-- 2 domains: NFL (19 DB tables + 1 view, XGBoost), Crypto (BS baseline + XGBoost + Platt, parquet store)
-- Trained models: NFL v4 (92 features, 62.5% win acc, 0.677 AUC), Crypto v5 (33 features, 80.8% acc, 0.892 AUC) — production
-- Production infra: 8 systemd units, deploy hook, 2 bootstrap scripts (full + crypto-only), PG tuning
+- 3 domains: NFL (19 DB tables + 1 view, XGBoost), Crypto (BS baseline + XGBoost + Platt, parquet store), Economics (rule-based, FRED)
+- Trained models: NFL v4 (92 features, 62.5% win acc, 0.677 AUC), Crypto v5 (33 features, 80.8% acc, 0.892 AUC) — production (extractor now has 56 features; retrain as v6 to use new microstructure features)
+- Production infra: 9 systemd units, deploy hook, 3 bootstrap scripts (full + crypto-only + Debian), PG tuning
 - Strategy layer: domain-agnostic via DomainRegistry routing + domain context injection
 - Observability: signal metadata (JSONL), settlement-outcome pairing, calibration analysis (ECE), per-asset/daily P&L
 - Integrations: MLflow experiment tracking, DuckDB query engine, Prefect workflow orchestration (all optional)

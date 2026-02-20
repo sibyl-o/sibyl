@@ -1,0 +1,281 @@
+"""
+Economics prediction model for Kalshi macro contracts.
+
+Uses FRED macro data + economic calendar to estimate probabilities for
+Fed rate, CPI, GDP, and payrolls binary contracts.
+
+Architecture:
+    Unlike crypto/NFL (XGBoost), this uses a rule-based model because
+    economic events happen too infrequently for ML training (8-12x/year).
+    The model estimates probabilities using:
+    - Current FRED data (fed funds rate, yields, VIX)
+    - Rate regime detection (tightening/easing/hold)
+    - Yield curve inversion as recession signal
+    - Prior release momentum
+
+    Can be upgraded to ML as Kalshi trade history accumulates.
+
+Usage:
+    model = EconomicsPredictionModel()
+    prob = model.predict("KXCPI-26FEB", metadata, macro=macro_data, as_of=now)
+"""
+
+from __future__ import annotations
+
+import logging
+import math
+from datetime import UTC, datetime
+from typing import Any
+
+from sibyl.domains.base import ContractMetadata, PredictionModel
+from sibyl.domains.economics.features import EconomicsFeatureExtractor
+
+logger = logging.getLogger(__name__)
+
+# Default base probability when we have no signal
+_BASE_PROB = 0.5
+
+# Confidence floor — we never claim high confidence on macro events
+_MAX_CONFIDENCE = 0.65
+
+
+class EconomicsPredictionModel(PredictionModel):
+    """Rule-based economics prediction model.
+
+    Estimates binary outcome probabilities for macro contracts using
+    FRED data trends and economic calendar proximity.
+    """
+
+    def __init__(self, model_dir: str = "") -> None:
+        self._model_dir = model_dir
+        self._extractor = EconomicsFeatureExtractor()
+
+    def predict(
+        self, contract_id: str, metadata: ContractMetadata, **context: Any,
+    ) -> float:
+        """Produce probability estimate for an economics contract."""
+        result = self.predict_full(contract_id, metadata, **context)
+        return result["probability"]
+
+    def predict_full(
+        self, contract_id: str, metadata: ContractMetadata, **context: Any,
+    ) -> dict[str, Any]:
+        """Produce full prediction with confidence."""
+        macro = context.get("macro")
+        as_of = context.get("as_of", datetime.now(UTC))
+        prior_value = context.get("prior_value")
+        prior_surprise = context.get("prior_surprise")
+
+        features = self._extractor.extract(
+            macro, as_of,
+            prior_value=prior_value,
+            prior_surprise=prior_surprise,
+        )
+
+        indicator = metadata.extra.get("indicator", "")
+        threshold = metadata.extra.get("threshold")
+        direction = metadata.extra.get("direction")
+
+        # Dispatch to indicator-specific estimator
+        if indicator == "RATE_CUTS":
+            prob = self._predict_rate_cuts(features, threshold)
+        elif indicator == "CPI":
+            prob = self._predict_cpi(features, threshold, direction)
+        elif indicator == "GDP":
+            prob = self._predict_gdp(features, threshold, direction)
+        elif indicator == "PAYROLLS":
+            prob = self._predict_payrolls(features, threshold, direction)
+        else:
+            prob = _BASE_PROB
+
+        # Clamp to [0.02, 0.98] — never be absolutely certain about macro events
+        prob = max(0.02, min(0.98, prob))
+
+        # Confidence scales with how far from 0.5 we are, capped at max
+        confidence = min(abs(prob - 0.5) * 2, _MAX_CONFIDENCE)
+
+        return {
+            "probability": prob,
+            "confidence": confidence,
+            "features": features,
+            "indicator": indicator,
+            "model_type": "rule_based",
+        }
+
+    def _predict_rate_cuts(
+        self, features: dict[str, float], threshold: float | None,
+    ) -> float:
+        """Predict probability of N or more rate cuts.
+
+        Uses yield curve inversion, fed funds rate momentum, and VIX
+        as signals for likely Fed easing.
+        """
+        prob = _BASE_PROB
+        adjustments: list[float] = []
+
+        ff_rate = features.get("fed_funds_rate", float("nan"))
+        yield_curve = features.get("yield_curve", float("nan"))
+        rate_momentum = features.get("rate_momentum", float("nan"))
+        vix = features.get("vix", float("nan"))
+
+        # Inverted yield curve → recession risk → more rate cuts likely
+        if not math.isnan(yield_curve):
+            if yield_curve < -0.5:
+                adjustments.append(0.15)  # Deeply inverted → cuts likely
+            elif yield_curve < 0:
+                adjustments.append(0.08)
+            elif yield_curve > 1.0:
+                adjustments.append(-0.10)  # Steep curve → no urgency
+
+        # Rate is already high → more room to cut
+        if not math.isnan(ff_rate):
+            if ff_rate > 5.0:
+                adjustments.append(0.10)
+            elif ff_rate > 4.0:
+                adjustments.append(0.05)
+            elif ff_rate < 2.0:
+                adjustments.append(-0.10)  # Already low → cuts less likely
+
+        # Recent rate momentum (has the Fed been cutting?)
+        if not math.isnan(rate_momentum):
+            if rate_momentum < -0.25:
+                adjustments.append(0.10)  # Cutting trend
+            elif rate_momentum > 0.25:
+                adjustments.append(-0.10)  # Hiking trend
+
+        # High VIX → financial stress → more likely to cut
+        if not math.isnan(vix):
+            if vix > 30:
+                adjustments.append(0.08)
+            elif vix > 25:
+                adjustments.append(0.04)
+
+        # More cuts demanded by threshold → lower probability
+        if threshold is not None and threshold > 3:
+            adjustments.append(-0.05 * (threshold - 3))
+
+        for adj in adjustments:
+            prob += adj
+
+        return prob
+
+    def _predict_cpi(
+        self,
+        features: dict[str, float],
+        threshold: float | None,
+        direction: str | None,
+    ) -> float:
+        """Predict CPI binary outcome.
+
+        Higher VIX often correlates with inflation concerns.
+        Strong dollar (DXY) tends to suppress imported inflation.
+        """
+        prob = _BASE_PROB
+        adjustments: list[float] = []
+
+        dxy = features.get("dxy", float("nan"))
+        vix = features.get("vix", float("nan"))
+
+        # Strong dollar → lower CPI
+        if not math.isnan(dxy):
+            dxy_change = features.get("dxy_change_30d", float("nan"))
+            if not math.isnan(dxy_change):
+                if dxy_change > 2.0:
+                    adjustments.append(-0.06)  # Dollar strengthening → lower CPI
+                elif dxy_change < -2.0:
+                    adjustments.append(0.06)  # Dollar weakening → higher CPI
+
+        # Prior surprise persistence — CPI surprises tend to cluster
+        surprise = features.get("surprise_direction", float("nan"))
+        if not math.isnan(surprise):
+            adjustments.append(surprise * 0.05)
+
+        # High VIX → uncertainty → wider distribution
+        if not math.isnan(vix) and vix > 25:
+            # Higher uncertainty reduces our confidence but doesn't
+            # shift direction — already handled by confidence capping
+            pass
+
+        for adj in adjustments:
+            prob += adj
+
+        # Adjust for direction (above/below threshold)
+        if direction == "below":
+            prob = 1.0 - prob
+
+        return prob
+
+    def _predict_gdp(
+        self,
+        features: dict[str, float],
+        threshold: float | None,
+        direction: str | None,
+    ) -> float:
+        """Predict GDP binary outcome.
+
+        Yield curve and rate trend inform growth expectations.
+        """
+        prob = _BASE_PROB
+        adjustments: list[float] = []
+
+        yield_curve = features.get("yield_curve", float("nan"))
+        rate_trend = features.get("rate_trend_90d", float("nan"))
+
+        # Inverted yield curve → recession signal → lower GDP
+        if not math.isnan(yield_curve):
+            if yield_curve < -0.5:
+                adjustments.append(-0.12)
+            elif yield_curve < 0:
+                adjustments.append(-0.06)
+            elif yield_curve > 1.0:
+                adjustments.append(0.05)
+
+        # Rate trend down → easing → growth support
+        if not math.isnan(rate_trend):
+            if rate_trend < -0.3:
+                adjustments.append(0.05)  # Easing
+            elif rate_trend > 0.3:
+                adjustments.append(-0.05)  # Tightening
+
+        for adj in adjustments:
+            prob += adj
+
+        if direction == "below":
+            prob = 1.0 - prob
+
+        return prob
+
+    def _predict_payrolls(
+        self,
+        features: dict[str, float],
+        threshold: float | None,
+        direction: str | None,
+    ) -> float:
+        """Predict payrolls binary outcome.
+
+        Labor market momentum from prior releases + macro context.
+        """
+        prob = _BASE_PROB
+        adjustments: list[float] = []
+
+        vix = features.get("vix", float("nan"))
+        surprise = features.get("surprise_direction", float("nan"))
+
+        # Payrolls surprises cluster (momentum in hiring)
+        if not math.isnan(surprise):
+            adjustments.append(surprise * 0.06)
+
+        # High VIX → economic uncertainty → weaker labor
+        if not math.isnan(vix):
+            if vix > 30:
+                adjustments.append(-0.08)
+            elif vix > 25:
+                adjustments.append(-0.04)
+
+        for adj in adjustments:
+            prob += adj
+
+        if direction == "below":
+            prob = 1.0 - prob
+
+        return prob

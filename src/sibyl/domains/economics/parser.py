@@ -1,0 +1,186 @@
+"""
+Economics contract ID parser for Kalshi prediction markets.
+
+Parses Kalshi economics contract IDs across four categories:
+
+1. CPI:          KXCPI-{YYMM}           e.g., KXCPI-26FEB
+2. Rate cuts:    KXRATECUTCOUNT-{DATE}   e.g., KXRATECUTCOUNT-26DEC31
+3. GDP:          KXGDP-{YYQ}            e.g., KXGDP-26Q1
+4. Payrolls:     KXPAYROLLS-{YYMM}      e.g., KXPAYROLLS-26FEB
+
+Each contract resolves to a binary outcome based on government-published
+data (BLS for CPI/payrolls, BEA for GDP, FOMC for rate decisions).
+
+Usage:
+    from sibyl.domains.economics.parser import EconomicsContractParser
+
+    parser = EconomicsContractParser()
+    if parser.can_handle("KXCPI-26FEB"):
+        meta = parser.parse("KXCPI-26FEB")
+        print(meta.contract_type)  # "cpi"
+        print(meta.extra["indicator"])  # "CPI"
+"""
+
+from __future__ import annotations
+
+import re
+
+from sibyl.domains.base import ContractMetadata, ContractParser
+
+ECONOMICS_PREFIXES = ("KXCPI", "KXGDP", "KXRATECUTCOUNT", "KXPAYROLLS")
+
+_MONTH_MAP = {
+    "JAN": 1, "FEB": 2, "MAR": 3, "APR": 4, "MAY": 5, "JUN": 6,
+    "JUL": 7, "AUG": 8, "SEP": 9, "OCT": 10, "NOV": 11, "DEC": 12,
+}
+
+# KXCPI-26FEB  or  KXCPI-26FEB-T3.5  (with threshold)
+_CPI_PATTERN = re.compile(
+    r"KXCPI-(\d{2})(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)"
+    r"(?:-([TB])?([\d.]+))?$",
+    re.IGNORECASE,
+)
+
+# KXGDP-26Q1  or  KXGDP-26Q1-T2.0
+_GDP_PATTERN = re.compile(
+    r"KXGDP-(\d{2})Q([1-4])(?:-([TB])?([\d.]+))?$",
+    re.IGNORECASE,
+)
+
+# KXRATECUTCOUNT-26DEC31  or  KXRATECUTCOUNT-26DEC31-T3
+_RATECUT_PATTERN = re.compile(
+    r"KXRATECUTCOUNT-(\d{2})"
+    r"(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)"
+    r"(\d{2})(?:-([TB])?([\d.]+))?$",
+    re.IGNORECASE,
+)
+
+# KXPAYROLLS-26FEB  or  KXPAYROLLS-26FEB-T200
+_PAYROLLS_PATTERN = re.compile(
+    r"KXPAYROLLS-(\d{2})(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)"
+    r"(?:-([TB])?([\d.]+))?$",
+    re.IGNORECASE,
+)
+
+# Generic fallback for any economics contract
+_GENERIC_PATTERN = re.compile(
+    r"(KXCPI|KXGDP|KXRATECUTCOUNT|KXPAYROLLS)-(.+)$",
+    re.IGNORECASE,
+)
+
+
+class EconomicsContractParser(ContractParser):
+    """Parses Kalshi economics contract IDs into structured metadata."""
+
+    def can_handle(self, contract_id: str) -> bool:
+        upper = contract_id.upper()
+        return any(upper.startswith(prefix) for prefix in ECONOMICS_PREFIXES)
+
+    def parse(self, contract_id: str) -> ContractMetadata | None:
+        upper = contract_id.upper()
+
+        # CPI contracts
+        m = _CPI_PATTERN.match(upper)
+        if m:
+            year = 2000 + int(m.group(1))
+            month = _MONTH_MAP[m.group(2)]
+            direction = m.group(3)
+            threshold = float(m.group(4)) if m.group(4) else None
+            return self._make_metadata(
+                contract_id, "CPI", "cpi", year, month,
+                direction=direction, threshold=threshold,
+            )
+
+        # GDP contracts
+        m = _GDP_PATTERN.match(upper)
+        if m:
+            year = 2000 + int(m.group(1))
+            quarter = int(m.group(2))
+            direction = m.group(3)
+            threshold = float(m.group(4)) if m.group(4) else None
+            # Map quarter to ending month
+            month = quarter * 3
+            return self._make_metadata(
+                contract_id, "GDP", "gdp", year, month,
+                direction=direction, threshold=threshold,
+                extra_fields={"quarter": quarter},
+            )
+
+        # Rate cut count contracts
+        m = _RATECUT_PATTERN.match(upper)
+        if m:
+            year = 2000 + int(m.group(1))
+            month = _MONTH_MAP[m.group(2)]
+            day = int(m.group(3))
+            direction = m.group(4)
+            threshold = float(m.group(5)) if m.group(5) else None
+            return self._make_metadata(
+                contract_id, "RATE_CUTS", "rate_cuts", year, month,
+                direction=direction, threshold=threshold,
+                extra_fields={"day": day},
+            )
+
+        # Payrolls contracts
+        m = _PAYROLLS_PATTERN.match(upper)
+        if m:
+            year = 2000 + int(m.group(1))
+            month = _MONTH_MAP[m.group(2)]
+            direction = m.group(3)
+            threshold = float(m.group(4)) if m.group(4) else None
+            return self._make_metadata(
+                contract_id, "PAYROLLS", "payrolls", year, month,
+                direction=direction, threshold=threshold,
+            )
+
+        # Generic fallback
+        m = _GENERIC_PATTERN.match(upper)
+        if m:
+            prefix = m.group(1)
+            suffix = m.group(2)
+            indicator_map = {
+                "KXCPI": "CPI", "KXGDP": "GDP",
+                "KXRATECUTCOUNT": "RATE_CUTS", "KXPAYROLLS": "PAYROLLS",
+            }
+            return ContractMetadata(
+                domain="economics",
+                contract_type="generic",
+                raw_id=contract_id,
+                extra={
+                    "indicator": indicator_map.get(prefix, prefix),
+                    "suffix": suffix,
+                },
+            )
+
+        return None
+
+    @staticmethod
+    def _make_metadata(
+        contract_id: str,
+        indicator: str,
+        contract_type: str,
+        year: int,
+        month: int,
+        *,
+        direction: str | None = None,
+        threshold: float | None = None,
+        extra_fields: dict | None = None,
+    ) -> ContractMetadata:
+        """Build ContractMetadata from parsed economics fields."""
+        extra: dict = {
+            "indicator": indicator,
+            "year": year,
+            "month": month,
+        }
+        if direction:
+            extra["direction"] = "above" if direction == "T" else "below"
+        if threshold is not None:
+            extra["threshold"] = threshold
+        if extra_fields:
+            extra.update(extra_fields)
+
+        return ContractMetadata(
+            domain="economics",
+            contract_type=contract_type,
+            raw_id=contract_id,
+            extra=extra,
+        )

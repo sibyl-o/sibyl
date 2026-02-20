@@ -15,7 +15,7 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 ### Domain Plugin System
 - `DomainPlugin` ABC → `PredictionModel` + `ContractParser`
 - Contracts routed via `ContractParser.can_handle()`
-- Two domains: NFL (`domains/nfl/`) and Crypto (`domains/crypto/`)
+- Three domains: NFL (`domains/nfl/`), Crypto (`domains/crypto/`), Economics (`domains/economics/`)
 
 ### Exchange Abstraction
 - `markets/` — ABCs (MarketClient, Order, Position)
@@ -50,7 +50,9 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 | `src/sibyl/domains/nfl/backtest.py` | Walk-forward backtesting with Kelly ROI and calibration |
 | `src/sibyl/domains/crypto/` | Crypto domain: plugin, parser, BS+ML models, features, trainer, backtest, contract generator |
 | `src/sibyl/domains/crypto/data/` | Crypto data pipeline: OHLCV fetcher, derivatives/IV/macro fetchers, parquet store, price service |
-| `src/sibyl/domains/crypto/features/` | 53-feature extractor: core 28 (momentum, volatility, volume, regime, calendar) + 13 Tier 1 (VRP, event calendar, cross-asset, S/R, contrarian) + 12 supplementary (derivatives, IV, macro, Fear & Greed opt-in) |
+| `src/sibyl/domains/crypto/features/` | 56-feature extractor: core 31 (momentum, volatility, volume, regime, calendar, microstructure) + 13 Tier 1 (VRP, event calendar, cross-asset, S/R, contrarian) + 12 supplementary (derivatives, IV, macro, Fear & Greed opt-in) |
+| `src/sibyl/domains/economics/` | Economics domain: plugin, parser, rule-based model, 17-feature extractor, contract generator |
+| `src/sibyl/domains/shared/` | Shared utilities: FOMC/CPI calendar (used by crypto + economics) |
 | `src/sibyl/config/` | TOML config loader, schema (incl. TraderConfig) |
 | `src/sibyl/cli/` | Typer CLI entry point, component factory, `sibyl markets` command |
 | `src/sibyl/monitoring/report.py` | Performance reporting: checkpoint + trade log → summary stats |
@@ -81,15 +83,15 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 - Position retention: checkpoint positions merged into contract list on restore + refresh (prevents orphaned positions)
 - Auto-settlement: `_contract_settler` callback settles expired contracts at intrinsic value (side-aware, FIFO avg entry)
 
-## Stats (Sessions 1-28)
-- 121 source files (113 Python + 7 R + 1 SQL) + 18 deploy files (in deploy/)
-- ~35K LOC src, ~27K LOC tests
-- 1625 unit tests + 58 integration tests (all passing)
+## Stats (Sessions 1-30)
+- 130 source files (122 Python + 7 R + 1 SQL) + 20 deploy files (in deploy/)
+- ~37K LOC src, ~28K LOC tests
+- 1701 unit tests + 58 integration tests (all passing)
 - ruff: 0 errors
-- 2 domains: NFL (19 tables + 1 view, XGBoost), Crypto (BS + XGBoost + Platt, parquet)
+- 3 domains: NFL (19 tables + 1 view, XGBoost), Crypto (BS + XGBoost + Platt, parquet), Economics (rule-based, FRED)
 - Trained models: NFL v4 (92 features, 62.5% win acc, 0.677 AUC), Crypto v5 (33 features, 80.8% acc, 0.892 AUC)
 - Correlation-aware Kelly sizing, FIFO mark-to-market P&L, signal immutability
-- Production deploy infra: 8 systemd units, post-receive hook, bootstraps (full + crypto-only), PG tuning
+- Production deploy infra: 9 systemd units, post-receive hook, bootstraps (full + crypto-only + Debian), PG tuning
 - Crypto deploy: service decoupled from PG, config.paper-crypto.toml, bootstrap-crypto.sh (no PG/R/NFL)
 - Console output: BUY YES/NO labels, fills/positions in header, contextual no-signal messages
 - Production hardening: contract auto-rotation, PnL checkpointing, zero-signal alerts, shutdown order cancel
@@ -97,4 +99,6 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 - Observability (session 23): signal metadata in JSONL, settlement-outcome pairing, calibration analysis (ECE), per-asset/daily P&L, data freshness warnings
 - **Integrations (session 26)**: `SibylMLflowTracker` in `integrations/mlflow_tracking.py` (experiment tracking, install mlflow separately — conflicts with pyarrow>=23), `DuckDBQueryEngine` in `integrations/duckdb_store.py` (parquet analytics with predicate pushdown, SQL LEAD() batch labels), Prefect flows in `integrations/prefect_flows.py` (3 flows: crypto-data, crypto-train, crypto-daily), optional deps: `sibyl[prefect]`, `sibyl[duckdb]`
 - **Session 27**: DuckDB fast path wired into crypto trainer `_generate_samples()` (2-3x speedup), NFL trainer gains feature pruning + hyperparameter tuning (parity with crypto), monitoring modules (calibration_tracker, performance_dashboard) refactored for testability + 26 new tests, bootstrap/deploy configs updated to v5, crypto v5 trained (80.8% acc, 0.892 AUC, 33 features after pruning 20/53)
-- **Session 28**: Local model registry (`src/sibyl/models/registry.py`) — JSON-backed catalog of all 6 models, CLI commands (`sibyl model list/show/compare/promote/scan`), auto-registration from training pipeline, +38 tests
+- **Session 28**: Local model registry
+- **Session 29**: Fixed 9 mypy CI errors (no-any-return, call-overload, arg-type) across 5 files; deploy count 18→20 (Debian bootstrap + systemd service) (`src/sibyl/models/registry.py`) — JSON-backed catalog of all 6 models, CLI commands (`sibyl model list/show/compare/promote/scan`), auto-registration from training pipeline, +38 tests
+- **Session 30**: Market expansion — 3 new crypto microstructure features (IBS, return_skewness, sma_cross → 56 total), new Economics domain (parser, rule-based model, 17-feature extractor, plugin, contract generator), shared calendar module refactored from crypto, FRED data wiring in factory, paper trading config, +76 tests

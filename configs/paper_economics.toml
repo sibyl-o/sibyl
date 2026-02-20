@@ -1,0 +1,56 @@
+# Sibyl -- Economics Paper Trading Config
+# Usage: uv run sibyl run --paper --config configs/paper_economics.toml --domain economics
+#
+# Requires: FRED_API_KEY in .env (free: https://fred.stlouisfed.org/docs/api/api_key.html)
+# Macro data: run `sibyl fetch-data` first, or factory will fetch on startup.
+
+paper_mode = true
+
+[risk]
+bankroll_cents = 1_000_000      # $10,000 paper bankroll
+max_daily_loss_pct = 0.05       # Tighter than crypto — macro events are infrequent
+max_drawdown_pct = 0.08
+max_consecutive_errors = 10
+max_total_exposure_pct = 0.30   # Lower exposure — fewer contracts available
+max_position_pct = 0.10
+enforce_feature_health = false
+enforce_kill_switch = true
+enforce_position_limits = true
+
+[strategy.directional]
+enabled = true
+min_edge_cents = 5
+max_contracts_per_signal = 50
+kelly_fraction_cap = 0.10       # Conservative — rule-based model has lower confidence
+use_meta_labeling = false
+min_meta_prob = 0.40
+prediction_cache_seconds = 300  # 5 min cache — macro data changes slowly
+cooldown_seconds = 300          # 5 min cooldown — no need for rapid re-evaluation
+group_kelly_cap = 0.10
+portfolio_kelly_cap = 0.15
+cross_group_correlation = 0.50  # Moderate correlation between macro indicators
+
+[monitoring]
+log_trades = true
+log_dir = "logs/trading"
+
+[domains.economics]
+enabled = true
+model_dir = ""                  # Rule-based model — no model directory needed
+data_dir = "data/crypto"        # Shares FRED parquet with crypto pipeline
+
+[trader]
+mode = "paper"
+poll_interval_seconds = 60.0    # 1 min poll — macro contracts don't need sub-minute updates
+checkpoint_path = "data/paper_economics_state.json"
+empty_cycle_warn_threshold = 20
+
+# Economics contract IDs — typical Kalshi macro contracts
+# These are manually specified since economics doesn't auto-generate contracts
+contract_ids = [
+    "KXRATECUTCOUNT-26DEC31",
+    "KXCPI-26MAR",
+    "KXCPI-26APR",
+    "KXGDP-26Q1",
+    "KXPAYROLLS-26MAR",
+]
