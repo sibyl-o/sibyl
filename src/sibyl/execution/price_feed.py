@@ -65,6 +65,17 @@ class PaperPriceFeed:
         self._price_service = price_service
         self._registry = registry
 
+    async def refresh_assets(self, assets: list[str] | None = None) -> None:
+        """Refresh spot data for specified assets regardless of contract list.
+
+        Use this to bootstrap price data when no contracts exist yet.
+        """
+        for asset in (assets or ["BTC", "ETH"]):
+            try:
+                await self._price_service.refresh(asset)
+            except Exception:
+                logger.debug("Asset refresh failed for %s", asset, exc_info=True)
+
     async def update(self, contract_ids: list[str]) -> None:
         """Update paper contract prices based on current spot data.
 

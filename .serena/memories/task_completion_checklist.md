@@ -6,7 +6,7 @@ When a coding task is completed, run these steps in order:
    ```bash
    uv run pytest tests/ -q
    ```
-   Unit tests only (integration excluded by default via addopts). Current count: 1625 unit + 58 integration (all passing).
+   Unit tests only (integration excluded by default via addopts). Current count: 2090 unit + 58 integration (all passing).
    For all tests: `uv run pytest tests/ -o "addopts=" -q`
 
 2. **Check imports**:
@@ -88,7 +88,7 @@ When a coding task is completed, run these steps in order:
 - +33 new tests (14 calibration, 12 dashboard, 3 DuckDB parity, 4 NFL tuning/pruning)
 - Bootstrap/deploy configs: crypto_v3 → crypto_v5
 - **Crypto v5 trained**: 80.8% acc, 0.892 AUC, 33 features (pruned 20/53), tuned (depth=5, gamma=0.5, mcw=3)
-- Test count: 1625 unit + 58 integration (all passing)
+- Test count: 1625 unit + 58 integration → grew to 1701 unit by session 30
 
 ---
 
@@ -99,4 +99,4 @@ When a coding task is completed, run these steps in order:
 - Training auto-registers new models as `experimental`
 - `models/registry.json`: catalogs all 6 models with full metadata
 - +38 tests in `tests/unit/models/test_registry.py`
-- Test count: 1625 unit + 58 integration (all passing)
+- Test count: 2090 unit + 58 integration (all passing, as of session 34)

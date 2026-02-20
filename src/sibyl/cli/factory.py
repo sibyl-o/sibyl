@@ -419,7 +419,14 @@ def create_live_trader(
             for asset in ("BTC", "ETH"):
                 prices = crypto_price_service.get_prices(asset, lookback_bars=1)
                 if prices.empty:
-                    asyncio.run(crypto_price_service.refresh(asset))
+                    try:
+                        asyncio.run(crypto_price_service.refresh(asset))
+                    except Exception:
+                        logger.warning(
+                            "Bootstrap fetch failed for %s (%s interval). "
+                            "Trader will attempt recovery via contract refresh loop.",
+                            asset, interval, exc_info=True,
+                        )
 
     registry = create_domain_registry(
         config, domain_names, price_service=crypto_price_service,
@@ -494,19 +501,27 @@ def create_live_trader(
                     len(contract_ids),
                     {k: f"${v:,.0f}" for k, v in spot_prices.items()},
                 )
+            else:
+                logger.critical(
+                    "No spot prices available for crypto paper contracts. "
+                    "Trader will start with 0 contracts and attempt "
+                    "recovery via contract refresh loop. "
+                    "Run 'sibyl fetch-data' first or check network connectivity.",
+                )
 
-                # Build refresher callback for periodic rotation
-                def _make_refresher(svc):
-                    def _refresh():
-                        spots = {}
-                        for a in ("BTC", "ETH"):
-                            p = svc.get_prices(a, lookback_bars=1)
-                            if not p.empty:
-                                spots[a] = float(p["close"].iloc[-1])
-                        return generate_paper_contracts(spots) if spots else []
-                    return _refresh
+            # Always create refresher so the contract refresh loop can
+            # recover from a failed bootstrap (empty price cache at startup)
+            def _make_refresher(svc):
+                def _refresh():
+                    spots = {}
+                    for a in ("BTC", "ETH"):
+                        p = svc.get_prices(a, lookback_bars=1)
+                        if not p.empty:
+                            spots[a] = float(p["close"].iloc[-1])
+                    return generate_paper_contracts(spots) if spots else []
+                return _refresh
 
-                contract_refresher = _make_refresher(crypto_price_service)
+            contract_refresher = _make_refresher(crypto_price_service)
 
     # Auto-generate economics contracts if enabled
     if paper and "economics" in domain_names:

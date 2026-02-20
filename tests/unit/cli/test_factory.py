@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from unittest.mock import MagicMock, patch
+
+import pandas as pd
 import pytest
 
 from sibyl.cli.factory import (
@@ -162,3 +165,133 @@ class TestCreateLiveTrader:
         assert trader._drawdown_monitor is not None
         assert trader._trade_logger is not None
         assert trader._alert_manager is not None
+
+
+class TestCryptoBootstrapRecovery:
+    """Tests for crypto paper trading bootstrap failure handling.
+
+    These test the bootstrap logic by patching at the source modules where
+    classes are defined, since factory.py uses deferred imports inside the
+    function body.
+    """
+
+    def _crypto_cfg(self, **extra_domain) -> SibylConfig:
+        """Create config for crypto paper trading."""
+        domain_extra = {"price_interval": "1h", **extra_domain}
+        return SibylConfig(
+            risk=RiskConfig(bankroll_cents=50_000),
+            domains={
+                "crypto": DomainConfig(
+                    enabled=True,
+                    model_dir="models/crypto_v6",
+                    extra=domain_extra,
+                ),
+            },
+            trader=TraderConfig(
+                mode="paper",
+                contract_ids=[],
+                auto_generate_contracts=True,
+            ),
+        )
+
+    @patch("sibyl.domains.crypto.data.store.CryptoDataStore")
+    @patch("sibyl.domains.crypto.data.fetcher.CryptoDataFetcher")
+    @patch("sibyl.domains.crypto.data.price_service.CryptoPriceService")
+    def test_bootstrap_fetch_error_does_not_crash(
+        self, mock_svc_cls, mock_fetcher_cls, mock_store_cls,
+    ):
+        """If bootstrap fetch fails, create_live_trader still returns a trader."""
+        mock_svc = MagicMock()
+        mock_svc_cls.return_value = mock_svc
+        mock_svc.get_prices.return_value = pd.DataFrame(
+            columns=["timestamp", "open", "high", "low", "close", "volume"],
+        )
+
+        # refresh() raises (simulates Binance down)
+        async def _fail(asset):
+            raise ConnectionError("Binance unreachable")
+
+        mock_svc.refresh = _fail
+        mock_svc.preload = MagicMock()
+        mock_svc.preload_supplementary = MagicMock()
+
+        cfg = self._crypto_cfg()
+        # Should NOT raise — bootstrap failure is caught
+        trader = create_live_trader(cfg, domain="crypto", paper=True)
+        assert isinstance(trader, LiveTrader)
+        # Contracts should be empty (no data available)
+        assert trader._config.contract_ids == []
+        # But refresher should be set for recovery
+        assert trader._contract_refresher is not None
+
+    @patch("sibyl.domains.crypto.data.store.CryptoDataStore")
+    @patch("sibyl.domains.crypto.data.fetcher.CryptoDataFetcher")
+    @patch("sibyl.domains.crypto.data.price_service.CryptoPriceService")
+    def test_bootstrap_success_generates_contracts(
+        self, mock_svc_cls, mock_fetcher_cls, mock_store_cls,
+    ):
+        """When bootstrap succeeds, contracts are auto-generated."""
+        mock_svc = MagicMock()
+        mock_svc_cls.return_value = mock_svc
+
+        # First call (bootstrap check): empty → triggers fetch
+        # After fetch: return price data
+        call_count = [0]
+
+        def _get_prices(asset, lookback_bars=100):
+            call_count[0] += 1
+            if call_count[0] <= 2:
+                # First 2 calls: bootstrap check — empty
+                return pd.DataFrame(
+                    columns=["timestamp", "open", "high", "low", "close", "volume"],
+                )
+            # After bootstrap: return data
+            return pd.DataFrame({
+                "timestamp": pd.to_datetime(["2026-02-15"]),
+                "open": [95000.0], "high": [96000.0], "low": [94000.0],
+                "close": [95000.0], "volume": [1000.0],
+            })
+
+        mock_svc.get_prices = _get_prices
+        mock_svc.preload = MagicMock()
+        mock_svc.preload_supplementary = MagicMock()
+
+        async def _refresh_ok(asset):
+            return 100
+
+        mock_svc.refresh = _refresh_ok
+
+        cfg = self._crypto_cfg()
+        trader = create_live_trader(cfg, domain="crypto", paper=True)
+        assert isinstance(trader, LiveTrader)
+        # Contracts should be generated from spot prices
+        assert len(trader._config.contract_ids) > 0
+
+    @patch("sibyl.domains.crypto.data.store.CryptoDataStore")
+    @patch("sibyl.domains.crypto.data.fetcher.CryptoDataFetcher")
+    @patch("sibyl.domains.crypto.data.price_service.CryptoPriceService")
+    def test_refresher_always_created_even_on_empty_prices(
+        self, mock_svc_cls, mock_fetcher_cls, mock_store_cls,
+    ):
+        """Refresher callback is created even when bootstrap has no price data."""
+        mock_svc = MagicMock()
+        mock_svc_cls.return_value = mock_svc
+        mock_svc.get_prices.return_value = pd.DataFrame(
+            columns=["timestamp", "open", "high", "low", "close", "volume"],
+        )
+        mock_svc.preload = MagicMock()
+        mock_svc.preload_supplementary = MagicMock()
+
+        async def _refresh_ok(asset):
+            return 0
+
+        mock_svc.refresh = _refresh_ok
+
+        cfg = self._crypto_cfg()
+        trader = create_live_trader(cfg, domain="crypto", paper=True)
+
+        # Key assertion: refresher is set even though no contracts generated
+        assert trader._contract_refresher is not None
+        # And calling it returns [] since prices are still empty
+        result = trader._contract_refresher()
+        assert result == []

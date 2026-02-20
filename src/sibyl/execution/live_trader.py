@@ -539,6 +539,15 @@ class LiveTrader:
                     break
 
                 if self._contract_refresher is not None:
+                    # If we have no contracts, proactively refresh price data
+                    # to break the bootstrap deadlock: empty contracts → no
+                    # price_feed refresh → no prices → refresher returns []
+                    if not self._config.contract_ids and self._price_feed is not None:
+                        logger.info(
+                            "No contracts — refreshing price data for recovery",
+                        )
+                        await self._price_feed.refresh_assets()
+
                     new_ids = self._contract_refresher()
                     if new_ids:
                         old_count = len(self._config.contract_ids)

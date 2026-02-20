@@ -212,17 +212,30 @@ class DirectionalStrategy(TradingStrategy):
 
         # Skip signals on expired/zero-confidence contracts
         if prediction.confidence <= 0.0:
+            logger.debug("%s: skipped (confidence=%.3f)", contract_id, prediction.confidence)
             return []
 
         # Get market price (mid-point or last trade)
         market_price_cents = self._get_market_price(market_data, orderbook)
         if market_price_cents is None:
+            logger.debug(
+                "%s: no market price (last=%s, bid=%s, ask=%s)",
+                contract_id,
+                market_data.last_price_cents,
+                market_data.yes_bid_cents,
+                market_data.yes_ask_cents,
+            )
             return []
 
         # Calculate edge
         model_prob = prediction.probability
         model_prob_cents = round(model_prob * 100)
         edge_cents = model_prob_cents - market_price_cents
+        logger.debug(
+            "%s: model=%d¢ market=%d¢ edge=%+d¢ type=%s conf=%.2f",
+            contract_id, model_prob_cents, market_price_cents, edge_cents,
+            prediction.full_output.get("model_type", "?"), prediction.confidence,
+        )
 
         # Check for exit signals BEFORE cooldown (exits should be immediate)
         exit_signal = self._check_exit(
