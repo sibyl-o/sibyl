@@ -126,6 +126,12 @@ class DirectionalConfig(StrategyConfig):
     maker_requote_aggression_cents: int = 1   # Price improvement per requote
     maker_max_requotes: int = 3               # Max requotes before giving up
 
+    # Calibration regime gate: skip or scale signals in poorly-calibrated buckets
+    calibration_regime_filter: bool = False
+    calibration_audit_path: str = ""           # Path to calibration audit JSON
+    overconfident_scale: float = 0.5           # Scale quantity for overconfident buckets
+    underconfident_scale: float = 0.5          # Scale quantity for underconfident buckets
+
 
 @dataclass
 class CachedPrediction:
@@ -195,6 +201,24 @@ class DirectionalStrategy(TradingStrategy):
 
         # Correlation-aware Kelly: tracks Kelly allocation per group per cycle
         self._group_kelly_used: dict[str, float] = {}
+
+        # Calibration regime gate
+        self._regime_map: dict[str, str] = {}
+        if cfg.calibration_regime_filter and cfg.calibration_audit_path:
+            try:
+                from sibyl.monitoring.calibration_audit import load_regime_map
+
+                self._regime_map = load_regime_map(cfg.calibration_audit_path)
+                logger.info(
+                    "Loaded calibration regime map from %s (%d buckets)",
+                    cfg.calibration_audit_path, len(self._regime_map),
+                )
+            except Exception:
+                logger.warning(
+                    "Failed to load calibration audit from %s, regime gate disabled",
+                    cfg.calibration_audit_path,
+                    exc_info=True,
+                )
 
     @property
     def name(self) -> str:
@@ -321,6 +345,25 @@ class DirectionalStrategy(TradingStrategy):
             market_price_cents, side.value,
         )
 
+        # Calibration regime gate: scale down if model is in a poorly-calibrated bucket
+        regime_scale = 1.0
+        if self._regime_map and self._config.calibration_regime_filter:
+            from sibyl.monitoring.calibration_audit import get_regime_for_prob
+
+            regime = get_regime_for_prob(prediction.probability, self._regime_map)
+            if regime == "overconfident":
+                regime_scale = self._config.overconfident_scale
+                logger.debug(
+                    "%s: overconfident regime at p=%.2f, scaling %.1fx",
+                    contract_id, prediction.probability, regime_scale,
+                )
+            elif regime == "underconfident":
+                regime_scale = self._config.underconfident_scale
+                logger.debug(
+                    "%s: underconfident regime at p=%.2f, scaling %.1fx",
+                    contract_id, prediction.probability, regime_scale,
+                )
+
         # Skip if already holding a position on this contract+side
         if positions:
             for pos in positions:
@@ -362,6 +405,10 @@ class DirectionalStrategy(TradingStrategy):
             prob_lower=prob_lower,
             prob_upper=prob_upper,
         )
+        # Apply calibration regime scaling
+        if regime_scale < 1.0:
+            quantity = max(1, round(quantity * regime_scale))
+
         if quantity <= 0:
             return []
 

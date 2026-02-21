@@ -210,7 +210,20 @@ def create_domain_plugin(
             nhl_plugin.configure({"model_dir": domain_cfg.model_dir, **domain_cfg.extra})
         return nhl_plugin
 
-    raise ValueError(f"Unknown domain: {domain!r}. Valid: nfl, crypto, economics, mlb, nhl")
+    if domain == "weather":
+        from sibyl.domains.weather.plugin import WeatherDomainPlugin
+
+        domain_cfg = config.domains.get("weather")
+        weather_plugin = WeatherDomainPlugin(
+            model_dir=domain_cfg.model_dir if domain_cfg else "",
+        )
+        if domain_cfg:
+            weather_plugin.configure({"model_dir": domain_cfg.model_dir, **domain_cfg.extra})
+        return weather_plugin
+
+    raise ValueError(
+        f"Unknown domain: {domain!r}. Valid: nfl, crypto, economics, mlb, nhl, weather"
+    )
 
 
 def create_domain_registry(
@@ -353,9 +366,17 @@ def create_strategy(
         )
         return HybridStrategy(config=hc, registry=registry)
 
+    if name == "longshot_fader":
+        from sibyl.trading.longshot_fader import LongshotFaderConfig, LongshotFaderStrategy
+
+        lf_cfg = LongshotFaderConfig(
+            bankroll_cents=config.risk.bankroll_cents,
+        )
+        return LongshotFaderStrategy(config=lf_cfg)
+
     raise ValueError(
         f"Unknown strategy: {name!r}. "
-        "Valid: directional, market_maker, arbitrage, stat_arb, hybrid"
+        "Valid: directional, market_maker, arbitrage, stat_arb, hybrid, longshot_fader"
     )
 
 

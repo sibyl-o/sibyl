@@ -1,0 +1,117 @@
+"""Tests for WeatherContractParser."""
+
+from __future__ import annotations
+
+import pytest
+
+from sibyl.domains.weather.parser import WeatherContractParser
+
+
+@pytest.fixture
+def parser() -> WeatherContractParser:
+    return WeatherContractParser()
+
+
+class TestCanHandle:
+    def test_daily_high(self, parser: WeatherContractParser) -> None:
+        assert parser.can_handle("KXHIGH-26JAN15-CHI-T35")
+
+    def test_daily_low(self, parser: WeatherContractParser) -> None:
+        assert parser.can_handle("KXLOW-26JAN15-NYC-T20")
+
+    def test_snowfall(self, parser: WeatherContractParser) -> None:
+        assert parser.can_handle("KXSNOW-26JAN15-CHI-S6")
+
+    def test_non_weather(self, parser: WeatherContractParser) -> None:
+        assert not parser.can_handle("KXNFL-26-AFC-KC")
+        assert not parser.can_handle("KXBTC-26JAN15-B60000")
+
+    def test_case_insensitive(self, parser: WeatherContractParser) -> None:
+        assert parser.can_handle("kxhigh-26jan15-chi-t35")
+
+
+class TestParseDailyHigh:
+    def test_basic(self, parser: WeatherContractParser) -> None:
+        meta = parser.parse("KXHIGH-26JAN15-CHI-T35")
+        assert meta is not None
+        assert meta.domain == "weather"
+        assert meta.contract_type == "daily_high"
+        assert meta.extra["city"] == "CHI"
+        assert meta.extra["threshold"] == 35
+        assert meta.extra["target_date"] == "2026-01-15"
+
+    def test_negative_threshold(self, parser: WeatherContractParser) -> None:
+        meta = parser.parse("KXHIGH-26JAN15-MSP-T-10")
+        assert meta is not None
+        assert meta.extra["threshold"] == -10
+
+    def test_summer_date(self, parser: WeatherContractParser) -> None:
+        meta = parser.parse("KXHIGH-26JUL04-PHX-T115")
+        assert meta is not None
+        assert meta.extra["target_date"] == "2026-07-04"
+        assert meta.extra["threshold"] == 115
+
+    def test_game_key(self, parser: WeatherContractParser) -> None:
+        meta = parser.parse("KXHIGH-26FEB28-DEN-T50")
+        assert meta is not None
+        assert "2026-02-28-DEN-daily_high-T50" == meta.extra["game_key"]
+
+
+class TestParseDailyLow:
+    def test_basic(self, parser: WeatherContractParser) -> None:
+        meta = parser.parse("KXLOW-26JAN15-NYC-T20")
+        assert meta is not None
+        assert meta.domain == "weather"
+        assert meta.contract_type == "daily_low"
+        assert meta.extra["city"] == "NYC"
+        assert meta.extra["threshold"] == 20
+
+    def test_negative_threshold(self, parser: WeatherContractParser) -> None:
+        meta = parser.parse("KXLOW-26DEC25-CHI-T-5")
+        assert meta is not None
+        assert meta.extra["threshold"] == -5
+
+
+class TestParseSnowfall:
+    def test_basic(self, parser: WeatherContractParser) -> None:
+        meta = parser.parse("KXSNOW-26JAN15-CHI-S6")
+        assert meta is not None
+        assert meta.domain == "weather"
+        assert meta.contract_type == "snowfall"
+        assert meta.extra["city"] == "CHI"
+        assert meta.extra["threshold"] == 6.0
+
+    def test_fractional(self, parser: WeatherContractParser) -> None:
+        meta = parser.parse("KXSNOW-26FEB01-BOS-S2.5")
+        assert meta is not None
+        assert meta.extra["threshold"] == 2.5
+
+
+class TestParseInvalid:
+    def test_non_weather_returns_none(self, parser: WeatherContractParser) -> None:
+        assert parser.parse("KXNFL-26-AFC-KC") is None
+
+    def test_malformed_high(self, parser: WeatherContractParser) -> None:
+        assert parser.parse("KXHIGH-BAD") is None
+
+    def test_missing_threshold(self, parser: WeatherContractParser) -> None:
+        assert parser.parse("KXHIGH-26JAN15-CHI") is None
+
+
+class TestAllMonths:
+    """Verify all 12 month abbreviations parse correctly."""
+
+    @pytest.mark.parametrize(
+        "month,expected",
+        [
+            ("JAN", 1), ("FEB", 2), ("MAR", 3), ("APR", 4),
+            ("MAY", 5), ("JUN", 6), ("JUL", 7), ("AUG", 8),
+            ("SEP", 9), ("OCT", 10), ("NOV", 11), ("DEC", 12),
+        ],
+    )
+    def test_month_parsing(
+        self, parser: WeatherContractParser, month: str, expected: int,
+    ) -> None:
+        meta = parser.parse(f"KXHIGH-26{month}15-NYC-T50")
+        assert meta is not None
+        assert meta.extra["target_date"] == f"2026-{expected:02d}-15"

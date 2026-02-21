@@ -1580,6 +1580,130 @@ def arb(
 
 
 @app.command()
+def calibrate(
+    domain: str = typer.Argument("crypto", help="Domain to audit"),
+    output: str | None = typer.Option(
+        None, "-o", "--output", help="Save audit JSON for regime gate loading",
+    ),
+    bins: int = typer.Option(10, help="Number of calibration bins"),
+    data_dir: str = typer.Option("data/crypto", help="Data directory (crypto)"),
+    start_year: int = typer.Option(2022, help="Backtest start year"),
+    end_year: int = typer.Option(2025, help="Backtest end year"),
+) -> None:
+    """Run calibration audit on backtest predictions for a domain."""
+    from sibyl.monitoring.calibration_audit import CalibrationAuditor
+
+    console.print(f"[bold green]Sibyl Calibration Audit[/] — {domain.upper()} domain")
+    console.print()
+
+    auditor = CalibrationAuditor()
+
+    if domain == "crypto":
+        _calibrate_crypto(auditor, data_dir, start_year, end_year, bins, output)
+    elif domain == "nfl":
+        _calibrate_nfl(auditor, start_year, end_year, bins, output)
+    else:
+        console.print(
+            f"[yellow]{domain} calibration not yet supported. "
+            f"Run a backtest first to generate predictions.[/]"
+        )
+        raise typer.Exit(1)
+
+
+def _calibrate_crypto(
+    auditor: Any,
+    data_dir: str,
+    start_year: int,
+    end_year: int,
+    bins: int,
+    output: str | None,
+) -> None:
+    """Run crypto calibration audit from backtest predictions."""
+    from sibyl.domains.crypto.backtest import CryptoBacktester
+
+    console.print("  Running backtest to collect predictions...")
+    backtester = CryptoBacktester(data_dir=data_dir)
+
+    try:
+        result = backtester.run(start_year=start_year, end_year=end_year)
+    except Exception as e:
+        console.print(f"[red]Backtest failed: {e}[/]")
+        raise typer.Exit(1) from e
+
+    if not result.all_ml_preds or not result.all_labels:
+        console.print("[red]No predictions collected from backtest.[/]")
+        raise typer.Exit(1)
+
+    audit = auditor.audit(
+        predictions=result.all_ml_preds,
+        outcomes=result.all_labels,
+        bins=bins,
+        domain="crypto",
+    )
+
+    console.print(auditor.format_report(audit))
+
+    if output:
+        audit.save(output)
+        console.print(f"\n[green]Audit saved to {output}[/]")
+
+
+def _calibrate_nfl(
+    auditor: Any,
+    start_year: int,
+    end_year: int,
+    bins: int,
+    output: str | None,
+) -> None:
+    """Run NFL calibration audit from backtest predictions."""
+    from sibyl.domains.nfl.backtest import NFLBacktester
+    from sibyl.domains.nfl.database import NFLDatabase
+
+    console.print("  Connecting to NFL database...")
+    try:
+        db = NFLDatabase()
+    except Exception as e:
+        console.print(f"[red]Cannot connect to NFL database: {e}[/]")
+        raise typer.Exit(1) from e
+
+    console.print("  Running backtest to collect predictions...")
+    backtester = NFLBacktester(db=db)
+    test_seasons = list(range(start_year, end_year + 1))
+
+    try:
+        report = backtester.run(train_start=start_year - 2, test_seasons=test_seasons)
+    except Exception as e:
+        console.print(f"[red]Backtest failed: {e}[/]")
+        raise typer.Exit(1) from e
+
+    # Extract predictions and outcomes from season reports
+    preds: list[float] = []
+    outcomes: list[bool] = []
+    for season_report in report.seasons:
+        for pred_entry in season_report.predictions:
+            if "probability" in pred_entry and "outcome" in pred_entry:
+                preds.append(pred_entry["probability"])
+                outcomes.append(bool(pred_entry["outcome"]))
+
+    if not preds:
+        console.print(
+            "[yellow]NFL backtest report does not expose per-prediction data. "
+            "Calibration audit requires individual predictions and outcomes.[/]"
+        )
+        raise typer.Exit(1)
+
+    audit = auditor.audit(
+        predictions=preds, outcomes=outcomes, bins=bins, domain="nfl",
+    )
+
+    console.print(auditor.format_report(audit))
+
+    if output:
+        audit.save(output)
+        console.print(f"\n[green]Audit saved to {output}[/]")
+
+
+@app.command()
 def markets(
     action: str = typer.Argument(help="Action: scan, event"),
     domain: str = typer.Option("nfl", help="Domain to scan"),

@@ -15,7 +15,7 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 ### Domain Plugin System
 - `DomainPlugin` ABC → `PredictionModel` + `ContractParser`
 - Contracts routed via `ContractParser.can_handle()`
-- Five domains: NFL (`domains/nfl/`), Crypto (`domains/crypto/`), Economics (`domains/economics/`), MLB (`domains/mlb/`), NHL (`domains/nhl/`)
+- Six domains: NFL (`domains/nfl/`), Crypto (`domains/crypto/`), Economics (`domains/economics/`), MLB (`domains/mlb/`), NHL (`domains/nhl/`), Weather (`domains/weather/`)
 
 ### Exchange Abstraction
 - `markets/` — ABCs (MarketClient, Order, Position)
@@ -75,7 +75,10 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 | `src/sibyl/domains/nhl/` | NHL domain: plugin, parser, XGBoost model (win/puck_line/total), trainer, 7 sub-extractors (~80+ features), DB (5 tables), NHL Stats API fetcher, ingestion |
 | `src/sibyl/research/` | Research registry: JSON-backed ML enhancement tracker (38 items across 9 categories), CLI commands |
 | `research/` | Research artifacts: registry.json (catalog), papers/ (12 topic notes), benchmarks/ (gitignored) |
-| `src/sibyl/cli/` | Typer CLI entry point, component factory, `sibyl markets` + `sibyl model` + `sibyl research` + `sibyl compare` + `sibyl arb` commands |
+| `src/sibyl/domains/weather/` | Weather domain: plugin, parser (KXHIGH/KXLOW/KXSNOW), GFS bias-corrected model, Open-Meteo + NWS fetchers, per-city bias correction |
+| `src/sibyl/domains/crypto/options_implied.py` | Options-implied probability: vertical spread, Z-score, touch prob, weighted consensus |
+| `src/sibyl/monitoring/calibration_audit.py` | Calibration audit: Brier decomposition, regime classification, ECE, `sibyl calibrate` CLI |
+| `src/sibyl/cli/` | Typer CLI entry point, component factory, `sibyl markets` + `sibyl model` + `sibyl research` + `sibyl compare` + `sibyl arb` + `sibyl calibrate` commands |
 | `src/sibyl/monitoring/report.py` | Performance reporting: checkpoint + trade log → summary stats |
 | `src/sibyl/models/` | Local model registry: JSON-backed catalog, lifecycle management (production/staging/deprecated/experimental) |
 | `src/sibyl/integrations/` | Optional integrations: MLflow tracking, DuckDB analytics, Prefect workflows |
@@ -104,12 +107,12 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 - Position retention: checkpoint positions merged into contract list on restore + refresh (prevents orphaned positions)
 - Auto-settlement: `_contract_settler` callback settles expired contracts at intrinsic value (side-aware, FIFO avg entry)
 
-## Stats (Sessions 1-35 + B1-B10 + C1-C7)
-- 204 source files (194 Python + 7 R + 3 SQL) + 20 deploy files (in deploy/)
-- ~53.7K LOC src, ~50.8K LOC tests
-- 3410 unit tests + 58 integration tests (all passing, 7 skipped)
+## Stats (Sessions 1-35 + B1-B10 + C1-C8)
+- 216 source files (206 Python + 7 R + 3 SQL) + 20 deploy files (in deploy/)
+- ~53.4K LOC src, ~52.4K LOC tests
+- 3544 unit tests + 58 integration tests (all passing, 7 skipped)
 - ruff: 0 errors
-- 5 domains: NFL (19 tables + 1 view, XGBoost), Crypto (BS + diverse ensemble [XGB+LGB+CB] + Platt + Beta + DirichletStacker + MetaLabeler + HMM regime, parquet), Economics (rule-based, FRED), MLB (6 tables, XGBoost, ~80 features), NHL (5 tables, XGBoost, ~80+ features)
+- 6 domains: NFL (19 tables + 1 view, XGBoost), Crypto (BS + diverse ensemble [XGB+LGB+CB] + Platt + Beta + DirichletStacker + MetaLabeler + HMM regime + options-implied 3rd expert, parquet), Economics (rule-based, FRED), MLB (6 tables, XGBoost, ~80 features), NHL (5 tables, XGBoost, ~80+ features), Weather (bias-corrected GFS, normal CDF, Open-Meteo + NWS)
 - Research registry: 38 ML enhancement items (19 implemented, 18 proposed, 1 implementing) across 4 priority phases, `sibyl research` CLI
 - Trained models: NFL v3 (418 features, 61.8% win acc, 0.661 AUC), Crypto v6 (36 features, 80.78% acc, 0.893 AUC)
 - Correlation-aware Kelly sizing, FIFO mark-to-market P&L, signal immutability
@@ -144,4 +147,5 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 - **Session C5**: Feature selection + denoising — BorutaSHAPSelector (learning/boruta_shap.py: shadow feature permutation, SHAP importance or XGBoost gain fallback, confirmed/rejected/tentative classification, shap>=0.43 optional dep), SavitzkyGolayDenoiser (domains/crypto/features/denoising.py: S-G polynomial smoothing on 23 noisy time-series features during training, NaN-safe interpolation, auto-adjusting window), +42 tests
 - **Session C6**: Execution alpha — maker positioning in DirectionalStrategy (passive BBO posting when spread >= threshold, Becker 2025 +2.24pp), stale order sweep in TradeExecutor (cancel-replace with progressive requoting, TrackedOrder extensions), CrossExchangeArbStrategy (Kalshi↔Polymarket arb detection, paired signals, leg fill tracking, per-exchange CostModel), lazy import via __getattr__ in trading/__init__.py, +50 tests
 - **Session C7**: Dual-client orchestration — DualExchangeExecutor (signal routing by target_exchange metadata to Kalshi/Polymarket TradeExecutors), ArbOrchestrator (async scan→execute→monitor loop, parallel scanners, risk-gated submission, stale pair unwinding), create_arb_trader() factory function, `sibyl arb` CLI command, CrossExchangeArbStrategyConfig in config schema, 4 registry status corrections (thompson-strategy/boruta-shap/meta-labeling/glicko2→implemented), +39 tests
+- **Session C8**: Strategy research implementation — CalibrationAuditor (Brier decomposition, regime classification, `sibyl calibrate` CLI), calibration regime gate in DirectionalStrategy, LongshotFaderStrategy (standalone bias fading, half-Kelly sizing), Weather domain (6th: GFS bias-corrected model, Open-Meteo + NWS fetchers, per-city BiasCorrector), OptionsImpliedCalculator (vertical spread + Z-score + touch probability, 3rd DirichletStacker expert), Becker dataset loader, +134 tests
 - **Session B9**: Registry audit + codebase fixes — 4 registry status corrections (adaptive-correlation/deep-ensemble/liquidity-scoring→implemented B7, drift-detection metadata), 4 new registry entries (dirichlet-stacking B5, feature-health-system B8, pca-drift-detection B3, per-model-tracker B2), MLB+NHL models wired to feature extractors (context-driven DataFrames, graceful fallback), backtest CLI extended to NFL, factory import logging. Registry now 38 items (19 implemented, 18 proposed, 1 implementing).

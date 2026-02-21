@@ -251,14 +251,25 @@ class CryptoPredictionModel(PredictionModel):
         if self._xgb_model is not None:
             result = self._predict_ml(metadata, **context)
             if result is not None:
-                # Combine with BS via Dirichlet stacker when available
+                # Combine with BS (and options if available) via Dirichlet stacker
                 if self._stacker is not None:
                     bs_result = self._predict_baseline(metadata, **context)
                     ml_prob = result["probability"]
                     bs_prob = bs_result["probability"]
+                    expert_probs: dict[str, float] = {
+                        "ml": ml_prob, "bs": bs_prob,
+                    }
+
+                    # Add options-implied expert if chain data is available
+                    options_prob = self._get_options_implied_prob(
+                        metadata, context,
+                    )
+                    if options_prob is not None:
+                        expert_probs["options"] = options_prob
+                        result["options_implied_prob"] = options_prob
+
                     combined = self._stacker.combine(
-                        {"ml": ml_prob, "bs": bs_prob},
-                        contract_id,
+                        expert_probs, contract_id,
                     )
                     result["probability"] = combined
                     result["model_type"] = "crypto_ml_stacked"
@@ -498,3 +509,57 @@ class CryptoPredictionModel(PredictionModel):
         delta = expiry - now
         days = delta.total_seconds() / 86400.0
         return max(0.0, days / 365.25)
+
+    def _get_options_implied_prob(
+        self,
+        metadata: ContractMetadata,
+        context: dict[str, Any],
+    ) -> float | None:
+        """Compute options-implied probability if chain data is available.
+
+        Gracefully returns None when no options data exists, allowing
+        the stacker to operate with just ML + BS experts.
+        """
+        chain_summaries = context.get("options_summaries")
+        implied_vol = context.get("implied_vol")
+
+        if chain_summaries is None and implied_vol is None:
+            return None
+
+        try:
+            from sibyl.domains.crypto.options_implied import OptionsImpliedCalculator
+
+            calc = OptionsImpliedCalculator()
+            asset = metadata.extra.get("asset", "BTC")
+            spot = self._spot_prices.get(asset, DEFAULT_BTC_PRICE)
+            strike = float(metadata.extra.get("strike", 0))
+            contract_type = metadata.contract_type
+
+            if strike <= 0 or spot <= 0:
+                return None
+
+            # Days to expiry
+            tte = self._time_to_expiry(metadata)
+            days = max(1, int(tte * 365.25))
+
+            result = calc.implied_prob(
+                spot=spot,
+                target=strike,
+                chain_summaries=chain_summaries,
+                iv=implied_vol if isinstance(implied_vol, float) else None,
+                days_to_expiry=days,
+            )
+
+            if result.n_methods == 0:
+                return None
+
+            # Invert for "price_below" contracts
+            prob = result.consensus
+            if contract_type == "price_below":
+                prob = 1.0 - prob
+
+            return prob
+
+        except Exception:
+            logger.debug("Options-implied probability failed", exc_info=True)
+            return None
