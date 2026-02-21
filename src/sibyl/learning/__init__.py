@@ -1,6 +1,7 @@
 """Online learning: Bayesian calibration, drift detection, settlement bus."""
 
 from sibyl.learning.beta_calibration import BetaCalibrator
+from sibyl.learning.boruta_shap import BorutaResult, BorutaSHAPSelector
 from sibyl.learning.dirichlet_stacker import DirichletStacker
 from sibyl.learning.economics_refit_trigger import EconomicsRefitTrigger
 from sibyl.learning.elo_refit_trigger import EloRefitTrigger
@@ -16,6 +17,8 @@ __all__ = [
     "BaseLearner",
     "BayesianRefitTrigger",
     "BetaCalibrator",
+    "BorutaResult",
+    "BorutaSHAPSelector",
     "DirichletStacker",
     "EconomicsRefitTrigger",
     "EloRefitTrigger",
