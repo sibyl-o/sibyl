@@ -145,6 +145,9 @@ Quick-reference for navigating the Sibyl codebase. All paths relative to `src/si
 | `PaperPriceFeed` | `execution/price_feed.py` | BS-derived contract prices for paper mode |
 | `ReconciliationEngine` | `execution/reconciliation.py` | Position reconciliation |
 | `MicropriceEstimator` | `execution/microprice.py` | Stoikov volume-weighted microprice from order book imbalance |
+| `DualExchangeExecutor` | `execution/dual_executor.py` | Routes signals to Kalshi/Polymarket TradeExecutor by target_exchange metadata |
+| `ArbOrchestrator` | `execution/arb_orchestrator.py` | Async scan→execute→monitor loop for cross-exchange arb |
+| `ArbOrchestratorConfig` | `execution/arb_orchestrator.py` | Config: scan_interval_seconds, enable_unwind |
 
 ## Markets & Exchanges (`markets/`, `exchanges/`)
 

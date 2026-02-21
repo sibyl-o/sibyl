@@ -55,7 +55,7 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 | `src/sibyl/markets/` | MarketClient ABC, Order, Position, OrderBook, paper client |
 | `src/sibyl/trading/` | Strategies (directional, market maker, hybrid, arbitrage, stat arb, cross-exchange arb), ThompsonStrategySelector |
 | `src/sibyl/risk/` | Kill switch, drawdown, position limits, feature health, liquidity gate, drift gate, risk manager |
-| `src/sibyl/execution/` | Trade executor (+ CostModel/DynamicCostModel slippage/fees + maker positioning + stale order sweep), live trader, reconciliation, price feed, microprice estimator |
+| `src/sibyl/execution/` | Trade executor (+ CostModel/DynamicCostModel slippage/fees + maker positioning + stale order sweep), live trader, dual exchange executor, arb orchestrator, reconciliation, price feed, microprice estimator |
 | `src/sibyl/monitoring/` | PnL tracker, trade logger (signal metadata, settlement events), alert manager, calibration, performance report (per-asset/daily/calibration/risk) |
 | `src/sibyl/agents/` | Trading validator, portfolio monitor, execution auditor |
 | `src/sibyl/exchanges/kalshi/` | Kalshi auth, client, schemas, websocket |
@@ -73,7 +73,7 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 | `src/sibyl/config/` | TOML config loader, schema (incl. TraderConfig) |
 | `src/sibyl/domains/mlb/` | MLB domain: plugin, parser, XGBoost model (win/spread/total), trainer, 6 sub-extractors (~80 features), DB (6 tables), API fetcher, Statcast, ingestion |
 | `src/sibyl/domains/nhl/` | NHL domain: plugin, parser, XGBoost model (win/puck_line/total), trainer, 7 sub-extractors (~80+ features), DB (5 tables), NHL Stats API fetcher, ingestion |
-| `src/sibyl/research/` | Research registry: JSON-backed ML enhancement tracker (37 items across 9 categories), CLI commands |
+| `src/sibyl/research/` | Research registry: JSON-backed ML enhancement tracker (38 items across 9 categories), CLI commands |
 | `research/` | Research artifacts: registry.json (catalog), papers/ (12 topic notes), benchmarks/ (gitignored) |
 | `src/sibyl/cli/` | Typer CLI entry point, component factory, `sibyl markets` + `sibyl model` + `sibyl research` + `sibyl compare` + `sibyl arb` commands |
 | `src/sibyl/monitoring/report.py` | Performance reporting: checkpoint + trade log → summary stats |
@@ -104,13 +104,13 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 - Position retention: checkpoint positions merged into contract list on restore + refresh (prevents orphaned positions)
 - Auto-settlement: `_contract_settler` callback settles expired contracts at intrinsic value (side-aware, FIFO avg entry)
 
-## Stats (Sessions 1-35 + B1-B10 + C1-C6)
-- 204 source files (194 Python + 7 R + 3 SQL) + 22 deploy files (in deploy/)
+## Stats (Sessions 1-35 + B1-B10 + C1-C7)
+- 204 source files (194 Python + 7 R + 3 SQL) + 20 deploy files (in deploy/)
 - ~53.7K LOC src, ~50.8K LOC tests
-- 3416 unit tests + 58 integration tests (all passing, 7 skipped)
+- 3410 unit tests + 58 integration tests (all passing, 7 skipped)
 - ruff: 0 errors
 - 5 domains: NFL (19 tables + 1 view, XGBoost), Crypto (BS + diverse ensemble [XGB+LGB+CB] + Platt + Beta + DirichletStacker + MetaLabeler + HMM regime, parquet), Economics (rule-based, FRED), MLB (6 tables, XGBoost, ~80 features), NHL (5 tables, XGBoost, ~80+ features)
-- Research registry: 37 ML enhancement items (15 implemented, 21 proposed, 1 implementing) across 4 priority phases, `sibyl research` CLI
+- Research registry: 38 ML enhancement items (19 implemented, 18 proposed, 1 implementing) across 4 priority phases, `sibyl research` CLI
 - Trained models: NFL v3 (418 features, 61.8% win acc, 0.661 AUC), Crypto v6 (36 features, 80.78% acc, 0.893 AUC)
 - Correlation-aware Kelly sizing, FIFO mark-to-market P&L, signal immutability
 - Production deploy infra: 9 systemd units, post-receive hook, bootstraps (full + crypto-only + Debian), PG tuning
@@ -143,4 +143,5 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 - **Session C4**: Strategy-level improvements — favorite-longshot bias filter (longshots <15¢ require 2x edge, favorites >85¢ reduced to 0.6x), YES/NO asymmetry correction (YES <10¢ penalized 2.5x, NO >90¢ bonus 0.5x via _compute_effective_min_edge()), DynamicCostModel (order-book-aware slippage: half_spread + linear market impact, extends CostModel), ThompsonStrategySelector (multi-armed bandit with Beta posteriors, SettlementBus subscriber, save/load JSON), +69 tests
 - **Session C5**: Feature selection + denoising — BorutaSHAPSelector (learning/boruta_shap.py: shadow feature permutation, SHAP importance or XGBoost gain fallback, confirmed/rejected/tentative classification, shap>=0.43 optional dep), SavitzkyGolayDenoiser (domains/crypto/features/denoising.py: S-G polynomial smoothing on 23 noisy time-series features during training, NaN-safe interpolation, auto-adjusting window), +42 tests
 - **Session C6**: Execution alpha — maker positioning in DirectionalStrategy (passive BBO posting when spread >= threshold, Becker 2025 +2.24pp), stale order sweep in TradeExecutor (cancel-replace with progressive requoting, TrackedOrder extensions), CrossExchangeArbStrategy (Kalshi↔Polymarket arb detection, paired signals, leg fill tracking, per-exchange CostModel), lazy import via __getattr__ in trading/__init__.py, +50 tests
-- **Session B9**: Registry audit + codebase fixes — 4 registry status corrections (adaptive-correlation/deep-ensemble/liquidity-scoring→implemented B7, drift-detection metadata), 4 new registry entries (dirichlet-stacking B5, feature-health-system B8, pca-drift-detection B3, per-model-tracker B2), MLB+NHL models wired to feature extractors (context-driven DataFrames, graceful fallback), backtest CLI extended to NFL, factory import logging. Registry now 37 items (15 implemented, 21 proposed, 1 implementing).
+- **Session C7**: Dual-client orchestration — DualExchangeExecutor (signal routing by target_exchange metadata to Kalshi/Polymarket TradeExecutors), ArbOrchestrator (async scan→execute→monitor loop, parallel scanners, risk-gated submission, stale pair unwinding), create_arb_trader() factory function, `sibyl arb` CLI command, CrossExchangeArbStrategyConfig in config schema, 4 registry status corrections (thompson-strategy/boruta-shap/meta-labeling/glicko2→implemented), +39 tests
+- **Session B9**: Registry audit + codebase fixes — 4 registry status corrections (adaptive-correlation/deep-ensemble/liquidity-scoring→implemented B7, drift-detection metadata), 4 new registry entries (dirichlet-stacking B5, feature-health-system B8, pca-drift-detection B3, per-model-tracker B2), MLB+NHL models wired to feature extractors (context-driven DataFrames, graceful fallback), backtest CLI extended to NFL, factory import logging. Registry now 38 items (19 implemented, 18 proposed, 1 implementing).

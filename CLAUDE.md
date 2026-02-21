@@ -38,7 +38,7 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | `src/sibyl/markets/` | MarketClient ABC, Order, Position, OrderBook, paper client |
 | `src/sibyl/trading/` | Strategies (directional, market maker, hybrid, arbitrage, stat arb, cross-exchange arb), ThompsonStrategySelector (multi-armed bandit strategy switching) |
 | `src/sibyl/risk/` | Kill switch, drawdown, position limits, feature health, liquidity gate, risk manager |
-| `src/sibyl/execution/` | Trade executor (+ CostModel/DynamicCostModel slippage/fees + maker positioning + stale order sweep), live trader, reconciliation, price feed, microprice estimator |
+| `src/sibyl/execution/` | Trade executor (+ CostModel/DynamicCostModel slippage/fees + maker positioning + stale order sweep), live trader, dual exchange executor, arb orchestrator, reconciliation, price feed, microprice estimator |
 | `src/sibyl/monitoring/` | PnL tracker, trade logger, alert manager, calibration, performance report |
 | `src/sibyl/agents/` | Trading validator, portfolio monitor, execution auditor |
 | `src/sibyl/exchanges/kalshi/` | Kalshi auth, client, schemas, websocket |
@@ -63,10 +63,10 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | `src/sibyl/domains/crypto/features/denoising.py` | Savitzky-Golay feature denoising: S-G polynomial smoothing on momentum/volatility/volume features during training (23 target features, window=7, poly=2) |
 | `src/sibyl/trading/_legacy_parsing.py` | Extracted NFL regex parsing for backwards compat |
 | `src/sibyl/models/` | Local model registry (JSON-backed catalog, lifecycle management, CLI commands) |
-| `src/sibyl/research/` | Research registry (JSON-backed ML enhancement tracker, 33 items across 9 categories, CLI commands) |
+| `src/sibyl/research/` | Research registry (JSON-backed ML enhancement tracker, 38 items across 9 categories, CLI commands) |
 | `research/` | Research artifacts: `registry.json` (catalog), `papers/` (12 topic notes), `benchmarks/` (gitignored) |
 | `src/sibyl/config/` | TOML config loader, schema (incl. TraderConfig) |
-| `src/sibyl/cli/` | Typer CLI entry point, component factory, `sibyl markets` + `sibyl model` + `sibyl research` + `sibyl compare` commands |
+| `src/sibyl/cli/` | Typer CLI entry point, component factory, `sibyl markets` + `sibyl model` + `sibyl research` + `sibyl compare` + `sibyl arb` commands |
 | `src/sibyl/monitoring/report.py` | Performance reporting: checkpoint + trade log → summary stats |
 | `src/sibyl/integrations/` | Optional integrations: MLflow tracking, DuckDB analytics, Prefect workflows |
 | `deploy/` | Production deploy: systemd units, post-receive hook, bootstraps (full + crypto-only + Debian), PG tuning |
@@ -100,7 +100,7 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 - `NFLBacktester` — walk-forward train/predict/evaluate with Kelly ROI and calibration
 - `CryptoPriceService` — rolling OHLCV cache for crypto spot data (parquet-backed)
 - `PaperPriceFeed` — BS-derived contract price updates for paper trading
-- `ResearchRegistry` — JSON-backed ML research tracker (33 items across 9 categories, dependency graph, benchmarks)
+- `ResearchRegistry` — JSON-backed ML research tracker (38 items across 9 categories, dependency graph, benchmarks)
 - `ResearchEntry` — dataclass: item_id, status lifecycle, code_targets, papers, benchmark results
 - `SettlementBus` — pub/sub for settlement events, subscribers implement `on_settlement(event)` protocol
 - `BayesianCalibrationTracker` — per-bucket Beta posteriors, adjusts model probabilities online after settlements
@@ -126,6 +126,10 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 - `CrossExchangeArbStrategy` — Kalshi↔Polymarket cross-exchange arbitrage: `scan_opportunities()` detects price divergences, emits paired signals with `arb_pair_id`, `on_fill()` tracks leg completion and profit
 - `CrossExchangeArbConfig` — arb config: min_edge_cents=5, max_contracts_per_leg=50, cooldown_seconds=10, per-exchange CostModel
 - `ArbLeg` / `ArbPair` — dataclasses for tracking individual legs and paired arb positions
+- `DualExchangeExecutor` — thin wrapper routing signals to Kalshi or Polymarket TradeExecutor by `metadata["target_exchange"]`, shared fill callback
+- `ArbOrchestrator` — async scan→execute→monitor loop: parallel scanner, registry update, strategy evaluation, risk-gated submission
+- `ArbOrchestratorConfig` — scan_interval_seconds, enable_unwind
+- `CrossExchangeArbStrategyConfig` — config schema: enabled, min_edge_cents, max_contracts_per_leg, cooldown_seconds, max_open_pairs, scan_interval_seconds
 
 ## Prices
 
@@ -205,10 +209,10 @@ Dev: pytest, ruff, mypy
 - nflfastR writes R `logical` → PostgreSQL `boolean` (not int) — UNION queries must match types
 - All R scripts use delete-season-then-insert pattern for idempotent loads
 
-## Stats (Sessions 1-35 + B1-B10 + C1-C6)
+## Stats (Sessions 1-35 + B1-B10 + C1-C7)
 
-- 204 source files (194 Python + 7 R + 3 SQL) + 22 deploy files, ~53.7K LOC src, ~50.8K LOC tests
-- 3416 unit tests + 58 integration tests (all passing, 7 skipped)
+- 204 source files (194 Python + 7 R + 3 SQL) + 20 deploy files, ~53.7K LOC src, ~50.8K LOC tests
+- 3410 unit tests + 58 integration tests (all passing, 7 skipped)
 - Integration tests excluded by default (`addopts`), opt-in via `uv run pytest -m integration`
 - ruff src/ tests/: 0 errors
 - 5 domains: NFL (19 DB tables + 1 view, XGBoost + 5-seed ensemble), Crypto (BS baseline + XGBoost + diverse ensemble (XGB+LGB+CB) + beta calibration + DirichletStacker + MetaLabeler, parquet store, EWMA correlation tracker), Economics (rule-based, FRED), MLB (6 DB tables, XGBoost win/spread/total + beta calibration, ~80 features), NHL (5 DB tables, XGBoost win/puck_line/total + beta calibration, ~80+ features, 7 sub-extractors)
@@ -230,8 +234,9 @@ Dev: pytest, ruff, mypy
 - Strategy-level improvements (C4): favorite-longshot bias filter (longshots <15¢ require 2x edge, favorites >85¢ reduced to 0.6x), YES/NO asymmetry correction (YES <10¢ penalized 2.5x, NO >90¢ bonus 0.5x), DynamicCostModel (order-book-aware slippage: half_spread + linear market impact), ThompsonStrategySelector (multi-armed bandit strategy switching, Beta posteriors, SettlementBus subscriber)
 - Feature selection + denoising (C5): BorutaSHAPSelector (shadow feature permutation, SHAP/gain importance, confirmed/rejected/tentative classification, shap>=0.43 optional dep), SavitzkyGolayDenoiser (S-G polynomial smoothing on 23 noisy time-series features during training, NaN-safe, auto-adjusting window)
 - Execution alpha (C6): maker positioning in DirectionalStrategy (passive BBO posting when spread >= threshold, +2.24pp structural per Becker 2025), stale order sweep in TradeExecutor (cancel-replace with progressive requoting), CrossExchangeArbStrategy (Kalshi↔Polymarket price divergence detection, paired signals, leg fill tracking)
+- Dual-client orchestration (C7): DualExchangeExecutor (signal routing by target_exchange metadata), ArbOrchestrator (async scan→execute→monitor loop, parallel scanners, risk-gated submission), `create_arb_trader()` factory, `sibyl arb` CLI command, CrossExchangeArbStrategyConfig in config schema, 4 registry status fixes (thompson-strategy/boruta-shap/meta-labeling/glicko2→implemented)
 - Integrations: MLflow experiment tracking, DuckDB query engine, Prefect workflow orchestration (all optional)
-- Research registry: 37 ML enhancement items tracked (15 implemented, 21 proposed, 1 implementing) across 4 priority phases and 9 categories, `sibyl research` CLI
+- Research registry: 38 ML enhancement items tracked (19 implemented, 18 proposed, 1 implementing) across 4 priority phases and 9 categories, `sibyl research` CLI
 
 ## Documentation Sync
 

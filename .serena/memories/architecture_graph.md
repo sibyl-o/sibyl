@@ -7,7 +7,7 @@
 | `DomainPlugin` | `NFLDomainPlugin`, `CryptoDomainPlugin`, `EconomicsDomainPlugin`, `MLBDomainPlugin`, `NHLDomainPlugin` | `domains/base.py` → `domains/{nfl,crypto,economics,mlb,nhl}/plugin.py` |
 | `ContractParser` | `NFLContractParser`, `CryptoContractParser`, `EconomicsContractParser`, `MLBContractParser`, `NHLContractParser` | `domains/base.py` → `domains/{nfl,crypto,economics,mlb,nhl}/parser.py` |
 | `PredictionModel` | `NFLPredictionModel`, `NFLFuturesModel`, `CryptoPredictionModel`, `EconomicsPredictionModel`, `MLBPredictionModel`, `NHLPredictionModel` | `domains/base.py` → `domains/{nfl,crypto,economics,mlb,nhl}/model.py` + `nfl/futures/model.py` |
-| `TradingStrategy` | `DirectionalStrategy`, `MarketMaker`, `HybridStrategy`, `ArbitrageStrategy`, `StatArbStrategy` | `trading/strategy.py` → `trading/{directional,market_maker,hybrid,arbitrage,stat_arb}.py` |
+| `TradingStrategy` | `DirectionalStrategy`, `MarketMaker`, `HybridStrategy`, `ArbitrageStrategy`, `StatArbStrategy`, `CrossExchangeArbStrategy` | `trading/strategy.py` → `trading/{directional,market_maker,hybrid,arbitrage,stat_arb,cross_exchange_arb}.py` |
 | `MarketClient` | `KalshiClient`, `PolymarketClient`, `PaperMarketClient` | `markets/base.py` → `exchanges/{kalshi,polymarket}/client.py` + `markets/paper_client.py` |
 
 ## LiveTrader Dependency Tree
@@ -43,6 +43,23 @@ LiveTrader (execution/live_trader.py)
     └── _contract_settler → domain-specific settlement
 ```
 
+## ArbOrchestrator Dependency Tree (C7)
+
+```
+ArbOrchestrator (execution/arb_orchestrator.py)
+├── DualExchangeExecutor (execution/dual_executor.py)
+│   ├── TradeExecutor [kalshi] (execution/trade_executor.py)
+│   └── TradeExecutor [polymarket] (execution/trade_executor.py)
+├── CrossExchangeArbStrategy (trading/cross_exchange_arb.py)
+├── UnifiedContractRegistry (domains/crypto/contract_registry.py)
+├── CryptoMarketScanner [kalshi] (domains/crypto/market_scanner.py)
+├── PolymarketCryptoScanner (domains/crypto/polymarket_scanner.py)
+├── RiskManager [shared with LiveTrader] (risk/risk_manager.py)
+└── AlertManager [shared with LiveTrader] (monitoring/alert_manager.py)
+```
+
+Runs alongside LiveTrader: `asyncio.gather(trader.run(), orchestrator.run())`
+
 ## Signal Flow Pipeline
 
 ```
@@ -69,6 +86,7 @@ MarketData (price_feed / exchange WS)
 | `create_exchange_client(config)` | MarketClient | "kalshi"/"polymarket"/"paper" |
 | `create_trader(config)` | LiveTrader | Full assembly: strategy + risk + executor + monitoring + callbacks |
 | `create_settlement_subscribers(domain_names, alert_manager)` | SettlementBus + subscribers | B3: PerModelTracker + CalibrationDriftDetector + domain refit triggers |
+| `create_arb_trader(config, domain, paper)` | (LiveTrader, ArbOrchestrator) | C7: dual-exchange arb mode with DualExchangeExecutor |
 | `_wire_economics_macro(plugin, config)` | — | Injects FRED data into economics plugin |
 | `_make_crypto_settler(plugin, pnl)` | Callable | Contract settlement callback for crypto domain |
 
@@ -83,6 +101,7 @@ SibylConfig (config/schema.py)
 ├── DomainConfig (domain name → extra config dict)
 ├── IntegrationsConfig
 │   └── MLflowConfig (tracking_uri, experiment_name)
+├── CrossExchangeArbStrategyConfig (enabled, min_edge_cents, max_contracts_per_leg, cooldown, max_open_pairs, scan_interval)
 └── LoggingConfig (level, file)
 ```
 
