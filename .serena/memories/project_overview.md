@@ -50,7 +50,7 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 | `src/sibyl/domains/nfl/backtest.py` | Walk-forward backtesting with Kelly ROI and calibration |
 | `src/sibyl/domains/crypto/` | Crypto domain: plugin, parser, BS+ML models, features, trainer, backtest, contract generator |
 | `src/sibyl/domains/crypto/data/` | Crypto data pipeline: OHLCV fetcher, derivatives/IV/macro fetchers, parquet store, price service |
-| `src/sibyl/domains/crypto/features/` | 67-feature extractor: core 31 (momentum, volatility, volume, regime, calendar, microstructure) + 13 Tier 1 (VRP, event calendar, cross-asset, S/R, contrarian) + 12 supplementary (derivatives, IV, macro, Fear & Greed opt-in) |
+| `src/sibyl/domains/crypto/features/` | ~80-feature extractor: core 31 (momentum, volatility, volume, regime, calendar, microstructure) + 13 Tier 1 (VRP, event calendar, cross-asset, S/R, contrarian) + 12 supplementary (derivatives, IV, macro, Fear & Greed opt-in) + C1 alpha (on-chain MVRV, stablecoin supply, expanded FRED, funding term structure, liquidation cascade, FOMC) + C2 alpha (GEX/gamma, IV skew, options expiry, HMM regime) |
 | `src/sibyl/domains/economics/` | Economics domain: plugin, parser, rule-based model, 17-feature extractor, contract generator |
 | `src/sibyl/domains/shared/` | Shared utilities: FOMC/CPI calendar (used by crypto + economics), Glicko-2 rating system (sport-agnostic) |
 | `src/sibyl/config/` | TOML config loader, schema (incl. TraderConfig) |
@@ -87,12 +87,12 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 - Position retention: checkpoint positions merged into contract list on restore + refresh (prevents orphaned positions)
 - Auto-settlement: `_contract_settler` callback settles expired contracts at intrinsic value (side-aware, FIFO avg entry)
 
-## Stats (Sessions 1-35 + B1-B9)
-- 196 source files (186 Python + 7 R + 3 SQL) + 20 deploy files (in deploy/)
-- ~51K LOC src, ~47K LOC tests
-- 3110 unit tests + 58 integration tests (all passing, 4 skipped)
+## Stats (Sessions 1-35 + B1-B10 + C1-C3)
+- 198 source files (188 Python + 7 R + 3 SQL) + 20 deploy files (in deploy/)
+- ~52K LOC src, ~48K LOC tests
+- 3210 unit tests + 58 integration tests (all passing, 7 skipped)
 - ruff: 0 errors
-- 5 domains: NFL (19 tables + 1 view, XGBoost), Crypto (BS + XGBoost + Platt + DirichletStacker, parquet), Economics (rule-based, FRED), MLB (6 tables, XGBoost, ~80 features), NHL (5 tables, XGBoost, ~80+ features)
+- 5 domains: NFL (19 tables + 1 view, XGBoost), Crypto (BS + diverse ensemble [XGB+LGB+CB] + Platt + Beta + DirichletStacker + MetaLabeler + HMM regime, parquet), Economics (rule-based, FRED), MLB (6 tables, XGBoost, ~80 features), NHL (5 tables, XGBoost, ~80+ features)
 - Research registry: 37 ML enhancement items (15 implemented, 21 proposed, 1 implementing) across 4 priority phases, `sibyl research` CLI
 - Trained models: NFL v3 (418 features, 61.8% win acc, 0.661 AUC), Crypto v6 (36 features, 80.78% acc, 0.893 AUC)
 - Correlation-aware Kelly sizing, FIFO mark-to-market P&L, signal immutability
@@ -121,4 +121,6 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 - **Session B8**: CTO audit — 7 critical fixes: HybridStrategy bounded Kelly, PositionLimits net exposure, FeatureHealthChecker wired in all 5 domains (get_feature_groups()), NaN→native XGBoost handling, risk layer reorder (KillSwitch→PositionLimits→Liquidity→FeatureHealth→DriftGate), CostModel slippage+fees (KALSHI_COSTS/POLYMARKET_COSTS), NFL EPA temporal safety verified, +70 tests
 - **Session B10**: Polymarket production readiness — cross-exchange contract matching (CanonicalContract, ContractMatcher with direction inversion), UnifiedContractRegistry, Polymarket Gamma API scanner, registry-backed Polymarket token parser, `sibyl compare` CLI, cross-exchange signal metadata, CostModel per exchange, credential validation, deploy configs, +105 tests
 - **Session C1**: Crypto pipeline fixes + new alpha — 4-way val split (val_es/val_cal_prune/val_cal_calibrate), decay halflife 180→60d, Baker-McHale n_effective 250→2000, dynamic BS realized vol, Venn-ABERS width monitoring, on-chain fetcher (Blockchain.com), DeFi fetcher (DeFi Llama), expanded FRED (5→9), funding term structure, liquidation cascade, FOMC features. Feature count 56→67, +46 tests
+- **Session C2**: Options/derivatives alpha + HMM regime — options_fetcher.py (Deribit GEX/gamma/max pain), options expiry features, IV skew features, HMMRegimeDetector (3-state bull/neutral/bear on returns+vol), feature count 67→~80, +54 tests
+- **Session C3**: Meta-labeling + ensemble diversification — MetaLabeler (2nd-level XGBoost, 12 domain-agnostic meta-features, P(trade profitable)), BaseLearner wrapper (unified XGB/LGB/CB interface with .meta.json sidecar), diverse ensemble (seeds 42-43 XGB, 44 XGB-shallow, 45 LGB, 46 CB with optional dep fallback), _compute_meta_prob() domain-agnostic, pyproject crypto-ml extras (hmmlearn+lightgbm+catboost), +54 tests
 - **Session B9**: Registry audit + codebase fixes — 4 registry status corrections (adaptive-correlation/deep-ensemble/liquidity-scoring→implemented B7, drift-detection metadata), 4 new registry entries (dirichlet-stacking B5, feature-health-system B8, pca-drift-detection B3, per-model-tracker B2), MLB+NHL models wired to feature extractors (context-driven DataFrames, graceful fallback), backtest CLI extended to NFL, factory import logging. Registry now 37 items (15 implemented, 21 proposed, 1 implementing).

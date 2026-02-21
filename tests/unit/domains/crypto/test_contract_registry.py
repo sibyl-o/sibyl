@@ -2,19 +2,18 @@
 
 from __future__ import annotations
 
+from sibyl.domains.base import ContractMetadata
+from sibyl.domains.crypto.contract_matcher import CanonicalContract
 from sibyl.domains.crypto.contract_registry import (
     ExchangeContractInfo,
     UnifiedContractEntry,
     UnifiedContractRegistry,
 )
-from sibyl.domains.crypto.contract_matcher import CanonicalContract
 from sibyl.domains.crypto.market_scanner import CryptoScanResult, CryptoScanSummary
 from sibyl.domains.crypto.polymarket_scanner import (
     PolymarketCryptoScanResult,
     PolymarketCryptoScanSummary,
 )
-from sibyl.domains.base import ContractMetadata
-
 
 # ---------------------------------------------------------------------------
 # ExchangeContractInfo / UnifiedContractEntry

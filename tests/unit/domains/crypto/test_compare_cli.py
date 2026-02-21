@@ -6,7 +6,6 @@ from typer.testing import CliRunner
 
 from sibyl.cli import app
 
-
 runner = CliRunner()
 
 

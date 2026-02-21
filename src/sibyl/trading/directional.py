@@ -610,11 +610,27 @@ class DirectionalStrategy(TradingStrategy):
     def _compute_meta_prob(
         self, full_output: dict[str, Any], market_price_cents: int
     ) -> float:
-        """Run meta-labeling classifier on this trade opportunity."""
+        """Run meta-labeling classifier on this trade opportunity.
+
+        Supports two interfaces:
+        - Domain-agnostic MetaLabeler (preferred): uses extract_meta_features()
+          to build meta-features from any domain's full_output dict.
+        - Legacy NFL path: uses compute_meta_features_from_prediction() for
+          backward compatibility with NFL-specific classifiers.
+        """
         if self._meta_classifier is None:
             return 1.0
 
         try:
+            # Domain-agnostic: MetaLabeler.extract_meta_features works
+            # with any domain's full_output dict
+            if hasattr(self._meta_classifier, "extract_meta_features"):
+                meta_features = self._meta_classifier.extract_meta_features(
+                    full_output, market_price_cents,
+                )
+                return float(self._meta_classifier.predict_proba(meta_features))
+
+            # Legacy NFL path (compute_meta_features_from_prediction)
             prediction_dict = {
                 "predicted_spread": full_output.get("home_spread", 0.0),
                 "probability": full_output.get("home_win_probability", 0.5),

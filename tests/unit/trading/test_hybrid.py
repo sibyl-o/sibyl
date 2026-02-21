@@ -428,7 +428,7 @@ class TestBoundedKelly:
         hybrid = _hybrid(bankroll_cents=100_000)
         # YES side: prob_lower=0.6, prob_upper=0.8, price=50
         full_yes = {"prob_lower": 0.60, "prob_upper": 0.80}
-        qty_yes = hybrid._compute_quantity(0.70, 50, 1.0, full_output=full_yes)
+        hybrid._compute_quantity(0.70, 50, 1.0, full_output=full_yes)
         # NO side (flipped): prob_lower=0.2, prob_upper=0.4, price=50
         # model_prob for NO = 0.3, which is < c=0.5 → no edge
         full_no = {"prob_lower": 0.20, "prob_upper": 0.40}

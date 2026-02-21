@@ -74,6 +74,7 @@ class CryptoPredictionModel(PredictionModel):
         self._venn_abers: Any = None
         self._stacker: Any = None
         self._ensemble_models: list[Any] = []
+        self._meta_labeler: Any = None
         self.calibration_tracker: BayesianCalibrationTracker | None = None
 
     def load(self) -> None:
@@ -132,16 +133,52 @@ class CryptoPredictionModel(PredictionModel):
                 else:
                     self._stacker = None
 
-                # Load ensemble models (seeds 42-46)
+                # Load ensemble models (seeds 42-46, diverse: XGBoost/LightGBM/CatBoost)
                 self._ensemble_models = []
                 for seed in [42, 43, 44, 45, 46]:
                     ens_path = Path(self._model_dir) / f"model_seed_{seed}.json"
+                    meta_path = ens_path.with_suffix(".meta.json")
                     if ens_path.exists():
-                        ens = xgb.XGBClassifier()
-                        ens.load_model(str(ens_path))
-                        self._ensemble_models.append(ens)
+                        if meta_path.exists():
+                            # New format: BaseLearner with type metadata
+                            try:
+                                from sibyl.learning.ensemble_base import BaseLearner
+
+                                learner = BaseLearner.load(ens_path)
+                                self._ensemble_models.append(learner)
+                            except ImportError:
+                                logger.debug(
+                                    "Could not load learner seed %d (missing dep)", seed
+                                )
+                        else:
+                            # Legacy format: raw XGBoost model file
+                            ens = xgb.XGBClassifier()
+                            ens.load_model(str(ens_path))
+                            self._ensemble_models.append(ens)
                 if len(self._ensemble_models) >= 2:
-                    logger.info("Ensemble loaded: %d models", len(self._ensemble_models))
+                    learner_types = []
+                    for m in self._ensemble_models:
+                        if hasattr(m, "learner_type"):
+                            learner_types.append(m.learner_type)
+                        else:
+                            learner_types.append("xgboost")
+                    type_counts: dict[str, int] = {}
+                    for lt in learner_types:
+                        type_counts[lt] = type_counts.get(lt, 0) + 1
+                    type_summary = ", ".join(f"{k}={v}" for k, v in type_counts.items())
+                    logger.info(
+                        "Ensemble loaded: %d models (%s)",
+                        len(self._ensemble_models), type_summary,
+                    )
+
+                # Load meta-labeler if available
+                meta_labeler_path = Path(self._model_dir) / "meta_labeler.json"
+                if meta_labeler_path.exists():
+                    from sibyl.learning.meta_labeler import MetaLabeler
+                    self._meta_labeler = MetaLabeler.load(meta_labeler_path)
+                    logger.info("Meta-labeler loaded from %s", meta_labeler_path)
+                else:
+                    self._meta_labeler = None
 
                 logger.info(
                     "Crypto ML model loaded from %s (%d features)",
@@ -168,6 +205,16 @@ class CryptoPredictionModel(PredictionModel):
         self._venn_abers = None
         self._stacker = None
         self._ensemble_models = []
+        self._meta_labeler = None
+
+    @property
+    def meta_labeler(self) -> Any:
+        """Return the loaded MetaLabeler, or None if not available.
+
+        Used by the factory to inject into DirectionalStrategy as the
+        meta_classifier for trade quality filtering.
+        """
+        return self._meta_labeler
 
     @property
     def is_ml(self) -> bool:

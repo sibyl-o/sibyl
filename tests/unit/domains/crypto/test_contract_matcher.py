@@ -8,12 +8,10 @@ from sibyl.domains.base import ContractMetadata
 from sibyl.domains.crypto.contract_matcher import (
     CanonicalContract,
     ContractMatcher,
-    MatchedContract,
     kalshi_to_canonical,
     polymarket_to_canonical,
 )
 from sibyl.domains.crypto.polymarket_scanner import PolymarketCryptoScanResult
-
 
 # ---------------------------------------------------------------------------
 # CanonicalContract
@@ -22,11 +20,17 @@ from sibyl.domains.crypto.polymarket_scanner import PolymarketCryptoScanResult
 
 class TestCanonicalContract:
     def test_match_key(self):
-        c = CanonicalContract(asset="BTC", strike=97000, expiry_date="2026-02-25", direction="above")
+        c = CanonicalContract(
+            asset="BTC", strike=97000,
+            expiry_date="2026-02-25", direction="above",
+        )
         assert c.match_key == "BTC:97000:2026-02-25:above"
 
     def test_frozen(self):
-        c = CanonicalContract(asset="BTC", strike=97000, expiry_date="2026-02-25", direction="above")
+        c = CanonicalContract(
+            asset="BTC", strike=97000,
+            expiry_date="2026-02-25", direction="above",
+        )
         with pytest.raises(AttributeError):
             c.asset = "ETH"  # type: ignore[misc]
 
@@ -36,8 +40,14 @@ class TestCanonicalContract:
         assert a == b
 
     def test_hash(self):
-        a = CanonicalContract(asset="BTC", strike=100000, expiry_date="2026-01-01", direction="above")
-        b = CanonicalContract(asset="BTC", strike=100000, expiry_date="2026-01-01", direction="above")
+        a = CanonicalContract(
+            asset="BTC", strike=100000,
+            expiry_date="2026-01-01", direction="above",
+        )
+        b = CanonicalContract(
+            asset="BTC", strike=100000,
+            expiry_date="2026-01-01", direction="above",
+        )
         assert hash(a) == hash(b)
         assert len({a, b}) == 1
 

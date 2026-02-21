@@ -2,19 +2,17 @@
 
 from __future__ import annotations
 
-import json
 from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
 
 from sibyl.domains.crypto.polymarket_scanner import (
+    _QUESTION_PATTERN,
     PolymarketCryptoScanner,
     PolymarketCryptoScanResult,
     PolymarketCryptoScanSummary,
-    _QUESTION_PATTERN,
 )
-
 
 # ---------------------------------------------------------------------------
 # Question regex

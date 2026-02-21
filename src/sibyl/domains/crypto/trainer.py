@@ -264,9 +264,13 @@ class CryptoModelTrainer:
                     len(pruned_features), best_iteration + 1, params["n_estimators"],
                 )
 
-        # Train ensemble: 4 additional seeds (primary seed 42 is already trained)
-        ensemble_seeds = [43, 44, 45, 46]
-        ensemble_models = []
+        # Train diverse ensemble: 2 XGBoost + 1 LightGBM + 1 CatBoost
+        # Seeds 42 (primary, already trained) + 43 (XGBoost) + 44 (XGBoost shallow)
+        # + 45 (LightGBM) + 46 (CatBoost)
+        from sibyl.learning.ensemble_base import BaseLearner
+
+        ensemble_learners: list[BaseLearner] = []
+
         # Determine which training arrays to use (pruned or original)
         pruning_happened = min_feature_importance > 0 and len(pruned_features) < len(feature_cols)
         if pruning_happened:
@@ -277,24 +281,124 @@ class CryptoModelTrainer:
             _X_train_ens = X_train
             _X_val_es_ens = X_val_es
 
-        for seed in ensemble_seeds:
-            ens_model = xgb.XGBClassifier(
+        # Seed 43: XGBoost with same params
+        ens_43 = xgb.XGBClassifier(
+            **params,
+            early_stopping_rounds=15,
+            eval_metric="logloss",
+            random_state=43,
+        )
+        ens_43.fit(
+            _X_train_ens, y_train,
+            sample_weight=weights,
+            eval_set=[(_X_val_es_ens, y_val_es)],
+            verbose=False,
+        )
+        ensemble_learners.append(BaseLearner(ens_43, "xgboost", 43))
+
+        # Seed 44: XGBoost shallow (different architecture = diversity)
+        shallow_params = {**params}
+        shallow_params["max_depth"] = 3
+        shallow_params["learning_rate"] = 0.03
+        shallow_params["n_estimators"] = 500
+        ens_44 = xgb.XGBClassifier(
+            **shallow_params,
+            early_stopping_rounds=20,
+            eval_metric="logloss",
+            random_state=44,
+        )
+        ens_44.fit(
+            _X_train_ens, y_train,
+            sample_weight=weights,
+            eval_set=[(_X_val_es_ens, y_val_es)],
+            verbose=False,
+        )
+        ensemble_learners.append(BaseLearner(ens_44, "xgboost", 44))
+
+        # Seed 45: LightGBM (leaf-wise growth, different optimization)
+        try:
+            import lightgbm as lgb
+
+            lgb_model = lgb.LGBMClassifier(
+                n_estimators=params.get("n_estimators", 300),
+                max_depth=params.get("max_depth", 5),
+                learning_rate=params.get("learning_rate", 0.05),
+                num_leaves=31,
+                min_child_samples=params.get("min_child_weight", 10),
+                subsample=params.get("subsample", 0.8),
+                colsample_bytree=params.get("colsample_bytree", 0.8),
+                reg_alpha=params.get("reg_alpha", 0.1),
+                reg_lambda=params.get("reg_lambda", 1.0),
+                random_state=45,
+                verbose=-1,
+            )
+            lgb_model.fit(
+                _X_train_ens, y_train,
+                sample_weight=weights,
+                eval_set=[(_X_val_es_ens, y_val_es)],
+                callbacks=[lgb.early_stopping(15, verbose=False), lgb.log_evaluation(-1)],
+            )
+            ensemble_learners.append(BaseLearner(lgb_model, "lightgbm", 45))
+            logger.info("LightGBM ensemble member trained (seed 45)")
+        except ImportError:
+            logger.debug("lightgbm not installed, skipping LightGBM ensemble member")
+            # Fallback: use another XGBoost seed
+            ens_45 = xgb.XGBClassifier(
                 **params,
                 early_stopping_rounds=15,
                 eval_metric="logloss",
-                random_state=seed,
+                random_state=45,
             )
-            ens_model.fit(
+            ens_45.fit(
                 _X_train_ens, y_train,
                 sample_weight=weights,
                 eval_set=[(_X_val_es_ens, y_val_es)],
                 verbose=False,
             )
-            ensemble_models.append((seed, ens_model))
+            ensemble_learners.append(BaseLearner(ens_45, "xgboost", 45))
+
+        # Seed 46: CatBoost (ordered boosting, different regularization)
+        try:
+            from catboost import CatBoostClassifier
+
+            cb_model = CatBoostClassifier(
+                iterations=params.get("n_estimators", 300),
+                depth=params.get("max_depth", 5),
+                learning_rate=params.get("learning_rate", 0.05),
+                l2_leaf_reg=params.get("reg_lambda", 1.0),
+                subsample=params.get("subsample", 0.8),
+                random_seed=46,
+                verbose=0,
+                early_stopping_rounds=15,
+                eval_metric="Logloss",
+            )
+            cb_model.fit(
+                _X_train_ens, y_train,
+                sample_weight=weights,
+                eval_set=(_X_val_es_ens, y_val_es),
+            )
+            ensemble_learners.append(BaseLearner(cb_model, "catboost", 46))
+            logger.info("CatBoost ensemble member trained (seed 46)")
+        except ImportError:
+            logger.debug("catboost not installed, skipping CatBoost ensemble member")
+            ens_46 = xgb.XGBClassifier(
+                **params,
+                early_stopping_rounds=15,
+                eval_metric="logloss",
+                random_state=46,
+            )
+            ens_46.fit(
+                _X_train_ens, y_train,
+                sample_weight=weights,
+                eval_set=[(_X_val_es_ens, y_val_es)],
+                verbose=False,
+            )
+            ensemble_learners.append(BaseLearner(ens_46, "xgboost", 46))
 
         logger.info(
-            "Ensemble: trained %d additional models (seeds %s)",
-            len(ensemble_models), ensemble_seeds,
+            "Ensemble: trained %d additional models (types: %s)",
+            len(ensemble_learners),
+            ", ".join(f"seed{bl.seed}={bl.learner_type}" for bl in ensemble_learners),
         )
 
         # Evaluate on val_cal_calibrate (held out from both ES and pruning)
@@ -357,7 +461,7 @@ class CryptoModelTrainer:
         self._save_model(
             model, pruned_features, metrics, platt_params,
             importance, venn_abers, dirichlet_stacker, beta_cal,
-            ensemble_models,
+            ensemble_learners,
         )
 
         # Log artifacts to MLflow
@@ -1031,26 +1135,32 @@ class CryptoModelTrainer:
         venn_abers: Any | None = None,
         dirichlet_stacker: Any | None = None,
         beta_cal: Any | None = None,
-        ensemble_models: list[tuple[int, Any]] | None = None,
+        ensemble_learners: list[Any] | None = None,
+        meta_labeler: Any | None = None,
     ) -> None:
         """Save model artifacts to output directory."""
+        from sibyl.learning.ensemble_base import BaseLearner
+
         self._output_dir.mkdir(parents=True, exist_ok=True)
 
         # Save XGBoost model (primary, seed 42)
         model_path = self._output_dir / "model.json"
         model.save_model(str(model_path))
 
-        # Save ensemble models (additional seeds)
-        if ensemble_models:
-            # Also save primary as model_seed_42.json for consistent naming
-            model.save_model(str(self._output_dir / "model_seed_42.json"))
-            for seed, ens_model in ensemble_models:
-                ens_path = self._output_dir / f"model_seed_{seed}.json"
-                ens_model.save_model(str(ens_path))
+        # Save ensemble models (diverse learners)
+        if ensemble_learners:
+            # Save primary (seed 42) as BaseLearner for consistent naming + metadata
+            primary_learner = BaseLearner(model, "xgboost", 42)
+            primary_learner.save(self._output_dir / "model_seed_42.json")
+            for learner in ensemble_learners:
+                learner_path = self._output_dir / f"model_seed_{learner.seed}.json"
+                learner.save(learner_path)
             logger.info(
-                "Ensemble saved: %d models (seeds 42, %s)",
-                len(ensemble_models) + 1,
-                ", ".join(str(s) for s, _ in ensemble_models),
+                "Ensemble saved: %d models (types: %s)",
+                len(ensemble_learners) + 1,
+                ", ".join(
+                    f"seed{bl.seed}={bl.learner_type}" for bl in ensemble_learners
+                ),
             )
 
         # Save feature names
@@ -1094,5 +1204,11 @@ class CryptoModelTrainer:
             stacker_path = self._output_dir / "dirichlet_stacker.json"
             dirichlet_stacker.save(stacker_path)
             logger.info("Dirichlet stacker saved to %s", stacker_path)
+
+        # Save meta-labeler (trained post-backtest, passed in when available)
+        if meta_labeler is not None:
+            meta_labeler_path = self._output_dir / "meta_labeler.json"
+            meta_labeler.save(meta_labeler_path)
+            logger.info("Meta-labeler saved to %s", meta_labeler_path)
 
         logger.info("Model saved to %s", self._output_dir)

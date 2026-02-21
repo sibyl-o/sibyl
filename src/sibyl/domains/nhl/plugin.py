@@ -74,13 +74,19 @@ class NHLDomainPlugin(DomainPlugin):
                 "source": "NHL Stats API (goalie stats)",
             },
             "offense": {
-                "prefixes": ["home_gf_", "away_gf_", "home_pp_", "away_pp_", "home_shots_", "away_shots_"],
+                "prefixes": [
+                    "home_gf_", "away_gf_", "home_pp_",
+                    "away_pp_", "home_shots_", "away_shots_",
+                ],
                 "min_count": 4,
                 "critical": True,
                 "source": "NHL Stats API (team stats)",
             },
             "defense": {
-                "prefixes": ["home_ga_", "away_ga_", "home_pk_", "away_pk_", "home_sa_", "away_sa_"],
+                "prefixes": [
+                    "home_ga_", "away_ga_", "home_pk_",
+                    "away_pk_", "home_sa_", "away_sa_",
+                ],
                 "min_count": 4,
                 "critical": True,
                 "source": "NHL Stats API (team stats)",
@@ -92,7 +98,10 @@ class NHLDomainPlugin(DomainPlugin):
                 "source": "game schedule",
             },
             "momentum": {
-                "prefixes": ["home_win_streak", "away_win_streak", "home_goal_diff_", "away_goal_diff_"],
+                "prefixes": [
+                    "home_win_streak", "away_win_streak",
+                    "home_goal_diff_", "away_goal_diff_",
+                ],
                 "min_count": 3,
                 "critical": False,
                 "source": "historical game results",

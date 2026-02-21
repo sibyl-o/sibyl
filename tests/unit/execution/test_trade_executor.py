@@ -7,10 +7,10 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from sibyl.execution.trade_executor import (
-    CostModel,
-    ExecutorConfig,
     KALSHI_COSTS,
     POLYMARKET_COSTS,
+    CostModel,
+    ExecutorConfig,
     TradeExecutor,
 )
 from sibyl.markets.base import (
