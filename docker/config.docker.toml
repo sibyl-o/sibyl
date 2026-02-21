@@ -1,0 +1,61 @@
+# Sibyl Docker config — crypto paper trading
+# Copy to config/config.toml before starting:
+#   mkdir -p config && cp docker/config.docker.toml config/config.toml
+
+paper_mode = true
+
+[risk]
+bankroll_cents = 1_000_000        # $10,000 paper bankroll
+max_daily_loss_pct = 0.10
+max_drawdown_pct = 0.10
+max_consecutive_errors = 10
+max_total_exposure_pct = 0.50
+max_position_pct = 0.10
+enforce_feature_health = false
+enforce_kill_switch = true
+enforce_position_limits = true
+
+[strategy.directional]
+enabled = true
+min_edge_cents = 5
+max_contracts_per_signal = 100
+kelly_fraction_cap = 0.15
+prediction_cache_seconds = 60
+cooldown_seconds = 30
+group_kelly_cap = 0.12
+portfolio_kelly_cap = 0.20
+cross_group_correlation = 0.70
+
+[strategy.arbitrage]
+enabled = false
+
+[strategy.stat_arb]
+enabled = false
+
+[strategy.market_maker]
+enabled = false
+
+# Exchange keys read from env vars (KALSHI_KEY_ID, KALSHI_PRIVATE_KEY)
+# Not needed for paper mode
+[exchange.kalshi]
+
+[claude_validator]
+enabled = false
+
+[monitoring]
+log_trades = true
+log_dir = "/app/logs"
+
+[domains.crypto]
+enabled = true
+model_dir = "/app/models/crypto_v5"
+price_interval = "1h"
+
+[trader]
+mode = "paper"
+domain = "crypto"
+poll_interval_seconds = 30.0
+auto_generate_contracts = true
+contract_refresh_interval_seconds = 3600.0
+checkpoint_path = "/app/state/paper_state.json"
+empty_cycle_warn_threshold = 10

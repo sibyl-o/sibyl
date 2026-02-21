@@ -60,6 +60,24 @@ class DomainRegistry:
         self._parsers.append((name, parser))
         logger.info("Registered domain plugin: %s", name)
 
+    def add_parser(self, domain: str, parser: ContractParser) -> None:
+        """Register an additional parser for an existing domain.
+
+        Useful for adding exchange-specific parsers (e.g., Polymarket token
+        parser for the crypto domain) alongside the default Kalshi parser.
+
+        Args:
+            domain: Domain name (must already be registered).
+            parser: Additional contract parser.
+
+        Raises:
+            ValueError: If the domain is not registered.
+        """
+        if domain not in self._plugins:
+            raise ValueError(f"Domain '{domain}' is not registered")
+        self._parsers.append((domain, parser))
+        logger.info("Added parser for domain: %s", domain)
+
     def get_plugin(self, contract_id: str) -> DomainPlugin | None:
         """Find the plugin that handles a contract ID.
 

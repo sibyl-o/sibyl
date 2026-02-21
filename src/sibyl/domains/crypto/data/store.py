@@ -22,8 +22,12 @@ from sibyl.domains.crypto.data.schema import (
     FearGreedPoint,
     FundingRate,
     MacroPoint,
+    OnChainPoint,
     OpenInterestBar,
+    OptionsChain,
     PriceBar,
+    StablecoinSupplyPoint,
+    TVLPoint,
     VolPoint,
 )
 
@@ -307,5 +311,112 @@ class CryptoDataStore:
         return self._load_df(
             self._fear_greed_path(),
             ["timestamp", "value", "classification"],
+            start, end,
+        )
+
+    # ── On-chain metrics ────────────────────────────────────
+
+    def _onchain_path(self, metric: str) -> Path:
+        return self._dir / f"onchain_{metric}.parquet"
+
+    def save_onchain(self, metric: str, points: list[OnChainPoint]) -> int:
+        """Save on-chain metric data to parquet, returns total rows."""
+        if not points:
+            return 0
+        df = pd.DataFrame(
+            {"timestamp": [p.timestamp for p in points], "value": [p.value for p in points]},
+        )
+        return self._save_df(self._onchain_path(metric), df)
+
+    def load_onchain(
+        self, metric: str, start: datetime | None = None, end: datetime | None = None,
+    ) -> pd.DataFrame:
+        """Load on-chain metric. Columns: timestamp, value."""
+        return self._load_df(
+            self._onchain_path(metric), ["timestamp", "value"], start, end,
+        )
+
+    # ── Stablecoin supply ───────────────────────────────────
+
+    def _stablecoin_path(self) -> Path:
+        return self._dir / "stablecoin_supply.parquet"
+
+    def save_stablecoin_supply(self, points: list[StablecoinSupplyPoint]) -> int:
+        """Save stablecoin supply data to parquet, returns total rows."""
+        if not points:
+            return 0
+        df = pd.DataFrame(
+            {
+                "timestamp": [p.timestamp for p in points],
+                "total_supply_usd": [p.total_supply_usd for p in points],
+            },
+        )
+        return self._save_df(self._stablecoin_path(), df)
+
+    def load_stablecoin_supply(
+        self, start: datetime | None = None, end: datetime | None = None,
+    ) -> pd.DataFrame:
+        """Load stablecoin supply. Columns: timestamp, total_supply_usd."""
+        return self._load_df(
+            self._stablecoin_path(),
+            ["timestamp", "total_supply_usd"],
+            start, end,
+        )
+
+    # ── TVL (Total Value Locked) ────────────────────────────
+
+    def _tvl_path(self) -> Path:
+        return self._dir / "tvl.parquet"
+
+    def save_tvl(self, points: list[TVLPoint]) -> int:
+        """Save TVL data to parquet, returns total rows."""
+        if not points:
+            return 0
+        df = pd.DataFrame(
+            {
+                "timestamp": [p.timestamp for p in points],
+                "tvl_usd": [p.tvl_usd for p in points],
+            },
+        )
+        return self._save_df(self._tvl_path(), df)
+
+    def load_tvl(
+        self, start: datetime | None = None, end: datetime | None = None,
+    ) -> pd.DataFrame:
+        """Load TVL data. Columns: timestamp, tvl_usd."""
+        return self._load_df(
+            self._tvl_path(), ["timestamp", "tvl_usd"], start, end,
+        )
+
+    # ── Options chain ──────────────────────────────────────
+
+    def _options_chain_path(self, asset: str) -> Path:
+        return self._dir / f"{asset.upper()}_options_chain.parquet"
+
+    def save_options_chain(self, asset: str, chains: list[OptionsChain]) -> int:
+        """Save options chain snapshots to parquet, returns total rows."""
+        if not chains:
+            return 0
+        df = pd.DataFrame(
+            {
+                "timestamp": [c.timestamp for c in chains],
+                "total_oi": [c.total_oi for c in chains],
+                "max_pain_strike": [c.max_pain_strike for c in chains],
+                "net_gamma": [c.net_gamma for c in chains],
+                "put_call_oi_ratio": [c.put_call_oi_ratio for c in chains],
+            },
+        )
+        return self._save_df(self._options_chain_path(asset), df)
+
+    def load_options_chain(
+        self, asset: str, start: datetime | None = None, end: datetime | None = None,
+    ) -> pd.DataFrame:
+        """Load options chain data.
+
+        Columns: timestamp, total_oi, max_pain_strike, net_gamma, put_call_oi_ratio.
+        """
+        return self._load_df(
+            self._options_chain_path(asset),
+            ["timestamp", "total_oi", "max_pain_strike", "net_gamma", "put_call_oi_ratio"],
             start, end,
         )

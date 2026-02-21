@@ -66,17 +66,22 @@ class TestTrainer:
         assert "n_train" in metrics
         assert "n_val" in metrics
         assert "n_val_es" in metrics
-        assert "n_val_cal" in metrics
+        assert "n_val_cal_prune" in metrics
+        assert "n_val_cal_calibrate" in metrics
         assert metrics["n_train"] > 0
         assert metrics["n_val"] > 0
         assert metrics["n_val_es"] > 0
-        assert metrics["n_val_cal"] > 0
-        assert metrics["n_val_es"] + metrics["n_val_cal"] == metrics["n_val"]
+        assert metrics["n_val_cal_prune"] > 0
+        assert metrics["n_val_cal_calibrate"] > 0
+        assert (
+            metrics["n_val_es"] + metrics["n_val_cal_prune"] + metrics["n_val_cal_calibrate"]
+            == metrics["n_val"]
+        )
         assert 0.0 < metrics["accuracy"] < 1.0
         assert 0.0 < metrics["auc"] < 1.0
 
-    def test_three_way_split_sizes(self, tmp_path):
-        """Verify val is split into ~60% ES and ~40% calibration."""
+    def test_four_way_split_sizes(self, tmp_path):
+        """Verify val is split into 60% ES, 28% prune, 12% calibrate."""
         data_dir = tmp_path / "data"
         output_dir = tmp_path / "model"
         store = CryptoDataStore(data_dir)
@@ -98,13 +103,16 @@ class TestTrainer:
 
         n_val = metrics["n_val"]
         n_val_es = metrics["n_val_es"]
-        n_val_cal = metrics["n_val_cal"]
+        n_val_cal_prune = metrics["n_val_cal_prune"]
+        n_val_cal_calibrate = metrics["n_val_cal_calibrate"]
 
-        # 60/40 split (integer truncation may shift by 1)
+        # 60/28/12 split (integer truncation may shift by 1)
         expected_es = int(n_val * 0.6)
+        expected_prune_cutoff = expected_es + int(n_val * 0.28)
         assert n_val_es == expected_es
-        assert n_val_cal == n_val - expected_es
-        assert n_val_es + n_val_cal == n_val
+        assert n_val_cal_prune == expected_prune_cutoff - expected_es
+        assert n_val_cal_calibrate == n_val - expected_prune_cutoff
+        assert n_val_es + n_val_cal_prune + n_val_cal_calibrate == n_val
 
     def test_insufficient_val_raises(self, tmp_path):
         """Tiny val data that can't support 3-way split raises ValueError."""

@@ -39,6 +39,46 @@ def _bootstrap_env() -> None:
 
 _bootstrap_env()
 
+
+def _validate_exchange_credentials(exchange: str) -> None:
+    """Validate that required exchange credentials are present.
+
+    Raises typer.Exit(1) with actionable error if credentials are missing.
+    """
+    if exchange == "kalshi":
+        key_id = os.environ.get("KALSHI_KEY_ID", "")
+        private_key = os.environ.get("KALSHI_PRIVATE_KEY", "")
+        if not key_id or not private_key:
+            console.print("[red]Missing Kalshi credentials.[/]")
+            if not key_id:
+                console.print("  Set KALSHI_KEY_ID environment variable")
+            if not private_key:
+                console.print("  Set KALSHI_PRIVATE_KEY environment variable")
+            raise typer.Exit(1)
+
+    elif exchange == "polymarket":
+        missing = []
+        for var in ("POLYMARKET_API_KEY", "POLYMARKET_API_SECRET",
+                     "POLYMARKET_PASSPHRASE", "POLYMARKET_ADDRESS"):
+            if not os.environ.get(var, ""):
+                missing.append(var)
+        if missing:
+            console.print("[red]Missing Polymarket credentials.[/]")
+            for var in missing:
+                console.print(f"  Set {var} environment variable")
+            console.print("[dim]See docs/POLYMARKET_SETUP.md for setup guide.[/]")
+            raise typer.Exit(1)
+
+        # Validate address format
+        address = os.environ.get("POLYMARKET_ADDRESS", "")
+        if not address.startswith("0x") or len(address) != 42:
+            console.print(
+                f"[red]Invalid POLYMARKET_ADDRESS: {address!r}[/]\n"
+                "  Must be a 42-character hex address starting with 0x"
+            )
+            raise typer.Exit(1)
+
+
 app = typer.Typer(
     name="sibyl",
     help="Sibyl — domain-agnostic prediction market trading system",
@@ -105,6 +145,10 @@ def run(
         confirm = typer.confirm("You are about to trade with REAL money. Continue?")
         if not confirm:
             raise typer.Abort()
+
+    # Validate exchange credentials before starting
+    if mode == "LIVE":
+        _validate_exchange_credentials(exchange)
 
     import asyncio
 
@@ -1157,16 +1201,42 @@ def _train_nhl(
 
 @app.command()
 def backtest(
-    domain: str = typer.Argument("crypto", help="Domain to backtest (crypto)"),
+    domain: str = typer.Argument("crypto", help="Domain to backtest"),
     start_year: int = typer.Option(2022, help="Start year for backtest"),
     end_year: int = typer.Option(2025, help="End year for backtest"),
-    data_dir: str = typer.Option("data/crypto", help="Data directory"),
+    data_dir: str = typer.Option("data/crypto", help="Data directory (crypto)"),
+    train_start: int = typer.Option(
+        2022, help="First training season (NFL/MLB/NHL)",
+    ),
 ) -> None:
-    """Run backtests for a domain."""
-    if domain != "crypto":
-        console.print(f"[red]Backtest not yet available for domain: {domain}[/]")
+    """Run walk-forward backtests for a domain."""
+    if domain == "crypto":
+        _backtest_crypto(start_year, end_year, data_dir)
+    elif domain == "nfl":
+        _backtest_nfl(train_start, start_year, end_year)
+    elif domain in ("mlb", "nhl"):
+        console.print(
+            f"[yellow]{domain.upper()} backtest requires a trained model and DB.[/]"
+        )
+        console.print(
+            f"[yellow]Create src/sibyl/domains/{domain}/backtest.py "
+            f"(mirror NFL pattern).[/]"
+        )
+        raise typer.Exit(1)
+    elif domain == "economics":
+        console.print(
+            "[yellow]Economics is rule-based — backtest not applicable.[/]"
+        )
+        raise typer.Exit(1)
+    else:
+        console.print(f"[red]Unknown domain: {domain}[/]")
         raise typer.Exit(1)
 
+
+def _backtest_crypto(
+    start_year: int, end_year: int, data_dir: str,
+) -> None:
+    """Run crypto walk-forward backtest."""
     from sibyl.domains.crypto.backtest import CryptoBacktester
 
     console.print("[bold green]Sibyl Backtest[/] — CRYPTO domain")
@@ -1240,6 +1310,188 @@ def backtest(
             )
 
         console.print(period_table)
+
+
+def _backtest_nfl(
+    train_start: int, start_year: int, end_year: int,
+) -> None:
+    """Run NFL walk-forward backtest."""
+    from sibyl.domains.nfl.backtest import NFLBacktester
+    from sibyl.domains.nfl.database import NFLDatabase
+
+    console.print("[bold green]Sibyl Backtest[/] — NFL domain")
+    console.print(f"  Train start: [cyan]{train_start}[/]")
+    console.print(f"  Test range:  [cyan]{start_year}-{end_year}[/]")
+    console.print()
+
+    try:
+        db = NFLDatabase()
+    except Exception as e:
+        console.print(f"[red]Cannot connect to NFL database: {e}[/]")
+        raise typer.Exit(1) from e
+
+    backtester = NFLBacktester(db=db)
+    test_seasons = list(range(start_year, end_year + 1))
+
+    try:
+        report = backtester.run(
+            train_start=train_start, test_seasons=test_seasons,
+        )
+    except Exception as e:
+        console.print(f"[red]Backtest failed: {e}[/]")
+        raise typer.Exit(1) from e
+
+    console.print(report.summary())
+
+
+@app.command()
+def compare(
+    asset: str | None = typer.Option(None, help="Filter by asset (BTC, ETH)"),
+    min_diff: int = typer.Option(0, help="Minimum price diff in cents to show"),
+    output: str | None = typer.Option(None, "-o", "--output", help="Write results to JSON file"),
+    demo: bool = typer.Option(True, help="Use Kalshi demo API (default True)"),
+) -> None:
+    """Compare crypto prices across Kalshi and Polymarket."""
+    import asyncio
+
+    async def _run_compare() -> None:
+        import httpx
+
+        from sibyl.domains.crypto.contract_registry import UnifiedContractRegistry
+        from sibyl.domains.crypto.market_scanner import CryptoMarketScanner
+        from sibyl.domains.crypto.polymarket_scanner import (
+            GAMMA_BASE_URL,
+            PolymarketCryptoScanner,
+        )
+        from sibyl.exchanges.kalshi.auth import KalshiAuth
+        from sibyl.exchanges.kalshi.client import KalshiClient as KClient
+
+        # Kalshi client (requires credentials)
+        try:
+            auth = KalshiAuth.from_env()
+            kalshi = KClient(auth=auth, demo=demo)
+        except Exception as e:
+            console.print(f"[red]Kalshi auth failed: {e}[/]")
+            console.print("[dim]Set KALSHI_KEY_ID and KALSHI_PRIVATE_KEY env vars.[/]")
+            raise typer.Exit(1) from e
+
+        # Gamma client (public, no auth)
+        gamma = httpx.AsyncClient(base_url=GAMMA_BASE_URL, timeout=30.0)
+
+        kalshi_scanner = CryptoMarketScanner(kalshi)
+        poly_scanner = PolymarketCryptoScanner(gamma_http=gamma)
+
+        try:
+            console.print("[bold green]Sibyl Compare[/] — cross-exchange crypto prices")
+            console.print("  Scanning Kalshi + Polymarket in parallel...")
+            console.print()
+
+            # Run both scanners concurrently
+            kalshi_scan, poly_scan = await asyncio.gather(
+                kalshi_scanner.scan(),
+                poly_scanner.scan(),
+            )
+
+            console.print(
+                f"  Kalshi:     [cyan]{kalshi_scan.markets_found}[/] markets "
+                f"({kalshi_scan.events_searched} events)"
+            )
+            console.print(
+                f"  Polymarket: [cyan]{poly_scan.markets_found}[/] markets "
+                f"({poly_scan.events_searched} events)"
+            )
+
+            # Build unified registry
+            registry = UnifiedContractRegistry()
+            registry.update_from_kalshi(kalshi_scan)
+            registry.update_from_polymarket(poly_scan)
+
+            matched = registry.get_matched()
+
+            # Filter by asset
+            if asset:
+                matched = [m for m in matched if m.canonical.asset == asset.upper()]
+
+            # Filter by minimum diff
+            if min_diff > 0:
+                matched = [
+                    m for m in matched
+                    if abs(m.price_diff_cents or 0) >= min_diff
+                ]
+
+            if not matched:
+                console.print("\n[yellow]No matched contracts found.[/]")
+                return
+
+            # Display table
+            table = Table(title=f"Cross-Exchange Matches ({len(matched)})")
+            table.add_column("Asset", style="cyan")
+            table.add_column("Strike", justify="right")
+            table.add_column("Expiry")
+            table.add_column("Dir")
+            table.add_column("Kalshi", justify="right", style="yellow")
+            table.add_column("Poly", justify="right", style="blue")
+            table.add_column("Diff", justify="right")
+            table.add_column("Spread(K)", justify="right")
+            table.add_column("Spread(P)", justify="right")
+
+            for m in matched:
+                c = m.canonical
+                k_info = m.exchanges.get("kalshi")
+                p_info = m.exchanges.get("polymarket")
+                diff = m.price_diff_cents
+                diff_str = ""
+                if diff is not None:
+                    color = "green" if abs(diff) >= 3 else "dim"
+                    diff_str = f"[{color}]{diff:+d}¢[/]"
+
+                table.add_row(
+                    c.asset,
+                    f"${c.strike:,}",
+                    c.expiry_date,
+                    c.direction[:2],
+                    f"{k_info.price_yes_cents}¢" if k_info else "-",
+                    f"{p_info.price_yes_cents}¢" if p_info else "-",
+                    diff_str,
+                    f"{k_info.spread_cents}¢" if k_info else "-",
+                    f"{p_info.spread_cents}¢" if p_info else "-",
+                )
+
+            console.print()
+            console.print(table)
+
+            # Summary stats
+            diffs = [abs(m.price_diff_cents or 0) for m in matched]
+            avg_diff = sum(diffs) / len(diffs) if diffs else 0
+            console.print(f"\n  Matched:  [cyan]{len(matched)}[/] contracts")
+            console.print(f"  Avg diff: [cyan]{avg_diff:.1f}¢[/]")
+
+            # JSON output
+            if output:
+                data = []
+                for m in matched:
+                    data.append({
+                        "asset": m.canonical.asset,
+                        "strike": m.canonical.strike,
+                        "expiry": m.canonical.expiry_date,
+                        "direction": m.canonical.direction,
+                        "kalshi_yes_cents": m.exchanges.get("kalshi", {}).price_yes_cents
+                        if m.exchanges.get("kalshi") else None,
+                        "polymarket_yes_cents": m.exchanges.get("polymarket", {}).price_yes_cents
+                        if m.exchanges.get("polymarket") else None,
+                        "price_diff_cents": m.price_diff_cents,
+                    })
+                Path(output).write_text(json.dumps(data, indent=2))
+                console.print(f"\n[green]Results written to {output}[/]")
+
+        finally:
+            await kalshi.close()
+            await gamma.aclose()
+
+    try:
+        asyncio.run(_run_compare())
+    except KeyboardInterrupt:
+        console.print("\n[yellow]Interrupted.[/]")
 
 
 @app.command()

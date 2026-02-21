@@ -77,7 +77,8 @@ class HybridConfig(StrategyConfig):
 
     # Baker-McHale shrinkage: effective sample size default when model
     # doesn't provide calibration_n or Venn-ABERS intervals.
-    default_n_effective: float = 250.0
+    # 2000 avoids zeroing out typical 5-10¢ prediction market edges.
+    default_n_effective: float = 2000.0
 
 
 class HybridStrategy(TradingStrategy):

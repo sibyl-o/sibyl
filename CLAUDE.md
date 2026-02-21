@@ -48,15 +48,15 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | `src/sibyl/domains/nfl/futures/` | Futures model: Elo ratings, Monte Carlo simulator, NFLFuturesModel |
 | `src/sibyl/domains/nfl/market_scanner.py` | Kalshi NFL market discovery (scans series tickers, classifies contracts) |
 | `src/sibyl/domains/nfl/backtest.py` | Walk-forward backtesting harness with Kelly ROI and calibration |
-| `src/sibyl/domains/crypto/` | Crypto domain: plugin, parser, BS+ML models, features, trainer, backtest, contract generator |
-| `src/sibyl/domains/crypto/data/` | Crypto data pipeline: OHLCV fetcher, derivatives/IV/macro/fear-greed fetchers, parquet store, price service |
-| `src/sibyl/domains/crypto/features/` | 56-feature extractor: momentum, volatility, volume, regime, calendar, microstructure (IBS, skew, SMA cross), derivatives, IV, macro, VRP, event calendar, cross-asset, S/R, contrarian, fear & greed |
+| `src/sibyl/domains/crypto/` | Crypto domain: plugin, parser, BS+ML models, features, trainer, backtest, contract generator, cross-exchange matching (contract_matcher, contract_registry), Polymarket scanner (Gamma API), Polymarket parser (registry-backed token ID parser) |
+| `src/sibyl/domains/crypto/data/` | Crypto data pipeline: OHLCV fetcher, derivatives/IV/macro/fear-greed/on-chain/DeFi fetchers, parquet store, price service |
+| `src/sibyl/domains/crypto/features/` | 80-feature extractor: momentum, volatility, volume, regime, calendar, microstructure (IBS, skew, SMA cross), derivatives (funding term structure), IV, macro (9 FRED series), VRP, event calendar (FOMC), cross-asset, S/R, contrarian, fear & greed, liquidation, options expiry, IV skew, GEX (gamma exposure), HMM regime |
 | `src/sibyl/domains/shared/` | Shared utilities: FOMC/CPI calendar (used by crypto + economics), Glicko-2 rating system (sport-agnostic) |
 | `src/sibyl/domains/economics/` | Economics domain: plugin, parser, rule-based model, 17-feature extractor, contract generator |
-| `src/sibyl/domains/mlb/` | MLB domain: plugin, parser, XGBoost model (win/spread/total), trainer, 6 sub-extractors (~80 features), DB (6 tables), API fetcher, Statcast, ingestion |
+| `src/sibyl/domains/mlb/` | MLB domain: plugin, parser, XGBoost model (win/spread/total, context-driven features), trainer, 6 sub-extractors (~80 features), DB (6 tables), API fetcher, Statcast, ingestion |
 | `src/sibyl/domains/mlb/features/` | 80-feature extractor: pitching (20), batting (20), situational (15), momentum (12), injuries (5), market (8) |
 | `src/sibyl/domains/mlb/data/` | MLB Stats API client, pybaseball Statcast wrapper, ingestion pipeline (delete-season-then-insert) |
-| `src/sibyl/domains/nhl/` | NHL domain: plugin, parser, XGBoost model (win/puck_line/total), trainer, 7 sub-extractors (~80 features), DB (5 tables), NHL Stats API fetcher, ingestion |
+| `src/sibyl/domains/nhl/` | NHL domain: plugin, parser, XGBoost model (win/puck_line/total, context-driven features), trainer, 7 sub-extractors (~80 features), DB (5 tables), NHL Stats API fetcher, ingestion |
 | `src/sibyl/domains/nhl/features/` | 80+ feature extractor: goaltending (22), offense (19), defense (18), situational (21), momentum (12), matchup (17), market (20) |
 | `src/sibyl/domains/nhl/data/` | NHL Stats API client (api-web.nhle.com, no auth), ingestion pipeline (delete-season-then-insert) |
 | `src/sibyl/learning/` | Online learning: SettlementBus (pub/sub), BayesianCalibrationTracker (Beta posteriors per decile), CalibrationDriftDetector (ADWIN from River), PerModelTracker (per-domain metrics), BayesianRefitTrigger + EloRefitTrigger + EconomicsRefitTrigger (model refit recommendations), VennAbersCalibrator (conformal prediction intervals via PAVA), PCADriftDetector (feature distribution shift via SVD reconstruction error), DirichletStacker (responsibility-weighted ML+BS combination), BetaCalibrator (3-param beta calibration, Kull et al. 2017). B3 wired into production: factory creates SettlementBus + subscribers, DriftGate in RiskManager, PCA in FeatureHealthChecker, Venn-ABERS intervals in domain model output, DirichletStacker in crypto model + settlement bus |
@@ -65,7 +65,7 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | `src/sibyl/research/` | Research registry (JSON-backed ML enhancement tracker, 33 items across 9 categories, CLI commands) |
 | `research/` | Research artifacts: `registry.json` (catalog), `papers/` (12 topic notes), `benchmarks/` (gitignored) |
 | `src/sibyl/config/` | TOML config loader, schema (incl. TraderConfig) |
-| `src/sibyl/cli/` | Typer CLI entry point, component factory, `sibyl markets` + `sibyl model` + `sibyl research` commands |
+| `src/sibyl/cli/` | Typer CLI entry point, component factory, `sibyl markets` + `sibyl model` + `sibyl research` + `sibyl compare` commands |
 | `src/sibyl/monitoring/report.py` | Performance reporting: checkpoint + trade log → summary stats |
 | `src/sibyl/integrations/` | Optional integrations: MLflow tracking, DuckDB analytics, Prefect workflows |
 | `deploy/` | Production deploy: systemd units, post-receive hook, bootstraps (full + crypto-only + Debian), PG tuning |
@@ -78,7 +78,7 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 - `LiveTrader.run()` — main async orchestration loop (systemd watchdog, SIGTERM/SIGUSR1 handlers)
 - `DomainPlugin` (ABC) → `NFLDomainPlugin`, `CryptoDomainPlugin`, `EconomicsDomainPlugin`, `MLBDomainPlugin`, `NHLDomainPlugin`
 - `PredictionModel` (ABC) → `NFLPredictionModel` (XGBoost game-level), `NFLFuturesModel` (Elo+MC), `CryptoPredictionModel` (XGBoost ML + BS fallback, Platt calibration, Dirichlet stacking), `EconomicsPredictionModel` (rule-based, FRED data), `MLBPredictionModel` (XGBoost win/spread/total), `NHLPredictionModel` (XGBoost win/puck_line/total)
-- `ContractParser` (ABC) — maps contract IDs to domains (10 NFL patterns + crypto KXBTC/KXETH + economics KXCPI/KXGDP/KXRATECUTCOUNT/KXPAYROLLS + MLB KXMLB-* + NHL KXNHLGAME-*/KXNHL-*)
+- `ContractParser` (ABC) — maps contract IDs to domains (10 NFL patterns + crypto KXBTC/KXETH + Polymarket token IDs + economics KXCPI/KXGDP/KXRATECUTCOUNT/KXPAYROLLS + MLB KXMLB-* + NHL KXNHLGAME-*/KXNHL-*)
 - `MLBModelTrainer` — query games → extract features (parallel, shared DataFrames) → temporal CV → 3 XGBoost models → pruning → Platt calibration
 - `MLBFeatureExtractor` — orchestrates 6 sub-extractors with _safe_merge (~80 features)
 - `NHLModelTrainer` — mirrors MLB: query games → 7 sub-extractors (parallel) → temporal CV → 3 XGBoost models → pruning → Platt calibration
@@ -111,6 +111,11 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 - `EWMACorrelationTracker` — RiskMetrics EWMA cross-asset correlation (BTC↔ETH), λ=0.94, feeds into Kelly sizing scaling when |corr| > 0.85
 - `CostModel` — configurable slippage + exchange fees (per-side cost, round-trip cost, price adjustment), preset `KALSHI_COSTS` and `POLYMARKET_COSTS`
 - `DomainPlugin.get_feature_groups()` — feature group definitions for FeatureHealthChecker (all 5 domains implement)
+- `CanonicalContract` — frozen dataclass: asset, strike, expiry_date, direction, match_key (cross-exchange contract normalization)
+- `ContractMatcher` — matches Kalshi ↔ Polymarket contracts via canonical keys, handles direction inversion (Kalshi below ↔ Poly above-NO)
+- `UnifiedContractRegistry` — in-memory registry keyed by canonical match_key, `update_from_kalshi()`/`update_from_polymarket()`, `get_matched()` for side-by-side pricing
+- `PolymarketCryptoScanner` — discovers BTC/ETH contracts on Polymarket via Gamma API (public, no auth), regex parsing of question text
+- `PolymarketCryptoParser` — registry-backed ContractParser for opaque Polymarket token IDs, internal cache for O(1) lookups
 
 ## Prices
 
@@ -189,12 +194,12 @@ Dev: pytest, ruff, mypy
 - nflfastR writes R `logical` → PostgreSQL `boolean` (not int) — UNION queries must match types
 - All R scripts use delete-season-then-insert pattern for idempotent loads
 
-## Stats (Sessions 1-35 + B1-B8)
+## Stats (Sessions 1-35 + B1-B10 + C1)
 
-- 188 source files (178 Python + 7 R + 3 SQL) + 20 deploy files, ~45.2K LOC src, ~44.7K LOC tests
-- 3004 unit tests + 58 integration tests (all passing, 4 skipped)
+- 196 source files (186 Python + 7 R + 3 SQL) + 20 deploy files, ~51K LOC src, ~47K LOC tests
+- 3110 unit tests + 58 integration tests (all passing, 4 skipped)
 - Integration tests excluded by default (`addopts`), opt-in via `uv run pytest -m integration`
-- ruff src/ tests/: 0 errors
+- ruff src/ tests/: 17 errors (E501 line length in B8-C1 code)
 - 5 domains: NFL (19 DB tables + 1 view, XGBoost + 5-seed ensemble), Crypto (BS baseline + XGBoost + 5-seed ensemble + beta calibration + DirichletStacker, parquet store, EWMA correlation tracker), Economics (rule-based, FRED), MLB (6 DB tables, XGBoost win/spread/total + beta calibration, ~80 features), NHL (5 DB tables, XGBoost win/puck_line/total + beta calibration, ~80+ features, 7 sub-extractors)
 - Trained models: NFL v3 (418 features, 61.8% win acc, 0.661 AUC), Crypto v6 (36 features, 80.78% acc, 0.893 AUC) — production
 - Production infra: 9 systemd units, deploy hook, 3 bootstrap scripts (full + crypto-only + Debian), PG tuning
@@ -203,11 +208,15 @@ Dev: pytest, ruff, mypy
 - Online learning wired: SettlementBus → PerModelTracker + refit triggers + CalibrationDriftDetector → DriftGate in RiskManager; PCA drift in FeatureHealthChecker; Venn-ABERS prediction intervals in all 4 XGBoost domain models; DirichletStacker for crypto ML+BS combination
 - Kelly pipeline (B4): Brier-optimized model selection, Stoikov microprice, KL-divergence bounded Kelly, Baker-McHale shrinkage, Bayesian Kelly integration over Venn-ABERS intervals
 - Dirichlet stacking (B5): responsibility-weighted ML+BS combination in crypto, backtest validation, trainer integration, online weight updates via settlement bus
-- Data leakage fixes (B6): 3-way val split (val_es/val_cal) in crypto/MLB/NHL trainers, nested CV feature pruning + ES carve-out in NFL trainer, known-limitation docstrings for MLB/NHL season-cumulative stats
+- Data leakage fixes (B6): 3-way val split (val_es/val_cal) in crypto/MLB/NHL trainers, nested CV feature pruning + ES carve-out in NFL trainer, known-limitation docstrings for MLB/NHL season-cumulative stats; crypto upgraded to 4-way split in C1 (val_es/val_cal_prune/val_cal_calibrate)
 - Calibration+ensemble+risk (B7): 3-param beta calibration (Kull et al. 2017) in all 5 domains, 5-seed XGBoost ensemble (crypto+NFL) with epistemic uncertainty, pre-trade liquidity gate (spread/depth checks + soft scaling), EWMA cross-asset correlation scaling (λ=0.94) in Kelly sizing
 - CTO audit fixes (B8): HybridStrategy bounded Kelly + shrinkage, PositionLimits net exposure, FeatureHealthChecker wired in all 5 domains, NaN→native XGBoost handling, risk layer reorder (KillSwitch first), CostModel slippage+fees in TradeExecutor, NFL EPA temporal safety verified
+- Registry audit (B9): 4 status corrections (adaptive-correlation/deep-ensemble/liquidity-scoring→implemented, drift-detection metadata), 4 missing items added (dirichlet-stacking, feature-health-system, pca-drift-detection, per-model-tracker), MLB/NHL models wired to feature extractors (context-driven, graceful fallback), backtest CLI extended to NFL, factory import logging
+- Polymarket production readiness (B10): cross-exchange contract matching (CanonicalContract, ContractMatcher with direction inversion), UnifiedContractRegistry, Polymarket Gamma API scanner, registry-backed Polymarket token parser, `sibyl compare` CLI (parallel scanning, Rich table, JSON output), cross-exchange signal metadata in DirectionalStrategy, CostModel wired per exchange in factory, credential validation, deploy configs (3 bootstraps + docker + prod/paper TOML), `docs/POLYMARKET_SETUP.md`
+- Crypto pipeline fixes + new alpha (C1): 4-way val split (val_es 60% / val_cal_prune 28% / val_cal_calibrate 12%), decay halflife 180d→60d, Baker-McHale n_effective 250→2000, dynamic BS realized vol from context, Venn-ABERS interval width monitoring, on-chain fetcher (Blockchain.com API), DeFi fetcher (DeFi Llama), expanded FRED (5→9 series), funding term structure features, liquidation cascade indicators, FOMC intraday features, feature count 56→67
+- Options/derivatives alpha + regime detection (C2): Deribit options chain fetcher (OptionsFetcher, OptionSummary, OptionsChain), GEX features (dealer gamma, gamma flip distance, max pain distance, total options OI), options expiry features (days to expiry, expiry week flag, IV term structure slope), IV skew features (25d skew proxy, BTC/ETH IV divergence, IV term structure), HMM regime detection (3-state Gaussian HMM in learning/hmm_regime.py, hmmlearn optional dep), feature count 67→80
 - Integrations: MLflow experiment tracking, DuckDB query engine, Prefect workflow orchestration (all optional)
-- Research registry: 33 ML enhancement items tracked across 4 priority phases and 9 categories, `sibyl research` CLI
+- Research registry: 37 ML enhancement items tracked (15 implemented, 21 proposed, 1 implementing) across 4 priority phases and 9 categories, `sibyl research` CLI
 
 ## Documentation Sync
 

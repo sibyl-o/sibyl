@@ -72,3 +72,56 @@ class FearGreedPoint:
     timestamp: datetime
     value: int  # 0-100
     classification: str  # "Extreme Fear", "Fear", "Neutral", "Greed", "Extreme Greed"
+
+
+@dataclass(frozen=True, slots=True)
+class OnChainPoint:
+    """Single on-chain metric observation from Blockchain.com."""
+
+    timestamp: datetime
+    value: float
+
+
+@dataclass(frozen=True, slots=True)
+class StablecoinSupplyPoint:
+    """Stablecoin total supply observation from DeFi Llama."""
+
+    timestamp: datetime
+    total_supply_usd: float
+
+
+@dataclass(frozen=True, slots=True)
+class TVLPoint:
+    """Total Value Locked observation from DeFi Llama."""
+
+    timestamp: datetime
+    tvl_usd: float
+
+
+@dataclass(frozen=True, slots=True)
+class OptionSummary:
+    """Single option instrument summary from Deribit."""
+
+    instrument_name: str
+    strike: float
+    expiry: datetime
+    option_type: str  # "call" or "put"
+    open_interest: float
+    volume_24h: float
+    mark_price: float
+    underlying_price: float
+    delta: float | None  # Greek from Deribit
+    gamma: float | None  # Greek from Deribit
+
+
+@dataclass(frozen=True, slots=True)
+class OptionsChain:
+    """Aggregated options chain snapshot."""
+
+    timestamp: datetime
+    asset: str
+    total_oi: float  # Total open interest (all strikes/expiries)
+    max_pain_strike: float  # Strike where total option holder pain is maximized
+    net_gamma: float  # Net dealer gamma estimate
+    nearest_expiry: datetime | None  # Nearest option expiry
+    put_call_oi_ratio: float  # Put OI / Call OI

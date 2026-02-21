@@ -66,7 +66,7 @@ class TestExtract:
         assert set(features.keys()) == set(expected_names)
 
     def test_feature_count(self, extractor):
-        assert len(extractor.feature_names()) == 56
+        assert len(extractor.feature_names()) == 80
 
     def test_insufficient_data_returns_nan(self, extractor):
         prices = _make_prices(1)
@@ -783,12 +783,25 @@ class TestBackwardCompat:
         supplementary_expected = {
             "funding_rate", "funding_rate_7d_avg",
             "oi_change_1d", "oi_change_7d",
+            "funding_term_premium", "funding_annualized_basis", "funding_extreme",
+            "liquidation_risk_score", "post_liquidation_bounce",
             "implied_vol", "iv_rv_gap",
             "vix", "vix_change_7d", "dxy", "yield_10y", "yield_curve",
+            "yield_curve_spread", "fed_balance_sheet_change_4w",
+            "m2_growth_rate", "hy_spread_change_4w",
             "vrp_regime", "vrp_zscore", "vrp_momentum",
             "btc_eth_spread", "btc_eth_spread_zscore",
             "contrarian_signal", "smart_money_indicator",
             "fear_greed_index", "fear_greed_change_7d",
+            # Phase 2B: options expiry
+            "days_to_deribit_expiry", "expiry_week_flag", "iv_term_structure_slope",
+            # Phase 2D: IV skew
+            "iv_skew_25d", "btc_eth_iv_divergence", "iv_term_structure",
+            # Phase 2A: GEX
+            "dealer_gamma_net", "gamma_flip_distance",
+            "max_pain_distance", "total_options_oi",
+            # Phase 2C: HMM regime
+            "hmm_regime", "hmm_bull_prob", "hmm_bear_prob",
         }
         assert core.isdisjoint(supplementary_expected)
 
@@ -802,12 +815,25 @@ class TestBackwardCompat:
         expected_supplementary = {
             "funding_rate", "funding_rate_7d_avg",
             "oi_change_1d", "oi_change_7d",
+            "funding_term_premium", "funding_annualized_basis", "funding_extreme",
+            "liquidation_risk_score", "post_liquidation_bounce",
             "implied_vol", "iv_rv_gap",
             "vix", "vix_change_7d", "dxy", "yield_10y", "yield_curve",
+            "yield_curve_spread", "fed_balance_sheet_change_4w",
+            "m2_growth_rate", "hy_spread_change_4w",
             "vrp_regime", "vrp_zscore", "vrp_momentum",
             "btc_eth_spread", "btc_eth_spread_zscore",
             "contrarian_signal", "smart_money_indicator",
             "fear_greed_index", "fear_greed_change_7d",
+            # Phase 2B: options expiry
+            "days_to_deribit_expiry", "expiry_week_flag", "iv_term_structure_slope",
+            # Phase 2D: IV skew
+            "iv_skew_25d", "btc_eth_iv_divergence", "iv_term_structure",
+            # Phase 2A: GEX
+            "dealer_gamma_net", "gamma_flip_distance",
+            "max_pain_distance", "total_options_oi",
+            # Phase 2C: HMM regime
+            "hmm_regime", "hmm_bull_prob", "hmm_bear_prob",
         }
         assert supplementary == expected_supplementary
 

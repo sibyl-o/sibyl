@@ -35,8 +35,9 @@ _STRIKE_PCTS = [0.85, 0.90, 0.95, 0.97, 0.99, 1.01, 1.03, 1.05, 1.10, 1.15]
 # Expiry horizons in days
 _EXPIRY_DAYS = [1, 3, 7, 14]
 
-# Decay halflife in days
-_DECAY_HALFLIFE_DAYS = 180
+# Decay halflife in days — 60d aligns with crypto regime cycles (2-4 weeks).
+# 180d (old value) weighted stale regime data too heavily.
+_DECAY_HALFLIFE_DAYS = 60
 
 # Default XGBoost hyperparameters
 _DEFAULT_PARAMS = {
@@ -82,6 +83,7 @@ class CryptoModelTrainer:
         include_fear_greed: bool = False,
         tune: bool = False,
         tracker: Any = None,
+        decay_halflife_days: float | None = None,
     ) -> dict[str, Any]:
         """Train a model on historical crypto data.
 
@@ -95,6 +97,7 @@ class CryptoModelTrainer:
             include_fear_greed: Include Fear & Greed features (default: False).
             tune: Run hyperparameter grid search with temporal CV.
             tracker: Optional MLflow tracker for experiment logging.
+            decay_halflife_days: Override sample weight decay halflife (default: 60d).
 
         Returns:
             Dict of evaluation metrics.
@@ -137,23 +140,31 @@ class CryptoModelTrainer:
                 f"Train: {len(train_df)}, Val: {len(val_df)}"
             )
 
-        # 3-way split: val → val_es (60%) for early stopping, val_cal (40%) for calibration
-        # This prevents calibration artifacts from being fitted on ES-tuned data
+        # 4-way split: val → val_es (60%) | val_cal_prune (28%) | val_cal_calibrate (12%)
+        # - val_es: early stopping (model never trains on this)
+        # - val_cal_prune: feature importance evaluation after pruning retrain
+        # - val_cal_calibrate: calibrator fitting (Platt, Beta, VA, Dirichlet)
+        # This prevents double-dipping: calibrators never see data the pruned
+        # model was evaluated against during feature selection.
         val_sorted = val_df.sort_values("as_of")
         val_es_cutoff = int(len(val_sorted) * 0.6)
+        val_cal_prune_cutoff = val_es_cutoff + int(len(val_sorted) * 0.28)
         val_es_df = val_sorted.iloc[:val_es_cutoff]
-        val_cal_df = val_sorted.iloc[val_es_cutoff:]
+        val_cal_prune_df = val_sorted.iloc[val_es_cutoff:val_cal_prune_cutoff]
+        val_cal_calibrate_df = val_sorted.iloc[val_cal_prune_cutoff:]
 
-        if val_es_df.empty or val_cal_df.empty:
+        if val_es_df.empty or val_cal_prune_df.empty or val_cal_calibrate_df.empty:
             raise ValueError(
-                f"Insufficient validation data for 3-way split. "
+                f"Insufficient validation data for 4-way split. "
                 f"Val: {len(val_df)}, val_es: {len(val_es_df)}, "
-                f"val_cal: {len(val_cal_df)}"
+                f"val_cal_prune: {len(val_cal_prune_df)}, "
+                f"val_cal_calibrate: {len(val_cal_calibrate_df)}"
             )
 
         logger.info(
-            "3-way split: %d train, %d val_es, %d val_cal",
-            len(train_df), len(val_es_df), len(val_cal_df),
+            "4-way split: %d train, %d val_es, %d val_cal_prune, %d val_cal_calibrate",
+            len(train_df), len(val_es_df), len(val_cal_prune_df),
+            len(val_cal_calibrate_df),
         )
 
         feature_cols = self._extractor.feature_names()
@@ -162,11 +173,13 @@ class CryptoModelTrainer:
         y_train = train_df["label"].values
         X_val_es = val_es_df[feature_cols].values
         y_val_es = val_es_df["label"].values
-        X_val_cal = val_cal_df[feature_cols].values
-        y_val_cal = val_cal_df["label"].values
+        X_val_cal_prune = val_cal_prune_df[feature_cols].values
+        X_val_cal = val_cal_calibrate_df[feature_cols].values
+        y_val_cal = val_cal_calibrate_df["label"].values
 
         # Sample weights: exponential decay
-        weights = self._compute_weights(train_df["as_of"])
+        halflife = decay_halflife_days or _DECAY_HALFLIFE_DAYS
+        weights = self._compute_weights(train_df["as_of"], halflife=halflife)
 
         # Hyperparameter selection
         if tune:
@@ -222,6 +235,8 @@ class CryptoModelTrainer:
                 pruned_idx = [feature_cols.index(f) for f in pruned_features]
                 X_train_p = X_train[:, pruned_idx]
                 X_val_es_p = X_val_es[:, pruned_idx]
+                # Prune columns for both val_cal splits
+                X_val_cal_prune = X_val_cal_prune[:, pruned_idx]
                 X_val_cal = X_val_cal[:, pruned_idx]
 
                 model = xgb.XGBClassifier(
@@ -282,24 +297,24 @@ class CryptoModelTrainer:
             len(ensemble_models), ensemble_seeds,
         )
 
-        # Evaluate on val_cal (held out from early stopping)
+        # Evaluate on val_cal_calibrate (held out from both ES and pruning)
         y_pred_proba_cal = model.predict_proba(X_val_cal)[:, 1]
         y_pred_cal = (y_pred_proba_cal >= 0.5).astype(int)
 
-        # Platt calibration on val_cal (never seen during ES) — kept for backward compat
+        # All calibrators fitted on val_cal_calibrate — never seen during
+        # early stopping OR feature pruning evaluation (no double-dipping)
         platt_params = self._fit_platt(y_pred_proba_cal, y_val_cal)
-
-        # Beta calibration on val_cal (3-param, strictly more expressive than Platt)
         beta_cal = self._fit_beta_calibration(y_pred_proba_cal, y_val_cal)
-
-        # Venn-ABERS conformal calibration on val_cal
         venn_abers = self._fit_venn_abers(y_pred_proba_cal, y_val_cal)
 
-        # Dirichlet stacker on val_cal: ML + BS combination weights
-        bs_val_probs = self._compute_bs_validation_probs(val_cal_df)
+        # Dirichlet stacker: ML + BS combination weights on val_cal_calibrate
+        bs_val_probs = self._compute_bs_validation_probs(val_cal_calibrate_df)
         dirichlet_stacker = self._fit_dirichlet_stacker(
             y_pred_proba_cal, bs_val_probs, y_val_cal,
         )
+
+        # Venn-ABERS interval width monitoring
+        va_width_metrics = self._compute_va_width_metrics(venn_abers, y_pred_proba_cal)
 
         metrics = {
             "accuracy": float(accuracy_score(y_val_cal, y_pred_cal)),
@@ -309,13 +324,16 @@ class CryptoModelTrainer:
             "n_train": len(train_df),
             "n_val": len(val_df),
             "n_val_es": len(val_es_df),
-            "n_val_cal": len(val_cal_df),
+            "n_val_cal_prune": len(val_cal_prune_df),
+            "n_val_cal_calibrate": len(val_cal_calibrate_df),
             "n_features": len(pruned_features),
             "n_features_original": len(feature_cols),
             "n_pruned": len(feature_cols) - len(pruned_features),
             "best_iteration": best_iteration,
             "val_year": val_year,
             "assets": assets,
+            "decay_halflife_days": halflife,
+            **va_width_metrics,
         }
 
         if tune:
@@ -765,14 +783,74 @@ class CryptoModelTrainer:
 
         return rows
 
-    def _compute_weights(self, timestamps: pd.Series) -> np.ndarray:
-        """Exponential decay weights: recent samples weighted more heavily."""
+    def _compute_weights(
+        self,
+        timestamps: pd.Series,
+        *,
+        halflife: float = _DECAY_HALFLIFE_DAYS,
+    ) -> np.ndarray:
+        """Exponential decay weights: recent samples weighted more heavily.
+
+        Args:
+            timestamps: Series of sample timestamps.
+            halflife: Decay halflife in days (default: module-level constant).
+        """
         most_recent = timestamps.max()
         days_ago = (most_recent - timestamps).dt.total_seconds() / 86400.0
-        decay = math.log(2) / _DECAY_HALFLIFE_DAYS
+        decay = math.log(2) / halflife
         weights = np.exp(-decay * days_ago.values)
         result: np.ndarray = weights / weights.mean()  # Normalize to mean=1
         return result
+
+    def _compute_va_width_metrics(
+        self,
+        venn_abers: Any | None,
+        y_pred_proba: np.ndarray,
+    ) -> dict[str, float]:
+        """Compute Venn-ABERS interval width statistics for monitoring.
+
+        Returns metrics dict with median/q25/q75 widths.
+        Logs warning if median width > 0.25 (overly conservative sizing).
+        """
+        metrics: dict[str, float] = {}
+        if venn_abers is None:
+            return metrics
+
+        widths: list[float] = []
+        for p in y_pred_proba:
+            try:
+                p_lo, p_hi = venn_abers.predict_interval(float(p))
+                widths.append(p_hi - p_lo)
+            except Exception:
+                continue
+
+        if not widths:
+            return metrics
+
+        width_arr = np.array(widths)
+        metrics["va_width_median"] = float(np.median(width_arr))
+        metrics["va_width_q25"] = float(np.percentile(width_arr, 25))
+        metrics["va_width_q75"] = float(np.percentile(width_arr, 75))
+        metrics["va_width_pct_over_030"] = float(np.mean(width_arr > 0.3))
+
+        if metrics["va_width_median"] > 0.25:
+            logger.warning(
+                "Venn-ABERS intervals too wide: median=%.3f, q75=%.3f "
+                "(>50%% of intervals exceed 0.3: %.1f%%). "
+                "Consider using Beta calibration only for tighter sizing.",
+                metrics["va_width_median"],
+                metrics["va_width_q75"],
+                metrics["va_width_pct_over_030"] * 100,
+            )
+        else:
+            logger.info(
+                "Venn-ABERS widths: median=%.3f, q25=%.3f, q75=%.3f",
+                metrics["va_width_median"],
+                metrics["va_width_q25"],
+                metrics["va_width_q75"],
+            )
+
+        return metrics
 
     def _fit_platt(
         self,
@@ -851,23 +929,37 @@ class CryptoModelTrainer:
     ) -> np.ndarray:
         """Compute Black-Scholes N(d2) for each validation sample.
 
-        Requires 'spot', 'strike', and 'expiry_days' columns in val_df.
+        Uses 30d realized vol from the sample's price history when available,
+        falling back to asset-specific defaults. Requires 'spot', 'strike',
+        'expiry_days', and optionally 'asset' columns in val_df.
         """
-        from sibyl.domains.crypto.model import _normal_cdf
+        from sibyl.domains.crypto.model import (
+            DEFAULT_BTC_VOL,
+            DEFAULT_ETH_VOL,
+            DEFAULT_RISK_FREE,
+            _normal_cdf,
+        )
+
+        default_vols = {"BTC": DEFAULT_BTC_VOL, "ETH": DEFAULT_ETH_VOL}
+        r = DEFAULT_RISK_FREE
+
+        # Pre-compute 30d realized vol per asset from training data
+        realized_vols = self._compute_realized_vols(val_df)
 
         probs = []
         for _, row in val_df.iterrows():
             spot = row.get("spot", 0)
             strike = row.get("strike", 0)
             days = row.get("expiry_days", 7)
+            asset = row.get("asset", "BTC")
 
             if spot <= 0 or strike <= 0 or days <= 0:
                 probs.append(0.5)
                 continue
 
             tte = days / 365.25
-            vol = 0.65  # Approximate BTC annualized vol
-            r = 0.045
+            # Use realized vol if available, else asset default
+            vol = realized_vols.get(asset, default_vols.get(asset, DEFAULT_BTC_VOL))
 
             d2 = (math.log(spot / strike) + (r - 0.5 * vol**2) * tte) / (
                 vol * math.sqrt(tte)
@@ -875,6 +967,31 @@ class CryptoModelTrainer:
             probs.append(max(0.01, min(0.99, _normal_cdf(d2))))
 
         return np.array(probs)
+
+    def _compute_realized_vols(
+        self,
+        val_df: pd.DataFrame,
+    ) -> dict[str, float]:
+        """Compute 30d annualized realized vol per asset from stored price data.
+
+        Returns dict of asset → annualized_vol.
+        """
+        vols: dict[str, float] = {}
+        assets = val_df["asset"].unique() if "asset" in val_df.columns else ["BTC"]
+
+        for asset in assets:
+            try:
+                prices = self._store.load(asset, self._interval)
+                if len(prices) >= 31:
+                    close = prices["close"].values[-31:]
+                    log_returns = np.diff(np.log(close))
+                    daily_vol = float(np.std(log_returns))
+                    # Annualize: daily_vol * sqrt(365) for crypto (trades 365 days)
+                    vols[asset] = daily_vol * math.sqrt(365)
+            except Exception:
+                pass  # Fall back to default
+
+        return vols
 
     def _fit_dirichlet_stacker(
         self,

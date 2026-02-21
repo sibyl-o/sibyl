@@ -448,7 +448,7 @@ class TestBoundedKelly:
     def test_get_n_effective_default(self):
         """Default n_effective used when no model output."""
         hybrid = _hybrid()
-        assert hybrid._get_n_effective(None) == 250.0
+        assert hybrid._get_n_effective(None) == 2000.0
 
     def test_get_n_effective_from_calibration_n(self):
         """calibration_n from model output used when available."""

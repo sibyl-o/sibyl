@@ -39,6 +39,12 @@ enabled = false
 api_key = "${KALSHI_KEY_ID}"
 private_key_path = "${KALSHI_PRIVATE_KEY_PATH}"
 
+[exchange.polymarket]
+api_key = "${POLYMARKET_API_KEY}"
+api_secret = "${POLYMARKET_API_SECRET}"
+passphrase = "${POLYMARKET_PASSPHRASE}"
+address = "${POLYMARKET_ADDRESS}"
+
 [claude_validator]
 enabled = false
 

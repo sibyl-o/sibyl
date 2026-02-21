@@ -254,17 +254,25 @@ class CryptoBacktester:
             # ML predictions
             ml_probs = model.predict_proba(X_test)[:, 1]
 
-            # Baseline predictions (Black-Scholes)
+            # Compute per-asset 30d realized vol at test window start
+            window_vols = self._realized_vols_at(all_prices, current)
+
+            # Baseline predictions (Black-Scholes with dynamic vol)
             baseline_probs = np.array([
-                self._baseline_predict(row)
+                self._baseline_predict(
+                    row, realized_vol=window_vols.get(row.get("asset", "BTC")),
+                )
                 for _, row in test_df.iterrows()
             ])
 
             # Dirichlet stacker: fit on training data, evaluate on test data
             stacker = DirichletStacker(expert_names=["ml", "bs"])
             train_ml_probs = model.predict_proba(X_train)[:, 1]
+            train_vols = self._realized_vols_at(all_prices, current)
             train_bs_probs = np.array([
-                self._baseline_predict(row)
+                self._baseline_predict(
+                    row, realized_vol=train_vols.get(row.get("asset", "BTC")),
+                )
                 for _, row in train_df.iterrows()
             ])
             stacker.fit(
@@ -416,18 +424,57 @@ class CryptoBacktester:
         core_cols = self._extractor.core_feature_names()
         return result.dropna(subset=core_cols).reset_index(drop=True)
 
-    def _baseline_predict(self, row: pd.Series) -> float:
-        """Black-Scholes baseline prediction for a sample."""
+    @staticmethod
+    def _realized_vols_at(
+        all_prices: dict[str, pd.DataFrame],
+        as_of: datetime,
+    ) -> dict[str, float]:
+        """Compute 30d annualized realized vol per asset at a point in time."""
+        vols: dict[str, float] = {}
+        as_of_ts = pd.Timestamp(as_of)
+
+        for asset, prices in all_prices.items():
+            ts_col = prices["timestamp"]
+            if hasattr(ts_col.dt, "tz") and ts_col.dt.tz is not None:
+                if as_of_ts.tzinfo is None:
+                    as_of_ts = as_of_ts.tz_localize("UTC")
+            mask = prices["timestamp"] <= as_of_ts
+            hist = prices[mask]
+            if len(hist) >= 31:
+                close = hist["close"].values[-31:]
+                log_returns = np.diff(np.log(close.astype(float)))
+                daily_vol = float(np.std(log_returns))
+                if daily_vol > 0:
+                    vols[asset] = daily_vol * math.sqrt(365)
+
+        return vols
+
+    def _baseline_predict(
+        self, row: pd.Series, realized_vol: float | None = None,
+    ) -> float:
+        """Black-Scholes baseline prediction for a sample.
+
+        Uses realized_vol when provided, else falls back to asset-specific
+        default.
+        """
+        from sibyl.domains.crypto.model import (
+            DEFAULT_BTC_VOL,
+            DEFAULT_ETH_VOL,
+            DEFAULT_RISK_FREE,
+        )
+
         spot = row.get("spot", 0)
         strike = row.get("strike", 0)
         days = row.get("expiry_days", 7)
+        asset = row.get("asset", "BTC")
 
         if spot <= 0 or strike <= 0 or days <= 0:
             return 0.5
 
         tte = days / 365.25
-        vol = 0.65  # Approximate BTC annualized vol
-        r = 0.045
+        default_vols = {"BTC": DEFAULT_BTC_VOL, "ETH": DEFAULT_ETH_VOL}
+        vol = realized_vol if realized_vol is not None else default_vols.get(asset, DEFAULT_BTC_VOL)
+        r = DEFAULT_RISK_FREE
 
         d2 = (math.log(spot / strike) + (r - 0.5 * vol**2) * tte) / (
             vol * math.sqrt(tte)

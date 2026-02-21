@@ -198,22 +198,22 @@ class TestGetBalance:
 
     @pytest.mark.asyncio
     async def test_get_balance_dollars(self, client: PolymarketClient) -> None:
-        response_data = {"balance": "150.00"}
+        # USDC has 6 decimals: 150_000_000 raw = $150.00 = 15000 cents
+        response_data = {"balance": "150000000"}
 
-        client._data_http = AsyncMock()
-        client._data_http.request = AsyncMock(return_value=_mock_response(200, response_data))
+        client._clob_http = AsyncMock()
+        client._clob_http.request = AsyncMock(return_value=_mock_response(200, response_data))
 
         balance = await client.get_balance_cents()
         assert balance == 15000  # $150.00 = 15000 cents
-
 
     @pytest.mark.asyncio
     async def test_get_balance_invalid_format(self, client: PolymarketClient) -> None:
         """Non-numeric balance returns 0 and logs warning."""
         response_data = {"balance": "not-a-number"}
 
-        client._data_http = AsyncMock()
-        client._data_http.request = AsyncMock(return_value=_mock_response(200, response_data))
+        client._clob_http = AsyncMock()
+        client._clob_http.request = AsyncMock(return_value=_mock_response(200, response_data))
 
         balance = await client.get_balance_cents()
         assert balance == 0
@@ -223,8 +223,8 @@ class TestGetBalance:
         """None balance returns 0."""
         response_data = {"balance": None}
 
-        client._data_http = AsyncMock()
-        client._data_http.request = AsyncMock(return_value=_mock_response(200, response_data))
+        client._clob_http = AsyncMock()
+        client._clob_http.request = AsyncMock(return_value=_mock_response(200, response_data))
 
         balance = await client.get_balance_cents()
         assert balance == 0

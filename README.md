@@ -30,7 +30,8 @@ sibyl ingest crypto prices                        # Fetch BTC+ETH OHLCV from Bin
 sibyl fetch-data --assets BTC,ETH --start 2020-01-01  # Fetch OHLCV + derivatives + IV + macro
 sibyl train crypto --data-dir data/crypto --val-season 2025
 sibyl train crypto --tune --mlflow --experiment my-exp  # Hyperparameter search + MLflow tracking
-sibyl backtest crypto --start-year 2022 --end-year 2025
+sibyl backtest crypto --start-year 2022 --end-year 2025   # Crypto walk-forward
+sibyl backtest nfl --train-start 2022 --start-year 2024  # NFL walk-forward
 sibyl flow crypto-data --assets BTC,ETH                 # Prefect: parallel data fetch with retries
 sibyl flow crypto-train --val-year 2025                 # Prefect: fetch → train → evaluate
 sibyl flow crypto-daily                                 # Prefect: daily fetch + conditional retrain

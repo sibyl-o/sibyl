@@ -51,7 +51,7 @@ class TestFetchSeries:
 
 class TestFetchAll:
     async def test_fetch_all(self, fetcher):
-        """Fetches all 5 macro series."""
+        """Fetches all 9 macro series."""
         mock_resp = MagicMock()
         mock_resp.raise_for_status = MagicMock()
         mock_resp.json.return_value = {
@@ -64,7 +64,10 @@ class TestFetchAll:
         fetcher._client.get = AsyncMock(return_value=mock_resp)
 
         result = await fetcher.fetch_all()
-        assert set(result.keys()) == {"VIXCLS", "DTWEXBGS", "DGS10", "DGS2", "DFF"}
+        assert set(result.keys()) == {
+            "VIXCLS", "DTWEXBGS", "DGS10", "DGS2", "DFF",
+            "T10Y2Y", "WALCL", "M2SL", "BAMLH0A0HYM2",
+        }
         assert all(len(v) == 1 for v in result.values())
 
 

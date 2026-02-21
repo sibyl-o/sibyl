@@ -1,0 +1,52 @@
+# Sibyl production compose — uses pre-built image (no repo needed)
+#
+# Setup:
+#   1. docker load < sibyl-image.tar.gz
+#   2. cp .env.example .env && edit secrets
+#   3. mkdir -p config && cp config.docker.toml config/config.toml
+#   4. docker compose -f docker-compose.prod.yml up -d
+
+services:
+  db:
+    image: timescale/timescaledb:latest-pg16
+    environment:
+      POSTGRES_DB: sibyl
+      POSTGRES_USER: sibyl
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-changeme}
+    volumes:
+      - sibyl-pgdata:/var/lib/postgresql/data
+    ports:
+      - "127.0.0.1:5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sibyl -d sibyl"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  sibyl:
+    image: ghcr.io/raold/sibyl:latest
+    depends_on:
+      db:
+        condition: service_healthy
+    env_file: .env
+    environment:
+      DB_HOST: db
+      DB_PORT: "5432"
+      DB_NAME: sibyl
+      DB_USER: sibyl
+      DB_PASSWORD: ${DB_PASSWORD:-changeme}
+    volumes:
+      - ./data/crypto:/app/data/crypto
+      - ./logs:/app/logs
+      - ./state:/app/state
+      - ./config:/app/config:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import sibyl; print('ok')"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    restart: unless-stopped
+
+volumes:
+  sibyl-pgdata:

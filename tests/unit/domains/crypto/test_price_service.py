@@ -328,7 +328,7 @@ class TestRefreshMacro:
             store, macro_fetcher=macro_fetcher,
         )
         await service.refresh_macro()
-        assert macro_fetcher.fetch_series.call_count == 5  # All MACRO_SERIES
+        assert macro_fetcher.fetch_series.call_count == 9  # All MACRO_SERIES
 
 
 # ── Data freshness ────────────────────────────────────────

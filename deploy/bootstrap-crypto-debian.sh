@@ -122,6 +122,10 @@ if [ ! -f /etc/sibyl/env ]; then
 # Sibyl secrets — edit these values before starting the trader
 KALSHI_KEY_ID=
 KALSHI_PRIVATE_KEY_PATH=/etc/sibyl/kalshi.pem
+POLYMARKET_API_KEY=
+POLYMARKET_API_SECRET=
+POLYMARKET_PASSPHRASE=
+POLYMARKET_ADDRESS=
 FRED_API_KEY=
 ENVEOF
     chmod 640 /etc/sibyl/env

@@ -94,7 +94,9 @@ class DirectionalConfig(StrategyConfig):
 
     # Baker-McHale shrinkage: effective sample size default when model
     # doesn't provide calibration_n or Venn-ABERS intervals.
-    default_n_effective: float = 250.0
+    # 2000 avoids zeroing out typical 5-10¢ prediction market edges
+    # (250 was too aggressive — any edge < 6.3¢ got shrunk to zero).
+    default_n_effective: float = 2000.0
 
     # Cross-asset correlation scaling: when correlation exceeds threshold,
     # scale Kelly down linearly to min_scale at correlation=1.0.
@@ -143,6 +145,7 @@ class DirectionalStrategy(TradingStrategy):
         config: DirectionalConfig | None = None,
         *,
         registry: DomainRegistry | None = None,
+        contract_registry: Any | None = None,
         # Allow dependency injection for testing (legacy interface)
         model: Any | None = None,
         meta_classifier: Any | None = None,
@@ -153,6 +156,9 @@ class DirectionalStrategy(TradingStrategy):
 
         # Domain registry for contract routing
         self._registry = registry
+
+        # Cross-exchange contract registry (for signal metadata enrichment)
+        self._contract_registry = contract_registry
 
         # Legacy: direct model injection (for testing without registry)
         self._model = model
@@ -328,7 +334,7 @@ class DirectionalStrategy(TradingStrategy):
             confidence=prediction.confidence,
             strategy=self.name,
             meta_prob=meta_prob,
-            metadata=self._build_signal_metadata(prediction),
+            metadata=self._build_signal_metadata(prediction, contract_id),
         )
 
         self._record_signal(contract_id)
@@ -402,7 +408,7 @@ class DirectionalStrategy(TradingStrategy):
                     model_prob=prediction.probability,
                     confidence=prediction.confidence,
                     strategy=self.name,
-                    metadata=self._build_signal_metadata(prediction),
+                    metadata=self._build_signal_metadata(prediction, contract_id),
                 )
         elif held_pos.side == Side.NO:
             # We hold NO. Inverted edge = -edge_cents.
@@ -426,16 +432,17 @@ class DirectionalStrategy(TradingStrategy):
                     model_prob=prediction.probability,
                     confidence=prediction.confidence,
                     strategy=self.name,
-                    metadata=self._build_signal_metadata(prediction),
+                    metadata=self._build_signal_metadata(prediction, contract_id),
                 )
 
         return None
 
-    @staticmethod
-    def _build_signal_metadata(prediction: CachedPrediction) -> dict[str, Any]:
+    def _build_signal_metadata(
+        self, prediction: CachedPrediction, contract_id: str = "",
+    ) -> dict[str, Any]:
         """Extract model context from a prediction for JSONL logging."""
         out = prediction.full_output
-        return {
+        meta: dict[str, Any] = {
             "model_type": out.get("model_type", ""),
             "spot": out.get("spot"),
             "strike": out.get("strike"),
@@ -443,6 +450,21 @@ class DirectionalStrategy(TradingStrategy):
             "tte_years": out.get("tte_years"),
             "top_features": out.get("top_features", {}),
         }
+
+        # Enrich with cross-exchange data when available
+        if contract_id and self._contract_registry is not None:
+            entry = self._contract_registry.get_by_exchange_id(contract_id)
+            if entry is not None and entry.is_matched:
+                k_info = entry.exchanges.get("kalshi")
+                p_info = entry.exchanges.get("polymarket")
+                meta["cross_exchange"] = {
+                    "matched": True,
+                    "kalshi_yes_cents": k_info.price_yes_cents if k_info else None,
+                    "polymarket_yes_cents": p_info.price_yes_cents if p_info else None,
+                    "price_diff_cents": entry.price_diff_cents,
+                }
+
+        return meta
 
     def _get_prediction(self, contract_id: str) -> CachedPrediction | None:
         """Get or compute a cached prediction for this contract.

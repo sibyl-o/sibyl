@@ -1,8 +1,14 @@
-"""NHL prediction model — self-contained XGBoost inference skeleton.
+"""NHL prediction model — XGBoost inference with context-driven features.
 
 Loads 3 XGBoost model artifacts (win probability, puck line, total goals)
-and dispatches predictions by contract type. Uses math.erfc for normal CDF
-(same approach as crypto and MLB models — no scipy dependency).
+and dispatches predictions by contract type.  When the caller provides
+seasonal DataFrames (games_df, goalie_df, skater_df, etc.) via the
+``**context`` dict, the model extracts ~80+ features via
+``NHLFeatureExtractor`` and runs full XGBoost inference.  Without
+DataFrames it falls back to 0.5 / 0.0 (no-edge) — this is backward-
+compatible with paper trading where no DB is configured.
+
+Uses math.erfc for normal CDF (no scipy dependency).
 
 Futures contracts (stanley_cup, conference, division) return 0.5 / 0.0
 until a dedicated futures model is trained.
@@ -12,7 +18,8 @@ Usage:
 
     model = NHLPredictionModel(model_dir="path/to/nhl_v1")
     model.load()
-    prob = model.predict("KXNHLGAME-26JAN15BOSTOR-BOS", metadata, season=2026)
+    prob = model.predict("KXNHLGAME-26JAN15BOSTOR-BOS", metadata,
+                         games_df=games_df, goalie_df=goalie_df)
 """
 
 from __future__ import annotations
@@ -22,6 +29,8 @@ import logging
 import math
 from pathlib import Path
 from typing import Any
+
+import numpy as np
 
 from sibyl.domains.base import ContractMetadata, PredictionModel
 from sibyl.learning.calibration import BayesianCalibrationTracker
@@ -72,6 +81,7 @@ class NHLPredictionModel(PredictionModel):
         self._loaded: bool = False
         self._beta_cal: Any = None
         self._venn_abers: Any = None
+        self._feature_extractor: Any = None
         self.calibration_tracker: BayesianCalibrationTracker | None = None
 
     def load(self) -> None:
@@ -160,6 +170,7 @@ class NHLPredictionModel(PredictionModel):
         self._feature_names = None
         self._beta_cal = None
         self._venn_abers = None
+        self._feature_extractor = None
         self._loaded = False
 
     def predict(self, contract_id: str, metadata: ContractMetadata, **context: Any) -> float:
@@ -182,11 +193,48 @@ class NHLPredictionModel(PredictionModel):
         if not self._loaded:
             return {"probability": 0.5, "confidence": 0.0}
 
-        # Feature extraction would live here once the NHL feature pipeline
-        # is fully wired. For now return stub values.
-        home_win_prob = 0.5
-        home_spread = 0.0
-        total_goals = 6.0  # NHL average ~5.5-6 goals per game
+        # Build game dict from contract metadata + caller context.
+        game = {
+            "home_team": context.get("home_team", metadata.extra.get("home_team", "")),
+            "away_team": context.get("away_team", metadata.extra.get("away_team", "")),
+            "season": metadata.extra.get("season", 2026),
+            "game_date": context.get("game_date", metadata.extra.get("game_date")),
+            "home_starter_id": context.get("home_starter_id"),
+            "away_starter_id": context.get("away_starter_id"),
+            "game_type": context.get("game_type", "R"),
+            "venue": context.get("venue"),
+        }
+
+        # Feature extraction: requires games_df + team identifiers at minimum.
+        games_df = context.get("games_df")
+        extracted = (
+            games_df is not None
+            and game["home_team"]
+            and game["away_team"]
+        )
+
+        if extracted:
+            try:
+                features = self._extract_features(game, context)
+                feature_cols = self._feature_names or []
+                X = np.array(
+                    [[features.get(col, float("nan")) for col in feature_cols]],
+                    dtype=np.float32,
+                )
+                home_win_prob = float(self._win_prob_model.predict_proba(X)[0, 1])
+                home_spread = float(self._spread_model.predict(X)[0])
+                total_goals = float(self._total_model.predict(X)[0])
+            except Exception:
+                logger.warning(
+                    "NHL feature extraction failed, falling back to stub",
+                    exc_info=True,
+                )
+                extracted = False
+
+        if not extracted:
+            home_win_prob = 0.5
+            home_spread = 0.0
+            total_goals = 6.0
 
         # Apply beta calibration if available
         if self._beta_cal is not None:
@@ -212,7 +260,7 @@ class NHLPredictionModel(PredictionModel):
             except Exception:
                 logger.debug("Venn-ABERS interval failed", exc_info=True)
 
-        confidence = max(0.1, 1.0 - (self._puck_std / 8.0))
+        confidence = max(0.1, 1.0 - (self._puck_std / 8.0)) if extracted else 0.0
 
         return {
             "probability": prob,
@@ -220,6 +268,29 @@ class NHLPredictionModel(PredictionModel):
             "prob_lower": prob_lower,
             "prob_upper": prob_upper,
         }
+
+    def _extract_features(
+        self, game: dict[str, Any], context: dict[str, Any]
+    ) -> dict[str, float | None]:
+        """Extract features using the NHL feature extractor.
+
+        Creates the extractor lazily on first call.  DataFrames are pulled
+        from the caller's *context* dict — the model never queries the DB
+        directly.
+        """
+        if self._feature_extractor is None:
+            from sibyl.domains.nhl.features.extractor import NHLFeatureExtractor
+            self._feature_extractor = NHLFeatureExtractor(self._db)
+
+        return self._feature_extractor.extract(
+            game,
+            games_df=context.get("games_df"),
+            goalie_df=context.get("goalie_df"),
+            skater_df=context.get("skater_df"),
+            rosters_df=context.get("rosters_df"),
+            standings_df=context.get("standings_df"),
+            odds_df=context.get("odds_df"),
+        )
 
     def _contract_probability(
         self,

@@ -337,19 +337,27 @@ class CryptoPredictionModel(PredictionModel):
     def _predict_baseline(
         self, metadata: ContractMetadata, **context: Any
     ) -> dict[str, Any]:
-        """Black-Scholes digital option baseline prediction."""
+        """Black-Scholes digital option baseline prediction.
+
+        Vol priority: live IV > 30d realized vol from prices > asset default.
+        """
         asset = metadata.extra.get("asset", "BTC")
         strike = metadata.extra.get("strike", 0)
         contract_type = metadata.contract_type
 
         spot = self._spot_prices.get(asset, DEFAULT_BTC_PRICE)
 
-        # Use live IV from context if available, falling back to hardcoded default
+        # Vol priority: live IV > 30d realized vol from prices > hardcoded default
         implied_vol = context.get("implied_vol")
         if implied_vol is not None and implied_vol > 0:
             vol = implied_vol
         else:
-            vol = self._vols.get(asset, DEFAULT_BTC_VOL)
+            # Try to compute 30d realized vol from price context
+            realized_vol = self._realized_vol_from_context(context)
+            if realized_vol is not None:
+                vol = realized_vol
+            else:
+                vol = self._vols.get(asset, DEFAULT_BTC_VOL)
         tte = self._time_to_expiry(metadata)
 
         if strike <= 0 or spot <= 0:
@@ -403,6 +411,30 @@ class CryptoPredictionModel(PredictionModel):
             "tte_years": round(tte, 6),
             "d2": round(d2, 4),
         }
+
+    @staticmethod
+    def _realized_vol_from_context(context: dict[str, Any]) -> float | None:
+        """Compute 30d annualized realized vol from prices in context.
+
+        Returns None if insufficient data.
+        """
+        import pandas as pd
+
+        prices = context.get("prices")
+        if prices is None or not isinstance(prices, pd.DataFrame):
+            return None
+        if len(prices) < 31:
+            return None
+        try:
+            close = prices["close"].values[-31:]
+            log_returns = np.diff(np.log(close.astype(float)))
+            daily_vol = float(np.std(log_returns))
+            if daily_vol <= 0:
+                return None
+            # Annualize: sqrt(365) for crypto (trades every day)
+            return daily_vol * math.sqrt(365)
+        except Exception:
+            return None
 
     def _time_to_expiry(self, metadata: ContractMetadata) -> float:
         """Compute time to expiry in years from metadata."""

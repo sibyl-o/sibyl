@@ -1,6 +1,6 @@
 """Crypto feature extractor for ML model training.
 
-Computes ~56 features from OHLCV + supplementary data for a given point in time.
+Computes ~80 features from OHLCV + supplementary data for a given point in time.
 
 Feature groups:
     - Momentum (8): returns at 1h, 4h, 1d, 3d, 7d, 14d, 30d, 90d
@@ -10,15 +10,25 @@ Feature groups:
     - Regime (3): RSI, trend strength, drawdown from ATH
     - Calendar (3): hour-of-day, day-of-week, month
     - Microstructure (3): IBS, return skewness, SMA cross (151 Strategies)
-    - Derivatives (4): funding rate, 7d avg funding, OI change 1d/7d
+    - Derivatives (7): funding rate, 7d avg, OI change 1d/7d, term premium,
+                       annualized basis, extreme flag
     - Implied vol (1): live Deribit IV
-    - Macro (5): VIX, VIX change, DXY, 10Y yield, yield curve
+    - Macro (9): VIX, VIX change, DXY, 10Y yield, yield curve, yield curve spread,
+                 Fed balance sheet change, M2 growth rate, HY spread change
     - VRP (3): regime, z-score, momentum of volatility risk premium
-    - Event calendar (4): days to FOMC/CPI, FOMC week flag, post-FOMC hours
+    - Event calendar (6): days to FOMC/CPI, FOMC week flag, post-FOMC hours,
+                          hours to FOMC, FOMC day flag
     - Cross-asset (2): BTC/ETH spread and its z-score
     - Support/Resistance (2): pivot distance, Donchian position
     - Contrarian (2): contrarian signal, smart money indicator
     - Fear & Greed (2): index level (normalized), 7-day change
+    - Options expiry (3): days to Deribit expiry, expiry week flag, IV term
+                          structure slope
+    - IV skew (3): 25-delta skew proxy, BTC/ETH IV divergence, IV term structure
+    - Options/GEX (4): dealer gamma, gamma flip distance, max pain distance,
+                       total options OI
+    - HMM Regime (3): regime state, bull probability, bear probability
+    - Liquidation (2): liquidation risk score, post-liquidation bounce
 
 Usage:
     extractor = CryptoFeatureExtractor()
@@ -62,6 +72,9 @@ class CryptoFeatureExtractor:
         macro: dict[str, pd.DataFrame] | None = None,
         cross_asset_prices: pd.DataFrame | None = None,
         fear_greed: pd.DataFrame | None = None,
+        options_chain: pd.DataFrame | None = None,
+        cross_asset_iv: float | None = None,
+        hmm_regime: dict[str, float] | None = None,
     ) -> dict[str, float]:
         """Extract features at a point in time.
 
@@ -75,6 +88,12 @@ class CryptoFeatureExtractor:
             implied_vol: Optional current implied volatility (annualized).
             macro: Optional dict of series_id → DataFrame with columns: timestamp, value.
             cross_asset_prices: Optional OHLCV DataFrame for the paired asset (BTC↔ETH).
+            fear_greed: Optional Fear & Greed Index DataFrame with columns: timestamp, value.
+            options_chain: Optional Deribit options chain DataFrame with columns:
+                timestamp, total_oi, max_pain_strike, net_gamma, put_call_oi_ratio, nearest_expiry.
+            cross_asset_iv: Optional implied vol for the paired asset (BTC gets ETH IV, vice versa).
+            hmm_regime: Optional pre-computed HMM regime features from HMMRegimeDetector.predict().
+                Dict with keys: hmm_regime, hmm_bull_prob, hmm_bear_prob.
 
         Returns:
             Dict of feature_name → value. Missing features are NaN.
@@ -124,13 +143,13 @@ class CryptoFeatureExtractor:
         # --- Implied vol feature (1) ---
         features["implied_vol"] = implied_vol if implied_vol is not None else float("nan")
 
-        # --- Macro features (5) ---
+        # --- Macro features (9) ---
         features.update(self._macro_features(macro, as_of))
 
         # --- VRP features (3) ---
         features.update(self._vrp_features(implied_vol, vol_features, close))
 
-        # --- Event calendar features (4) ---
+        # --- Event calendar features (6) ---
         features.update(self._event_calendar_features(as_of))
 
         # --- Cross-asset features (2) ---
@@ -144,6 +163,39 @@ class CryptoFeatureExtractor:
 
         # --- Fear & Greed features (2) ---
         features.update(self._fear_greed_features(fear_greed, as_of))
+
+        # --- Options expiry features (3) ---
+        features.update(
+            self._options_expiry_features(options_chain, implied_vol, vol_features, as_of),
+        )
+
+        # --- IV skew features (3) ---
+        features.update(
+            self._iv_skew_features(implied_vol, vol_features, cross_asset_iv),
+        )
+
+        # --- Options/GEX features (4) ---
+        features.update(
+            self._options_gex_features(options_chain, current_price, as_of),
+        )
+
+        # --- HMM regime features (3) ---
+        if hmm_regime is not None:
+            features.update({
+                "hmm_regime": hmm_regime.get("hmm_regime", float("nan")),
+                "hmm_bull_prob": hmm_regime.get("hmm_bull_prob", float("nan")),
+                "hmm_bear_prob": hmm_regime.get("hmm_bear_prob", float("nan")),
+            })
+        else:
+            features.update({
+                "hmm_regime": float("nan"),
+                "hmm_bull_prob": float("nan"),
+                "hmm_bear_prob": float("nan"),
+            })
+
+        # --- Liquidation features (2) ---
+        # Must run last — depends on features from derivatives, volume, and regime
+        features.update(self._liquidation_features(features))
 
         return features
 
@@ -163,8 +215,12 @@ class CryptoFeatureExtractor:
         supplementary = {
             "funding_rate", "funding_rate_7d_avg",
             "oi_change_1d", "oi_change_7d",
+            "funding_term_premium", "funding_annualized_basis", "funding_extreme",
+            "liquidation_risk_score", "post_liquidation_bounce",
             "implied_vol", "iv_rv_gap",
             "vix", "vix_change_7d", "dxy", "yield_10y", "yield_curve",
+            "yield_curve_spread", "fed_balance_sheet_change_4w",
+            "m2_growth_rate", "hy_spread_change_4w",
             # VRP requires implied vol
             "vrp_regime", "vrp_zscore", "vrp_momentum",
             # Cross-asset requires the other asset's data
@@ -173,6 +229,15 @@ class CryptoFeatureExtractor:
             "contrarian_signal", "smart_money_indicator",
             # Fear & Greed requires external API data
             "fear_greed_index", "fear_greed_change_7d",
+            # Options expiry requires options chain or quarterly calendar
+            "days_to_deribit_expiry", "expiry_week_flag", "iv_term_structure_slope",
+            # IV skew requires implied vol and/or cross-asset IV
+            "iv_skew_25d", "btc_eth_iv_divergence", "iv_term_structure",
+            # Options/GEX requires Deribit options chain data
+            "dealer_gamma_net", "gamma_flip_distance",
+            "max_pain_distance", "total_options_oi",
+            # HMM regime requires pre-fitted HMMRegimeDetector
+            "hmm_regime", "hmm_bull_prob", "hmm_bear_prob",
         }
         return [n for n in self.feature_names() if n not in supplementary]
 
@@ -198,14 +263,20 @@ class CryptoFeatureExtractor:
             # Derivatives
             "funding_rate", "funding_rate_7d_avg",
             "oi_change_1d", "oi_change_7d",
+            "funding_term_premium", "funding_annualized_basis", "funding_extreme",
+            # Liquidation
+            "liquidation_risk_score", "post_liquidation_bounce",
             # Implied vol
             "implied_vol",
             # Macro
             "vix", "vix_change_7d", "dxy", "yield_10y", "yield_curve",
+            "yield_curve_spread", "fed_balance_sheet_change_4w",
+            "m2_growth_rate", "hy_spread_change_4w",
             # VRP (volatility risk premium)
             "vrp_regime", "vrp_zscore", "vrp_momentum",
             # Event calendar
             "days_to_fomc", "is_fomc_week", "days_to_cpi", "post_fomc_hours",
+            "hours_to_fomc", "is_fomc_day",
             # Cross-asset
             "btc_eth_spread", "btc_eth_spread_zscore",
             # Support/Resistance
@@ -214,6 +285,15 @@ class CryptoFeatureExtractor:
             "contrarian_signal", "smart_money_indicator",
             # Fear & Greed
             "fear_greed_index", "fear_greed_change_7d",
+            # Options expiry (Phase 2B)
+            "days_to_deribit_expiry", "expiry_week_flag", "iv_term_structure_slope",
+            # IV skew (Phase 2D)
+            "iv_skew_25d", "btc_eth_iv_divergence", "iv_term_structure",
+            # Options/GEX (Phase 2A)
+            "dealer_gamma_net", "gamma_flip_distance",
+            "max_pain_distance", "total_options_oi",
+            # HMM Regime (Phase 2C)
+            "hmm_regime", "hmm_bull_prob", "hmm_bear_prob",
         ]
         return {n: float("nan") for n in names}
 
@@ -421,12 +501,15 @@ class CryptoFeatureExtractor:
         open_interest: pd.DataFrame | None,
         as_of: datetime,
     ) -> dict[str, float]:
-        """Funding rate and open interest features."""
+        """Funding rate, open interest, and funding term structure features."""
         features: dict[str, float] = {
             "funding_rate": float("nan"),
             "funding_rate_7d_avg": float("nan"),
             "oi_change_1d": float("nan"),
             "oi_change_7d": float("nan"),
+            "funding_term_premium": float("nan"),
+            "funding_annualized_basis": float("nan"),
+            "funding_extreme": float("nan"),
         }
 
         if funding_rates is not None and not funding_rates.empty:
@@ -438,6 +521,22 @@ class CryptoFeatureExtractor:
                     features["funding_rate_7d_avg"] = float(fr["rate"].iloc[-21:].mean())
                 elif len(fr) >= 3:
                     features["funding_rate_7d_avg"] = float(fr["rate"].mean())
+
+                # --- Funding term structure features (Phase 1C) ---
+                funding_rate = features["funding_rate"]
+                funding_7d_avg = features["funding_rate_7d_avg"]
+
+                # Term premium: 7d avg - current (term structure slope)
+                if not math.isnan(funding_7d_avg):
+                    features["funding_term_premium"] = funding_7d_avg - funding_rate
+
+                # Annualized basis: funding * 3 * 365 (8h funding → annual)
+                features["funding_annualized_basis"] = funding_rate * 3.0 * 365.0
+
+                # Extreme flag: |funding| > 0.1%/8h = cascade risk
+                features["funding_extreme"] = (
+                    1.0 if abs(funding_rate) > 0.001 else 0.0
+                )
 
         if open_interest is not None and not open_interest.empty:
             as_of_ts = _ensure_ts(as_of, open_interest["timestamp"])
@@ -453,6 +552,52 @@ class CryptoFeatureExtractor:
 
         return features
 
+    def _liquidation_features(
+        self, prior_features: dict[str, float],
+    ) -> dict[str, float]:
+        """Liquidation cascade indicator features (Phase 1D).
+
+        Composite risk signals derived from previously computed features.
+        - liquidation_risk_score: sum of funding_extreme + high OI + declining vol,
+          normalized to [0, 1].
+        - post_liquidation_bounce: RSI oversold after volume spike (mean-reversion).
+        """
+        features: dict[str, float] = {
+            "liquidation_risk_score": float("nan"),
+            "post_liquidation_bounce": float("nan"),
+        }
+
+        # --- Liquidation risk score ---
+        funding_extreme = prior_features.get("funding_extreme", float("nan"))
+        oi_change_7d = prior_features.get("oi_change_7d", float("nan"))
+        vol_ratio_1d = prior_features.get("vol_ratio_1d", float("nan"))
+
+        # Only compute if at least one input is available
+        if not (
+            math.isnan(funding_extreme)
+            and math.isnan(oi_change_7d)
+            and math.isnan(vol_ratio_1d)
+        ):
+            score = 0.0
+            if not math.isnan(funding_extreme) and funding_extreme > 0.5:
+                score += 1.0
+            if not math.isnan(oi_change_7d) and oi_change_7d > 0.15:
+                score += 1.0
+            if not math.isnan(vol_ratio_1d) and vol_ratio_1d < 0.8:
+                score += 1.0
+            features["liquidation_risk_score"] = score / 3.0
+
+        # --- Post-liquidation bounce ---
+        rsi_14 = prior_features.get("rsi_14", float("nan"))
+        relative_volume = prior_features.get("relative_volume", float("nan"))
+
+        if not math.isnan(rsi_14) and not math.isnan(relative_volume):
+            features["post_liquidation_bounce"] = (
+                1.0 if rsi_14 < 30.0 and relative_volume > 2.0 else 0.0
+            )
+
+        return features
+
     def _macro_features(
         self,
         macro: dict[str, pd.DataFrame] | None,
@@ -465,6 +610,10 @@ class CryptoFeatureExtractor:
             "dxy": float("nan"),
             "yield_10y": float("nan"),
             "yield_curve": float("nan"),
+            "yield_curve_spread": float("nan"),
+            "fed_balance_sheet_change_4w": float("nan"),
+            "m2_growth_rate": float("nan"),
+            "hy_spread_change_4w": float("nan"),
         }
 
         if macro is None:
@@ -510,6 +659,35 @@ class CryptoFeatureExtractor:
         yield_2y = _latest("DGS2")
         if yield_10y is not None and yield_2y is not None:
             features["yield_curve"] = yield_10y - yield_2y
+
+        # --- Phase 1E: expanded macro features ---
+
+        # Yield curve spread: direct T10Y2Y from FRED (more accurate than DGS10-DGS2)
+        yc_spread = _latest("T10Y2Y")
+        if yc_spread is not None:
+            features["yield_curve_spread"] = yc_spread
+
+        # Fed balance sheet change (4-week, ~20 business days)
+        fed_bs_change = _change("WALCL", 20)
+        if fed_bs_change is not None:
+            features["fed_balance_sheet_change_4w"] = fed_bs_change
+
+        # M2 growth rate: YoY (52 weeks ≈ 260 business days)
+        m2_df = macro.get("M2SL")
+        if m2_df is not None and not m2_df.empty:
+            as_of_ts_m2 = _ensure_ts(as_of, m2_df["timestamp"])
+            m2_filtered = m2_df[m2_df["timestamp"] <= as_of_ts_m2]
+            # M2SL is monthly — 52 weeks ≈ 13 monthly observations
+            if len(m2_filtered) >= 13:
+                m2_latest = float(m2_filtered["value"].iloc[-1])
+                m2_year_ago = float(m2_filtered["value"].iloc[-13])
+                if m2_year_ago > 0:
+                    features["m2_growth_rate"] = (m2_latest - m2_year_ago) / m2_year_ago
+
+        # High yield spread change (4-week, ~20 business days)
+        hy_change = _change("BAMLH0A0HYM2", 20)
+        if hy_change is not None:
+            features["hy_spread_change_4w"] = hy_change
 
         return features
 
@@ -637,11 +815,16 @@ class CryptoFeatureExtractor:
             is_fomc_week,
         )
 
+        days_to_fomc = days_until_next_fomc(as_of)
+
         return {
-            "days_to_fomc": float(days_until_next_fomc(as_of)),
+            "days_to_fomc": float(days_to_fomc),
             "is_fomc_week": 1.0 if is_fomc_week(as_of) else 0.0,
             "days_to_cpi": float(days_until_next_cpi(as_of)),
             "post_fomc_hours": hours_since_last_fomc(as_of),
+            # Phase 1F: FOMC intraday effect features
+            "hours_to_fomc": float(days_to_fomc * 24),
+            "is_fomc_day": 1.0 if days_to_fomc == 0 else 0.0,
         }
 
     def _cross_asset_features(
@@ -850,5 +1033,235 @@ class CryptoFeatureExtractor:
         if len(fg) >= 8:
             past = int(fg["value"].iloc[-8])
             features["fear_greed_change_7d"] = float(latest - past)
+
+        return features
+
+    # --- Options / IV feature groups ---
+
+    def _next_quarterly_expiry(self, as_of: datetime) -> datetime:
+        """Compute next Deribit quarterly expiry (last Friday of Mar/Jun/Sep/Dec)."""
+        import calendar
+
+        quarterly_months = [3, 6, 9, 12]
+        year = as_of.year
+        for month in quarterly_months:
+            # Last Friday of the month
+            last_day = calendar.monthrange(year, month)[1]
+            last_date = datetime(year, month, last_day, 8, 0, 0, tzinfo=UTC)
+            # Walk back to Friday (weekday 4)
+            while last_date.weekday() != 4:
+                last_date = last_date.replace(day=last_date.day - 1)
+            if last_date > as_of:
+                return last_date
+        # Wrap to next year
+        month = 3
+        last_day = calendar.monthrange(year + 1, month)[1]
+        last_date = datetime(year + 1, month, last_day, 8, 0, 0, tzinfo=UTC)
+        while last_date.weekday() != 4:
+            last_date = last_date.replace(day=last_date.day - 1)
+        return last_date
+
+    def _options_expiry_features(
+        self,
+        options_chain: pd.DataFrame | None,
+        implied_vol: float | None,
+        vol_features: dict[str, float],
+        as_of: datetime,
+    ) -> dict[str, float]:
+        """Options expiry cycle features (Phase 2B).
+
+        Captures vol compression before major expirations and expansion after.
+        Dec 2025 quarterly expiry ($27B) showed BTC pinning near max pain.
+
+        - days_to_deribit_expiry: Days until nearest Deribit options expiry.
+        - expiry_week_flag: Binary 1.0 if within 7 days of a quarterly expiry.
+        - iv_term_structure_slope: Ratio of short-term to long-term IV
+          (approximated via vol_7d / vol_30d when options data unavailable).
+        """
+        features: dict[str, float] = {
+            "days_to_deribit_expiry": float("nan"),
+            "expiry_week_flag": float("nan"),
+            "iv_term_structure_slope": float("nan"),
+        }
+
+        # --- Days to nearest expiry ---
+        if (
+            options_chain is not None
+            and not options_chain.empty
+            and "nearest_expiry" in options_chain.columns
+        ):
+            # Use live expiry data from options chain
+            latest_row = options_chain.iloc[-1]
+            nearest_expiry = latest_row["nearest_expiry"]
+            if nearest_expiry is not None and not (
+                isinstance(nearest_expiry, float) and math.isnan(nearest_expiry)
+            ):
+                # Convert to datetime if needed
+                if isinstance(nearest_expiry, pd.Timestamp):
+                    nearest_expiry = nearest_expiry.to_pydatetime()
+                if hasattr(nearest_expiry, "total_seconds"):
+                    # Already a timedelta — shouldn't happen but guard
+                    days = nearest_expiry.total_seconds() / 86400.0
+                else:
+                    # Ensure timezone awareness matches
+                    if nearest_expiry.tzinfo is None and as_of.tzinfo is not None:
+                        nearest_expiry = nearest_expiry.replace(tzinfo=UTC)
+                    elif nearest_expiry.tzinfo is not None and as_of.tzinfo is None:
+                        nearest_expiry = nearest_expiry.replace(tzinfo=None)
+                    days = (nearest_expiry - as_of).total_seconds() / 86400.0
+                features["days_to_deribit_expiry"] = max(0.0, days)
+        else:
+            # Fallback: compute from standard quarterly expiry cycle
+            next_q = self._next_quarterly_expiry(as_of)
+            features["days_to_deribit_expiry"] = max(
+                0.0, (next_q - as_of).total_seconds() / 86400.0,
+            )
+
+        # --- Expiry week flag ---
+        # Always based on quarterly expiry (major expiry events)
+        next_quarterly = self._next_quarterly_expiry(as_of)
+        days_to_quarterly = (next_quarterly - as_of).total_seconds() / 86400.0
+        features["expiry_week_flag"] = 1.0 if days_to_quarterly <= 7.0 else 0.0
+
+        # --- IV term structure slope ---
+        # Ratio of short-term to long-term IV; approximated from realized vols
+        # when options term structure data is unavailable
+        vol_7d = vol_features.get("vol_7d")
+        vol_30d = vol_features.get("vol_30d")
+
+        if (
+            vol_7d is not None
+            and vol_30d is not None
+            and not math.isnan(vol_7d)
+            and not math.isnan(vol_30d)
+            and vol_30d > 1e-10
+        ):
+            features["iv_term_structure_slope"] = vol_7d / vol_30d
+
+        return features
+
+    def _iv_skew_features(
+        self,
+        implied_vol: float | None,
+        vol_features: dict[str, float],
+        cross_asset_iv: float | None,
+    ) -> dict[str, float]:
+        """IV skew and cross-asset IV divergence features (Phase 2D).
+
+        BTC skew at -5% = downside hedging pressure.  BTC/ETH IV divergence
+        since mid-2024 means separate vol regimes per asset.
+
+        - iv_skew_25d: Approximation of 25-delta skew via (IV - RV7d) / RV30d.
+          Captures whether short-term vol is elevated vs long-term (skew proxy).
+        - btc_eth_iv_divergence: Difference between this asset's IV and the
+          paired asset's IV.  Captures regime divergence between BTC and ETH vol.
+        - iv_term_structure: Ratio of implied vol to 90d realized vol.
+          >1 means market expects higher vol than realized (fear premium).
+        """
+        features: dict[str, float] = {
+            "iv_skew_25d": float("nan"),
+            "btc_eth_iv_divergence": float("nan"),
+            "iv_term_structure": float("nan"),
+        }
+
+        # --- 25-delta skew approximation ---
+        if implied_vol is not None:
+            vol_7d = vol_features.get("vol_7d")
+            vol_30d = vol_features.get("vol_30d")
+            if (
+                vol_7d is not None
+                and vol_30d is not None
+                and not math.isnan(vol_7d)
+                and not math.isnan(vol_30d)
+                and vol_30d > 0.01
+            ):
+                features["iv_skew_25d"] = (implied_vol - vol_7d) / vol_30d
+
+        # --- BTC/ETH IV divergence ---
+        if implied_vol is not None and cross_asset_iv is not None:
+            features["btc_eth_iv_divergence"] = implied_vol - cross_asset_iv
+
+        # --- IV term structure (IV / RV90d) ---
+        if implied_vol is not None:
+            vol_90d = vol_features.get("vol_90d")
+            if (
+                vol_90d is not None
+                and not math.isnan(vol_90d)
+                and vol_90d > 1e-10
+            ):
+                features["iv_term_structure"] = implied_vol / vol_90d
+
+        return features
+
+    def _options_gex_features(
+        self,
+        options_chain: pd.DataFrame | None,
+        current_price: float,
+        as_of: datetime,
+    ) -> dict[str, float]:
+        """Gamma exposure (GEX) features from Deribit options chain (Phase 2A).
+
+        Dealer gamma positioning drives short-term price dynamics:
+        - Positive net gamma: dealers sell rallies / buy dips = vol suppression,
+          price pins near max pain.
+        - Negative net gamma: dealers buy rallies / sell dips = trend amplification,
+          liquidation cascades more likely.
+
+        Features:
+        - dealer_gamma_net: Net dealer gamma from aggregated options chain.
+        - gamma_flip_distance: Normalized distance from spot to gamma flip point
+          (approximated as max pain, where dealer gamma changes sign).
+        - max_pain_distance: Normalized distance from spot to max pain strike.
+        - total_options_oi: Log-transformed total options open interest.
+        """
+        features: dict[str, float] = {
+            "dealer_gamma_net": float("nan"),
+            "gamma_flip_distance": float("nan"),
+            "max_pain_distance": float("nan"),
+            "total_options_oi": float("nan"),
+        }
+
+        if options_chain is None or options_chain.empty:
+            return features
+
+        # Filter to data available at as_of
+        as_of_ts = _ensure_ts(as_of, options_chain["timestamp"])
+        oc = options_chain[options_chain["timestamp"] <= as_of_ts]
+        if oc.empty:
+            return features
+
+        latest = oc.iloc[-1]
+
+        # --- dealer_gamma_net ---
+        net_gamma = latest.get("net_gamma")
+        if net_gamma is not None and not (
+            isinstance(net_gamma, float) and math.isnan(net_gamma)
+        ):
+            features["dealer_gamma_net"] = float(net_gamma)
+
+        # --- max_pain_distance ---
+        max_pain = latest.get("max_pain_strike")
+        if (
+            max_pain is not None
+            and not (isinstance(max_pain, float) and math.isnan(max_pain))
+            and current_price > 0
+            and float(max_pain) > 0
+        ):
+            features["max_pain_distance"] = (float(max_pain) - current_price) / current_price
+
+        # --- gamma_flip_distance ---
+        # Approximate gamma flip point as max pain strike (where dealer
+        # gamma transitions from net positive to net negative)
+        if not math.isnan(features["max_pain_distance"]):
+            features["gamma_flip_distance"] = features["max_pain_distance"]
+
+        # --- total_options_oi ---
+        total_oi = latest.get("total_oi")
+        if total_oi is not None and not (
+            isinstance(total_oi, float) and math.isnan(total_oi)
+        ):
+            oi_val = float(total_oi)
+            if oi_val > 0:
+                features["total_options_oi"] = math.log(oi_val)
 
         return features

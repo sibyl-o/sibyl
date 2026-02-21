@@ -461,22 +461,22 @@ def create_live_trader(
             )
             derivatives_fetcher = DerivativesFetcher()
         except Exception:
-            pass
+            logger.debug("DerivativesFetcher unavailable", exc_info=True)
         try:
             from sibyl.domains.crypto.data.iv_fetcher import IVFetcher
             iv_fetcher = IVFetcher()
         except Exception:
-            pass
+            logger.debug("IVFetcher unavailable", exc_info=True)
         try:
             from sibyl.domains.crypto.data.macro_fetcher import MacroFetcher
             macro_fetcher = MacroFetcher()
         except Exception:
-            pass
+            logger.debug("MacroFetcher unavailable", exc_info=True)
         try:
             from sibyl.domains.crypto.data.fear_greed_fetcher import FearGreedFetcher
             fear_greed_fetcher = FearGreedFetcher()
         except Exception:
-            pass
+            logger.debug("FearGreedFetcher unavailable", exc_info=True)
 
         crypto_price_service = CryptoPriceService(
             store, fetcher=fetcher, interval=interval,
@@ -507,6 +507,14 @@ def create_live_trader(
     registry = create_domain_registry(
         config, domain_names, price_service=crypto_price_service,
     )
+
+    # Register Polymarket parser for crypto domain when using polymarket exchange
+    if exchange == "polymarket" and "crypto" in domain_names:
+        crypto_plugin = registry._plugins.get("crypto")
+        if crypto_plugin is not None:
+            poly_parser = crypto_plugin.get_polymarket_parser()
+            registry.add_parser("crypto", poly_parser)
+            logger.info("Registered Polymarket crypto parser")
 
     # Wire FRED macro data into economics plugin
     if "economics" in domain_names:
@@ -561,8 +569,15 @@ def create_live_trader(
     # Risk
     risk_mgr = create_risk_manager(config, feature_groups, drift_gate=drift_gate)
 
-    # Execution
-    executor = TradeExecutor(client)
+    # Execution — wire appropriate CostModel per exchange
+    from sibyl.execution.trade_executor import (
+        KALSHI_COSTS,
+        POLYMARKET_COSTS,
+        ExecutorConfig,
+    )
+
+    cost_model = POLYMARKET_COSTS if exchange == "polymarket" else KALSHI_COSTS
+    executor = TradeExecutor(client, config=ExecutorConfig(cost_model=cost_model))
 
     # Reconciliation
     from sibyl.execution.reconciliation import Reconciler

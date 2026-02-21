@@ -4,11 +4,15 @@ Requires a free API key (env var ``FRED_API_KEY``).
 https://fred.stlouisfed.org/docs/api/api_key.html
 
 Series tracked:
-    VIXCLS   — CBOE VIX (risk sentiment)
-    DTWEXBGS — Trade-Weighted USD Index (DXY proxy)
-    DGS10    — 10-Year Treasury Yield
-    DGS2     — 2-Year Treasury Yield
-    DFF      — Fed Funds Rate
+    VIXCLS       — CBOE VIX (risk sentiment)
+    DTWEXBGS     — Trade-Weighted USD Index (DXY proxy)
+    DGS10        — 10-Year Treasury Yield
+    DGS2         — 2-Year Treasury Yield
+    DFF          — Fed Funds Rate
+    T10Y2Y       — 10Y-2Y Treasury Spread (yield curve inversion indicator)
+    WALCL        — Fed Balance Sheet Total Assets (liquidity proxy)
+    M2SL         — M2 Money Supply
+    BAMLH0A0HYM2 — ICE BofA High Yield Spread (risk appetite)
 
 Usage:
     fetcher = MacroFetcher()
@@ -30,7 +34,10 @@ logger = logging.getLogger(__name__)
 
 FRED_BASE = "https://api.stlouisfed.org"
 
-MACRO_SERIES = ["VIXCLS", "DTWEXBGS", "DGS10", "DGS2", "DFF"]
+MACRO_SERIES = [
+    "VIXCLS", "DTWEXBGS", "DGS10", "DGS2", "DFF",
+    "T10Y2Y", "WALCL", "M2SL", "BAMLH0A0HYM2",
+]
 
 
 class MacroFetcher:

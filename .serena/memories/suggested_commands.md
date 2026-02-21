@@ -59,6 +59,10 @@ uv run sibyl train crypto --tune          # Train with hyperparameter grid searc
 uv run sibyl train crypto --mlflow --experiment my-exp  # Train with MLflow tracking
 uv run sibyl train crypto --include-fg    # Include Fear & Greed features (opt-in)
 uv run sibyl backtest crypto              # Walk-forward backtest (includes Dirichlet combined)
+uv run sibyl backtest nfl --train-start 2022 --start-year 2024  # NFL walk-forward backtest
+uv run sibyl compare                      # Cross-exchange price comparison (Kalshi vs Polymarket)
+uv run sibyl compare --asset BTC --min-diff 5  # Filter by asset and minimum price difference
+uv run sibyl compare --output results.json     # Export comparison to JSON
 uv run python scripts/validate_dirichlet.py  # Validate Dirichlet stacking vs ML-only and BS-only
 uv run sibyl flow crypto-data --assets BTC,ETH  # Prefect: parallel data fetch
 uv run sibyl flow crypto-train --val-year 2025  # Prefect: fetch → train → evaluate

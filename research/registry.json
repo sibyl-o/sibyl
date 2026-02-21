@@ -2,7 +2,7 @@
   "adaptive-correlation": {
     "title": "Adaptive Correlation (EWMA cross-asset)",
     "category": "sizing",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 1,
     "effort": "low",
     "ev_impact": "moderate",
@@ -16,16 +16,22 @@
     ],
     "code_targets": [
       {
-        "file": "src/sibyl/trading/directional.py",
-        "symbol": "DirectionalStrategy.on_cycle_start",
-        "action": "extend",
-        "notes": "Compute EWMA correlation from cross-asset returns, replace self._config.cross_group_correlation"
+        "file": "src/sibyl/domains/crypto/correlation.py",
+        "symbol": "EWMACorrelationTracker",
+        "action": "new",
+        "notes": "RiskMetrics EWMA with lambda=0.94, BTC<>ETH cross-asset correlation"
       },
       {
         "file": "src/sibyl/domains/crypto/plugin.py",
         "symbol": "CryptoDomainPlugin.get_prediction_context",
         "action": "extend",
-        "notes": "Supply cross-asset returns in prediction context"
+        "notes": "Supplies cross_asset_correlation in prediction context"
+      },
+      {
+        "file": "src/sibyl/trading/directional.py",
+        "symbol": "DirectionalStrategy._compute_quantity",
+        "action": "extend",
+        "notes": "Kelly sizing scaled when |corr| > 0.85 threshold"
       }
     ],
     "depends_on": [],
@@ -34,9 +40,9 @@
     "domains": ["crypto"],
     "notes_file": "research/papers/adaptive-correlation.md",
     "proposed_at": "2026-02-20T00:00:00+00:00",
-    "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "evaluated_at": "2026-02-20T00:00:00+00:00",
+    "implemented_at": "2026-02-20T00:00:00+00:00",
+    "implemented_in_session": "B7",
     "benchmark": null
   },
   "autoencoder-drift": {
@@ -558,7 +564,7 @@
   "deep-ensemble": {
     "title": "Deep Ensemble (seed variance uncertainty)",
     "category": "ensemble",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 1,
     "effort": "low",
     "ev_impact": "moderate",
@@ -575,13 +581,25 @@
         "file": "src/sibyl/domains/crypto/trainer.py",
         "symbol": "CryptoModelTrainer.train",
         "action": "extend",
-        "notes": "Loop over N seeds (42-46), save 5 models as ensemble"
+        "notes": "Trains 5 models with seeds 42-46, saves as ensemble"
       },
       {
         "file": "src/sibyl/domains/crypto/model.py",
         "symbol": "CryptoPredictionModel",
         "action": "extend",
-        "notes": "Load ensemble, predict with mean+std; expose ensemble_std as uncertainty signal"
+        "notes": "Loads ensemble, predicts with mean+std; ensemble_std feeds Baker-McHale shrinkage"
+      },
+      {
+        "file": "src/sibyl/domains/nfl/trainer.py",
+        "symbol": "NFLModelTrainer.train",
+        "action": "extend",
+        "notes": "Identical 5-seed ensemble pattern for win_prob model"
+      },
+      {
+        "file": "src/sibyl/domains/nfl/model.py",
+        "symbol": "NFLPredictionModel",
+        "action": "extend",
+        "notes": "Loads ensemble, computes ensemble_std for epistemic uncertainty"
       }
     ],
     "depends_on": [],
@@ -590,9 +608,61 @@
     "domains": ["crypto", "nfl"],
     "notes_file": "research/papers/deep-ensemble.md",
     "proposed_at": "2026-02-20T00:00:00+00:00",
-    "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "evaluated_at": "2026-02-20T00:00:00+00:00",
+    "implemented_at": "2026-02-20T00:00:00+00:00",
+    "implemented_in_session": "B7",
+    "benchmark": null
+  },
+  "dirichlet-stacking": {
+    "title": "Dirichlet Stacking (ML+BS Expert Combination)",
+    "category": "ensemble",
+    "status": "implemented",
+    "priority": 2,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Online Learning with Dirichlet Priors for Expert Combination",
+        "authors": "Various",
+        "year": "2024",
+        "url": ""
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/learning/dirichlet_stacker.py",
+        "symbol": "DirichletStacker",
+        "action": "new",
+        "notes": "Responsibility-weighted combination of ML and Black-Scholes expert predictions"
+      },
+      {
+        "file": "src/sibyl/domains/crypto/trainer.py",
+        "symbol": "CryptoModelTrainer._fit_dirichlet_stacker",
+        "action": "new",
+        "notes": "Fits stacker on val_cal alongside Platt and Venn-ABERS, saves dirichlet_stacker.json"
+      },
+      {
+        "file": "src/sibyl/domains/crypto/model.py",
+        "symbol": "CryptoPredictionModel.predict_full",
+        "action": "extend",
+        "notes": "Loads stacker, combines ML+BS predictions, model_type becomes crypto_ml_stacked"
+      },
+      {
+        "file": "src/sibyl/cli/factory.py",
+        "symbol": "create_settlement_subscribers",
+        "action": "extend",
+        "notes": "Subscribes stacker to settlement bus for online weight updates"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": ["crypto"],
+    "notes_file": null,
+    "proposed_at": "2026-02-20T00:00:00+00:00",
+    "evaluated_at": "2026-02-20T00:00:00+00:00",
+    "implemented_at": "2026-02-20T00:00:00+00:00",
+    "implemented_in_session": "B5",
     "benchmark": null
   },
   "drawdown-prediction": {
@@ -688,9 +758,9 @@
     "domains": ["crypto"],
     "notes_file": "research/papers/drift-detection.md",
     "proposed_at": "2026-02-20T00:00:00+00:00",
-    "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "evaluated_at": "2026-02-20T00:00:00+00:00",
+    "implemented_at": "2026-02-20T00:00:00+00:00",
+    "implemented_in_session": "B1",
     "benchmark": null
   },
   "evt-cvar": {
@@ -737,6 +807,45 @@
     "evaluated_at": null,
     "implemented_at": null,
     "implemented_in_session": null,
+    "benchmark": null
+  },
+  "feature-health-system": {
+    "title": "Multi-Domain Feature Health Monitoring",
+    "category": "risk",
+    "status": "implemented",
+    "priority": 1,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "src/sibyl/risk/feature_health.py",
+        "symbol": "FeatureHealthChecker",
+        "action": "new",
+        "notes": "Per-group feature null/missing rate monitoring with configurable thresholds"
+      },
+      {
+        "file": "src/sibyl/domains/base.py",
+        "symbol": "DomainPlugin.get_feature_groups",
+        "action": "new",
+        "notes": "ABC method for domain-specific feature group definitions"
+      },
+      {
+        "file": "src/sibyl/risk/risk_manager.py",
+        "symbol": "RiskManager.check_signal",
+        "action": "extend",
+        "notes": "Wired as Layer 4 in risk hierarchy (KillSwitch→PositionLimits→Liquidity→FeatureHealth→DriftGate)"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": ["crypto", "economics", "mlb", "nfl", "nhl"],
+    "notes_file": null,
+    "proposed_at": "2026-02-20T00:00:00+00:00",
+    "evaluated_at": "2026-02-20T00:00:00+00:00",
+    "implemented_at": "2026-02-20T00:00:00+00:00",
+    "implemented_in_session": "B8",
     "benchmark": null
   },
   "glicko2-ratings": {
@@ -788,7 +897,7 @@
   "liquidity-scoring": {
     "title": "Pre-Trade Liquidity Gate",
     "category": "risk",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 1,
     "effort": "low",
     "ev_impact": "significant",
@@ -808,22 +917,16 @@
     ],
     "code_targets": [
       {
+        "file": "src/sibyl/risk/liquidity_gate.py",
+        "symbol": "LiquidityGate",
+        "action": "new",
+        "notes": "Hard-block on spread >15% or depth <10 contracts, soft-scale 0.5x on 8-15% spread"
+      },
+      {
         "file": "src/sibyl/risk/risk_manager.py",
         "symbol": "RiskManager.check_signal",
         "action": "extend",
-        "notes": "New Layer between positions (L2) and feature health (L3): _check_liquidity()"
-      },
-      {
-        "file": "src/sibyl/markets/base.py",
-        "symbol": "MarketData",
-        "action": "extend",
-        "notes": "Add liquidity_score field computed from spread, depth, volume"
-      },
-      {
-        "file": "src/sibyl/execution/live_trader.py",
-        "symbol": "LiveTrader._poll_cycle",
-        "action": "extend",
-        "notes": "Compute liquidity score from real-time market data"
+        "notes": "LiquidityGate wired as Layer 3 in risk hierarchy (KillSwitch→PositionLimits→Liquidity→FeatureHealth→DriftGate)"
       }
     ],
     "depends_on": [],
@@ -832,9 +935,9 @@
     "domains": ["crypto", "economics", "mlb", "nfl", "nhl"],
     "notes_file": "research/papers/liquidity-scoring.md",
     "proposed_at": "2026-02-20T00:00:00+00:00",
-    "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "evaluated_at": "2026-02-20T00:00:00+00:00",
+    "implemented_at": "2026-02-20T00:00:00+00:00",
+    "implemented_in_session": "B7",
     "benchmark": null
   },
   "meta-labeling": {
@@ -927,6 +1030,90 @@
     "evaluated_at": "2026-02-20T00:00:00+00:00",
     "implemented_at": "2026-02-20T00:00:00+00:00",
     "implemented_in_session": "B4",
+    "benchmark": null
+  },
+  "pca-drift-detection": {
+    "title": "PCA-Based Feature Drift Detection",
+    "category": "drift",
+    "status": "implemented",
+    "priority": 2,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "src/sibyl/learning/feature_drift.py",
+        "symbol": "PCADriftDetector",
+        "action": "new",
+        "notes": "SVD reconstruction error for feature distribution shift detection"
+      },
+      {
+        "file": "src/sibyl/risk/feature_health.py",
+        "symbol": "FeatureHealthChecker",
+        "action": "extend",
+        "notes": "PCA drift wired as soft warning signal alongside null/missing checks"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": ["crypto", "economics", "mlb", "nfl", "nhl"],
+    "notes_file": null,
+    "proposed_at": "2026-02-20T00:00:00+00:00",
+    "evaluated_at": "2026-02-20T00:00:00+00:00",
+    "implemented_at": "2026-02-20T00:00:00+00:00",
+    "implemented_in_session": "B3",
+    "benchmark": null
+  },
+  "per-model-tracker": {
+    "title": "Per-Model Calibration Tracking (Beta Posteriors)",
+    "category": "calibration",
+    "status": "implemented",
+    "priority": 2,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "src/sibyl/learning/model_tracker.py",
+        "symbol": "PerModelTracker",
+        "action": "new",
+        "notes": "Per-domain Beta posteriors on accuracy and Brier score, feeds refit triggers"
+      },
+      {
+        "file": "src/sibyl/learning/refit_trigger.py",
+        "symbol": "BayesianRefitTrigger",
+        "action": "new",
+        "notes": "Beta posterior on model accuracy, recommends refit when degraded"
+      },
+      {
+        "file": "src/sibyl/learning/elo_refit_trigger.py",
+        "symbol": "EloRefitTrigger",
+        "action": "new",
+        "notes": "Sport-specific refit thresholds (NFL 0.55, NHL 0.53, MLB 0.52)"
+      },
+      {
+        "file": "src/sibyl/learning/economics_refit_trigger.py",
+        "symbol": "EconomicsRefitTrigger",
+        "action": "new",
+        "notes": "Per-indicator (CPI/GDP/PAYROLLS/RATE_CUTS) Beta posteriors"
+      },
+      {
+        "file": "src/sibyl/learning/settlement_bus.py",
+        "symbol": "SettlementBus",
+        "action": "new",
+        "notes": "Pub/sub for settlement events; subscribers implement on_settlement() protocol"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": ["crypto", "economics", "mlb", "nfl", "nhl"],
+    "notes_file": null,
+    "proposed_at": "2026-02-20T00:00:00+00:00",
+    "evaluated_at": "2026-02-20T00:00:00+00:00",
+    "implemented_at": "2026-02-20T00:00:00+00:00",
+    "implemented_in_session": "B2",
     "benchmark": null
   },
   "ppo-strategy-tuning": {

@@ -50,6 +50,11 @@ class CryptoDomainPlugin(DomainPlugin):
     def get_parser(self) -> ContractParser:
         return self._parser
 
+    def get_polymarket_parser(self) -> ContractParser:
+        """Return a Polymarket token parser (requires registry for lookups)."""
+        from sibyl.domains.crypto.polymarket_parser import PolymarketCryptoParser
+        return PolymarketCryptoParser()
+
     def get_prediction_context(self, metadata: ContractMetadata) -> dict[str, Any]:
         """Return OHLCV prices + supplementary data for the contract's asset."""
         if self._price_service is None:

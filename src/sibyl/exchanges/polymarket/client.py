@@ -373,7 +373,7 @@ class PolymarketClient(MarketClient):
         """Get all open positions."""
         data = await self._request(
             "GET", "/positions",
-            params={"address": self._auth.address},
+            params={"user": self._auth.address},
             client=self._data_http,
             authenticated=False,
         )
@@ -387,22 +387,27 @@ class PolymarketClient(MarketClient):
         return positions
 
     async def get_balance_cents(self) -> int:
-        """Get account USDC balance in cents.
+        """Get account USDC collateral balance in cents.
 
-        Polymarket returns balance in USDC (6 decimals). We convert to cents.
+        Uses the CLOB /balance-allowance endpoint (L2 authenticated).
+        Polymarket returns balance as a raw integer string (USDC atomic units,
+        6 decimals). We convert to cents: balance / 10_000.
         """
         data = await self._request(
-            "GET", "/balance",
-            params={"address": self._auth.address},
-            client=self._data_http,
-            authenticated=False,
+            "GET", "/balance-allowance",
+            params={
+                "asset_type": "COLLATERAL",
+                "signature_type": "0",
+            },
+            authenticated=True,
         )
 
         if isinstance(data, dict):
-            # Balance may come as dollars or raw USDC units
-            balance_str = data.get("balance", data.get("amount", "0"))
+            balance_str = data.get("balance", "0")
             try:
-                balance_dollars = float(balance_str)
+                # USDC has 6 decimals: raw / 1_000_000 = dollars, * 100 = cents
+                # So raw / 10_000 = cents
+                balance_raw = int(balance_str)
             except (ValueError, TypeError):
                 logger.warning(
                     "Unexpected balance format: %r (type=%s), defaulting to 0",
@@ -410,17 +415,14 @@ class PolymarketClient(MarketClient):
                 )
                 return 0
 
-            if balance_dollars < 0:
-                logger.warning("Negative balance from API: %s", balance_str)
-
-            cents = round(balance_dollars * 100)
-            logger.debug("Balance: %s → %d cents", balance_str, cents)
+            cents = balance_raw // 10_000
+            logger.debug("Balance: %s raw → %d cents", balance_str, cents)
             return cents
         return 0
 
     async def get_fills(self, order_id: str | None = None) -> list[Fill]:
         """Get fills/trades, optionally filtered by order_id."""
-        params: dict = {"address": self._auth.address}
+        params: dict = {"user": self._auth.address}
         if order_id:
             params["order_id"] = order_id
 
