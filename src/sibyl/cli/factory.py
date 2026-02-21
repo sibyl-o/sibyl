@@ -756,6 +756,127 @@ def create_live_trader(
     return trader
 
 
+def create_arb_trader(
+    config: SibylConfig,
+    *,
+    domain: str = "crypto",
+    paper: bool = True,
+) -> tuple[LiveTrader, Any]:
+    """Create directional LiveTrader + ArbOrchestrator for dual-exchange mode.
+
+    Returns ``(trader, orchestrator)``. Caller runs::
+
+        asyncio.gather(trader.run(), orchestrator.run())
+
+    If only one exchange has credentials (or arb is disabled), returns
+    ``(trader, None)`` with a warning — single-exchange mode still works.
+
+    Args:
+        config: Sibyl configuration.
+        domain: Domain name (default: crypto).
+        paper: Paper trading mode.
+
+    Returns:
+        (LiveTrader, ArbOrchestrator | None)
+    """
+    import os
+
+    from sibyl.execution.arb_orchestrator import ArbOrchestrator, ArbOrchestratorConfig
+    from sibyl.execution.dual_executor import DualExchangeExecutor
+    from sibyl.execution.trade_executor import (
+        KALSHI_COSTS,
+        POLYMARKET_COSTS,
+        ExecutorConfig,
+    )
+
+    arb_cfg = config.strategies.cross_exchange_arb
+
+    # Create directional trader on primary exchange (kalshi)
+    trader = create_live_trader(
+        config,
+        strategy="directional",
+        domain=domain,
+        exchange="kalshi",
+        paper=paper,
+    )
+
+    # Check if dual-exchange is viable
+    if not arb_cfg.enabled:
+        logger.info("Cross-exchange arb disabled in config")
+        return trader, None
+
+    has_kalshi = bool(os.environ.get("KALSHI_KEY_ID")) or paper
+    has_poly = bool(os.environ.get("POLYMARKET_API_KEY")) or paper
+    if not (has_kalshi and has_poly):
+        logger.warning(
+            "Cross-exchange arb requires both exchange credentials. "
+            "Running single-exchange only.",
+        )
+        return trader, None
+
+    # Create second client (polymarket)
+    poly_client = create_market_client(config, "polymarket", paper=paper)
+
+    # Create two executors with per-exchange cost models
+    kalshi_executor = TradeExecutor(
+        trader._client,
+        config=ExecutorConfig(cost_model=KALSHI_COSTS),
+    )
+    poly_executor = TradeExecutor(
+        poly_client,
+        config=ExecutorConfig(cost_model=POLYMARKET_COSTS),
+    )
+    dual_executor = DualExchangeExecutor(kalshi_executor, poly_executor)
+
+    # Create scanners
+    from sibyl.domains.crypto.market_scanner import CryptoMarketScanner
+    from sibyl.domains.crypto.polymarket_scanner import PolymarketCryptoScanner
+
+    kalshi_scanner = CryptoMarketScanner(trader._client)
+    poly_scanner = PolymarketCryptoScanner()
+
+    # Create registry + strategy
+    from sibyl.domains.crypto.contract_registry import UnifiedContractRegistry
+    from sibyl.trading.cross_exchange_arb import (
+        CrossExchangeArbConfig,
+        CrossExchangeArbStrategy,
+    )
+
+    registry = UnifiedContractRegistry()
+    arb_strategy = CrossExchangeArbStrategy(
+        CrossExchangeArbConfig(
+            min_edge_cents=arb_cfg.min_edge_cents,
+            max_contracts_per_leg=arb_cfg.max_contracts_per_leg,
+            cooldown_seconds=arb_cfg.cooldown_seconds,
+            max_open_pairs=arb_cfg.max_open_pairs,
+            unhedged_timeout_seconds=arb_cfg.unhedged_timeout_seconds,
+        ),
+    )
+
+    # Create orchestrator
+    orch_config = ArbOrchestratorConfig(
+        scan_interval_seconds=arb_cfg.scan_interval_seconds,
+    )
+    orchestrator = ArbOrchestrator(
+        config=orch_config,
+        strategy=arb_strategy,
+        executor=dual_executor,
+        registry=registry,
+        kalshi_scanner=kalshi_scanner,
+        poly_scanner=poly_scanner,
+        risk_manager=trader._risk_manager,
+        alert_manager=trader._alert_manager,
+    )
+
+    logger.info(
+        "Created dual-exchange arb trader (scan_interval=%.1fs, min_edge=%d¢)",
+        arb_cfg.scan_interval_seconds,
+        arb_cfg.min_edge_cents,
+    )
+
+    return trader, orchestrator
+
+
 def _wire_economics_macro(
     registry: DomainRegistry, config: SibylConfig,
 ) -> None:

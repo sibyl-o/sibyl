@@ -1495,6 +1495,91 @@ def compare(
 
 
 @app.command()
+def arb(
+    paper: bool = typer.Option(True, help="Paper trading mode"),
+    config: str | None = typer.Option(None, help="Path to config file"),
+    scan_interval: float = typer.Option(15.0, help="Seconds between arb scans"),
+    yes: bool = typer.Option(
+        False, "--yes", "-y", help="Skip confirmation prompt",
+    ),
+) -> None:
+    """Run cross-exchange arbitrage (Kalshi + Polymarket)."""
+    import asyncio
+
+    from sibyl.config.loader import load_config
+
+    cfg = load_config(config)
+    mode = "PAPER" if paper or cfg.paper_mode else "LIVE"
+
+    # Override scan interval from CLI
+    cfg.strategies.cross_exchange_arb.enabled = True
+    cfg.strategies.cross_exchange_arb.scan_interval_seconds = scan_interval
+
+    console.print(f"[bold green]Sibyl Arb[/] starting in [bold]{mode}[/] mode")
+    console.print(f"  Scan interval: [cyan]{scan_interval}s[/]")
+    console.print(
+        f"  Min edge:      [cyan]{cfg.strategies.cross_exchange_arb.min_edge_cents}¢[/]",
+    )
+
+    if mode == "LIVE" and not yes:
+        confirm = typer.confirm(
+            "Cross-exchange arb will trade on BOTH exchanges. Continue?",
+        )
+        if not confirm:
+            raise typer.Abort()
+
+    if mode == "LIVE":
+        _validate_exchange_credentials("kalshi")
+        _validate_exchange_credentials("polymarket")
+
+    from sibyl.cli.factory import create_arb_trader
+
+    is_paper = mode == "PAPER"
+    try:
+        trader, orchestrator = create_arb_trader(cfg, paper=is_paper)
+    except Exception as e:
+        console.print(f"[red]Failed to create arb trader: {e}[/]")
+        raise typer.Exit(1) from e
+
+    if orchestrator is None:
+        console.print("[yellow]No orchestrator created — running single-exchange only.[/]")
+        console.print("[dim]Enable cross_exchange_arb in config and set credentials.[/]")
+        raise typer.Exit(1)
+
+    console.print("[green]Dual-exchange arb trader ready.[/]")
+
+    async def _run() -> None:
+        await trader.start()
+        await orchestrator.start()
+        console.print("[green]Arb orchestrator started. Press Ctrl+C to stop.[/]")
+        console.print()
+        try:
+            await asyncio.gather(trader.run(), orchestrator.run())
+        except (KeyboardInterrupt, asyncio.CancelledError):
+            pass
+        finally:
+            await orchestrator.stop()
+            await trader.stop()
+            s = orchestrator.stats
+            console.print()
+            console.print("[yellow]Arb stopped.[/]")
+            console.print(
+                f"  Scans: {s['scan_count']}"
+                f"  Signals: {s['signals_submitted']}"
+            )
+            strat = s.get("strategy", {})
+            console.print(
+                f"  Completed arbs: {strat.get('completed_arbs', 0)}"
+                f"  Profit: {strat.get('total_profit_cents', 0)}¢"
+            )
+
+    try:
+        asyncio.run(_run())
+    except KeyboardInterrupt:
+        console.print("\n[yellow]Interrupted.[/]")
+
+
+@app.command()
 def markets(
     action: str = typer.Argument(help="Action: scan, event"),
     domain: str = typer.Option("nfl", help="Domain to scan"),

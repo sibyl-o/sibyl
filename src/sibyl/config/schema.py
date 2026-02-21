@@ -112,6 +112,19 @@ class MarketMakerStrategyConfig:
 
 
 @dataclass
+class CrossExchangeArbStrategyConfig:
+    """Cross-exchange arbitrage parameters (Kalshi ↔ Polymarket)."""
+
+    enabled: bool = False  # Off by default — requires both exchange credentials
+    min_edge_cents: int = 5
+    max_contracts_per_leg: int = 50
+    cooldown_seconds: int = 10
+    max_open_pairs: int = 20
+    scan_interval_seconds: float = 15.0
+    unhedged_timeout_seconds: float = 60.0
+
+
+@dataclass
 class StrategyConfigs:
     """All strategy configurations."""
 
@@ -119,6 +132,9 @@ class StrategyConfigs:
     arbitrage: ArbitrageStrategyConfig = field(default_factory=ArbitrageStrategyConfig)
     stat_arb: StatArbStrategyConfig = field(default_factory=StatArbStrategyConfig)
     market_maker: MarketMakerStrategyConfig = field(default_factory=MarketMakerStrategyConfig)
+    cross_exchange_arb: CrossExchangeArbStrategyConfig = field(
+        default_factory=CrossExchangeArbStrategyConfig,
+    )
 
 
 @dataclass

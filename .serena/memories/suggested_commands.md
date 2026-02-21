@@ -67,8 +67,9 @@ uv run python scripts/validate_dirichlet.py  # Validate Dirichlet stacking vs ML
 uv run sibyl flow crypto-data --assets BTC,ETH  # Prefect: parallel data fetch
 uv run sibyl flow crypto-train --val-year 2025  # Prefect: fetch → train → evaluate
 uv run sibyl flow crypto-daily            # Prefect: daily fetch + conditional retrain
-uv run sibyl report --config configs/paper_crypto.toml  # Performance report
+uv run sibyl report --checkpoint data/paper_state.json  # Performance report
 uv run sibyl soak --config configs/paper_crypto.toml    # Soak test
+uv run sibyl arb --paper --scan-interval 15             # Cross-exchange arbitrage
 uv run sibyl model list                   # List all registered models
 uv run sibyl model list --domain crypto   # Filter by domain
 uv run sibyl model show crypto_v6         # Full model details
@@ -83,10 +84,10 @@ uv run sibyl research status venn-abers evaluating  # Update status
 uv run sibyl research benchmark venn-abers auc=0.901 brier=0.131  # Record results
 uv run sibyl train mlb                    # Train MLB model
 uv run sibyl train mlb --tune             # Train with hyperparameter grid search
-uv run sibyl ingest mlb --seasons 2024 2025 2026  # Ingest MLB data
+uv run sibyl ingest mlb all --seasons 2024,2025,2026  # Ingest MLB data
 uv run sibyl train nhl                    # Train NHL model
 uv run sibyl train nhl --tune             # Train with hyperparameter grid search
-uv run sibyl ingest nhl --seasons 2024 2025 2026  # Ingest NHL data
+uv run sibyl ingest nhl all --seasons 2024,2025,2026  # Ingest NHL data
 uv run sibyl version
 ```
 

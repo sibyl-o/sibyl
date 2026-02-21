@@ -254,7 +254,7 @@
   "boruta-shap": {
     "title": "Boruta-SHAP Feature Selection",
     "category": "feature_selection",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 1,
     "effort": "low",
     "ev_impact": "moderate",
@@ -268,33 +268,21 @@
     ],
     "code_targets": [
       {
-        "file": "src/sibyl/domains/crypto/trainer.py",
-        "symbol": "CryptoModelTrainer._prune_features",
-        "action": "replace",
-        "notes": "Replace min_feature_importance threshold with Boruta-SHAP statistical test"
-      },
-      {
-        "file": "src/sibyl/domains/nfl/trainer.py",
-        "symbol": "NFLModelTrainer._prune_features",
-        "action": "replace",
-        "notes": "Same pattern: Boruta-SHAP replaces arbitrary threshold"
-      },
-      {
-        "file": "src/sibyl/domains/mlb/trainer.py",
-        "symbol": "MLBModelTrainer._prune_features",
-        "action": "replace",
-        "notes": "Same pattern for MLB"
+        "file": "src/sibyl/learning/boruta_shap.py",
+        "symbol": "BorutaSHAPSelector",
+        "action": "new",
+        "notes": "Shadow feature permutation, SHAP/gain importance, confirmed/rejected/tentative classification"
       }
     ],
     "depends_on": [],
     "blocks": [],
-    "new_deps": ["BorutaShap"],
+    "new_deps": ["shap>=0.43"],
     "domains": ["crypto", "mlb", "nfl", "nhl"],
     "notes_file": "research/papers/boruta-shap.md",
     "proposed_at": "2026-02-20T00:00:00+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-02-21T00:00:00+00:00",
+    "implemented_in_session": "C5",
     "benchmark": null
   },
   "bounded-kelly": {
@@ -851,7 +839,7 @@
   "glicko2-ratings": {
     "title": "Glicko-2 Dynamic Ratings",
     "category": "calibration",
-    "status": "implementing",
+    "status": "implemented",
     "priority": 2,
     "effort": "low",
     "ev_impact": "moderate",
@@ -871,16 +859,10 @@
     ],
     "code_targets": [
       {
-        "file": "src/sibyl/domains/shared/ratings.py",
-        "symbol": "Glicko2Ratings",
+        "file": "src/sibyl/domains/shared/glicko2.py",
+        "symbol": "Glicko2System",
         "action": "new",
-        "notes": "Rating + deviation + volatility per team; shared across NFL, MLB, NHL"
-      },
-      {
-        "file": "src/sibyl/domains/nfl/futures/elo.py",
-        "symbol": "EloRatings",
-        "action": "extend",
-        "notes": "Option to use Glicko-2 backend instead of basic Elo"
+        "notes": "Sport-agnostic Glicko-2 ratings (mu/phi/sigma, volatility via Glickman Algorithm 5.1)"
       }
     ],
     "depends_on": [],
@@ -890,8 +872,8 @@
     "notes_file": "research/papers/glicko2-ratings.md",
     "proposed_at": "2026-02-20T00:00:00+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-02-21T00:00:00+00:00",
+    "implemented_in_session": "B3",
     "benchmark": null
   },
   "liquidity-scoring": {
@@ -943,7 +925,7 @@
   "meta-labeling": {
     "title": "Meta-Labeling (secondary profitability classifier)",
     "category": "execution",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 4,
     "effort": "medium",
     "ev_impact": "significant",
@@ -963,22 +945,16 @@
     ],
     "code_targets": [
       {
-        "file": "src/sibyl/trading/meta_labeler.py",
+        "file": "src/sibyl/learning/meta_labeler.py",
         "symbol": "MetaLabeler",
         "action": "new",
-        "notes": "Meta-labeling XGBoost model + trainer; features: confidence, ensemble_std, vol_regime, TTE, recent_accuracy, spread"
+        "notes": "2nd-level XGBoost: predicts P(trade profitable) from 12 domain-agnostic meta-features (De Prado AFML Ch.3)"
       },
       {
         "file": "src/sibyl/trading/directional.py",
         "symbol": "DirectionalStrategy._compute_meta_prob",
-        "action": "replace",
-        "notes": "Wire trained meta-classifier into existing _compute_meta_prob() scaffold"
-      },
-      {
-        "file": "src/sibyl/domains/crypto/backtest.py",
-        "symbol": "CryptoBacktester",
         "action": "extend",
-        "notes": "Generate meta-labeling training data from backtest trade outcomes"
+        "notes": "Updated for domain-agnostic MetaLabeler interface + legacy NFL backward compat"
       }
     ],
     "depends_on": [],
@@ -988,8 +964,8 @@
     "notes_file": "research/papers/meta-labeling.md",
     "proposed_at": "2026-02-20T00:00:00+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-02-21T00:00:00+00:00",
+    "implemented_in_session": "C3",
     "benchmark": null
   },
   "microprice": {
@@ -1503,7 +1479,7 @@
   "thompson-strategy": {
     "title": "Thompson Sampling Strategy Selection",
     "category": "execution",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 1,
     "effort": "low",
     "ev_impact": "significant",
@@ -1517,16 +1493,10 @@
     ],
     "code_targets": [
       {
-        "file": "src/sibyl/trading/strategy_selector.py",
+        "file": "src/sibyl/trading/thompson_selector.py",
         "symbol": "ThompsonStrategySelector",
         "action": "new",
-        "notes": "Beta posteriors per strategy, sample to select; ~50 LOC"
-      },
-      {
-        "file": "src/sibyl/execution/live_trader.py",
-        "symbol": "LiveTrader._poll_cycle",
-        "action": "extend",
-        "notes": "Use selector to pick strategy per contract based on historical reward"
+        "notes": "Multi-armed bandit strategy switching via Beta posteriors, SettlementBus subscriber, save/load JSON state"
       }
     ],
     "depends_on": [],
@@ -1536,8 +1506,8 @@
     "notes_file": "research/papers/thompson-strategy.md",
     "proposed_at": "2026-02-20T00:00:00+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-02-21T00:00:00+00:00",
+    "implemented_in_session": "C4",
     "benchmark": null
   },
   "venn-abers": {
@@ -1624,6 +1594,58 @@
     "evaluated_at": null,
     "implemented_at": null,
     "implemented_in_session": null,
+    "benchmark": null
+  },
+  "cross-exchange-arb": {
+    "title": "Cross-Exchange Arbitrage (Kalshi ↔ Polymarket)",
+    "category": "execution",
+    "status": "implementing",
+    "priority": 1,
+    "effort": "high",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Cross-Exchange Arbitrage in Prediction Markets",
+        "authors": "Becker, J.",
+        "year": "2025",
+        "url": ""
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/trading/cross_exchange_arb.py",
+        "symbol": "CrossExchangeArbStrategy",
+        "action": "new",
+        "notes": "Paired signal emission, ArbLeg/ArbPair tracking, fill-based profit computation (C6)"
+      },
+      {
+        "file": "src/sibyl/execution/dual_executor.py",
+        "symbol": "DualExchangeExecutor",
+        "action": "new",
+        "notes": "Routes signals to correct exchange executor by target_exchange metadata (C7)"
+      },
+      {
+        "file": "src/sibyl/execution/arb_orchestrator.py",
+        "symbol": "ArbOrchestrator",
+        "action": "new",
+        "notes": "Async scan-execute-monitor loop with parallel scanners and stale pair management (C7)"
+      },
+      {
+        "file": "src/sibyl/cli/factory.py",
+        "symbol": "create_arb_trader",
+        "action": "new",
+        "notes": "Factory function creating LiveTrader + ArbOrchestrator for dual-exchange mode (C7)"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": ["crypto"],
+    "notes_file": "research/papers/cross-exchange-arb.md",
+    "proposed_at": "2026-02-21T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": "C7",
     "benchmark": null
   }
 }

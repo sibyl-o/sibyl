@@ -75,11 +75,11 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 | `src/sibyl/domains/nhl/` | NHL domain: plugin, parser, XGBoost model (win/puck_line/total), trainer, 7 sub-extractors (~80+ features), DB (5 tables), NHL Stats API fetcher, ingestion |
 | `src/sibyl/research/` | Research registry: JSON-backed ML enhancement tracker (37 items across 9 categories), CLI commands |
 | `research/` | Research artifacts: registry.json (catalog), papers/ (12 topic notes), benchmarks/ (gitignored) |
-| `src/sibyl/cli/` | Typer CLI entry point, component factory, `sibyl markets` + `sibyl model` + `sibyl research` commands |
+| `src/sibyl/cli/` | Typer CLI entry point, component factory, `sibyl markets` + `sibyl model` + `sibyl research` + `sibyl compare` + `sibyl arb` commands |
 | `src/sibyl/monitoring/report.py` | Performance reporting: checkpoint + trade log → summary stats |
 | `src/sibyl/models/` | Local model registry: JSON-backed catalog, lifecycle management (production/staging/deprecated/experimental) |
 | `src/sibyl/integrations/` | Optional integrations: MLflow tracking, DuckDB analytics, Prefect workflows |
-| `deploy/` | Production deploy: systemd units, post-receive hook, bootstraps (full + crypto-only + Debian), PG tuning |
+| `deploy/` | Production deploy: systemd units, post-receive hook, bootstraps (full + crypto-only + Debian), PG tuning (22 files) |
 
 ## Database (NFL Domain)
 - PostgreSQL on localhost:5544, database `devdb01`
@@ -105,9 +105,9 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 - Auto-settlement: `_contract_settler` callback settles expired contracts at intrinsic value (side-aware, FIFO avg entry)
 
 ## Stats (Sessions 1-35 + B1-B10 + C1-C6)
-- 202 source files (192 Python + 7 R + 3 SQL) + 20 deploy files (in deploy/)
-- ~53.1K LOC src, ~50K LOC tests
-- 3371 unit tests + 58 integration tests (all passing, 7 skipped)
+- 204 source files (194 Python + 7 R + 3 SQL) + 22 deploy files (in deploy/)
+- ~53.7K LOC src, ~50.8K LOC tests
+- 3416 unit tests + 58 integration tests (all passing, 7 skipped)
 - ruff: 0 errors
 - 5 domains: NFL (19 tables + 1 view, XGBoost), Crypto (BS + diverse ensemble [XGB+LGB+CB] + Platt + Beta + DirichletStacker + MetaLabeler + HMM regime, parquet), Economics (rule-based, FRED), MLB (6 tables, XGBoost, ~80 features), NHL (5 tables, XGBoost, ~80+ features)
 - Research registry: 37 ML enhancement items (15 implemented, 21 proposed, 1 implementing) across 4 priority phases, `sibyl research` CLI
