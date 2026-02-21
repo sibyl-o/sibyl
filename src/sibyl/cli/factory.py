@@ -829,10 +829,13 @@ def create_arb_trader(
     dual_executor = DualExchangeExecutor(kalshi_executor, poly_executor)
 
     # Create scanners
+    from typing import cast
+
     from sibyl.domains.crypto.market_scanner import CryptoMarketScanner
     from sibyl.domains.crypto.polymarket_scanner import PolymarketCryptoScanner
+    from sibyl.exchanges.kalshi.client import KalshiClient
 
-    kalshi_scanner = CryptoMarketScanner(trader._client)
+    kalshi_scanner = CryptoMarketScanner(cast(KalshiClient, trader._client))
     poly_scanner = PolymarketCryptoScanner()
 
     # Create registry + strategy
