@@ -16,6 +16,10 @@ uv run pytest tests/unit/learning/ -o "addopts=" -q
 uv run pytest tests/unit/domains/mlb/test_ratings.py -o "addopts=" -q
 uv run pytest tests/unit/domains/nhl/test_ratings.py -o "addopts=" -q
 uv run pytest tests/unit/domains/shared/ -o "addopts=" -q
+uv run pytest tests/unit/domains/weather/ -q
+uv run pytest tests/unit/domains/crypto/test_options_implied.py -q
+uv run pytest tests/unit/monitoring/test_calibration_audit.py -q
+uv run pytest tests/unit/trading/test_longshot_fader.py -q
 uv run pytest tests/unit/cli/test_factory_learning.py -o "addopts=" -q
 uv run pytest tests/unit/risk/test_feature_health_pca.py -o "addopts=" -q
 uv run pytest tests/unit/execution/test_microprice.py -o "addopts=" -q
@@ -70,6 +74,8 @@ uv run sibyl flow crypto-daily            # Prefect: daily fetch + conditional r
 uv run sibyl report --checkpoint data/paper_state.json  # Performance report
 uv run sibyl soak --config configs/paper_crypto.toml    # Soak test
 uv run sibyl arb --paper --scan-interval 15             # Cross-exchange arbitrage
+uv run sibyl calibrate crypto                          # Calibration audit (Brier decomposition, regime report)
+uv run sibyl calibrate nfl --output audit.json         # NFL calibration audit, save for regime gate
 uv run sibyl model list                   # List all registered models
 uv run sibyl model list --domain crypto   # Filter by domain
 uv run sibyl model show crypto_v6         # Full model details

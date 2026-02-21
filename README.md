@@ -34,6 +34,8 @@ sibyl arb --paper --scan-interval 15           # Cross-exchange arbitrage (Kalsh
 sibyl monitor --dashboard
 sibyl validate '{"contract_id":"KXNFL-26-WIN-KC","price_cents":55}'
 sibyl compare --asset BTC --min-diff 3 -o results.json     # Kalshi vs Polymarket prices
+sibyl calibrate crypto                                     # Calibration audit (Brier decomposition)
+sibyl calibrate nfl --output audit.json                    # Save audit for regime gate
 ```
 
 ### Data & Training
@@ -109,6 +111,7 @@ sibyl version
 | Economics | Rule-based (17 features) | FRED API |
 | MLB | XGBoost win/spread/total (~80 features) | MLB Stats API → PostgreSQL |
 | NHL | XGBoost win/puck_line/total (~80 features) | NHL Stats API → PostgreSQL |
+| Weather | Bias-corrected GFS (normal CDF) | Open-Meteo + NWS APIs |
 
 ## Architecture
 
