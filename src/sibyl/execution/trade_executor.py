@@ -39,12 +39,69 @@ from sibyl.markets.base import (
     OrderRejectedError,
     OrderStatus,
     RateLimitError,
+    Side,
 )
 from sibyl.trading.signal import Signal
 
 logger = logging.getLogger(__name__)
 
 MAX_BATCH_SIZE = 20  # Kalshi batch limit
+
+
+# ---------------------------------------------------------------------------
+# Cost model — slippage + exchange fees
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class CostModel:
+    """Slippage and exchange fee model for realistic P&L.
+
+    Prediction market costs:
+        - Slippage: expected price impact per side (buy fills higher, sell fills lower)
+        - Exchange fees: per-side fixed fee (Kalshi ~1¢) + percentage fee (Polymarket ~2%)
+
+    Round-trip cost = 2 × (slippage + fixed_fee + pct_fee_per_side).
+    """
+
+    slippage_cents: int = 1  # Expected price impact per side
+    exchange_fee_cents: int = 1  # Per-side fixed fee (Kalshi ~1¢/side)
+    exchange_fee_pct: float = 0.0  # Per-side percentage fee (Polymarket: 0.02)
+
+    def per_side_cost_cents(self, price_cents: int) -> int:
+        """Total cost per side in cents (slippage + fees)."""
+        pct_fee = round(price_cents * self.exchange_fee_pct)
+        return self.slippage_cents + self.exchange_fee_cents + pct_fee
+
+    def round_trip_cost_cents(self, price_cents: int) -> int:
+        """Round-trip cost in cents (entry + exit)."""
+        return 2 * self.per_side_cost_cents(price_cents)
+
+    def adjusted_price(self, price_cents: int, side: Side) -> int:
+        """Limit price adjusted for expected slippage.
+
+        Buy (YES): price + slippage (willing to pay more to get filled)
+        Sell (NO): price - slippage (willing to accept less)
+        """
+        if side == Side.YES:
+            return min(99, price_cents + self.slippage_cents)
+        else:
+            return max(1, price_cents - self.slippage_cents)
+
+    def fee_cents(self, fill_price_cents: int, quantity: int) -> int:
+        """Total fee for a fill (fixed + percentage, per contract)."""
+        pct_fee = round(fill_price_cents * self.exchange_fee_pct)
+        per_contract = self.exchange_fee_cents + pct_fee
+        return per_contract * quantity
+
+    def net_edge_cents(self, gross_edge_cents: int, price_cents: int) -> int:
+        """Edge after deducting round-trip costs."""
+        return max(0, gross_edge_cents - self.round_trip_cost_cents(price_cents))
+
+
+# Pre-configured cost models for known exchanges
+KALSHI_COSTS = CostModel(slippage_cents=1, exchange_fee_cents=1, exchange_fee_pct=0.0)
+POLYMARKET_COSTS = CostModel(slippage_cents=1, exchange_fee_cents=0, exchange_fee_pct=0.02)
 
 
 # ---------------------------------------------------------------------------
@@ -61,6 +118,7 @@ class ExecutorConfig:
     batch_window_ms: int = 200  # Group signals within this window
     max_concurrent_orders: int = 5  # Max parallel order submissions
     use_batch_api: bool = True  # Use batch placement when available
+    cost_model: CostModel | None = None  # Slippage + fee model
 
 
 # ---------------------------------------------------------------------------
@@ -98,12 +156,14 @@ class TradeExecutor:
     ):
         self._client = client
         self._config = config or ExecutorConfig()
+        self._cost_model = self._config.cost_model
 
         # Active order tracking
         self._tracked: dict[str, TrackedOrder] = {}  # order_id → TrackedOrder
         self._submitted_count = 0
         self._filled_count = 0
         self._rejected_count = 0
+        self._total_fees_cents = 0
 
         # Callbacks
         self.on_fill: Callable[[Order, Signal], None] | None = None
@@ -119,16 +179,23 @@ class TradeExecutor:
     async def submit_signals(self, signals: list[Signal]) -> list[Order]:
         """Convert signals to orders and submit them.
 
-        If batch API is enabled and multiple signals arrive together,
-        they're grouped into a single batch request.
+        If a cost model is configured, limit prices are adjusted for expected
+        slippage before submission (buy orders go higher, sell orders lower).
 
         Returns list of submitted orders (may include rejected ones).
         """
         if not signals:
             return []
 
-        # Convert signals to orders
-        orders = [sig.to_order() for sig in signals]
+        # Convert signals to orders (with slippage adjustment)
+        orders = []
+        for sig in signals:
+            order = sig.to_order()
+            if self._cost_model is not None:
+                order.price_cents = self._cost_model.adjusted_price(
+                    order.price_cents, order.side,
+                )
+            orders.append(order)
 
         # Track each order
         for sig, order in zip(signals, orders):
@@ -301,11 +368,16 @@ class TradeExecutor:
         return order
 
     def _handle_result(self, order: Order, signal: Signal) -> None:
-        """Process order result — update stats and invoke callbacks."""
+        """Process order result — update stats, track fees, invoke callbacks."""
         self._submitted_count += 1
 
         if order.status == OrderStatus.FILLED:
             self._filled_count += 1
+            # Track exchange fees
+            if self._cost_model is not None:
+                fill_price = order.avg_fill_price_cents or order.price_cents
+                fee = self._cost_model.fee_cents(fill_price, order.filled_quantity)
+                self._total_fees_cents += fee
             if self.on_fill:
                 self.on_fill(order, signal)
             logger.info(
@@ -360,13 +432,16 @@ class TradeExecutor:
             1 for t in self._tracked.values()
             if t.order.is_active
         )
-        return {
+        result = {
             "submitted": self._submitted_count,
             "filled": self._filled_count,
             "rejected": self._rejected_count,
             "active_orders": active,
             "tracked_total": len(self._tracked),
         }
+        if self._cost_model is not None:
+            result["total_fees_cents"] = self._total_fees_cents
+        return result
 
     def get_tracked_order(self, order_id: str) -> TrackedOrder | None:
         return self._tracked.get(order_id)

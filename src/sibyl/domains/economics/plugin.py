@@ -71,6 +71,35 @@ class EconomicsDomainPlugin(DomainPlugin):
             self._model_dir = config["model_dir"]
         self._model = None
 
+    def get_feature_groups(self) -> dict[str, dict]:
+        """Economics-specific feature groups for the FeatureHealthChecker."""
+        return {
+            "rates": {
+                "prefixes": ["fed_funds_rate", "yield_"],
+                "min_count": 3,
+                "critical": True,
+                "source": "FRED API (DFF, DGS10, DGS2)",
+            },
+            "volatility": {
+                "prefixes": ["vix"],
+                "min_count": 1,
+                "critical": True,
+                "source": "FRED API (VIXCLS)",
+            },
+            "calendar": {
+                "prefixes": ["days_to_", "is_fomc_", "post_fomc_"],
+                "min_count": 2,
+                "critical": False,
+                "source": "shared FOMC/CPI calendar",
+            },
+            "trend": {
+                "prefixes": ["dxy", "rate_trend_"],
+                "min_count": 1,
+                "critical": False,
+                "source": "FRED API (DTWEXBGS)",
+            },
+        }
+
     def set_macro_data(self, macro: dict[str, Any]) -> None:
         """Update macro data (called by factory after FRED fetch)."""
         self._macro_data = macro

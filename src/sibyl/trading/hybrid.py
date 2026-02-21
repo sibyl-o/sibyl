@@ -36,7 +36,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from sibyl.markets.base import MarketData, OrderBook, Position, Side
-from sibyl.trading.directional import CachedPrediction
+from sibyl.trading.directional import CachedPrediction, DirectionalStrategy
 from sibyl.trading.market_maker import MarketMaker, MarketMakerConfig
 from sibyl.trading.signal import Signal
 from sibyl.trading.strategy import StrategyConfig, TradingStrategy
@@ -74,6 +74,10 @@ class HybridConfig(StrategyConfig):
     model_dir: str = "models/production/game_outcome_v2"
     prediction_cache_seconds: int = 300
     bankroll_cents: int = 100_000
+
+    # Baker-McHale shrinkage: effective sample size default when model
+    # doesn't provide calibration_n or Venn-ABERS intervals.
+    default_n_effective: float = 250.0
 
 
 class HybridStrategy(TradingStrategy):
@@ -361,8 +365,22 @@ class HybridStrategy(TradingStrategy):
             if meta_prob < self._config.min_meta_prob:
                 return []
 
-        # Kelly sizing
-        quantity = self._compute_quantity(effective_prob, price_cents, meta_prob)
+        # Flip Venn-ABERS intervals for NO side (don't mutate full_output)
+        full_out = prediction.full_output
+        raw_lo = full_out.get("prob_lower")
+        raw_hi = full_out.get("prob_upper")
+        if side == Side.NO and raw_lo is not None and raw_hi is not None:
+            full_out = {
+                **full_out,
+                "prob_lower": 1.0 - float(raw_hi),
+                "prob_upper": 1.0 - float(raw_lo),
+            }
+
+        # Kelly sizing (bounded Kelly with shrinkage)
+        quantity = self._compute_quantity(
+            effective_prob, price_cents, meta_prob,
+            full_output=full_out,
+        )
         if quantity <= 0:
             return []
 
@@ -418,21 +436,47 @@ class HybridStrategy(TradingStrategy):
             return 1.0
 
     def _compute_quantity(
-        self, model_prob: float, price_cents: int, meta_prob: float
+        self,
+        model_prob: float,
+        price_cents: int,
+        meta_prob: float,
+        full_output: dict[str, Any] | None = None,
     ) -> int:
+        """Compute position size using bounded Kelly criterion.
+
+        Uses the same KL-divergence bounded Kelly as DirectionalStrategy,
+        with Baker-McHale shrinkage and optional Venn-ABERS integration.
+        """
         if price_cents <= 0 or price_cents >= 100:
             return 0
 
-        payout_ratio = (100 - price_cents) / price_cents
-        if payout_ratio <= 0:
+        p = model_prob
+        c = price_cents / 100.0
+
+        # Use Bayesian Kelly over Venn-ABERS intervals when available
+        prob_lower = full_output.get("prob_lower") if full_output else None
+        prob_upper = full_output.get("prob_upper") if full_output else None
+        if prob_lower is not None and prob_upper is not None:
+            kelly_raw = self._bayesian_kelly(
+                float(prob_lower), float(prob_upper), c,
+            )
+        else:
+            kelly_raw = DirectionalStrategy._bounded_kelly(p, c)
+
+        if kelly_raw <= 0:
             return 0
 
-        kelly_raw = (model_prob * payout_ratio - (1 - model_prob)) / payout_ratio
+        # Baker-McHale shrinkage for estimation uncertainty
+        edge = abs(p - c)
+        n_eff = self._get_n_effective(full_output)
+        kelly_raw = DirectionalStrategy._apply_shrinkage(kelly_raw, edge, n_eff)
+
         if kelly_raw <= 0:
             return 0
 
         kelly_capped = min(kelly_raw, self._config.kelly_fraction_cap)
 
+        # Scale by meta-labeling quality
         if self._config.use_meta_labeling and meta_prob < 1.0:
             if meta_prob < 0.4:
                 return 0
@@ -440,7 +484,42 @@ class HybridStrategy(TradingStrategy):
                 kelly_capped *= (meta_prob - 0.4) / 0.2
 
         bankroll_dollars = self._config.bankroll_cents / 100.0
-        cost = price_cents / 100.0
-        quantity = int(kelly_capped * bankroll_dollars / cost)
+        quantity = int(kelly_capped * bankroll_dollars / c)
 
         return min(max(0, quantity), self._config.max_directional_contracts)
+
+    @staticmethod
+    def _bayesian_kelly(
+        p_lower: float, p_upper: float, market_prob: float,
+        n_points: int = 50,
+    ) -> float:
+        """Kelly fraction integrated over Venn-ABERS interval.
+
+        Assumes uniform posterior over [p_lower, p_upper].
+        Trapezoidal quadrature of bounded Kelly.
+        """
+        if p_lower >= p_upper:
+            return max(0.0, DirectionalStrategy._bounded_kelly(p_lower, market_prob))
+        dp = (p_upper - p_lower) / (n_points - 1)
+        total = 0.0
+        for i in range(n_points):
+            p = p_lower + i * dp
+            k = max(0.0, DirectionalStrategy._bounded_kelly(p, market_prob))
+            weight = 0.5 if (i == 0 or i == n_points - 1) else 1.0
+            total += k * weight
+        total *= dp
+        return total / (p_upper - p_lower)
+
+    def _get_n_effective(self, full_output: dict[str, Any] | None) -> float:
+        """Estimate effective sample size from model output."""
+        if full_output is None:
+            return self._config.default_n_effective
+        n = full_output.get("calibration_n")
+        if n is not None and n > 0:
+            return float(n)
+        p_lo = full_output.get("prob_lower")
+        p_hi = full_output.get("prob_upper")
+        if p_lo is not None and p_hi is not None:
+            width = max(float(p_hi) - float(p_lo), 1e-6)
+            return 1.0 / (width * width)
+        return self._config.default_n_effective

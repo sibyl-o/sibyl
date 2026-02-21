@@ -228,23 +228,22 @@ class TestPositionLimitBlocking:
 class TestLayerOrdering:
     """Risk layers execute in correct priority order."""
 
-    def test_feature_health_checked_before_kill_switch(self):
-        """Feature health (Layer 5) runs before kill switch (Layer 6)."""
+    def test_kill_switch_checked_before_feature_health(self):
+        """Kill switch (Layer 1) runs before feature health (Layer 4)."""
         rm = RiskManager(bankroll_cents=100_000)
         rm.kill_switch.manual_trigger("test")  # Kill switch active
 
-        # Bad features AND kill switch — should report feature health
+        # Bad features AND kill switch — kill switch fires first
         bad_features = {"single_feat": 0.0}  # Far below minimum
         result = rm.check_signal(_signal(), features=bad_features)
         assert not result.approved
-        assert result.layer == "feature_health"  # Feature health first
+        assert result.layer == "kill_switch"  # Kill switch first (cheapest, highest severity)
 
     def test_kill_switch_before_position_limits(self):
-        """Kill switch (Layer 6) runs before position limits."""
+        """Kill switch (Layer 1) runs before position limits (Layer 2)."""
         rm = RiskManager(bankroll_cents=100_000)
         rm.kill_switch.manual_trigger("test")
 
-        # Skip feature health, trigger kill switch
         config = RiskManagerConfig(enforce_feature_health=False)
         rm2 = RiskManager(bankroll_cents=100_000, config=config)
         rm2.kill_switch.manual_trigger("test")

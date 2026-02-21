@@ -117,6 +117,53 @@ class CryptoDomainPlugin(DomainPlugin):
 
         return ctx
 
+    def get_feature_groups(self) -> dict[str, dict]:
+        """Crypto-specific feature groups for the FeatureHealthChecker."""
+        return {
+            "momentum": {
+                "prefixes": ["ret_"],
+                "min_count": 5,
+                "critical": True,
+                "source": "OHLCV price data",
+            },
+            "volatility": {
+                "prefixes": ["vol_"],
+                "min_count": 3,
+                "critical": True,
+                "source": "OHLCV price data",
+            },
+            "contract_specific": {
+                "prefixes": ["moneyness", "tte_days", "norm_distance", "iv_rv_gap"],
+                "min_count": 2,
+                "critical": True,
+                "source": "contract metadata + IV",
+            },
+            "regime": {
+                "prefixes": ["rsi_", "trend_strength", "drawdown_"],
+                "min_count": 2,
+                "critical": False,
+                "source": "OHLCV derived",
+            },
+            "macro": {
+                "prefixes": ["vix", "dxy", "yield_"],
+                "min_count": 3,
+                "critical": False,
+                "source": "FRED API",
+            },
+            "derivatives": {
+                "prefixes": ["funding_rate", "oi_change_"],
+                "min_count": 1,
+                "critical": False,
+                "source": "exchange derivatives API",
+            },
+            "event_calendar": {
+                "prefixes": ["days_to_", "is_fomc_", "post_fomc_"],
+                "min_count": 2,
+                "critical": False,
+                "source": "shared FOMC/CPI calendar",
+            },
+        }
+
     def configure(self, config: dict[str, Any]) -> None:
         self._config = config
         if "model_dir" in config:

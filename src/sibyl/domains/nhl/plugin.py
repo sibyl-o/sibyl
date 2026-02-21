@@ -63,3 +63,44 @@ class NHLDomainPlugin(DomainPlugin):
         if "model_dir" in config:
             self._model_dir = config["model_dir"]
         self._model = None  # Force re-create with new config
+
+    def get_feature_groups(self) -> dict[str, dict]:
+        """NHL-specific feature groups for the FeatureHealthChecker."""
+        return {
+            "goaltending": {
+                "prefixes": ["home_starter_", "away_starter_", "home_backup_", "away_backup_"],
+                "min_count": 6,
+                "critical": True,
+                "source": "NHL Stats API (goalie stats)",
+            },
+            "offense": {
+                "prefixes": ["home_gf_", "away_gf_", "home_pp_", "away_pp_", "home_shots_", "away_shots_"],
+                "min_count": 4,
+                "critical": True,
+                "source": "NHL Stats API (team stats)",
+            },
+            "defense": {
+                "prefixes": ["home_ga_", "away_ga_", "home_pk_", "away_pk_", "home_sa_", "away_sa_"],
+                "min_count": 4,
+                "critical": True,
+                "source": "NHL Stats API (team stats)",
+            },
+            "situational": {
+                "prefixes": ["home_ice_", "rest_days_", "back_to_back"],
+                "min_count": 2,
+                "critical": False,
+                "source": "game schedule",
+            },
+            "momentum": {
+                "prefixes": ["home_win_streak", "away_win_streak", "home_goal_diff_", "away_goal_diff_"],
+                "min_count": 3,
+                "critical": False,
+                "source": "historical game results",
+            },
+            "market": {
+                "prefixes": ["opening_line", "current_line", "total_"],
+                "min_count": 2,
+                "critical": False,
+                "source": "odds API",
+            },
+        }

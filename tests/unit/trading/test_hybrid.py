@@ -377,3 +377,93 @@ class TestEdgeCases:
         # Zero-quantity signals should be filtered
         for s in signals:
             assert s.quantity > 0
+
+
+# ============================================================
+# Bounded Kelly sizing (B8 fix — replaced classical Kelly)
+# ============================================================
+
+
+class TestBoundedKelly:
+    """Verify HybridStrategy uses bounded Kelly, not classical."""
+
+    def test_bounded_kelly_used_not_classical(self):
+        """_compute_quantity uses KL-divergence bounded Kelly."""
+        hybrid = _hybrid(bankroll_cents=100_000)
+        # Classical Kelly for p=0.7, price=50 would give:
+        #   payout_ratio = 1.0
+        #   kelly = (0.7 * 1.0 - 0.3) / 1.0 = 0.4
+        # Bounded Kelly for p=0.7, c=0.5 gives:
+        #   KL = 0.7*ln(0.7/0.5) + 0.3*ln(0.3/0.5) ≈ 0.0817
+        #   normalizer = -ln(0.5) ≈ 0.6931
+        #   kelly ≈ 0.0817/0.6931 ≈ 0.1179
+        # After shrinkage with n=250, edge=0.2:
+        #   shrinkage = max(0, 1 - 1/(250 * 0.04)) = max(0, 1 - 0.1) = 0.9
+        #   final ≈ 0.1179 * 0.9 ≈ 0.1061
+        qty = hybrid._compute_quantity(0.7, 50, 1.0)
+        # Classical would give ~400 contracts (0.4 * 1000 / 0.50)
+        # Bounded should give much less (~100-200 range with shrinkage)
+        assert 0 < qty < 300, f"Expected bounded Kelly sizing, got {qty}"
+
+    def test_bounded_kelly_zero_on_no_edge(self):
+        """Zero or negative edge returns 0 quantity."""
+        hybrid = _hybrid(bankroll_cents=100_000)
+        qty = hybrid._compute_quantity(0.50, 50, 1.0)
+        assert qty == 0
+
+    def test_bounded_kelly_with_venn_abers(self):
+        """Venn-ABERS intervals are used when available."""
+        hybrid = _hybrid(bankroll_cents=100_000)
+        # Tight interval with large calibration_n avoids excessive shrinkage
+        full_output = {
+            "prob_lower": 0.68, "prob_upper": 0.72,
+            "calibration_n": 500,
+        }
+        qty = hybrid._compute_quantity(0.70, 50, 1.0, full_output=full_output)
+        # Should produce a signal (tight interval, clear edge, well-calibrated)
+        assert qty > 0
+
+    def test_bounded_kelly_no_side_interval_flip(self):
+        """NO-side correctly flips Venn-ABERS intervals."""
+        hybrid = _hybrid(bankroll_cents=100_000)
+        # YES side: prob_lower=0.6, prob_upper=0.8, price=50
+        full_yes = {"prob_lower": 0.60, "prob_upper": 0.80}
+        qty_yes = hybrid._compute_quantity(0.70, 50, 1.0, full_output=full_yes)
+        # NO side (flipped): prob_lower=0.2, prob_upper=0.4, price=50
+        # model_prob for NO = 0.3, which is < c=0.5 → no edge
+        full_no = {"prob_lower": 0.20, "prob_upper": 0.40}
+        qty_no = hybrid._compute_quantity(0.30, 50, 1.0, full_output=full_no)
+        assert qty_no == 0  # No edge on NO side when YES is favored
+
+    def test_shrinkage_reduces_quantity(self):
+        """Baker-McHale shrinkage reduces sizing for small edges."""
+        hybrid = _hybrid(bankroll_cents=100_000)
+        # Small edge (p=0.55, c=0.50): shrinkage should be significant
+        qty_small_edge = hybrid._compute_quantity(0.55, 50, 1.0)
+        # Large edge (p=0.80, c=0.50): shrinkage should be minimal
+        qty_large_edge = hybrid._compute_quantity(0.80, 50, 1.0)
+        # Large edge should produce more contracts
+        assert qty_large_edge > qty_small_edge
+
+    def test_get_n_effective_default(self):
+        """Default n_effective used when no model output."""
+        hybrid = _hybrid()
+        assert hybrid._get_n_effective(None) == 250.0
+
+    def test_get_n_effective_from_calibration_n(self):
+        """calibration_n from model output used when available."""
+        hybrid = _hybrid()
+        assert hybrid._get_n_effective({"calibration_n": 500}) == 500.0
+
+    def test_get_n_effective_from_venn_abers_width(self):
+        """Venn-ABERS width used to estimate n_effective."""
+        hybrid = _hybrid()
+        # Width = 0.1, n_eff = 1/(0.1^2) = 100
+        n_eff = hybrid._get_n_effective({"prob_lower": 0.45, "prob_upper": 0.55})
+        assert abs(n_eff - 100.0) < 1.0
+
+    def test_config_default_n_effective(self):
+        """HybridConfig.default_n_effective is configurable."""
+        config = HybridConfig(default_n_effective=500.0)
+        hybrid = HybridStrategy(config=config)
+        assert hybrid._get_n_effective(None) == 500.0

@@ -320,9 +320,11 @@ class NFLModelTrainer:
             features_df, targets_df, games_df, val_season
         )
 
-        # Replace NaN/inf with 0 for XGBoost
-        X_train = X_train.replace([np.inf, -np.inf], np.nan).fillna(0.0)
-        X_val = X_val.replace([np.inf, -np.inf], np.nan).fillna(0.0)
+        # Replace inf with NaN — XGBoost handles NaN natively via
+        # learned split directions, which is better than filling with 0.0
+        # (filling missing ERA with 0.0 would mean "best pitcher ever").
+        X_train = X_train.replace([np.inf, -np.inf], np.nan)
+        X_val = X_val.replace([np.inf, -np.inf], np.nan)
 
         feature_names = list(X_train.columns)
         sample_weights = self._compute_sample_weights(games_df, X_train, val_season)

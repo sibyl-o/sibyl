@@ -255,8 +255,9 @@ class CryptoPredictionModel(PredictionModel):
         if np.isnan(X).sum() > len(self._feature_names) // 2:
             return None
 
-        # Replace remaining NaNs with 0 for XGBoost
-        X = np.nan_to_num(X, nan=0.0)
+        # Replace inf with NaN — XGBoost handles NaN natively via
+        # learned split directions (better than filling with 0.0)
+        X = np.where(np.isinf(X), np.nan, X)
 
         # Ensemble prediction: average probabilities across all seed models
         ensemble_std = None

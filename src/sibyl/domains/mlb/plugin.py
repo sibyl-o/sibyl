@@ -93,3 +93,38 @@ class MLBDomainPlugin(DomainPlugin):
 
         # Reset model so it is re-created with updated model_dir / db.
         self._model = None
+
+    def get_feature_groups(self) -> dict[str, dict]:
+        """MLB-specific feature groups for the FeatureHealthChecker."""
+        return {
+            "pitching": {
+                "prefixes": ["home_starter_", "away_starter_", "home_bullpen_", "away_bullpen_"],
+                "min_count": 8,
+                "critical": True,
+                "source": "MLB Stats API (pitching stats)",
+            },
+            "batting": {
+                "prefixes": ["home_team_ops", "away_team_ops", "home_team_slg", "away_team_slg"],
+                "min_count": 6,
+                "critical": True,
+                "source": "MLB Stats API (batting stats)",
+            },
+            "situational": {
+                "prefixes": ["home_field", "day_night", "is_doubleheader", "is_interleague"],
+                "min_count": 3,
+                "critical": False,
+                "source": "game schedule metadata",
+            },
+            "momentum": {
+                "prefixes": ["home_win_streak", "away_win_streak", "home_run_diff_", "away_run_diff_"],
+                "min_count": 4,
+                "critical": False,
+                "source": "historical game results",
+            },
+            "market": {
+                "prefixes": ["opening_line", "current_line", "total_"],
+                "min_count": 2,
+                "critical": False,
+                "source": "odds API",
+            },
+        }

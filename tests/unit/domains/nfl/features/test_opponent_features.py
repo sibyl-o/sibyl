@@ -349,6 +349,58 @@ class TestTemporalSafety:
             or mock_db.fetch_dataframe.called
         )
 
+    def test_league_epa_stats_temporal_filter(self, extractor, mock_db):
+        """_get_league_epa_stats uses strict WHERE season < S OR (season = S AND week < W).
+
+        This verifies the 69 opponent-adjusted features that depend on
+        league EPA averages do not leak future data.
+        """
+        # Return valid league stats so the method succeeds
+        mock_db.fetch_one.return_value = (0.01, 0.10, 0.05, 0.15, -0.05, 0.12)
+
+        result = extractor._get_league_epa_stats(season=2024, week=10)
+
+        # Verify the query was called with correct temporal params
+        mock_db.fetch_one.assert_called_once()
+        call_args = mock_db.fetch_one.call_args
+        query = call_args[0][0]
+        params = call_args[0][1]
+
+        # SQL must enforce: season < 2024 OR (season = 2024 AND week < 10)
+        assert "g.season < %s" in query
+        assert "g.season = %s AND g.week < %s" in query
+        assert params == (2024, 2024, 10)
+
+        # Verify returned values match the mock
+        assert result["league_avg_epa"] == 0.01
+        assert result["league_std_epa"] == 0.10
+
+    def test_league_epa_stats_week_1_returns_defaults(self, extractor, mock_db):
+        """Week 1 query has no prior data — should return defaults gracefully."""
+        mock_db.fetch_one.return_value = None
+
+        result = extractor._get_league_epa_stats(season=2024, week=1)
+
+        # With no data, should fall back to defaults
+        assert "league_avg_epa" in result
+        assert "league_std_epa" in result
+        # Verify the query still used proper temporal filter
+        call_args = mock_db.fetch_one.call_args
+        params = call_args[0][1]
+        assert params == (2024, 2024, 1)
+
+    def test_league_epa_stats_cross_season_boundary(self, extractor, mock_db):
+        """Season boundary: week 1 of 2025 should include all of 2024 but not 2025."""
+        mock_db.fetch_one.return_value = (0.02, 0.11, 0.06, 0.14, -0.04, 0.13)
+
+        result = extractor._get_league_epa_stats(season=2025, week=1)
+
+        call_args = mock_db.fetch_one.call_args
+        params = call_args[0][1]
+        # season < 2025 includes all of 2024; (season=2025 AND week<1) includes nothing
+        assert params == (2025, 2025, 1)
+        assert result["league_avg_epa"] == 0.02
+
 
 class TestFeatureNaming:
     """Test feature naming conventions."""

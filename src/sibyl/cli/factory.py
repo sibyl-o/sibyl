@@ -512,14 +512,15 @@ def create_live_trader(
     if "economics" in domain_names:
         _wire_economics_macro(registry, config)
 
-    # Feature groups from first domain (for risk health checking)
-    feature_groups = None
+    # Merge feature groups from ALL active domains (for risk health checking)
+    feature_groups: dict[str, dict] = {}
     for dname in domain_names:
         plugin = registry._plugins.get(dname)
         if plugin is not None:
-            feature_groups = getattr(plugin, "feature_groups", None)
-            if feature_groups:
-                break
+            domain_groups = plugin.get_feature_groups()
+            for group_name, group_def in domain_groups.items():
+                # Prefix with domain name to avoid collisions across domains
+                feature_groups[f"{dname}_{group_name}"] = group_def
 
     # Strategy (with registry)
     strat = create_strategy(strategy, config, registry=registry)

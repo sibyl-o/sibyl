@@ -255,3 +255,80 @@ class TestLimitCheckIntegration:
         assert result.was_modified
         assert result.original_quantity == 200
         assert sig.quantity < 200
+
+
+# ============================================================
+# Net exposure (B8 fix — opposing positions cancel)
+# ============================================================
+
+
+class TestNetExposure:
+    """Opposing YES/NO positions on same contract net out."""
+
+    def test_fully_hedged_zero_exposure(self):
+        """YES + NO on same contract = zero net exposure."""
+        checker = PositionLimitChecker(bankroll_cents=100_000)
+        positions = [
+            _position("C-1", side=Side.YES, quantity=50, avg_entry_cents=60),
+            _position("C-1", side=Side.NO, quantity=50, avg_entry_cents=40),
+        ]
+        # YES cost = 50*60 = 3000¢, NO cost = 50*40 = 2000¢
+        # Net = |3000 - 2000| = 1000¢ (not 5000¢ gross)
+        assert checker._net_exposure(positions) == 1000
+
+    def test_same_side_adds_up(self):
+        """Multiple YES positions on same contract sum normally."""
+        checker = PositionLimitChecker(bankroll_cents=100_000)
+        positions = [
+            _position("C-1", side=Side.YES, quantity=30, avg_entry_cents=50),
+            _position("C-1", side=Side.YES, quantity=20, avg_entry_cents=60),
+        ]
+        # YES total = 30*50 + 20*60 = 1500 + 1200 = 2700¢, NO = 0
+        # Net = |2700 - 0| = 2700¢
+        assert checker._net_exposure(positions) == 2700
+
+    def test_different_contracts_sum(self):
+        """Positions in different contracts always add."""
+        checker = PositionLimitChecker(bankroll_cents=100_000)
+        positions = [
+            _position("C-1", side=Side.YES, quantity=50, avg_entry_cents=60),
+            _position("C-2", side=Side.YES, quantity=50, avg_entry_cents=40),
+        ]
+        # C-1: |3000 - 0| = 3000, C-2: |2000 - 0| = 2000
+        assert checker._net_exposure(positions) == 5000
+
+    def test_partial_hedge(self):
+        """Partial hedge reduces but doesn't eliminate exposure."""
+        checker = PositionLimitChecker(bankroll_cents=100_000)
+        positions = [
+            _position("C-1", side=Side.YES, quantity=100, avg_entry_cents=60),
+            _position("C-1", side=Side.NO, quantity=30, avg_entry_cents=40),
+        ]
+        # YES cost = 6000, NO cost = 1200
+        # Net = |6000 - 1200| = 4800¢ (not gross 7200¢)
+        assert checker._net_exposure(positions) == 4800
+
+    def test_hedged_book_doesnt_block_new_signal(self):
+        """Balanced book should NOT trigger exposure limits."""
+        config = LimitConfig(
+            max_position_pct=1.0,  # Disable position limit
+            max_exposure_pct=0.10,  # Tight 10% exposure limit
+            max_correlation_pct=1.0,
+            min_bankroll_reserve_pct=0.0,
+        )
+        checker = PositionLimitChecker(bankroll_cents=100_000, config=config)
+        # Nearly balanced book: YES cost=5000, NO cost=4500 → net=500
+        positions = [
+            _position("C-1", side=Side.YES, quantity=100, avg_entry_cents=50),
+            _position("C-1", side=Side.NO, quantity=90, avg_entry_cents=50),
+        ]
+        # Net exposure = |5000 - 4500| = 500¢ (0.5% of bankroll)
+        # Max = 10% = 10,000¢. Plenty of room.
+        sig = _signal(contract_id="C-2", quantity=50, price_cents=50)  # 2500¢
+        result = checker.check(sig, positions)
+        assert result.approved
+
+    def test_empty_positions_zero_exposure(self):
+        """No positions = zero exposure."""
+        checker = PositionLimitChecker(bankroll_cents=100_000)
+        assert checker._net_exposure([]) == 0

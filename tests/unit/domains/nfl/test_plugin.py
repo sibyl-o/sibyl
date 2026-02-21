@@ -80,9 +80,9 @@ class TestNFLPlugin:
         plugin = NFLDomainPlugin(config={"model_dir": "/custom"})
         assert plugin._config == {"model_dir": "/custom"}
 
-    def test_feature_groups_property(self):
+    def test_feature_groups_method(self):
         plugin = NFLDomainPlugin()
-        assert plugin.feature_groups is NFL_FEATURE_GROUPS
+        assert plugin.get_feature_groups() is NFL_FEATURE_GROUPS
 
 
 class TestNFLPredictionContext:

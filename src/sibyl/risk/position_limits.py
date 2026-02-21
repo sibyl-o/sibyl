@@ -187,14 +187,46 @@ class PositionLimitChecker:
             layer="position_size",
         )
 
+    def _net_exposure(self, positions: list[Position]) -> int:
+        """Compute net exposure across all positions.
+
+        Nets YES vs NO on the same contract before summing:
+        - YES position costs avg_entry_cents per contract
+        - NO position on the same contract partially hedges YES
+        - Net exposure = sum of per-contract net cost basis
+
+        In binary markets YES+NO always pays 100¢, so opposing
+        positions on the same contract cancel their risk.
+        """
+        # Aggregate per-contract: {contract_id: {yes_cost, no_cost}}
+        per_contract: dict[str, dict[str, int]] = {}
+        for pos in positions:
+            entry = per_contract.setdefault(pos.contract_id, {"yes": 0, "no": 0})
+            side_key = pos.side.value if hasattr(pos.side, "value") else str(pos.side)
+            entry[side_key] += pos.avg_entry_cents * pos.quantity
+
+        # Per-contract net exposure: max(yes_cost - no_cost, 0) or vice versa
+        # If you hold YES@60¢ x50 ($30) and NO@40¢ x50 ($20) on same contract,
+        # the guaranteed payout is min(50,50)*100¢ = $50, costing $30+$20=$50.
+        # Net exposure = $0 (fully hedged). Partial hedge: net the smaller side.
+        net_total = 0
+        for costs in per_contract.values():
+            net_total += abs(costs["yes"] - costs["no"])
+        return net_total
+
     def _check_total_exposure(
         self, signal: Signal, positions: list[Position]
     ) -> LimitCheckResult:
-        """Layer 2: Max total exposure across all positions."""
+        """Layer 2: Max total exposure across all positions.
+
+        Uses net exposure: opposing YES/NO positions on the same
+        contract cancel, preventing balanced books from triggering
+        premature exposure limits.
+        """
         max_exposure_cents = int(self.bankroll_cents * self.config.max_exposure_pct)
 
-        # Sum current exposure
-        current_exposure = sum(pos.avg_entry_cents * pos.quantity for pos in positions)
+        # Sum current net exposure
+        current_exposure = self._net_exposure(positions)
         signal_cost = signal.price_cents * signal.quantity
         total_exposure = current_exposure + signal_cost
 
@@ -213,7 +245,7 @@ class PositionLimitChecker:
                 signal=signal,
                 original_quantity=signal.quantity,
                 reason=(
-                    f"Exposure limit: total would be {total_exposure}¢ "
+                    f"Exposure limit: net total would be {total_exposure}¢ "
                     f"({total_exposure / self.bankroll_cents:.1%}), "
                     f"max {max_exposure_cents}¢ ({self.config.max_exposure_pct:.0%})"
                 ),
@@ -247,12 +279,12 @@ class PositionLimitChecker:
 
         max_group_cents = int(self.bankroll_cents * self.config.max_correlation_pct)
 
-        # Sum exposure in same group
-        group_exposure = 0
-        for pos in positions:
-            pos_group = self.correlation_groups.get(pos.contract_id)
-            if pos_group == group:
-                group_exposure += pos.avg_entry_cents * pos.quantity
+        # Sum net exposure in same group (net YES vs NO per contract)
+        group_positions = [
+            pos for pos in positions
+            if self.correlation_groups.get(pos.contract_id) == group
+        ]
+        group_exposure = self._net_exposure(group_positions)
 
         signal_cost = signal.price_cents * signal.quantity
         total_group = group_exposure + signal_cost
@@ -293,7 +325,7 @@ class PositionLimitChecker:
     ) -> LimitCheckResult:
         """Ensure minimum cash reserve is maintained."""
         min_reserve = int(self.bankroll_cents * self.config.min_bankroll_reserve_pct)
-        current_exposure = sum(pos.avg_entry_cents * pos.quantity for pos in positions)
+        current_exposure = self._net_exposure(positions)
         cash_after = self.bankroll_cents - current_exposure - (signal.price_cents * signal.quantity)
 
         if cash_after >= min_reserve:

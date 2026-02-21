@@ -150,7 +150,6 @@ class NFLDomainPlugin(DomainPlugin):
         # Reset model so it's re-created with new config + db
         self._model = None
 
-    @property
-    def feature_groups(self) -> dict[str, dict]:
+    def get_feature_groups(self) -> dict[str, dict]:
         """NFL-specific feature groups for the FeatureHealthChecker."""
         return NFL_FEATURE_GROUPS

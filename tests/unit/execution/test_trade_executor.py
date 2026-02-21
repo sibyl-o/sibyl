@@ -6,7 +6,13 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from sibyl.execution.trade_executor import ExecutorConfig, TradeExecutor
+from sibyl.execution.trade_executor import (
+    CostModel,
+    ExecutorConfig,
+    KALSHI_COSTS,
+    POLYMARKET_COSTS,
+    TradeExecutor,
+)
 from sibyl.markets.base import (
     ConnectionError as MarketConnectionError,
 )
@@ -355,3 +361,165 @@ class TestStats:
         assert stats["submitted"] == 4
         assert stats["filled"] == 2
         assert stats["rejected"] == 2
+
+
+# ============================================================
+# Cost model
+# ============================================================
+
+
+class TestCostModel:
+    """CostModel — slippage + exchange fee calculations."""
+
+    def test_per_side_cost_fixed_only(self):
+        """Kalshi-style: 1¢ slippage + 1¢ fee, no percentage."""
+        model = CostModel(slippage_cents=1, exchange_fee_cents=1, exchange_fee_pct=0.0)
+        assert model.per_side_cost_cents(50) == 2  # 1 + 1
+
+    def test_per_side_cost_with_pct(self):
+        """Polymarket-style: 1¢ slippage + 2% fee, no fixed fee."""
+        model = CostModel(slippage_cents=1, exchange_fee_cents=0, exchange_fee_pct=0.02)
+        assert model.per_side_cost_cents(50) == 2  # 1 + round(50*0.02) = 1 + 1
+
+    def test_round_trip_cost(self):
+        """Round-trip = 2 × per-side cost."""
+        model = CostModel(slippage_cents=1, exchange_fee_cents=1)
+        assert model.round_trip_cost_cents(50) == 4  # 2 * (1+1)
+
+    def test_adjusted_price_buy(self):
+        """Buy (YES) adjusts price UP by slippage."""
+        model = CostModel(slippage_cents=2)
+        assert model.adjusted_price(55, Side.YES) == 57
+
+    def test_adjusted_price_sell(self):
+        """Sell (NO) adjusts price DOWN by slippage."""
+        model = CostModel(slippage_cents=2)
+        assert model.adjusted_price(55, Side.NO) == 53
+
+    def test_adjusted_price_clamped_high(self):
+        """YES adjustment capped at 99¢."""
+        model = CostModel(slippage_cents=5)
+        assert model.adjusted_price(97, Side.YES) == 99
+
+    def test_adjusted_price_clamped_low(self):
+        """NO adjustment floored at 1¢."""
+        model = CostModel(slippage_cents=5)
+        assert model.adjusted_price(3, Side.NO) == 1
+
+    def test_fee_cents(self):
+        """Fee for a fill = (fixed + pct) × quantity."""
+        model = CostModel(exchange_fee_cents=1, exchange_fee_pct=0.02)
+        # Per contract: 1 + round(50*0.02) = 1 + 1 = 2
+        assert model.fee_cents(50, quantity=10) == 20
+
+    def test_net_edge_after_costs(self):
+        """Net edge = gross - round-trip costs."""
+        model = CostModel(slippage_cents=1, exchange_fee_cents=1)
+        # Round-trip: 2 * (1+1) = 4¢
+        assert model.net_edge_cents(gross_edge_cents=7, price_cents=50) == 3
+
+    def test_net_edge_floored_at_zero(self):
+        """Net edge cannot go negative."""
+        model = CostModel(slippage_cents=3, exchange_fee_cents=2)
+        # Round-trip: 2 * (3+2) = 10¢ > 5¢ edge → 0
+        assert model.net_edge_cents(gross_edge_cents=5, price_cents=50) == 0
+
+    def test_kalshi_preset(self):
+        """KALSHI_COSTS preset: 1¢ slippage, 1¢ fee, 0% pct."""
+        assert KALSHI_COSTS.slippage_cents == 1
+        assert KALSHI_COSTS.exchange_fee_cents == 1
+        assert KALSHI_COSTS.exchange_fee_pct == 0.0
+
+    def test_polymarket_preset(self):
+        """POLYMARKET_COSTS preset: 1¢ slippage, 0¢ fixed, 2% pct."""
+        assert POLYMARKET_COSTS.slippage_cents == 1
+        assert POLYMARKET_COSTS.exchange_fee_cents == 0
+        assert POLYMARKET_COSTS.exchange_fee_pct == 0.02
+
+
+# ============================================================
+# Cost model integration with executor
+# ============================================================
+
+
+class TestCostModelIntegration:
+    """CostModel integrated into TradeExecutor."""
+
+    async def test_slippage_adjusts_limit_price(self):
+        """Slippage increases YES buy price by slippage_cents."""
+        client = _mock_client()
+        config = ExecutorConfig(
+            max_retries=0, cost_model=CostModel(slippage_cents=2),
+        )
+        executor = TradeExecutor(client, config)
+
+        signal = _signal(price_cents=55, side=Side.YES)
+        order = await executor.submit_signal(signal)
+
+        # Order limit price should be 55 + 2 = 57
+        assert order.price_cents == 57
+
+    async def test_slippage_adjusts_no_side_down(self):
+        """Slippage decreases NO sell price by slippage_cents."""
+        client = _mock_client()
+        config = ExecutorConfig(
+            max_retries=0, cost_model=CostModel(slippage_cents=2),
+        )
+        executor = TradeExecutor(client, config)
+
+        signal = _signal(price_cents=55, side=Side.NO)
+        order = await executor.submit_signal(signal)
+
+        # Order limit price should be 55 - 2 = 53
+        assert order.price_cents == 53
+
+    async def test_fees_tracked_on_fill(self):
+        """Exchange fees accumulated on fills."""
+        client = _mock_client()
+        config = ExecutorConfig(
+            max_retries=0,
+            cost_model=CostModel(exchange_fee_cents=1, exchange_fee_pct=0.0),
+        )
+        executor = TradeExecutor(client, config)
+
+        signal = _signal(price_cents=50, quantity=10)
+        await executor.submit_signal(signal)
+
+        # 1¢ fee × 10 contracts = 10¢ total
+        assert executor.stats["total_fees_cents"] == 10
+
+    async def test_fees_accumulate_across_fills(self):
+        """Fees accumulate across multiple fills."""
+        client = _mock_client()
+        config = ExecutorConfig(
+            max_retries=0,
+            use_batch_api=False,
+            cost_model=CostModel(exchange_fee_cents=1),
+        )
+        executor = TradeExecutor(client, config)
+
+        signals = [_signal(f"C-{i}", quantity=5, price_cents=50) for i in range(3)]
+        await executor.submit_signals(signals)
+
+        # 3 fills × 5 contracts × 1¢ = 15¢
+        assert executor.stats["total_fees_cents"] == 15
+
+    async def test_no_cost_model_no_fees_in_stats(self):
+        """Without cost model, no fee tracking in stats."""
+        client = _mock_client()
+        executor = TradeExecutor(client, ExecutorConfig(max_retries=0))
+
+        signal = _signal()
+        await executor.submit_signal(signal)
+
+        assert "total_fees_cents" not in executor.stats
+
+    async def test_no_cost_model_preserves_original_price(self):
+        """Without cost model, order price matches signal price."""
+        client = _mock_client()
+        executor = TradeExecutor(client, ExecutorConfig(max_retries=0))
+
+        signal = _signal(price_cents=55)
+        order = await executor.submit_signal(signal)
+
+        assert order.price_cents == 55

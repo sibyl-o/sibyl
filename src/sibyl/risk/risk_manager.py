@@ -3,10 +3,11 @@ Unified risk gate orchestrator for prediction market trading.
 
 Runs every signal through the full risk hierarchy before allowing execution:
 
-    Layer 5: FEATURE HEALTH   — Block if data pipeline is degraded
-    Layer 6: KILL SWITCH       — Block if emergency shutdown is active
-    Layer 1-3: POSITION LIMITS — Check/reduce position size, exposure, correlation
-    Layer 4: CVaR (future)     — Portfolio-level tail risk (placeholder)
+    Layer 1: KILL SWITCH       — Block if emergency shutdown is active (cheapest, highest severity)
+    Layer 2: POSITION LIMITS   — Check/reduce position size, exposure, correlation
+    Layer 3: LIQUIDITY GATE    — Block or scale on thin order books
+    Layer 4: FEATURE HEALTH    — Block if data pipeline is degraded
+    Layer 5: DRIFT GATE        — Scale position sizes when calibration drift detected
 
 The risk manager is the single entry point for all risk checks. Strategies
 produce Signals, the risk manager validates them, and only approved signals
@@ -116,7 +117,7 @@ class RiskManager:
     ):
         self.config = config or RiskManagerConfig()
 
-        # Layer 5: Feature health checker
+        # Layer 4: Feature health checker
         self._health_checker = FeatureHealthChecker(
             self.config.health_config,
             feature_groups=feature_groups,
@@ -126,13 +127,13 @@ class RiskManager:
         self._last_health_result: HealthCheckResult | None = None
         self._last_health_check_time: datetime | None = None
 
-        # Layer 6: Kill switch (persistent state)
+        # Layer 1: Kill switch (persistent state)
         self._kill_switch = KillSwitch(
             initial_equity_cents=bankroll_cents,
             config=self.config.kill_switch_config,
         )
 
-        # Layers 1-3: Position limits
+        # Layer 2: Position limits
         self._position_checker = PositionLimitChecker(
             bankroll_cents=bankroll_cents,
             config=self.config.limit_config,
@@ -205,14 +206,32 @@ class RiskManager:
         original_qty = signal.quantity
         positions = positions or []
 
-        # Layer 5: Feature health
-        if self.config.enforce_feature_health:
-            result = self._check_feature_health(signal, features)
+        # Layer 1: Kill switch — cheapest check, highest severity (O(1) boolean)
+        if self.config.enforce_kill_switch:
+            result = self._check_kill_switch(signal)
             if result is not None:
-                self._record_block("feature_health")
+                self._record_block("kill_switch")
                 return result
 
-        # Liquidity gate: block or scale based on order book quality
+        # Layer 2: Position limits — stateful, blocks overexposure
+        working_signal = copy.copy(signal)
+        if self.config.enforce_position_limits:
+            limit_result = self._position_checker.check(working_signal, positions)
+            if not limit_result.approved:
+                self._record_block(limit_result.layer)
+                return RiskCheckResult(
+                    approved=False,
+                    signal=working_signal,
+                    reason=limit_result.reason,
+                    layer=limit_result.layer,
+                    original_quantity=original_qty,
+                    limit_result=limit_result,
+                )
+            if limit_result.reduced:
+                self._total_reduced += 1
+            signal = working_signal
+
+        # Layer 3: Liquidity gate — market data check, block or scale
         if self.config.enforce_liquidity:
             liq_result = self._liquidity_gate.check(signal, orderbook)
             if not liq_result.approved:
@@ -229,46 +248,28 @@ class RiskManager:
                 signal = copy.copy(signal)
                 signal.quantity = max(1, int(signal.quantity * liq_result.scale))
 
-        # Layer 6: Kill switch
-        if self.config.enforce_kill_switch:
-            result = self._check_kill_switch(signal)
+        # Layer 4: Feature health — checks data pipeline quality
+        if self.config.enforce_feature_health:
+            result = self._check_feature_health(signal, features)
             if result is not None:
-                self._record_block("kill_switch")
+                self._record_block("feature_health")
                 return result
 
-        # Drift gate: scale quantity if calibration drift detected
+        # Layer 5: Drift gate — scaling only, not blocking
         if self.config.enforce_drift_gate and self._drift_gate is not None:
             drift_result = self._drift_gate.check(signal)
             if drift_result.is_drifting:
                 signal = copy.copy(signal)
                 signal.quantity = max(1, int(signal.quantity * drift_result.scale))
 
-        # Layers 1-3: Position limits
-        # Work on a copy so the original signal is not mutated
-        working_signal = copy.copy(signal)
-        if self.config.enforce_position_limits:
-            limit_result = self._position_checker.check(working_signal, positions)
-            if not limit_result.approved:
-                self._record_block(limit_result.layer)
-                return RiskCheckResult(
-                    approved=False,
-                    signal=working_signal,
-                    reason=limit_result.reason,
-                    layer=limit_result.layer,
-                    original_quantity=original_qty,
-                    limit_result=limit_result,
-                )
-            if limit_result.reduced:
-                self._total_reduced += 1
-
         # All layers passed
         self._total_approved += 1
         return RiskCheckResult(
             approved=True,
-            signal=working_signal,
+            signal=signal,
             layer="all_passed",
             original_quantity=original_qty,
-            reduced=working_signal.quantity != original_qty,
+            reduced=signal.quantity != original_qty,
             health_result=self._last_health_result,
         )
 

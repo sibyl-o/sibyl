@@ -157,6 +157,28 @@ class DomainPlugin(ABC):
         """
         return {}
 
+    def get_feature_groups(self) -> dict[str, dict]:
+        """Return feature group definitions for FeatureHealthChecker.
+
+        Each group defines prefixes to match, minimum expected count,
+        criticality (blocks trades if failed), and data source name.
+
+        Format::
+
+            {
+                "group_name": {
+                    "prefixes": ["feat_prefix_"],
+                    "min_count": 5,
+                    "critical": True,
+                    "source": "data source description",
+                },
+            }
+
+        Default: empty dict (feature health check passes through).
+        Domains should override to enable health monitoring.
+        """
+        return {}
+
     def configure(self, config: dict[str, Any]) -> None:
         """Apply configuration to this plugin.
 

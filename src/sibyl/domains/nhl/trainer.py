@@ -320,9 +320,10 @@ class NHLModelTrainer:
             features_df, targets_df, games_df, val_season,
         )
 
-        # Replace NaN/inf with 0 for XGBoost
-        X_train = X_train.replace([np.inf, -np.inf], np.nan).fillna(0.0)
-        X_val = X_val.replace([np.inf, -np.inf], np.nan).fillna(0.0)
+        # Replace inf with NaN — XGBoost handles NaN natively via
+        # learned split directions (better than filling with 0.0).
+        X_train = X_train.replace([np.inf, -np.inf], np.nan)
+        X_val = X_val.replace([np.inf, -np.inf], np.nan)
 
         # 3-way split: val → val_es (60%) for early stopping, val_cal (40%) for calibration
         val_game_dates = games_df.set_index("game_id")["game_date"]
