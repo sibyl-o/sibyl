@@ -103,6 +103,21 @@ class DirectionalConfig(StrategyConfig):
     correlation_scale_threshold: float = 0.85
     correlation_min_scale: float = 0.3
 
+    # Favorite-longshot bias filter (Burgi, Deng & Whelan 2025)
+    # Longshots (<15¢) have severe overpricing; require higher edge to trade.
+    # Favorites (>85¢) are slightly underpriced; lower edge threshold acceptable.
+    longshot_threshold_cents: int = 15  # Below this: penalize
+    longshot_edge_multiplier: float = 2.0  # Multiply min_edge_cents by this for longshots
+    favorite_threshold_cents: int = 85  # Above this: bonus
+    favorite_edge_multiplier: float = 0.6  # Multiply min_edge_cents by this for favorites
+
+    # YES/NO asymmetry correction (Becker 2025)
+    # YES at low prices is structurally disadvantaged; NO at high prices has structural edge.
+    yes_lowprice_threshold_cents: int = 10  # YES below this requires extra edge
+    yes_lowprice_edge_multiplier: float = 2.5  # YES edge multiplier at low prices
+    no_highprice_threshold_cents: int = 90  # NO above this gets edge bonus
+    no_highprice_edge_multiplier: float = 0.5  # NO edge multiplier at high prices
+
 
 @dataclass
 class CachedPrediction:
@@ -264,20 +279,39 @@ class DirectionalStrategy(TradingStrategy):
         if not self._check_cooldown(contract_id):
             return []
 
-        # Determine side and edge magnitude
-        if edge_cents >= self._config.min_edge_cents:
-            # Model says YES is underpriced -> buy YES
+        # Determine side and edge magnitude with bias-corrected thresholds
+        # First pass: determine candidate side from raw edge direction
+        if edge_cents > 0:
+            candidate_side = Side.YES
+        elif edge_cents < 0:
+            candidate_side = Side.NO
+        else:
+            return []  # Zero edge
+
+        # Compute price-dependent min edge for this side
+        min_edge = self._compute_effective_min_edge(market_price_cents, candidate_side)
+
+        if candidate_side == Side.YES and edge_cents >= min_edge:
             side = Side.YES
             price_cents = market_price_cents
             effective_edge = edge_cents
-        elif edge_cents <= -self._config.min_edge_cents:
-            # Model says NO is underpriced -> buy NO
+        elif candidate_side == Side.NO and abs(edge_cents) >= min_edge:
             side = Side.NO
             price_cents = 100 - market_price_cents
             effective_edge = abs(edge_cents)
             model_prob = 1.0 - model_prob
         else:
-            return []  # Edge below threshold
+            logger.debug(
+                "%s: edge %+d¢ below bias-adjusted threshold %d¢ (%s side, market=%d¢)",
+                contract_id, edge_cents, min_edge, candidate_side.value, market_price_cents,
+            )
+            return []  # Edge below bias-adjusted threshold
+
+        logger.debug(
+            "%s: bias-adjusted min_edge=%d¢ (base=%d¢, market=%d¢, side=%s)",
+            contract_id, min_edge, self._config.min_edge_cents,
+            market_price_cents, side.value,
+        )
 
         # Skip if already holding a position on this contract+side
         if positions:
@@ -606,6 +640,33 @@ class DirectionalStrategy(TradingStrategy):
         if market_data.yes_ask_cents and 1 <= market_data.yes_ask_cents <= 99:
             return market_data.yes_ask_cents
         return None
+
+    def _compute_effective_min_edge(
+        self, market_price_cents: int, side: Side | None = None,
+    ) -> int:
+        """Compute price-dependent min edge threshold.
+
+        Applies favorite-longshot bias correction (Burgi, Deng & Whelan 2025)
+        and YES/NO asymmetry correction (Becker 2025).
+
+        Returns adjusted min_edge_cents (always >= 1).
+        """
+        base = self._config.min_edge_cents
+        multiplier = 1.0
+
+        # Phase 4A: Favorite-longshot bias
+        if market_price_cents <= self._config.longshot_threshold_cents:
+            multiplier = self._config.longshot_edge_multiplier
+        elif market_price_cents >= self._config.favorite_threshold_cents:
+            multiplier = self._config.favorite_edge_multiplier
+
+        # Phase 4B: YES/NO asymmetry (applied on top of longshot/favorite)
+        if side == Side.YES and market_price_cents <= self._config.yes_lowprice_threshold_cents:
+            multiplier = max(multiplier, self._config.yes_lowprice_edge_multiplier)
+        elif side == Side.NO and market_price_cents >= self._config.no_highprice_threshold_cents:
+            multiplier = min(multiplier, self._config.no_highprice_edge_multiplier)
+
+        return max(1, round(base * multiplier))
 
     def _compute_meta_prob(
         self, full_output: dict[str, Any], market_price_cents: int
