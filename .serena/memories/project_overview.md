@@ -23,6 +23,23 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 - `exchanges/polymarket/` — Polymarket (HMAC-SHA256 auth, CLOB client, schemas, websocket)
 - `markets/paper_client.py` — Paper trading (exchange-agnostic)
 
+### Polymarket Status (Feb 2026)
+- **Global platform** (polymarket.com): CLOB API, self-custody wallets, USDC.e on Polygon
+  - Full integration built: auth, client, schemas, websocket, scanner, cross-exchange matching
+  - 3 client bugs fixed: balance endpoint (→ /balance-allowance on CLOB), positions param (address→user), fills param (address→user)
+  - `sibyl compare` CLI works (Gamma API is public, no auth needed)
+- **US platform** (polymarket.us): CFTC-regulated, FCM intermediaries, bank/card deposits, KYC
+  - Different infrastructure — NOT compatible with CLOB API integration
+  - Invite-only / waitlist access (Feb 2026)
+  - User is on waitlist — codes COVERS/TWITTER may skip it
+- **Hot wallet**: 0xEC9BB22936aA06c4f9a9332Dc671023F929D4Eda (EMPTY — funds returned to Ledger)
+  - Private key: ~/.config/sibyl/polymarket_wallet.key
+  - API creds in .env (POLYMARKET_API_KEY/SECRET/PASSPHRASE/ADDRESS)
+  - Creds are for global CLOB API — may not work on US platform
+- **When US access granted**: investigate if US platform has API access or if it's web-only
+  - May need new auth flow, deposit method, and possibly different client implementation
+  - Existing PolymarketClient + scanner + compare CLI still valid for global platform
+
 ## Key Design Decisions
 - **Prices in cents**: 1-99¢ = 1-99% implied probability, all P&L in integer cents
 - **No scipy**: Uses `math.erfc` for normal CDF

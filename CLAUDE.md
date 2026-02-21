@@ -157,6 +157,7 @@ Auth: RSA-PSS signing via `KalshiAuth.from_env()`
 ### Polymarket
 Environment variables: `POLYMARKET_API_KEY`, `POLYMARKET_API_SECRET`, `POLYMARKET_PASSPHRASE`, `POLYMARKET_ADDRESS`
 Auth: HMAC-SHA256 (base64url-encoded secret)
+**Status**: Global CLOB API integration complete but US access requires separate regulated platform (polymarket.us). User on waitlist. Hot wallet exists but empty. When US access granted, investigate API compatibility.
 
 ## Domain Plugin Development
 
