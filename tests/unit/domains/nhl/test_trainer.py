@@ -692,6 +692,10 @@ class TestTrainEndToEnd:
         assert metrics["spread_mae"] == 1.2
         assert metrics["n_features"] == 10
         assert metrics["n_pruned"] == 0
+        assert "n_val_es" in metrics
+        assert "n_val_cal" in metrics
+        assert metrics["n_val_es"] > 0
+        assert metrics["n_val_cal"] > 0
 
     def test_metadata_json_contains_expected_keys(self, trainer_and_dir) -> None:
         trainer, output_dir = trainer_and_dir
@@ -899,6 +903,34 @@ class TestTrainEndToEnd:
                 seasons=[2024, 2025], val_season=2025,
                 progress_cb=progress_cb,
             )
+
+    def test_three_way_split_sizes(self, tmp_path) -> None:
+        """Verify val is split into ~60% ES and ~40% calibration."""
+        games_df = _make_games_df(n_per_season=20)
+        db = MockDB(games_df)
+        output_dir = tmp_path / "nhl_split"
+        trainer = NHLModelTrainer(db=db, output_dir=str(output_dir))
+
+        with patch.dict("sys.modules", {"xgboost": FakeXGBModule}), \
+             patch.object(trainer, "_extract_features_batch") as mock_extract, \
+             patch(
+                 "sibyl.domains.nhl.trainer.NHLModelTrainer._evaluate_models"
+             ) as mock_eval:
+
+            features = _make_features_df(games_df)
+            mock_extract.return_value = features
+            mock_eval.side_effect = _fake_eval
+
+            metrics = trainer.train(seasons=[2024, 2025], val_season=2025)
+
+        n_val = 20  # 20 games in val season
+        n_val_es = metrics["n_val_es"]
+        n_val_cal = metrics["n_val_cal"]
+
+        expected_es = int(n_val * 0.6)
+        assert n_val_es == expected_es
+        assert n_val_cal == n_val - expected_es
+        assert n_val_es + n_val_cal == n_val
 
     def test_output_dir_created_if_not_exists(self, trainer_and_dir) -> None:
         trainer, output_dir = trainer_and_dir

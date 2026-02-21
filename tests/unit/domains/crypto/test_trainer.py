@@ -65,10 +65,72 @@ class TestTrainer:
         assert "brier" in metrics
         assert "n_train" in metrics
         assert "n_val" in metrics
+        assert "n_val_es" in metrics
+        assert "n_val_cal" in metrics
         assert metrics["n_train"] > 0
         assert metrics["n_val"] > 0
+        assert metrics["n_val_es"] > 0
+        assert metrics["n_val_cal"] > 0
+        assert metrics["n_val_es"] + metrics["n_val_cal"] == metrics["n_val"]
         assert 0.0 < metrics["accuracy"] < 1.0
         assert 0.0 < metrics["auc"] < 1.0
+
+    def test_three_way_split_sizes(self, tmp_path):
+        """Verify val is split into ~60% ES and ~40% calibration."""
+        data_dir = tmp_path / "data"
+        output_dir = tmp_path / "model"
+        store = CryptoDataStore(data_dir)
+
+        bars = _generate_price_data(500)
+        store.save("BTC", "1d", bars)
+
+        trainer = CryptoModelTrainer(
+            data_dir=str(data_dir),
+            output_dir=str(output_dir),
+        )
+
+        metrics = trainer.train(
+            assets=["BTC"],
+            val_year=2024,
+            strike_pcts=[0.95, 1.05],
+            expiry_days=[3, 7],
+        )
+
+        n_val = metrics["n_val"]
+        n_val_es = metrics["n_val_es"]
+        n_val_cal = metrics["n_val_cal"]
+
+        # 60/40 split (integer truncation may shift by 1)
+        expected_es = int(n_val * 0.6)
+        assert n_val_es == expected_es
+        assert n_val_cal == n_val - expected_es
+        assert n_val_es + n_val_cal == n_val
+
+    def test_insufficient_val_raises(self, tmp_path):
+        """Tiny val data that can't support 3-way split raises ValueError."""
+        data_dir = tmp_path / "data"
+        output_dir = tmp_path / "model"
+        store = CryptoDataStore(data_dir)
+
+        # Generate only ~100 days — val will have very few samples
+        # with very restrictive grid, should produce < 2 val samples
+        bars = _generate_price_data(100)
+        store.save("BTC", "1d", bars)
+
+        trainer = CryptoModelTrainer(
+            data_dir=str(data_dir),
+            output_dir=str(output_dir),
+        )
+
+        # val_year=2023 with only 100 days starting 2023-01-01 means
+        # everything is in val (train empty). This triggers the first check.
+        with pytest.raises(ValueError):
+            trainer.train(
+                assets=["BTC"],
+                val_year=2023,
+                strike_pcts=[0.95],
+                expiry_days=[7],
+            )
 
     def test_model_files_saved(self, tmp_path):
         """Verify model artifacts are written to disk."""

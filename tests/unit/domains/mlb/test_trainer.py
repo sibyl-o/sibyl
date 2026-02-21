@@ -325,6 +325,10 @@ class TestTrainEndToEnd:
         assert metrics["win_accuracy"] == 0.55
         assert metrics["n_features"] == 10
         assert metrics["n_pruned"] == 0
+        assert "n_val_es" in metrics
+        assert "n_val_cal" in metrics
+        assert metrics["n_val_es"] > 0
+        assert metrics["n_val_cal"] > 0
 
         # Check artifacts saved
         assert (output_dir / "win_prob_model.json").exists()
@@ -486,6 +490,45 @@ class TestTrainEndToEnd:
         # progress_cb is passed to _extract_features_batch, which we mocked,
         # so it won't actually be called. Just verify no crash.
         assert True
+
+    def test_three_way_split_sizes(self, tmp_path):
+        """Verify val is split into ~60% ES and ~40% calibration."""
+        from sibyl.domains.mlb.trainer import MLBModelTrainer
+
+        games_df = _make_games_df(n_per_season=20)
+        db = MockDB(games_df)
+        output_dir = tmp_path / "mlb_split"
+        trainer = MLBModelTrainer(db=db, output_dir=str(output_dir))
+
+        with patch.dict("sys.modules", {"xgboost": FakeXGBModule}), \
+             patch.object(trainer, "_extract_features_batch") as mock_extract, \
+             patch("sibyl.domains.mlb.trainer.MLBModelTrainer._evaluate_models") as mock_eval:
+
+            features = _make_features_df(games_df)
+            mock_extract.return_value = features
+
+            def _fake_eval(sm, tm, wm, X_val, y_val, metrics):
+                metrics["spread_mae"] = 1.5
+                metrics["spread_rmse"] = 2.0
+                metrics["total_mae"] = 2.5
+                metrics["total_rmse"] = 3.0
+                metrics["win_accuracy"] = 0.55
+                metrics["win_auc"] = 0.60
+                metrics["win_brier"] = 0.25
+
+            mock_eval.side_effect = _fake_eval
+
+            metrics = trainer.train(seasons=[2023, 2024], val_season=2024)
+
+        n_val = 20  # 20 games in val season
+        n_val_es = metrics["n_val_es"]
+        n_val_cal = metrics["n_val_cal"]
+
+        # 60/40 split
+        expected_es = int(n_val * 0.6)
+        assert n_val_es == expected_es
+        assert n_val_cal == n_val - expected_es
+        assert n_val_es + n_val_cal == n_val
 
 
 class TestExtractFeaturesBatch:

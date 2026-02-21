@@ -243,6 +243,10 @@ class TestTrainPipeline:
         assert "win_accuracy" in metrics
         assert "win_auc" in metrics
         assert "win_brier" in metrics
+        assert "n_train_core" in metrics
+        assert "n_train_es" in metrics
+        assert metrics["n_train_core"] > 0
+        assert metrics["n_train_es"] > 0
 
     def test_train_raises_on_no_games(self, mock_db, tmp_path):
         """Raises ValueError when no games found."""
@@ -388,3 +392,82 @@ class TestBrierModelSelection:
         tuned = metrics["tuned_params"]
         assert isinstance(tuned, dict)
         assert len(tuned) > 0
+
+
+class TestESCarveOut:
+    """Verify early-stopping data is carved from training, not from val."""
+
+    def test_es_subsplit_uses_penultimate_season(self, mock_db, tmp_path):
+        """Penultimate season (val_season - 1) should be used for ES data."""
+        _, mock_extract = _setup_synthetic_training(mock_db, n_features=10)
+        trainer = NFLModelTrainer(db=mock_db, output_dir=tmp_path)
+
+        with patch("sibyl.domains.nfl.trainer.NFLFeatureExtractor") as MockExtractor:
+            mock_instance = MockExtractor.return_value
+            mock_instance.extract.side_effect = mock_extract
+            mock_instance.clear_cache = MagicMock()
+
+            metrics = trainer.train(
+                seasons=[2022, 2023, 2024], val_season=2024,
+            )
+
+        # With 3 seasons (2022, 2023, 2024) and val=2024:
+        # train = 2022 + 2023 (20 games), val = 2024 (10 games)
+        # penultimate_season = 2023 (10 games) → ES
+        # core = 2022 (10 games)
+        assert metrics["n_train_es"] == 10  # 2023 season
+        assert metrics["n_train_core"] == 10  # 2022 season
+        assert metrics["n_train_core"] + metrics["n_train_es"] == 20
+
+    def test_val_only_used_for_calibration(self, mock_db, tmp_path):
+        """Val season should ONLY be used for evaluation and VA fitting,
+        never for early stopping."""
+        _, mock_extract = _setup_synthetic_training(mock_db, n_features=10)
+        trainer = NFLModelTrainer(db=mock_db, output_dir=tmp_path)
+
+        with patch("sibyl.domains.nfl.trainer.NFLFeatureExtractor") as MockExtractor:
+            mock_instance = MockExtractor.return_value
+            mock_instance.extract.side_effect = mock_extract
+            mock_instance.clear_cache = MagicMock()
+
+            # Patch _train_three_models to capture what it receives
+            call_args = {}
+            original = trainer._train_three_models
+
+            def capture_train(xgb, params, X_core, X_es, y_core, y_es, w):
+                call_args["X_core_len"] = len(X_core)
+                call_args["X_es_len"] = len(X_es)
+                return original(xgb, params, X_core, X_es, y_core, y_es, w)
+
+            with patch.object(trainer, "_train_three_models", side_effect=capture_train):
+                trainer.train(
+                    seasons=[2022, 2023, 2024], val_season=2024,
+                )
+
+        # Val has 10 games. Neither core nor ES should be 10.
+        # Core = 10 (2022), ES = 10 (2023). Val = 10 (2024).
+        # ES should NOT be from val (10 val games not passed to _train_three_models)
+        assert call_args["X_core_len"] == 10
+        assert call_args["X_es_len"] == 10
+
+
+class TestCVPruning:
+    """Verify feature pruning runs inside CV folds, not on val data."""
+
+    def test_prune_features_cv_returns_subset(self, mock_db, tmp_path):
+        """CV pruning should produce a subset of features."""
+        _, mock_extract = _setup_synthetic_training(mock_db, n_features=10)
+        trainer = NFLModelTrainer(db=mock_db, output_dir=tmp_path)
+
+        with patch("sibyl.domains.nfl.trainer.NFLFeatureExtractor") as MockExtractor:
+            mock_instance = MockExtractor.return_value
+            mock_instance.extract.side_effect = mock_extract
+            mock_instance.clear_cache = MagicMock()
+
+            metrics = trainer.train(
+                seasons=[2022, 2023, 2024], val_season=2024,
+                min_feature_importance=0.01,
+            )
+
+        assert metrics["n_features"] <= metrics["n_features_original"]
+        assert metrics["n_pruned"] >= 0

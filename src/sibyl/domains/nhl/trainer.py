@@ -90,7 +90,15 @@ class NHLModelTrainer:
     def _query_supporting_data(
         self, seasons: list[int],
     ) -> dict[str, pd.DataFrame]:
-        """Query all supporting DataFrames needed for feature extraction."""
+        """Query all supporting DataFrames needed for feature extraction.
+
+        Known limitation: goalie_df and skater_df are season-cumulative
+        aggregates with no date column. This means a model training on
+        October games may see a goalie's full-season SV%/GAA (including
+        future games). In production inference, live stats are naturally
+        point-in-time. Fixing requires schema migration to add
+        stats_as_of_date and per-game stat snapshots.
+        """
         result: dict[str, pd.DataFrame] = {}
 
         queries = {
@@ -316,6 +324,35 @@ class NHLModelTrainer:
         X_train = X_train.replace([np.inf, -np.inf], np.nan).fillna(0.0)
         X_val = X_val.replace([np.inf, -np.inf], np.nan).fillna(0.0)
 
+        # 3-way split: val → val_es (60%) for early stopping, val_cal (40%) for calibration
+        val_game_dates = games_df.set_index("game_id")["game_date"]
+        val_dates = val_game_dates.loc[X_val.index].sort_values()
+        val_es_cutoff = int(len(val_dates) * 0.6)
+
+        if val_es_cutoff == 0 or val_es_cutoff >= len(val_dates):
+            logger.warning(
+                "Insufficient val data for 3-way split (%d games), "
+                "using full val for both ES and calibration",
+                len(val_dates),
+            )
+            X_val_es, y_val_es = X_val, y_val
+            X_val_cal, y_val_cal = X_val, y_val
+            n_val_es = len(X_val)
+            n_val_cal = len(X_val)
+        else:
+            val_es_ids = val_dates.iloc[:val_es_cutoff].index
+            val_cal_ids = val_dates.iloc[val_es_cutoff:].index
+            X_val_es = X_val.loc[val_es_ids]
+            y_val_es = y_val.loc[val_es_ids]
+            X_val_cal = X_val.loc[val_cal_ids]
+            y_val_cal = y_val.loc[val_cal_ids]
+            n_val_es = len(X_val_es)
+            n_val_cal = len(X_val_cal)
+            logger.info(
+                "3-way split: %d train, %d val_es, %d val_cal",
+                len(X_train), n_val_es, n_val_cal,
+            )
+
         feature_names = list(X_train.columns)
         sample_weights = self._compute_sample_weights(games_df, X_train, val_season)
 
@@ -328,18 +365,18 @@ class NHLModelTrainer:
             params = {**params, **best_params}
             logger.info("Best params from tuning: %s", best_params)
 
-        # Step 6: Train 3 models
+        # Step 6: Train 3 models (early stopping on val_es)
         logger.info("Step 6/6: Training models...")
         metrics: dict[str, Any] = {}
 
         spread_model, total_model, win_prob_model = self._train_three_models(
-            xgb, params, X_train, X_val, y_train, y_val, sample_weights,
+            xgb, params, X_train, X_val_es, y_train, y_val_es, sample_weights,
         )
 
-        # Evaluate and collect metrics
+        # Evaluate on val_cal (held out from early stopping)
         self._evaluate_models(
             spread_model, total_model, win_prob_model,
-            X_val, y_val, metrics,
+            X_val_cal, y_val_cal, metrics,
         )
 
         # Collect feature importance from win_prob model (primary)
@@ -366,16 +403,18 @@ class NHLModelTrainer:
                 )
 
                 X_train_p = X_train[pruned_features]
-                X_val_p = X_val[pruned_features]
+                X_val_es_p = X_val_es[pruned_features]
+                X_val_cal_p = X_val_cal[pruned_features]
 
                 spread_model, total_model, win_prob_model = self._train_three_models(
-                    xgb, params, X_train_p, X_val_p, y_train, y_val, sample_weights,
+                    xgb, params, X_train_p, X_val_es_p, y_train, y_val_es, sample_weights,
                 )
 
+                # Re-evaluate on val_cal with pruned features
                 metrics = {}
                 self._evaluate_models(
                     spread_model, total_model, win_prob_model,
-                    X_val_p, y_val, metrics,
+                    X_val_cal_p, y_val_cal, metrics,
                 )
 
                 feature_importance = {
@@ -388,11 +427,11 @@ class NHLModelTrainer:
                     len(pruned_features), n_pruned,
                 )
 
-        # Fit Venn-ABERS on win probability validation predictions
+        # Fit Venn-ABERS on val_cal predictions (never seen during ES)
         pruning_retrained = n_pruned > 0 and len(pruned_features) >= 5
-        X_val_final = X_val[pruned_features] if pruning_retrained else X_val
-        win_probs_va = win_prob_model.predict_proba(X_val_final)[:, 1]
-        venn_abers = self._fit_venn_abers(win_probs_va, y_val["home_win"].values)
+        X_val_cal_final = X_val_cal[pruned_features] if pruning_retrained else X_val_cal
+        win_probs_va = win_prob_model.predict_proba(X_val_cal_final)[:, 1]
+        venn_abers = self._fit_venn_abers(win_probs_va, y_val_cal["home_win"].values)
 
         if tune:
             metrics["tuned_params"] = best_params
@@ -400,6 +439,8 @@ class NHLModelTrainer:
         metrics["n_features"] = len(pruned_features)
         metrics["n_features_original"] = len(feature_names)
         metrics["n_pruned"] = n_pruned
+        metrics["n_val_es"] = n_val_es
+        metrics["n_val_cal"] = n_val_cal
 
         # Log to MLflow tracker if provided
         if tracker is not None:

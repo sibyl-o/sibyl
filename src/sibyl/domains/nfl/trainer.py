@@ -336,15 +336,68 @@ class NFLModelTrainer:
             params = {**params, **best_params}
             logger.info("Best params from tuning: %s", best_params)
 
-        # Step 5: Train 3 models
+        # Feature pruning inside CV folds (val never touched)
+        pruned_features = feature_names
+        n_pruned = 0
+
+        if min_feature_importance > 0:
+            pruned_features = self._prune_features_cv(
+                X_train, y_train, games_df, val_season,
+                sample_weights, params, min_feature_importance,
+            )
+            n_pruned = len(feature_names) - len(pruned_features)
+            if n_pruned > 0:
+                logger.info(
+                    "CV pruning: %d/%d features survive (pruned %d)",
+                    len(pruned_features), len(feature_names), n_pruned,
+                )
+                X_train = X_train[pruned_features]
+                X_val = X_val[pruned_features]
+                sample_weights = self._compute_sample_weights(
+                    games_df, X_train, val_season,
+                )
+
+        # Carve early-stopping subset from training data (val never used for ES)
+        game_seasons = games_df.set_index("game_id")["season"]
+        train_seasons_series = game_seasons.loc[X_train.index]
+        penultimate_season = val_season - 1
+
+        es_mask = train_seasons_series == penultimate_season
+        core_count = (~es_mask).sum()
+        if es_mask.sum() >= 10 and core_count >= 10:
+            # Penultimate season as ES data
+            X_train_es = X_train.loc[es_mask]
+            y_train_es = y_train.loc[es_mask]
+            X_train_core = X_train.loc[~es_mask]
+            y_train_core = y_train.loc[~es_mask]
+            w_core = sample_weights[~es_mask.values]
+            logger.info(
+                "ES carve-out: core=%d (train), es=%d (season %d)",
+                len(X_train_core), len(X_train_es), penultimate_season,
+            )
+        else:
+            # Fallback: last 20% of training data
+            n_es = max(10, int(len(X_train) * 0.2))
+            X_train_core = X_train.iloc[:-n_es]
+            y_train_core = y_train.iloc[:-n_es]
+            X_train_es = X_train.iloc[-n_es:]
+            y_train_es = y_train.iloc[-n_es:]
+            w_core = sample_weights[:-n_es]
+            logger.info(
+                "ES carve-out (fallback): core=%d, es=%d (last 20%%)",
+                len(X_train_core), len(X_train_es),
+            )
+
+        # Step 5: Train 3 models (ES from training data, val untouched)
         logger.info("Step 5/5: Training models...")
         metrics: dict[str, Any] = {}
 
         spread_model, total_model, win_prob_model = self._train_three_models(
-            xgb, params, X_train, X_val, y_train, y_val, sample_weights,
+            xgb, params, X_train_core, X_train_es,
+            y_train_core, y_train_es, w_core,
         )
 
-        # Evaluate and collect metrics
+        # Evaluate on val (the ONLY use of val data)
         self._evaluate_models(
             spread_model, total_model, win_prob_model,
             X_val, y_val, metrics,
@@ -353,55 +406,11 @@ class NFLModelTrainer:
         # Collect feature importance from win_prob model (primary)
         feature_importance = {
             f: float(v)
-            for f, v in zip(feature_names, win_prob_model.feature_importances_)
+            for f, v in zip(pruned_features, win_prob_model.feature_importances_)
         }
 
-        # Feature importance pruning
-        pruned_features = feature_names
-        n_pruned = 0
-
-        if min_feature_importance > 0:
-            pruned_features = [
-                f for f in feature_names
-                if feature_importance.get(f, 0) >= min_feature_importance
-            ]
-            n_pruned = len(feature_names) - len(pruned_features)
-
-            if n_pruned > 0 and len(pruned_features) >= 5:
-                logger.info(
-                    "Pruning %d/%d features below %.4f importance, retraining...",
-                    n_pruned, len(feature_names), min_feature_importance,
-                )
-
-                X_train_p = X_train[pruned_features]
-                X_val_p = X_val[pruned_features]
-
-                spread_model, total_model, win_prob_model = self._train_three_models(
-                    xgb, params, X_train_p, X_val_p, y_train, y_val, sample_weights,
-                )
-
-                # Re-evaluate with pruned features
-                metrics = {}
-                self._evaluate_models(
-                    spread_model, total_model, win_prob_model,
-                    X_val_p, y_val, metrics,
-                )
-
-                # Update importance for pruned model
-                feature_importance = {
-                    f: float(v)
-                    for f, v in zip(pruned_features, win_prob_model.feature_importances_)
-                }
-
-                logger.info(
-                    "Retrained with %d features (pruned %d)",
-                    len(pruned_features), n_pruned,
-                )
-
-        # Fit Venn-ABERS on win probability validation predictions
-        pruning_retrained = n_pruned > 0 and len(pruned_features) >= 5
-        X_val_final = X_val[pruned_features] if pruning_retrained else X_val
-        win_probs_va = win_prob_model.predict_proba(X_val_final)[:, 1]
+        # Fit Venn-ABERS on val predictions (val is the only data not used in training)
+        win_probs_va = win_prob_model.predict_proba(X_val)[:, 1]
         venn_abers = self._fit_venn_abers(win_probs_va, y_val["home_win"].values)
 
         if tune:
@@ -410,6 +419,8 @@ class NFLModelTrainer:
         metrics["n_features"] = len(pruned_features)
         metrics["n_features_original"] = len(feature_names)
         metrics["n_pruned"] = n_pruned
+        metrics["n_train_core"] = len(X_train_core)
+        metrics["n_train_es"] = len(X_train_es)
 
         # Log to MLflow tracker if provided
         if tracker is not None:
@@ -671,3 +682,100 @@ class NFLModelTrainer:
             "Grid search best Brier=%.4f with params=%s", best_brier, best_params,
         )
         return best_params
+
+    def _prune_features_cv(
+        self,
+        X_train: pd.DataFrame,
+        y_train: pd.DataFrame,
+        games_df: pd.DataFrame,
+        val_season: int,
+        sample_weights: np.ndarray,
+        params: dict[str, Any],
+        min_importance: float,
+    ) -> list[str]:
+        """Run feature pruning inside temporal CV folds (val never touched).
+
+        Each fold trains a model and selects features above min_importance.
+        The intersection of survivors across all folds is the final feature set.
+        If the intersection has < 5 features, returns all features (safety).
+
+        Args:
+            X_train: Training features (game_id index)
+            y_train: Training targets (game_id index)
+            games_df: Games metadata (for season lookup)
+            val_season: Validation season (for fold construction)
+            sample_weights: Full training sample weights
+            params: XGBoost hyperparameters
+            min_importance: Minimum feature importance threshold
+
+        Returns:
+            List of surviving feature names
+        """
+        import xgboost as xgb
+
+        game_seasons = games_df.set_index("game_id")["season"]
+        fold_val_seasons = [val_season - 1, val_season]
+        feature_names = list(X_train.columns)
+        fold_survivors: list[set[str]] = []
+
+        for fold_val in fold_val_seasons:
+            fold_train_ids = game_seasons[game_seasons < fold_val].index
+            fold_val_ids = game_seasons[game_seasons == fold_val].index
+
+            fold_train_ids = fold_train_ids.intersection(X_train.index)
+            fold_val_ids = fold_val_ids.intersection(X_train.index)
+
+            if len(fold_train_ids) == 0 or len(fold_val_ids) == 0:
+                continue
+
+            X_tr = X_train.loc[fold_train_ids]
+            y_tr = y_train.loc[fold_train_ids]
+            X_v = X_train.loc[fold_val_ids]
+            y_v = y_train.loc[fold_val_ids]
+
+            w = self._compute_sample_weights(games_df, X_tr, fold_val)
+
+            model = xgb.XGBClassifier(
+                **params,
+                early_stopping_rounds=50,
+                eval_metric="logloss",
+                random_state=42,
+            )
+            self._fit_with_early_stopping(
+                model, X_tr, y_tr["home_win"], X_v, y_v["home_win"], "prune_cv",
+                sample_weight=w,
+            )
+
+            importance = {
+                f: float(v)
+                for f, v in zip(feature_names, model.feature_importances_)
+            }
+            survivors = {
+                f for f in feature_names
+                if importance.get(f, 0) >= min_importance
+            }
+            fold_survivors.append(survivors)
+            logger.info(
+                "CV pruning fold (val=%d): %d/%d features survive",
+                fold_val, len(survivors), len(feature_names),
+            )
+
+        if not fold_survivors:
+            return feature_names
+
+        # Intersection across folds
+        intersection = fold_survivors[0]
+        for s in fold_survivors[1:]:
+            intersection = intersection & s
+
+        # Safety: if intersection too small, keep all
+        if len(intersection) < 5:
+            logger.warning(
+                "CV pruning intersection has only %d features (< 5), "
+                "keeping all %d features",
+                len(intersection), len(feature_names),
+            )
+            return feature_names
+
+        # Preserve original column order
+        return [f for f in feature_names if f in intersection]

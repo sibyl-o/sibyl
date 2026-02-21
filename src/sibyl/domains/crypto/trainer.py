@@ -137,12 +137,33 @@ class CryptoModelTrainer:
                 f"Train: {len(train_df)}, Val: {len(val_df)}"
             )
 
+        # 3-way split: val → val_es (60%) for early stopping, val_cal (40%) for calibration
+        # This prevents calibration artifacts from being fitted on ES-tuned data
+        val_sorted = val_df.sort_values("as_of")
+        val_es_cutoff = int(len(val_sorted) * 0.6)
+        val_es_df = val_sorted.iloc[:val_es_cutoff]
+        val_cal_df = val_sorted.iloc[val_es_cutoff:]
+
+        if val_es_df.empty or val_cal_df.empty:
+            raise ValueError(
+                f"Insufficient validation data for 3-way split. "
+                f"Val: {len(val_df)}, val_es: {len(val_es_df)}, "
+                f"val_cal: {len(val_cal_df)}"
+            )
+
+        logger.info(
+            "3-way split: %d train, %d val_es, %d val_cal",
+            len(train_df), len(val_es_df), len(val_cal_df),
+        )
+
         feature_cols = self._extractor.feature_names()
 
         X_train = train_df[feature_cols].values
         y_train = train_df["label"].values
-        X_val = val_df[feature_cols].values
-        y_val = val_df["label"].values
+        X_val_es = val_es_df[feature_cols].values
+        y_val_es = val_es_df["label"].values
+        X_val_cal = val_cal_df[feature_cols].values
+        y_val_cal = val_cal_df["label"].values
 
         # Sample weights: exponential decay
         weights = self._compute_weights(train_df["as_of"])
@@ -158,7 +179,7 @@ class CryptoModelTrainer:
         else:
             params = dict(_DEFAULT_PARAMS)
 
-        # Train XGBoost with early stopping
+        # Train XGBoost with early stopping (using val_es, NOT val_cal)
         logger.info("Training XGBoost (%d features)...", len(feature_cols))
         model = xgb.XGBClassifier(
             **params,
@@ -169,7 +190,7 @@ class CryptoModelTrainer:
         model.fit(
             X_train, y_train,
             sample_weight=weights,
-            eval_set=[(X_val, y_val)],
+            eval_set=[(X_val_es, y_val_es)],
             verbose=False,
         )
 
@@ -200,7 +221,8 @@ class CryptoModelTrainer:
 
                 pruned_idx = [feature_cols.index(f) for f in pruned_features]
                 X_train_p = X_train[:, pruned_idx]
-                X_val_p = X_val[:, pruned_idx]
+                X_val_es_p = X_val_es[:, pruned_idx]
+                X_val_cal = X_val_cal[:, pruned_idx]
 
                 model = xgb.XGBClassifier(
                     **params,
@@ -211,7 +233,7 @@ class CryptoModelTrainer:
                 model.fit(
                     X_train_p, y_train,
                     sample_weight=weights,
-                    eval_set=[(X_val_p, y_val)],
+                    eval_set=[(X_val_es_p, y_val_es)],
                     verbose=False,
                 )
 
@@ -220,7 +242,6 @@ class CryptoModelTrainer:
                     f: float(v)
                     for f, v in zip(pruned_features, model.feature_importances_)
                 }
-                X_val = X_val_p
 
                 best_iteration = getattr(model, "best_iteration", params["n_estimators"])
                 logger.info(
@@ -228,27 +249,31 @@ class CryptoModelTrainer:
                     len(pruned_features), best_iteration + 1, params["n_estimators"],
                 )
 
-        # Evaluate
-        y_pred_proba = model.predict_proba(X_val)[:, 1]
-        y_pred = (y_pred_proba >= 0.5).astype(int)
+        # Evaluate on val_cal (held out from early stopping)
+        y_pred_proba_cal = model.predict_proba(X_val_cal)[:, 1]
+        y_pred_cal = (y_pred_proba_cal >= 0.5).astype(int)
 
-        # Platt calibration: logistic regression on XGBoost logits
-        platt_params = self._fit_platt(y_pred_proba, y_val)
+        # Platt calibration on val_cal (never seen during ES)
+        platt_params = self._fit_platt(y_pred_proba_cal, y_val_cal)
 
-        # Venn-ABERS conformal calibration: prediction intervals
-        venn_abers = self._fit_venn_abers(y_pred_proba, y_val)
+        # Venn-ABERS conformal calibration on val_cal
+        venn_abers = self._fit_venn_abers(y_pred_proba_cal, y_val_cal)
 
-        # Dirichlet stacker: ML + BS combination weights
-        bs_val_probs = self._compute_bs_validation_probs(val_df)
-        dirichlet_stacker = self._fit_dirichlet_stacker(y_pred_proba, bs_val_probs, y_val)
+        # Dirichlet stacker on val_cal: ML + BS combination weights
+        bs_val_probs = self._compute_bs_validation_probs(val_cal_df)
+        dirichlet_stacker = self._fit_dirichlet_stacker(
+            y_pred_proba_cal, bs_val_probs, y_val_cal,
+        )
 
         metrics = {
-            "accuracy": float(accuracy_score(y_val, y_pred)),
-            "auc": float(roc_auc_score(y_val, y_pred_proba)),
-            "brier": float(brier_score_loss(y_val, y_pred_proba)),
-            "log_loss": float(log_loss(y_val, y_pred_proba)),
+            "accuracy": float(accuracy_score(y_val_cal, y_pred_cal)),
+            "auc": float(roc_auc_score(y_val_cal, y_pred_proba_cal)),
+            "brier": float(brier_score_loss(y_val_cal, y_pred_proba_cal)),
+            "log_loss": float(log_loss(y_val_cal, y_pred_proba_cal)),
             "n_train": len(train_df),
             "n_val": len(val_df),
+            "n_val_es": len(val_es_df),
+            "n_val_cal": len(val_cal_df),
             "n_features": len(pruned_features),
             "n_features_original": len(feature_cols),
             "n_pruned": len(feature_cols) - len(pruned_features),
