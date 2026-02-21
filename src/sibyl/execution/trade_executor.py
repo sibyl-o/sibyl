@@ -36,6 +36,7 @@ from sibyl.markets.base import (
     MarketClient,
     MarketError,
     Order,
+    OrderBook,
     OrderRejectedError,
     OrderStatus,
     RateLimitError,
@@ -99,9 +100,88 @@ class CostModel:
         return max(0, gross_edge_cents - self.round_trip_cost_cents(price_cents))
 
 
+@dataclass
+class DynamicCostModel(CostModel):
+    """Order-book-aware cost model.
+
+    Estimates slippage from the order book rather than using a fixed value.
+    Slippage = half_spread + market_impact(depth, quantity).
+
+    Falls back to parent CostModel when no order book is available.
+    """
+
+    impact_coefficient: float = 0.5  # Linear impact: coeff * quantity / depth
+    min_depth_for_estimate: int = 5  # Need at least this many contracts on near side
+
+    def estimate_slippage(self, orderbook: OrderBook, side: Side, quantity: int) -> int:
+        """Estimate slippage in cents from order book state.
+
+        Components:
+        1. Half-spread: (ask - bid) / 2 — crossing the spread costs this
+        2. Market impact: linear function of quantity relative to near-side depth
+
+        Returns estimated slippage in cents (>= 1).
+        """
+        spread = orderbook.spread_cents
+        if spread is None:
+            return self.slippage_cents  # Fallback to fixed
+
+        half_spread = max(1, spread // 2)
+
+        # Compute near-side depth (sum of quantities at top N levels)
+        if side == Side.YES:
+            levels = orderbook.yes_asks[:5]  # Top 5 ask levels
+        else:
+            levels = orderbook.yes_bids[:5]  # Top 5 bid levels
+
+        near_depth = sum(lvl.quantity for lvl in levels)
+
+        if near_depth < self.min_depth_for_estimate:
+            # Thin book — use fixed slippage (conservative)
+            return self.slippage_cents
+
+        # Linear market impact: how much our order eats into depth
+        impact = self.impact_coefficient * quantity / near_depth
+        impact_cents = max(0, round(impact))
+
+        return max(1, half_spread + impact_cents)
+
+    def per_side_cost_with_book(
+        self, price_cents: int, orderbook: OrderBook, side: Side, quantity: int,
+    ) -> int:
+        """Per-side cost using order book estimate instead of fixed slippage."""
+        estimated_slip = self.estimate_slippage(orderbook, side, quantity)
+        pct_fee = round(price_cents * self.exchange_fee_pct)
+        return estimated_slip + self.exchange_fee_cents + pct_fee
+
+    def net_edge_with_book(
+        self,
+        gross_edge_cents: int,
+        price_cents: int,
+        orderbook: OrderBook,
+        side: Side,
+        quantity: int,
+    ) -> int:
+        """Edge after deducting dynamic round-trip costs."""
+        entry_cost = self.per_side_cost_with_book(price_cents, orderbook, side, quantity)
+        # Exit cost: assume similar book conditions (conservative)
+        exit_cost = self.per_side_cost_with_book(price_cents, orderbook, side, quantity)
+        return max(0, gross_edge_cents - entry_cost - exit_cost)
+
+
 # Pre-configured cost models for known exchanges
 KALSHI_COSTS = CostModel(slippage_cents=1, exchange_fee_cents=1, exchange_fee_pct=0.0)
 POLYMARKET_COSTS = CostModel(slippage_cents=1, exchange_fee_cents=0, exchange_fee_pct=0.02)
+
+# Dynamic (order-book-aware) cost models for known exchanges
+KALSHI_DYNAMIC_COSTS = DynamicCostModel(
+    slippage_cents=1, exchange_fee_cents=1, exchange_fee_pct=0.0,
+    impact_coefficient=0.5, min_depth_for_estimate=5,
+)
+POLYMARKET_DYNAMIC_COSTS = DynamicCostModel(
+    slippage_cents=1, exchange_fee_cents=0, exchange_fee_pct=0.02,
+    impact_coefficient=0.3, min_depth_for_estimate=10,
+)
 
 
 # ---------------------------------------------------------------------------
