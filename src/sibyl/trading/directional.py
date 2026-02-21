@@ -92,6 +92,10 @@ class DirectionalConfig(StrategyConfig):
     # 0.0 disables vol-targeting.
     vol_target: float = 0.0
 
+    # Baker-McHale shrinkage: effective sample size default when model
+    # doesn't provide calibration_n or Venn-ABERS intervals.
+    default_n_effective: float = 250.0
+
 
 @dataclass
 class CachedPrediction:
@@ -284,6 +288,16 @@ class DirectionalStrategy(TradingStrategy):
                 return []
 
         # Kelly sizing (correlation-aware when registry available)
+        # Flip Venn-ABERS intervals for NO side (don't mutate full_output)
+        raw_lo = prediction.full_output.get("prob_lower")
+        raw_hi = prediction.full_output.get("prob_upper")
+        if side == Side.NO:
+            prob_lower = (1.0 - raw_hi) if raw_hi is not None else None
+            prob_upper = (1.0 - raw_lo) if raw_lo is not None else None
+        else:
+            prob_lower = raw_lo
+            prob_upper = raw_hi
+
         group = self._get_correlation_group(contract_id)
         quantity = self._compute_quantity(
             model_prob=model_prob,
@@ -291,6 +305,9 @@ class DirectionalStrategy(TradingStrategy):
             meta_prob=meta_prob,
             group=group,
             realized_vol=prediction.full_output.get("vol"),
+            full_output=prediction.full_output,
+            prob_lower=prob_lower,
+            prob_upper=prob_upper,
         )
         if quantity <= 0:
             return []
@@ -542,11 +559,20 @@ class DirectionalStrategy(TradingStrategy):
     ) -> int | None:
         """Extract the market price in cents for edge calculation.
 
-        Prefers mid-price from the order book (most accurate), falls
-        back to last trade price, then to yes_ask.
+        Prefers microprice from the order book (volume-weighted), falls
+        back to midpoint, last trade price, then to yes_ask.
         """
-        if orderbook is not None and orderbook.mid_price_cents is not None:
-            return round(orderbook.mid_price_cents)
+        if orderbook is not None:
+            bid = orderbook.best_bid_cents
+            ask = orderbook.best_ask_cents
+            if bid is not None and ask is not None:
+                bid_size = orderbook.yes_bids[0].quantity if orderbook.yes_bids else 0
+                ask_size = orderbook.yes_asks[0].quantity if orderbook.yes_asks else 0
+                if bid_size > 0 and ask_size > 0:
+                    from sibyl.execution.microprice import compute_microprice
+
+                    return round(compute_microprice(bid, ask, bid_size, ask_size))
+                return round(orderbook.mid_price_cents)
         if market_data.last_price_cents and 1 <= market_data.last_price_cents <= 99:
             return market_data.last_price_cents
         if market_data.yes_ask_cents and 1 <= market_data.yes_ask_cents <= 99:
@@ -623,6 +649,81 @@ class DirectionalStrategy(TradingStrategy):
         variance = sum_sq + 2 * rho * sum_cross
         return float(max(0.0, variance) ** 0.5)
 
+    @staticmethod
+    def _bounded_kelly(p: float, c: float) -> float:
+        """Kelly fraction for bounded [0,1] prediction market contract.
+
+        Uses KL divergence: f* = D_KL(p || c) / -log(c)
+        where c = price_cents / 100 (market implied probability).
+
+        Only valid for buying (p > c). Returns 0 when p <= c because
+        the caller handles the NO side flip separately.
+        """
+        import math
+
+        p = max(1e-6, min(1 - 1e-6, p))
+        c = max(1e-6, min(1 - 1e-6, c))
+
+        if p <= c:
+            return 0.0
+
+        kl = p * math.log(p / c) + (1 - p) * math.log((1 - p) / (1 - c))
+        normalizer = -math.log(c)
+
+        if normalizer < 1e-9:
+            return 0.0
+        return max(0.0, kl / normalizer)
+
+    @staticmethod
+    def _apply_shrinkage(kelly_frac: float, edge: float, n_effective: float) -> float:
+        """Baker-McHale shrinkage: kelly * max(0, 1 - 1/(n·edge²)).
+
+        Shrinks Kelly fraction based on estimation uncertainty.
+        Small edge + small sample → heavy shrinkage toward zero.
+        """
+        if edge <= 0 or n_effective <= 0:
+            return 0.0
+        shrinkage = max(0.0, 1.0 - 1.0 / (n_effective * edge * edge))
+        return kelly_frac * shrinkage
+
+    def _get_n_effective(self, full_output: dict[str, Any] | None) -> float:
+        """Estimate effective sample size from model output.
+
+        Priority: explicit calibration_n > Venn-ABERS interval width > config default.
+        """
+        if full_output is None:
+            return self._config.default_n_effective
+        n = full_output.get("calibration_n")
+        if n is not None and n > 0:
+            return float(n)
+        p_lo = full_output.get("prob_lower")
+        p_hi = full_output.get("prob_upper")
+        if p_lo is not None and p_hi is not None:
+            width = max(p_hi - p_lo, 1e-6)
+            return 1.0 / (width * width)
+        return self._config.default_n_effective
+
+    def _bayesian_kelly(
+        self, p_lower: float, p_upper: float, market_prob: float,
+        n_points: int = 50,
+    ) -> float:
+        """Kelly fraction integrated over Venn-ABERS interval.
+
+        Assumes uniform posterior over [p_lower, p_upper].
+        Trapezoidal quadrature of bounded Kelly.
+        """
+        if p_lower >= p_upper:
+            return max(0.0, self._bounded_kelly(p_lower, market_prob))
+        dp = (p_upper - p_lower) / (n_points - 1)
+        total = 0.0
+        for i in range(n_points):
+            p = p_lower + i * dp
+            k = max(0.0, self._bounded_kelly(p, market_prob))
+            weight = 0.5 if (i == 0 or i == n_points - 1) else 1.0
+            total += k * weight
+        total *= dp
+        return total / (p_upper - p_lower)
+
     def _compute_quantity(
         self,
         model_prob: float,
@@ -630,37 +731,37 @@ class DirectionalStrategy(TradingStrategy):
         meta_prob: float,
         group: str | None = None,
         realized_vol: float | None = None,
+        full_output: dict[str, Any] | None = None,
+        prob_lower: float | None = None,
+        prob_upper: float | None = None,
     ) -> int:
-        """Compute position size using correlation-aware Kelly criterion.
+        """Compute position size using bounded Kelly criterion.
 
-        Kelly fraction = (p * b - q) / b
-        where p = model_prob, q = 1-p, b = net payout per dollar risked.
-
-        For binary contracts at price P cents:
-            Win: receive 100, pay P -> net profit = 100-P, so b = (100-P)/P
-            Lose: pay P -> net loss = P
-
-        When a correlation group is provided, the Kelly fraction is further
-        constrained by:
-        1. Group budget — max allocation to a single underlying (e.g., all BTC)
-        2. Portfolio budget — max effective allocation across all groups,
-           adjusted for cross-group correlation
-
-        When vol_target > 0 and realized_vol is provided, the final Kelly
-        fraction is scaled by vol_target / realized_vol (capped at 2x) to
-        maintain roughly constant portfolio volatility.
+        Uses KL-divergence Kelly for bounded [0,100]¢ contracts with:
+        - Bayesian integration over Venn-ABERS intervals (when available)
+        - Baker-McHale shrinkage for estimation uncertainty
+        - Correlation-aware group/portfolio budget constraints
+        - Vol-targeting overlay
         """
         if price_cents <= 0 or price_cents >= 100:
             return 0
 
         p = model_prob
-        cost = price_cents / 100.0
-        payout_ratio = (100 - price_cents) / price_cents
+        c = price_cents / 100.0
 
-        if payout_ratio <= 0:
+        # Bayesian Kelly when intervals available, else point estimate
+        if prob_lower is not None and prob_upper is not None:
+            kelly_raw = self._bayesian_kelly(prob_lower, prob_upper, c)
+        else:
+            kelly_raw = self._bounded_kelly(p, c)
+
+        if kelly_raw <= 0:
             return 0
 
-        kelly_raw = (p * payout_ratio - (1 - p)) / payout_ratio
+        # Baker-McHale shrinkage
+        edge = abs(p - c)
+        n_eff = self._get_n_effective(full_output)
+        kelly_raw = self._apply_shrinkage(kelly_raw, edge, n_eff)
 
         if kelly_raw <= 0:
             return 0
@@ -711,14 +812,14 @@ class DirectionalStrategy(TradingStrategy):
 
         bankroll_dollars = self._config.bankroll_cents / 100.0
         dollars_to_risk = kelly_capped * bankroll_dollars
-        quantity = int(dollars_to_risk / cost)
+        quantity = int(dollars_to_risk / c)
 
         quantity = min(quantity, self._config.max_contracts_per_signal)
         quantity = max(0, quantity)
 
         # Record allocation for correlation tracking
         if group is not None and quantity > 0:
-            actual_fraction = (quantity * cost) / bankroll_dollars
+            actual_fraction = (quantity * c) / bankroll_dollars
             self._group_kelly_used[group] = (
                 self._group_kelly_used.get(group, 0.0) + actual_fraction
             )

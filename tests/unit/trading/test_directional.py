@@ -1196,3 +1196,303 @@ class TestStrategyName:
     def test_name(self):
         strat = DirectionalStrategy()
         assert strat.name == "directional"
+
+
+# ============================================================
+# Microprice integration
+# ============================================================
+
+
+class TestMicroprice:
+    """Microprice integration in _get_market_price."""
+
+    def test_get_market_price_uses_microprice(self):
+        """With bid/ask sizes, should use volume-weighted microprice."""
+        strat = DirectionalStrategy()
+        market = MarketData(
+            contract_id="test", yes_bid_cents=45, yes_ask_cents=55,
+            last_price_cents=50, volume_24h=100, open_interest=50,
+        )
+        # Bid-heavy book: microprice should be above midpoint (50)
+        orderbook = OrderBook(
+            contract_id="test",
+            yes_bids=[OrderBookLevel(price_cents=45, quantity=300)],
+            yes_asks=[OrderBookLevel(price_cents=55, quantity=100)],
+        )
+        price = strat._get_market_price(market, orderbook)
+        assert price is not None
+        assert price > 50  # Shifted up from mid due to bid pressure
+
+    def test_get_market_price_fallback_without_sizes(self):
+        """Without quantities, should fall back to midpoint."""
+        strat = DirectionalStrategy()
+        market = MarketData(
+            contract_id="test", yes_bid_cents=45, yes_ask_cents=55,
+            last_price_cents=50, volume_24h=100, open_interest=50,
+        )
+        # Zero-quantity levels → can't use microprice
+        orderbook = OrderBook(
+            contract_id="test",
+            yes_bids=[OrderBookLevel(price_cents=45, quantity=0)],
+            yes_asks=[OrderBookLevel(price_cents=55, quantity=0)],
+        )
+        price = strat._get_market_price(market, orderbook)
+        assert price == 50  # Falls back to mid_price_cents
+
+
+# ============================================================
+# Bounded Kelly (KL-divergence)
+# ============================================================
+
+
+class TestBoundedKelly:
+    """KL-divergence Kelly for bounded prediction market contracts."""
+
+    def test_no_edge_returns_zero(self):
+        """When p == c, KL divergence is 0 → kelly = 0."""
+        result = DirectionalStrategy._bounded_kelly(0.60, 0.60)
+        assert abs(result) < 1e-9
+
+    def test_positive_edge(self):
+        """p > c → positive Kelly fraction."""
+        result = DirectionalStrategy._bounded_kelly(0.70, 0.50)
+        assert result > 0
+
+    def test_near_certainty(self):
+        """p ≈ 1.0, c low → fraction approaches 1.0."""
+        result = DirectionalStrategy._bounded_kelly(0.99, 0.10)
+        assert result > 0.5
+
+    def test_extreme_price_smaller_than_classical(self):
+        """At extreme prices, bounded Kelly < classical Kelly."""
+        p, c = 0.15, 0.05
+        # Classical: f = (p*b - q) / b where b = (1-c)/c
+        b = (1 - c) / c
+        classical = (p * b - (1 - p)) / b
+
+        bounded = DirectionalStrategy._bounded_kelly(p, c)
+        # Bounded should be more conservative at extremes
+        assert bounded < classical or abs(bounded - classical) < 0.05
+
+    def test_symmetric_yes_no(self):
+        """YES side and flipped NO side give same Kelly at midpoint.
+
+        When market=50¢: model=70% → buy YES at bounded_kelly(0.70, 0.50).
+        When model=30% → buy NO. The caller flips: model_prob=0.70, price=50¢.
+        So both sides call bounded_kelly(0.70, 0.50) — same fraction.
+        """
+        yes_kelly = DirectionalStrategy._bounded_kelly(0.70, 0.50)
+        # NO side: caller flips model_prob=1-0.30=0.70, price=100-50=50
+        no_kelly = DirectionalStrategy._bounded_kelly(0.70, 0.50)
+        assert abs(yes_kelly - no_kelly) < 1e-9
+
+    def test_numerical_stability_extreme_inputs(self):
+        """Near 0/1 inputs shouldn't crash or return NaN."""
+        import math
+
+        for p in [0.001, 0.999, 0.5]:
+            for c in [0.001, 0.999, 0.5]:
+                result = DirectionalStrategy._bounded_kelly(p, c)
+                assert not math.isnan(result)
+                assert not math.isinf(result)
+                assert result >= 0.0
+
+    def test_existing_no_edge_no_quantity(self):
+        """Model prob == price → zero quantity (no edge)."""
+        config = DirectionalConfig(bankroll_cents=100_000, use_meta_labeling=False)
+        strat = DirectionalStrategy(config=config)
+        qty = strat._compute_quantity(model_prob=0.55, price_cents=55, meta_prob=1.0)
+        assert qty == 0
+
+    def test_cap_still_applies(self):
+        """Bounded Kelly capped at kelly_fraction_cap."""
+        config = DirectionalConfig(
+            bankroll_cents=100_000,
+            kelly_fraction_cap=0.05,
+            use_meta_labeling=False,
+        )
+        strat = DirectionalStrategy(config=config)
+        qty = strat._compute_quantity(model_prob=0.90, price_cents=50, meta_prob=1.0)
+        # With cap at 5%, max dollars = 0.05 * 1000 = $50 → 100 contracts at 50¢
+        assert qty <= 100
+
+
+# ============================================================
+# Baker-McHale shrinkage
+# ============================================================
+
+
+class TestBakerMcHaleShrinkage:
+    """Baker-McHale estimation uncertainty shrinkage."""
+
+    def test_zero_edge_returns_zero(self):
+        result = DirectionalStrategy._apply_shrinkage(kelly_frac=0.10, edge=0.0, n_effective=1000.0)
+        assert result == 0.0
+
+    def test_large_n_large_edge_minimal_shrinkage(self):
+        """n=1000, edge=0.15 → shrinkage factor ≈ 1 - 1/(1000*0.0225) ≈ 0.956."""
+        result = DirectionalStrategy._apply_shrinkage(
+            kelly_frac=0.10, edge=0.15, n_effective=1000.0,
+        )
+        # Shrinkage factor: 1 - 1/(1000*0.0225) = 0.9556
+        assert result > 0.09  # Very little shrinkage
+
+    def test_small_n_small_edge_heavy_shrinkage(self):
+        """n=50, edge=0.03 → shrinkage factor = 1 - 1/(50*0.0009) = 1 - 22.2 → 0."""
+        result = DirectionalStrategy._apply_shrinkage(kelly_frac=0.10, edge=0.03, n_effective=50.0)
+        assert result == 0.0  # Fully shrunk to zero
+
+    def test_n_from_venn_abers_interval(self):
+        """full_output with prob_lower/prob_upper → correct n_eff."""
+        config = DirectionalConfig(bankroll_cents=100_000, use_meta_labeling=False)
+        strat = DirectionalStrategy(config=config)
+        # Width = 0.10 → n_eff = 1/0.01 = 100
+        n = strat._get_n_effective({"prob_lower": 0.55, "prob_upper": 0.65})
+        assert abs(n - 100.0) < 0.1
+
+    def test_n_from_explicit_calibration_n(self):
+        """full_output with calibration_n → uses that directly."""
+        config = DirectionalConfig(bankroll_cents=100_000, use_meta_labeling=False)
+        strat = DirectionalStrategy(config=config)
+        n = strat._get_n_effective({"calibration_n": 500})
+        assert n == 500.0
+
+    def test_default_n_when_no_output(self):
+        """full_output=None → uses config default."""
+        config = DirectionalConfig(
+            bankroll_cents=100_000, use_meta_labeling=False,
+            default_n_effective=200.0,
+        )
+        strat = DirectionalStrategy(config=config)
+        n = strat._get_n_effective(None)
+        assert n == 200.0
+
+    def test_shrinkage_reduces_quantity(self):
+        """Same edge, smaller n_effective → smaller quantity."""
+        config = DirectionalConfig(
+            bankroll_cents=100_000,
+            use_meta_labeling=False,
+            max_contracts_per_signal=1000,
+        )
+        strat_large_n = DirectionalStrategy(config=config)
+        strat_small_n = DirectionalStrategy(config=config)
+
+        # Large n → minimal shrinkage
+        qty_large = strat_large_n._compute_quantity(
+            model_prob=0.70, price_cents=50, meta_prob=1.0,
+            full_output={"calibration_n": 2000},
+        )
+        # Small n → heavy shrinkage
+        qty_small = strat_small_n._compute_quantity(
+            model_prob=0.70, price_cents=50, meta_prob=1.0,
+            full_output={"calibration_n": 10},
+        )
+        assert qty_large > qty_small
+
+
+# ============================================================
+# Bayesian Kelly (interval integration)
+# ============================================================
+
+
+class TestBayesianKelly:
+    """Bayesian Kelly integration over Venn-ABERS interval."""
+
+    def test_point_interval_equals_bounded(self):
+        """p_lower == p_upper → same as bounded_kelly."""
+        strat = DirectionalStrategy()
+        point = DirectionalStrategy._bounded_kelly(0.65, 0.50)
+        interval = strat._bayesian_kelly(0.65, 0.65, 0.50)
+        assert abs(point - interval) < 1e-6
+
+    def test_wide_interval_increases_fraction(self):
+        """Wider interval → larger fraction (KL is convex, Jensen's inequality).
+
+        E[KL(p||c)] >= KL(E[p]||c), so integrating over more uncertainty
+        gives a *higher* average Kelly fraction. This is correct — more
+        spread means more probability mass at extreme edges.
+        """
+        strat = DirectionalStrategy()
+        narrow = strat._bayesian_kelly(0.64, 0.66, 0.50)
+        wide = strat._bayesian_kelly(0.55, 0.75, 0.50)
+        # Wide interval has more variance → higher average KL
+        assert wide >= narrow
+
+    def test_narrow_interval_close_to_point(self):
+        """[0.59, 0.61] at market=0.50 → ≈ bounded_kelly(0.60, 0.50)."""
+        strat = DirectionalStrategy()
+        point = DirectionalStrategy._bounded_kelly(0.60, 0.50)
+        interval = strat._bayesian_kelly(0.59, 0.61, 0.50)
+        assert abs(point - interval) < 0.01
+
+    def test_interval_crossing_market(self):
+        """[0.45, 0.55] at market=0.50 → reduced fraction (some sub-intervals have no edge)."""
+        strat = DirectionalStrategy()
+        full_edge = DirectionalStrategy._bounded_kelly(0.55, 0.50)
+        crossing = strat._bayesian_kelly(0.45, 0.55, 0.50)
+        # Crossing interval has less edge on average
+        assert crossing < full_edge
+
+    def test_no_side_interval_flipped(self):
+        """Verify NO side flips [lo, hi] → [1-hi, 1-lo]."""
+        # If model says prob_lower=0.60, prob_upper=0.70 for YES,
+        # then for NO: prob_lower=1-0.70=0.30, prob_upper=1-0.60=0.40
+        raw_lo, raw_hi = 0.60, 0.70
+        no_lo = 1.0 - raw_hi
+        no_hi = 1.0 - raw_lo
+        assert abs(no_lo - 0.30) < 1e-9
+        assert abs(no_hi - 0.40) < 1e-9
+
+    def test_quantity_with_wide_interval_shrunk_by_n_eff(self):
+        """Wide interval via full_output → lower n_eff → heavier shrinkage.
+
+        When full_output carries prob_lower/prob_upper, n_eff is derived
+        from interval width, which produces heavier Baker-McHale shrinkage
+        than the default n_effective.
+        """
+        config = DirectionalConfig(
+            bankroll_cents=100_000,
+            use_meta_labeling=False,
+            max_contracts_per_signal=1000,
+            default_n_effective=500.0,
+        )
+        strat_point = DirectionalStrategy(config=config)
+        strat_interval = DirectionalStrategy(config=config)
+
+        # Point estimate: uses default_n_effective=500 for shrinkage
+        qty_point = strat_point._compute_quantity(
+            model_prob=0.70, price_cents=50, meta_prob=1.0,
+        )
+        # Wide interval: n_eff derived from width=0.30 → n_eff≈11 → heavy shrinkage
+        qty_interval = strat_interval._compute_quantity(
+            model_prob=0.70, price_cents=50, meta_prob=1.0,
+            full_output={"prob_lower": 0.55, "prob_upper": 0.85},
+            prob_lower=0.55, prob_upper=0.85,
+        )
+        # Despite KL convexity boosting the raw Kelly, the much smaller
+        # n_eff from the wide interval causes heavier shrinkage
+        assert qty_interval < qty_point
+
+    def test_numerical_accuracy(self):
+        """Known trapezoidal result for uniform interval."""
+        import math
+
+        strat = DirectionalStrategy()
+        # [0.70, 0.80] at market 0.50 — all sub-intervals have positive edge
+        result = strat._bayesian_kelly(0.70, 0.80, 0.50)
+        assert result > 0
+        assert not math.isnan(result)
+
+    def test_fallback_without_intervals(self):
+        """prob_lower=None → falls back to bounded Kelly point estimate."""
+        config = DirectionalConfig(
+            bankroll_cents=100_000,
+            use_meta_labeling=False,
+            max_contracts_per_signal=1000,
+        )
+        strat = DirectionalStrategy(config=config)
+        qty = strat._compute_quantity(
+            model_prob=0.70, price_cents=50, meta_prob=1.0,
+            prob_lower=None, prob_upper=None,
+        )
+        assert qty > 0

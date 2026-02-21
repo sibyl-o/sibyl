@@ -82,7 +82,7 @@
   "baker-mchale-kelly": {
     "title": "Baker-McHale Kelly Shrinkage",
     "category": "sizing",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 1,
     "effort": "low",
     "ev_impact": "moderate",
@@ -108,15 +108,15 @@
     "domains": ["crypto", "nfl"],
     "notes_file": "research/papers/baker-mchale-kelly.md",
     "proposed_at": "2026-02-20T00:00:00+00:00",
-    "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "evaluated_at": "2026-02-20T00:00:00+00:00",
+    "implemented_at": "2026-02-20T00:00:00+00:00",
+    "implemented_in_session": "B4",
     "benchmark": null
   },
   "bayesian-kelly": {
     "title": "Bayesian Kelly (interval integration)",
     "category": "sizing",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 2,
     "effort": "medium",
     "ev_impact": "significant",
@@ -142,9 +142,9 @@
     "domains": ["crypto", "nfl"],
     "notes_file": "research/papers/bayesian-kelly.md",
     "proposed_at": "2026-02-20T00:00:00+00:00",
-    "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "evaluated_at": "2026-02-20T00:00:00+00:00",
+    "implemented_at": "2026-02-20T00:00:00+00:00",
+    "implemented_in_session": "B4",
     "benchmark": null
   },
   "beta-calibration": {
@@ -294,7 +294,7 @@
   "bounded-kelly": {
     "title": "Kelly for Bounded [0,1] Markets",
     "category": "sizing",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 1,
     "effort": "low",
     "ev_impact": "significant",
@@ -320,15 +320,15 @@
     "domains": ["crypto", "economics", "mlb", "nfl", "nhl"],
     "notes_file": "research/papers/bounded-kelly.md",
     "proposed_at": "2026-02-20T00:00:00+00:00",
-    "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "evaluated_at": "2026-02-20T00:00:00+00:00",
+    "implemented_at": "2026-02-20T00:00:00+00:00",
+    "implemented_in_session": "B4",
     "benchmark": null
   },
   "calibration-model-selection": {
     "title": "Brier-Optimized Model Selection",
     "category": "calibration",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 1,
     "effort": "low",
     "ev_impact": "significant",
@@ -366,9 +366,9 @@
     "domains": ["crypto", "mlb", "nfl", "nhl"],
     "notes_file": "research/papers/calibration-model-selection.md",
     "proposed_at": "2026-02-20T00:00:00+00:00",
-    "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "evaluated_at": "2026-02-20T00:00:00+00:00",
+    "implemented_at": "2026-02-20T00:00:00+00:00",
+    "implemented_in_session": "B4",
     "benchmark": null
   },
   "catboost-stacking": {
@@ -892,7 +892,7 @@
   "microprice": {
     "title": "Stoikov Microprice Estimator",
     "category": "execution",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 2,
     "effort": "low",
     "ev_impact": "moderate",
@@ -924,9 +924,9 @@
     "domains": ["crypto", "economics", "mlb", "nfl", "nhl"],
     "notes_file": "research/papers/microprice.md",
     "proposed_at": "2026-02-20T00:00:00+00:00",
-    "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "evaluated_at": "2026-02-20T00:00:00+00:00",
+    "implemented_at": "2026-02-20T00:00:00+00:00",
+    "implemented_in_session": "B4",
     "benchmark": null
   },
   "ppo-strategy-tuning": {

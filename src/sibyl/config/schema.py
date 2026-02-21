@@ -75,6 +75,8 @@ class DirectionalStrategyConfig:
     cross_group_correlation: float = 0.7
     # Vol-targeting: scale Kelly by vol_target / realized_vol (0 = disabled)
     vol_target: float = 0.0
+    # Baker-McHale shrinkage default sample size
+    default_n_effective: float = 250.0
 
 
 @dataclass

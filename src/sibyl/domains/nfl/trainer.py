@@ -607,10 +607,10 @@ class NFLModelTrainer:
             Fold 1: train on seasons < val_season-1, val on val_season-1
             Fold 2: train on seasons < val_season, val on val_season
 
-        Returns best hyperparameters by mean win AUC.
+        Returns best hyperparameters by mean Brier score (lower is better).
         """
         import xgboost as xgb
-        from sklearn.metrics import roc_auc_score
+        from sklearn.metrics import brier_score_loss
 
         game_seasons = games_df.set_index("game_id")["season"]
         fold_val_seasons = [val_season - 1, val_season]
@@ -618,12 +618,12 @@ class NFLModelTrainer:
         grid_values: list[list[int | float]] = [self._PARAM_GRID[k] for k in keys]
         combos = list(itertools.product(*grid_values))
 
-        best_auc = -1.0
+        best_brier = float("inf")
         best_params: dict[str, Any] = {}
 
         for combo in combos:
             override = dict(zip(keys, combo))
-            fold_aucs = []
+            fold_briers: list[float] = []
 
             for fold_val in fold_val_seasons:
                 # Get game IDs for this fold
@@ -656,18 +656,18 @@ class NFLModelTrainer:
 
                 proba = model.predict_proba(X_v)[:, 1]
                 try:
-                    auc = roc_auc_score(y_v["home_win"], proba)
-                    fold_aucs.append(auc)
+                    brier = brier_score_loss(y_v["home_win"], proba)
+                    fold_briers.append(brier)
                 except ValueError:
                     pass
 
-            if fold_aucs:
-                mean_auc = float(np.mean(fold_aucs))
-                if mean_auc > best_auc:
-                    best_auc = mean_auc
+            if fold_briers:
+                mean_brier = float(np.mean(fold_briers))
+                if mean_brier < best_brier:
+                    best_brier = mean_brier
                     best_params = override
 
         logger.info(
-            "Grid search best AUC=%.4f with params=%s", best_auc, best_params,
+            "Grid search best Brier=%.4f with params=%s", best_brier, best_params,
         )
         return best_params
