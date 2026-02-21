@@ -29,7 +29,10 @@ import json
 import logging
 import math
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from sibyl.domains.mlb.features.extractor import MLBFeatureExtractor
 
 import numpy as np
 
@@ -82,7 +85,7 @@ class MLBPredictionModel(PredictionModel):
         self._loaded: bool = False
         self._beta_cal: Any = None
         self._venn_abers: Any = None
-        self._feature_extractor: Any = None
+        self._feature_extractor: MLBFeatureExtractor | None = None
         self.calibration_tracker: BayesianCalibrationTracker | None = None
 
     def load(self) -> None:

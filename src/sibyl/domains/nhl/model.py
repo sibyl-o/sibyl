@@ -28,7 +28,10 @@ import json
 import logging
 import math
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from sibyl.domains.nhl.features.extractor import NHLFeatureExtractor
 
 import numpy as np
 
@@ -81,7 +84,7 @@ class NHLPredictionModel(PredictionModel):
         self._loaded: bool = False
         self._beta_cal: Any = None
         self._venn_abers: Any = None
-        self._feature_extractor: Any = None
+        self._feature_extractor: NHLFeatureExtractor | None = None
         self.calibration_tracker: BayesianCalibrationTracker | None = None
 
     def load(self) -> None:

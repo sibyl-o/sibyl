@@ -511,7 +511,7 @@ def create_live_trader(
     # Register Polymarket parser for crypto domain when using polymarket exchange
     if exchange == "polymarket" and "crypto" in domain_names:
         crypto_plugin = registry._plugins.get("crypto")
-        if crypto_plugin is not None:
+        if crypto_plugin is not None and hasattr(crypto_plugin, "get_polymarket_parser"):
             poly_parser = crypto_plugin.get_polymarket_parser()
             registry.add_parser("crypto", poly_parser)
             logger.info("Registered Polymarket crypto parser")

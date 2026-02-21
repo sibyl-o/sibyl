@@ -89,7 +89,7 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 
 ## Stats (Sessions 1-35 + B1-B10 + C1-C6)
 - 202 source files (192 Python + 7 R + 3 SQL) + 20 deploy files (in deploy/)
-- ~50.3K LOC src, ~50K LOC tests
+- ~53.1K LOC src, ~50K LOC tests
 - 3371 unit tests + 58 integration tests (all passing, 7 skipped)
 - ruff: 0 errors
 - 5 domains: NFL (19 tables + 1 view, XGBoost), Crypto (BS + diverse ensemble [XGB+LGB+CB] + Platt + Beta + DirichletStacker + MetaLabeler + HMM regime, parquet), Economics (rule-based, FRED), MLB (6 tables, XGBoost, ~80 features), NHL (5 tables, XGBoost, ~80+ features)

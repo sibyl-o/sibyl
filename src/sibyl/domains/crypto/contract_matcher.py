@@ -88,10 +88,10 @@ def kalshi_to_canonical(metadata: ContractMetadata) -> CanonicalContract | None:
     month = extra.get("expiry_month")
     day = extra.get("expiry_day")
 
-    if not all([asset, strike is not None, direction, year, month, day]):
+    if not asset or strike is None or not direction or not year or not month or not day:
         return None
 
-    expiry_date = f"{year}-{month:02d}-{day:02d}"
+    expiry_date = f"{year}-{int(month):02d}-{int(day):02d}"
     return CanonicalContract(
         asset=str(asset),
         strike=int(strike),
@@ -165,14 +165,14 @@ class ContractMatcher:
 
             if canonical.direction == "above":
                 # Direct match: Kalshi above ↔ Polymarket above
-                poly = poly_lookup.get(canonical.match_key)
-                if poly is not None:
-                    poly_yes = poly.yes_price_cents
+                poly_match = poly_lookup.get(canonical.match_key)
+                if poly_match is not None:
+                    poly_yes = poly_match.yes_price_cents
                     matched.append(MatchedContract(
                         canonical=canonical,
                         kalshi_ticker=ticker,
                         kalshi_yes_cents=kalshi_yes_cents,
-                        polymarket_token_id=poly.token_id_yes,
+                        polymarket_token_id=poly_match.token_id_yes,
                         polymarket_yes_cents=poly_yes,
                         price_diff_cents=kalshi_yes_cents - poly_yes,
                         inverted=False,
@@ -187,15 +187,15 @@ class ContractMatcher:
                     expiry_date=canonical.expiry_date,
                     direction="above",
                 )
-                poly = poly_lookup.get(above_canonical.match_key)
-                if poly is not None:
+                poly_match = poly_lookup.get(above_canonical.match_key)
+                if poly_match is not None:
                     # NO price on Polymarket = 100 - YES price
-                    poly_no = 100 - poly.yes_price_cents
+                    poly_no = 100 - poly_match.yes_price_cents
                     matched.append(MatchedContract(
                         canonical=canonical,
                         kalshi_ticker=ticker,
                         kalshi_yes_cents=kalshi_yes_cents,
-                        polymarket_token_id=poly.token_id_no,
+                        polymarket_token_id=poly_match.token_id_no,
                         polymarket_yes_cents=poly_no,
                         price_diff_cents=kalshi_yes_cents - poly_no,
                         inverted=True,

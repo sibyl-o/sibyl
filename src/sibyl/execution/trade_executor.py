@@ -413,8 +413,8 @@ class TradeExecutor:
                 stale_ids.append(order_id)
 
         for order_id in stale_ids:
-            tracked = self._tracked.get(order_id)
-            if tracked is None:
+            stale = self._tracked.get(order_id)
+            if stale is None:
                 continue
 
             cancelled = await self.cancel_order(order_id)
@@ -429,25 +429,25 @@ class TradeExecutor:
                 )
                 continue
 
-            if tracked.requote_count < tracked.max_requotes:
-                requote_signal = self._build_requote_signal(tracked)
+            if stale.requote_count < stale.max_requotes:
+                requote_signal = self._build_requote_signal(stale)
                 if requote_signal is not None:
                     new_order = await self.submit_signal(requote_signal)
                     # Transfer maker management fields to the new tracked order
                     new_tracked = self._tracked.get(new_order.order_id)
                     if new_tracked is not None:
-                        new_tracked.requote_count = tracked.requote_count + 1
-                        new_tracked.max_age_seconds = tracked.max_age_seconds
-                        new_tracked.max_requotes = tracked.max_requotes
-                        new_tracked.requote_aggression_cents = tracked.requote_aggression_cents
+                        new_tracked.requote_count = stale.requote_count + 1
+                        new_tracked.max_age_seconds = stale.max_age_seconds
+                        new_tracked.max_requotes = stale.max_requotes
+                        new_tracked.requote_aggression_cents = stale.requote_aggression_cents
                     replacements.append(new_order)
                     logger.info(
                         "Requoted stale order %s → %s (requote %d/%d, price %d→%d¢)",
                         order_id[:8],
                         new_order.order_id[:8],
-                        tracked.requote_count + 1,
-                        tracked.max_requotes,
-                        tracked.signal.price_cents,
+                        stale.requote_count + 1,
+                        stale.max_requotes,
+                        stale.signal.price_cents,
                         requote_signal.price_cents,
                     )
                 else:
@@ -459,7 +459,7 @@ class TradeExecutor:
                 logger.info(
                     "Stale order %s: max requotes (%d) exhausted",
                     order_id[:8],
-                    tracked.max_requotes,
+                    stale.max_requotes,
                 )
 
         return replacements

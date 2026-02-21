@@ -1475,10 +1475,10 @@ def compare(
                         "strike": m.canonical.strike,
                         "expiry": m.canonical.expiry_date,
                         "direction": m.canonical.direction,
-                        "kalshi_yes_cents": m.exchanges.get("kalshi", {}).price_yes_cents
-                        if m.exchanges.get("kalshi") else None,
-                        "polymarket_yes_cents": m.exchanges.get("polymarket", {}).price_yes_cents
-                        if m.exchanges.get("polymarket") else None,
+                        "kalshi_yes_cents": k.price_yes_cents
+                        if (k := m.exchanges.get("kalshi")) else None,
+                        "polymarket_yes_cents": p.price_yes_cents
+                        if (p := m.exchanges.get("polymarket")) else None,
                         "price_diff_cents": m.price_diff_cents,
                     })
                 Path(output).write_text(json.dumps(data, indent=2))
