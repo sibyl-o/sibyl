@@ -235,6 +235,9 @@ class CryptoModelTrainer:
         # Platt calibration: logistic regression on XGBoost logits
         platt_params = self._fit_platt(y_pred_proba, y_val)
 
+        # Venn-ABERS conformal calibration: prediction intervals
+        venn_abers = self._fit_venn_abers(y_pred_proba, y_val)
+
         metrics = {
             "accuracy": float(accuracy_score(y_val, y_pred)),
             "auc": float(roc_auc_score(y_val, y_pred_proba)),
@@ -268,7 +271,7 @@ class CryptoModelTrainer:
                 logger.warning("MLflow logging failed", exc_info=True)
 
         # Save model
-        self._save_model(model, pruned_features, metrics, platt_params, importance)
+        self._save_model(model, pruned_features, metrics, platt_params, importance, venn_abers)
 
         # Log artifacts to MLflow
         if tracker is not None:
@@ -731,6 +734,26 @@ class CryptoModelTrainer:
             logger.warning("Platt calibration failed, skipping")
             return None
 
+    def _fit_venn_abers(
+        self,
+        y_pred_proba: np.ndarray,
+        y_val: np.ndarray,
+    ) -> Any | None:
+        """Fit Venn-ABERS conformal calibrator on validation predictions.
+
+        Returns a VennAbersCalibrator, or None if fitting fails.
+        """
+        try:
+            from sibyl.learning.venn_abers import VennAbersCalibrator
+
+            cal = VennAbersCalibrator()
+            cal.fit(y_pred_proba.tolist(), [int(v) for v in y_val.tolist()])
+            logger.info("Venn-ABERS calibrator fitted on %d samples", len(y_val))
+            return cal
+        except Exception:
+            logger.warning("Venn-ABERS calibration failed, skipping", exc_info=True)
+            return None
+
     def _save_model(
         self,
         model: Any,
@@ -738,6 +761,7 @@ class CryptoModelTrainer:
         metrics: dict[str, Any],
         platt_params: dict[str, float] | None = None,
         feature_importance: dict[str, float] | None = None,
+        venn_abers: Any | None = None,
     ) -> None:
         """Save model artifacts to output directory."""
         self._output_dir.mkdir(parents=True, exist_ok=True)
@@ -769,5 +793,11 @@ class CryptoModelTrainer:
             )
             importance_path.write_text(json.dumps(sorted_importance, indent=2))
             logger.info("Feature importance saved to %s", importance_path)
+
+        # Save Venn-ABERS calibrator
+        if venn_abers is not None:
+            venn_path = self._output_dir / "venn_abers.json"
+            venn_abers.save(venn_path)
+            logger.info("Venn-ABERS calibrator saved to %s", venn_path)
 
         logger.info("Model saved to %s", self._output_dir)

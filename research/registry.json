@@ -742,7 +742,7 @@
   "glicko2-ratings": {
     "title": "Glicko-2 Dynamic Ratings",
     "category": "calibration",
-    "status": "proposed",
+    "status": "implementing",
     "priority": 2,
     "effort": "low",
     "ev_impact": "moderate",

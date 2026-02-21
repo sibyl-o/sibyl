@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import MagicMock
 
-from sibyl.learning.model_tracker import DomainMetrics, PerModelTracker
+from sibyl.learning.model_tracker import PerModelTracker
 from sibyl.learning.settlement_bus import SettlementEvent
 
 

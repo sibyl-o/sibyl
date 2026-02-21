@@ -8,7 +8,6 @@ from pathlib import Path
 
 from sibyl.learning.refit_trigger import (
     BayesianRefitTrigger,
-    RefitRecommendation,
     RefitTrigger,
 )
 from sibyl.learning.settlement_bus import SettlementEvent

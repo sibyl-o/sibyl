@@ -71,6 +71,7 @@ class MLBPredictionModel(PredictionModel):
         self._spread_std: float = _DEFAULT_SPREAD_STD
         self._total_std: float = _DEFAULT_TOTAL_STD
         self._loaded: bool = False
+        self._venn_abers: Any = None
         self.calibration_tracker: BayesianCalibrationTracker | None = None
 
     def load(self) -> None:
@@ -121,6 +122,15 @@ class MLBPredictionModel(PredictionModel):
                 self._spread_std = float(metadata.get("spread_uncertainty", _DEFAULT_SPREAD_STD))
                 self._total_std = float(metadata.get("total_uncertainty", _DEFAULT_TOTAL_STD))
 
+            # Load Venn-ABERS calibrator if available
+            venn_path = model_path / "venn_abers.json"
+            if venn_path.exists():
+                from sibyl.learning.venn_abers import VennAbersCalibrator
+                self._venn_abers = VennAbersCalibrator.load(venn_path)
+                logger.info("Venn-ABERS calibrator loaded from %s", venn_path)
+            else:
+                self._venn_abers = None
+
             self._loaded = True
             logger.info(
                 "Loaded MLB models from %s (%d features, spread_std=%.1f, total_std=%.1f)",
@@ -139,6 +149,7 @@ class MLBPredictionModel(PredictionModel):
         self._spread_model = None
         self._total_model = None
         self._feature_names = None
+        self._venn_abers = None
         self._loaded = False
 
     def predict(self, contract_id: str, metadata: ContractMetadata, **context: Any) -> float:
@@ -185,11 +196,22 @@ class MLBPredictionModel(PredictionModel):
         if self.calibration_tracker is not None:
             prob = self.calibration_tracker.adjusted_prob(prob)
 
+        # Conformal prediction interval from Venn-ABERS
+        prob_lower = None
+        prob_upper = None
+        if self._venn_abers is not None:
+            try:
+                prob_lower, prob_upper = self._venn_abers.predict_interval(prob)
+            except Exception:
+                logger.debug("Venn-ABERS interval failed", exc_info=True)
+
         confidence = max(0.1, 1.0 - (self._spread_std / 10.0))
 
         return {
             "probability": prob,
             "confidence": confidence,
+            "prob_lower": prob_lower,
+            "prob_upper": prob_upper,
         }
 
     def _contract_probability(

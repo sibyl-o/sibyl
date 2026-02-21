@@ -388,6 +388,12 @@ class NHLModelTrainer:
                     len(pruned_features), n_pruned,
                 )
 
+        # Fit Venn-ABERS on win probability validation predictions
+        pruning_retrained = n_pruned > 0 and len(pruned_features) >= 5
+        X_val_final = X_val[pruned_features] if pruning_retrained else X_val
+        win_probs_va = win_prob_model.predict_proba(X_val_final)[:, 1]
+        venn_abers = self._fit_venn_abers(win_probs_va, y_val["home_win"].values)
+
         if tune:
             metrics["tuned_params"] = best_params
 
@@ -419,6 +425,10 @@ class NHLModelTrainer:
         )
         with open(self.output_dir / "feature_importance.json", "w") as f:
             json.dump(sorted_importance, f, indent=2)
+
+        # Save Venn-ABERS calibrator
+        if venn_abers is not None:
+            venn_abers.save(self.output_dir / "venn_abers.json")
 
         spread_rmse = metrics["spread_rmse"]
         total_rmse = metrics["total_rmse"]
@@ -453,6 +463,26 @@ class NHLModelTrainer:
                 logger.warning("MLflow artifact logging failed", exc_info=True)
 
         return metrics
+
+    def _fit_venn_abers(
+        self,
+        y_pred_proba: np.ndarray,
+        y_val: np.ndarray,
+    ) -> Any | None:
+        """Fit Venn-ABERS conformal calibrator on validation predictions.
+
+        Returns a VennAbersCalibrator, or None if fitting fails.
+        """
+        try:
+            from sibyl.learning.venn_abers import VennAbersCalibrator
+
+            cal = VennAbersCalibrator()
+            cal.fit(y_pred_proba.tolist(), [int(v) for v in y_val.tolist()])
+            logger.info("Venn-ABERS calibrator fitted on %d samples", len(y_val))
+            return cal
+        except Exception:
+            logger.warning("Venn-ABERS calibration failed, skipping", exc_info=True)
+            return None
 
     def _train_three_models(
         self,

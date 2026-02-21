@@ -29,8 +29,13 @@ import copy
 import logging
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from sibyl.learning.feature_drift import PCADriftDetector
 
 from sibyl.markets.base import Position
+from sibyl.risk.drift_gate import DriftGate
 from sibyl.risk.feature_health import (
     FeatureHealthChecker,
     HealthCheckResult,
@@ -38,7 +43,6 @@ from sibyl.risk.feature_health import (
 )
 from sibyl.risk.kill_switch import KillSwitch, KillSwitchConfig, KillSwitchEvent
 from sibyl.risk.position_limits import LimitCheckResult, LimitConfig, PositionLimitChecker
-from sibyl.risk.drift_gate import DriftGate, DriftGateResult
 from sibyl.trading.signal import Signal
 
 logger = logging.getLogger(__name__)
@@ -103,12 +107,17 @@ class RiskManager:
         correlation_groups: dict[str, str] | None = None,
         feature_groups: dict[str, dict] | None = None,
         drift_gate: DriftGate | None = None,
+        pca_detector: PCADriftDetector | None = None,
+        pca_feature_names: list[str] | None = None,
     ):
         self.config = config or RiskManagerConfig()
 
         # Layer 5: Feature health checker
         self._health_checker = FeatureHealthChecker(
-            self.config.health_config, feature_groups=feature_groups,
+            self.config.health_config,
+            feature_groups=feature_groups,
+            pca_detector=pca_detector,
+            pca_feature_names=pca_feature_names,
         )
         self._last_health_result: HealthCheckResult | None = None
         self._last_health_check_time: datetime | None = None

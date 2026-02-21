@@ -70,6 +70,7 @@ class CryptoPredictionModel(PredictionModel):
         self._feature_names: list[str] = []
         self._extractor: Any = None
         self._platt: dict[str, float] | None = None
+        self._venn_abers: Any = None
         self.calibration_tracker: BayesianCalibrationTracker | None = None
 
     def load(self) -> None:
@@ -100,6 +101,15 @@ class CryptoPredictionModel(PredictionModel):
                         self._platt["coef"], self._platt["intercept"],
                     )
 
+                # Load Venn-ABERS calibrator if available
+                venn_path = Path(self._model_dir) / "venn_abers.json"
+                if venn_path.exists():
+                    from sibyl.learning.venn_abers import VennAbersCalibrator
+                    self._venn_abers = VennAbersCalibrator.load(venn_path)
+                    logger.info("Venn-ABERS calibrator loaded from %s", venn_path)
+                else:
+                    self._venn_abers = None
+
                 logger.info(
                     "Crypto ML model loaded from %s (%d features)",
                     self._model_dir, len(self._feature_names),
@@ -121,6 +131,7 @@ class CryptoPredictionModel(PredictionModel):
         self._feature_names = []
         self._extractor = None
         self._platt = None
+        self._venn_abers = None
 
     @property
     def is_ml(self) -> bool:
@@ -217,6 +228,15 @@ class CryptoPredictionModel(PredictionModel):
 
         prob = max(0.01, min(0.99, prob))
 
+        # Conformal prediction interval from Venn-ABERS
+        prob_lower = None
+        prob_upper = None
+        if self._venn_abers is not None:
+            try:
+                prob_lower, prob_upper = self._venn_abers.predict_interval(prob)
+            except Exception:
+                logger.debug("Venn-ABERS interval failed", exc_info=True)
+
         # ML confidence based on distance from 0.5 (more decisive = more confident)
         raw_confidence = abs(prob - 0.5) * 2.0  # 0.0-1.0 scale
         confidence = max(0.2, min(0.9, 0.3 + raw_confidence))
@@ -238,6 +258,8 @@ class CryptoPredictionModel(PredictionModel):
         return {
             "probability": prob,
             "confidence": confidence,
+            "prob_lower": prob_lower,
+            "prob_upper": prob_upper,
             "model_type": "crypto_ml",
             "asset": asset,
             "strike": metadata.extra.get("strike", 0),

@@ -5,10 +5,10 @@ from __future__ import annotations
 from unittest.mock import MagicMock
 
 from sibyl.learning.drift_detector import CalibrationDriftDetector
-from sibyl.monitoring.alert_manager import AlertLevel
-from sibyl.risk.drift_gate import DriftGate, DriftGateResult
-from sibyl.trading.signal import Signal
 from sibyl.markets.base import Side
+from sibyl.monitoring.alert_manager import AlertLevel
+from sibyl.risk.drift_gate import DriftGate
+from sibyl.trading.signal import Signal
 
 
 def _signal() -> Signal:

@@ -29,6 +29,10 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from sibyl.learning.feature_drift import PCADriftDetector
 
 logger = logging.getLogger(__name__)
 
@@ -82,6 +86,7 @@ class HealthCheckResult:
     group_statuses: list[FeatureGroupStatus] = field(default_factory=list)
     issues: list[str] = field(default_factory=list)
     checked_at: datetime = field(default_factory=lambda: datetime.now(UTC))
+    pca_drift_detected: bool = False
 
     @property
     def nonzero_ratio(self) -> float:
@@ -125,9 +130,13 @@ class FeatureHealthChecker:
         self,
         config: HealthConfig | None = None,
         feature_groups: dict[str, dict] | None = None,
+        pca_detector: PCADriftDetector | None = None,
+        pca_feature_names: list[str] | None = None,
     ):
         self.config = config or HealthConfig()
         self._feature_groups = feature_groups or DEFAULT_FEATURE_GROUPS
+        self._pca_detector = pca_detector
+        self._pca_feature_names = pca_feature_names or []
         self._last_check: HealthCheckResult | None = None
 
     @property
@@ -170,6 +179,18 @@ class FeatureHealthChecker:
                 f"Possible data pipeline failure."
             )
 
+        # PCA feature drift check (soft warning — does not block)
+        pca_drift = False
+        if self._pca_detector is not None and self._pca_feature_names:
+            pca_result = self._check_pca_drift(features)
+            if pca_result is not None and pca_result.is_drifting:
+                pca_drift = True
+                issues.append(
+                    f"PCA feature drift detected: reconstruction_error="
+                    f"{pca_result.reconstruction_error:.4f} > threshold="
+                    f"{pca_result.threshold:.4f}"
+                )
+
         # Determine overall health
         healthy = True
         if self.config.block_on_critical:
@@ -185,6 +206,7 @@ class FeatureHealthChecker:
             nonzero_features=nonzero,
             group_statuses=group_statuses,
             issues=issues,
+            pca_drift_detected=pca_drift,
         )
 
         self._last_check = result
@@ -243,3 +265,15 @@ class FeatureHealthChecker:
             healthy=healthy,
             issue=issue,
         )
+
+    def _check_pca_drift(self, features: dict[str, float]):
+        """Check feature distribution drift via PCA reconstruction error."""
+        import numpy as np
+
+        vals = [features.get(f, 0.0) for f in self._pca_feature_names]
+        X = np.array(vals).reshape(1, -1)
+        try:
+            return self._pca_detector.check(X)
+        except Exception:
+            logger.debug("PCA drift check failed", exc_info=True)
+            return None

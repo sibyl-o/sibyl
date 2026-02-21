@@ -65,6 +65,7 @@ class NFLPredictionModel(PredictionModel):
         self._loaded: bool = False
         self._current_season: int | None = None
         self._current_week: int | None = None
+        self._venn_abers: Any = None
         self.calibration_tracker: BayesianCalibrationTracker | None = None
 
     def set_week(self, season: int, week: int) -> None:
@@ -126,6 +127,13 @@ class NFLPredictionModel(PredictionModel):
                 self._spread_std = metadata.get("spread_uncertainty", 13.5)
                 self._total_std = metadata.get("total_uncertainty", 13.1)
 
+            # Load Venn-ABERS calibrator if available
+            venn_path = model_path / "venn_abers.json"
+            if venn_path.exists():
+                from sibyl.learning.venn_abers import VennAbersCalibrator
+                self._venn_abers = VennAbersCalibrator.load(venn_path)
+                logger.info("Venn-ABERS calibrator loaded")
+
             self._loaded = True
             logger.info(
                 "Loaded NFL models from %s (%d features, spread_std=%.1f, total_std=%.1f)",
@@ -142,6 +150,7 @@ class NFLPredictionModel(PredictionModel):
         self._win_prob_model = None
         self._feature_names = None
         self._feature_extractor = None
+        self._venn_abers = None
         self._loaded = False
 
     def predict(self, contract_id: str, metadata: ContractMetadata, **context: Any) -> float:
@@ -194,11 +203,22 @@ class NFLPredictionModel(PredictionModel):
             if self.calibration_tracker is not None:
                 prob = self.calibration_tracker.adjusted_prob(prob)
 
+            # Conformal prediction interval from Venn-ABERS
+            prob_lower = None
+            prob_upper = None
+            if self._venn_abers is not None:
+                try:
+                    prob_lower, prob_upper = self._venn_abers.predict_interval(prob)
+                except Exception:
+                    logger.debug("Venn-ABERS interval failed", exc_info=True)
+
             confidence = max(0.1, 1.0 - (self._spread_std / 20.0))
 
             return {
                 "probability": prob,
                 "confidence": confidence,
+                "prob_lower": prob_lower,
+                "prob_upper": prob_upper,
                 "home_spread": round(home_spread, 1),
                 "total_points": round(total_points, 1),
                 "home_win_probability": round(home_win_prob, 3),

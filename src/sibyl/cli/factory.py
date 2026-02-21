@@ -39,6 +39,68 @@ from sibyl.trading.strategy import TradingStrategy
 logger = logging.getLogger(__name__)
 
 
+def create_settlement_subscribers(
+    domain_names: list[str],
+    alert_manager: AlertManager | None = None,
+) -> tuple[Any, list[Any]]:
+    """Create a SettlementBus with appropriate subscribers for the active domains.
+
+    Args:
+        domain_names: List of active domain names.
+        alert_manager: Optional alert manager to pass to the tracker.
+
+    Returns:
+        Tuple of (SettlementBus, list of subscribers).
+    """
+    from sibyl.learning.model_tracker import PerModelTracker
+    from sibyl.learning.settlement_bus import SettlementBus
+
+    bus = SettlementBus()
+    subscribers: list[Any] = []
+
+    # Per-model tracker (always)
+    tracker = PerModelTracker(alert_manager=alert_manager)
+    bus.subscribe(tracker)
+    subscribers.append(tracker)
+
+    # Domain-specific refit triggers
+    for domain in domain_names:
+        if domain in ("nfl", "nhl", "mlb"):
+            from sibyl.learning.elo_refit_trigger import EloRefitTrigger
+
+            trigger = EloRefitTrigger(domain=domain)
+            bus.subscribe(trigger)
+            subscribers.append(trigger)
+        elif domain == "economics":
+            from sibyl.learning.economics_refit_trigger import EconomicsRefitTrigger
+
+            trigger = EconomicsRefitTrigger()
+            bus.subscribe(trigger)
+            subscribers.append(trigger)
+        else:
+            # Generic refit trigger for other domains (crypto, etc.)
+            from sibyl.learning.refit_trigger import BayesianRefitTrigger
+
+            trigger = BayesianRefitTrigger(
+                domain=domain, model_name=f"{domain}_model",
+            )
+            bus.subscribe(trigger)
+            subscribers.append(trigger)
+
+    # Calibration drift detector → feeds the DriftGate
+    from sibyl.learning.drift_detector import CalibrationDriftDetector
+
+    cal_detector = CalibrationDriftDetector()
+    bus.subscribe(cal_detector)
+    subscribers.append(cal_detector)
+
+    logger.info(
+        "Settlement bus created with %d subscribers for domains: %s",
+        bus.subscriber_count, domain_names,
+    )
+    return bus, subscribers
+
+
 def create_market_client(config: SibylConfig, exchange: str, paper: bool) -> MarketClient:
     """Create a market client (paper or live exchange).
 
@@ -300,12 +362,14 @@ def create_strategy(
 def create_risk_manager(
     config: SibylConfig,
     feature_groups: dict[str, dict] | None = None,
+    drift_gate: Any | None = None,
 ) -> RiskManager:
     """Create a risk manager from config.
 
     Args:
         config: Sibyl configuration.
         feature_groups: Domain-specific feature groups for health checking.
+        drift_gate: Optional DriftGate for calibration drift scaling.
 
     Returns:
         A configured RiskManager.
@@ -335,6 +399,7 @@ def create_risk_manager(
         bankroll_cents=risk.bankroll_cents,
         config=rm_config,
         feature_groups=feature_groups,
+        drift_gate=drift_gate,
     )
 
 
@@ -459,18 +524,34 @@ def create_live_trader(
     # Strategy (with registry)
     strat = create_strategy(strategy, config, registry=registry)
 
-    # Risk
-    risk_mgr = create_risk_manager(config, feature_groups)
-
-    # Execution
-    executor = TradeExecutor(client)
-
-    # Monitoring
+    # Monitoring — AlertManager must be created before settlement bus
     bankroll = config.risk.bankroll_cents
     pnl_tracker = PnLTracker(initial_equity_cents=bankroll)
     drawdown_monitor = DrawdownMonitor(initial_equity_cents=bankroll)
     trade_logger = TradeLogger(TradeLoggerConfig(log_dir=config.monitoring.log_dir))
     alert_manager = AlertManager()
+
+    # Online learning: settlement bus + domain-specific refit triggers
+    settlement_bus, learning_subscribers = create_settlement_subscribers(
+        domain_names, alert_manager=alert_manager,
+    )
+
+    # Wire calibration drift gate into risk manager
+    drift_gate = None
+    for sub in learning_subscribers:
+        from sibyl.learning.drift_detector import CalibrationDriftDetector
+
+        if isinstance(sub, CalibrationDriftDetector):
+            from sibyl.risk.drift_gate import DriftGate
+
+            drift_gate = DriftGate(detector=sub, alert_manager=alert_manager)
+            break
+
+    # Risk
+    risk_mgr = create_risk_manager(config, feature_groups, drift_gate=drift_gate)
+
+    # Execution
+    executor = TradeExecutor(client)
 
     # Reconciliation
     from sibyl.execution.reconciliation import Reconciler
@@ -635,6 +716,7 @@ def create_live_trader(
         reconciler=reconciler,
         price_feed=price_feed,
         signal_registry=signal_registry,
+        settlement_bus=settlement_bus,
     )
 
     if contract_refresher is not None:
