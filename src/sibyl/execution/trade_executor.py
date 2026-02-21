@@ -215,6 +215,10 @@ class TrackedOrder:
     submitted_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     attempts: int = 0
     last_error: str = ""
+    requote_count: int = 0
+    max_age_seconds: float = 0.0  # 0 = not a managed maker order
+    max_requotes: int = 0
+    requote_aggression_cents: int = 1
 
 
 # ---------------------------------------------------------------------------
@@ -279,7 +283,19 @@ class TradeExecutor:
 
         # Track each order
         for sig, order in zip(signals, orders):
-            self._tracked[order.order_id] = TrackedOrder(signal=sig, order=order)
+            tracked = TrackedOrder(signal=sig, order=order)
+            # Populate maker management fields from signal metadata
+            if sig.metadata.get("execution_style") == "maker":
+                tracked.max_age_seconds = sig.metadata.get(
+                    "maker_max_wait_seconds", 0.0,
+                )
+                tracked.max_requotes = sig.metadata.get(
+                    "maker_max_requotes", 0,
+                )
+                tracked.requote_aggression_cents = sig.metadata.get(
+                    "maker_requote_aggression_cents", 1,
+                )
+            self._tracked[order.order_id] = tracked
 
         # Submit
         if self._config.use_batch_api and len(orders) > 1:
@@ -331,6 +347,122 @@ class TradeExecutor:
         except MarketError as e:
             logger.warning("Failed to refresh order %s: %s", order_id[:8], e)
             return None
+
+    # -------------------------------------------------------------------
+    # Stale maker order management
+    # -------------------------------------------------------------------
+
+    def _build_requote_signal(self, tracked: TrackedOrder) -> Signal | None:
+        """Build an improved-price signal from a stale maker order.
+
+        Moves the price toward the aggressive side by requote_aggression_cents.
+        For both YES and NO sides, a higher price_cents means more aggressive
+        (willing to pay more).
+
+        Returns None if improved price would be out of bounds [1, 99].
+        """
+        increment = tracked.requote_aggression_cents * (tracked.requote_count + 1)
+        new_price = tracked.signal.price_cents + increment
+
+        if new_price < 1 or new_price > 99:
+            return None
+
+        # Build a new signal with improved price, stripping maker metadata
+        # so the requote is submitted as a normal order.
+        new_metadata = {
+            k: v for k, v in tracked.signal.metadata.items()
+            if k != "execution_style"
+        }
+
+        return Signal(
+            contract_id=tracked.signal.contract_id,
+            side=tracked.signal.side,
+            quantity=tracked.signal.quantity,
+            price_cents=new_price,
+            edge_cents=tracked.signal.edge_cents,
+            model_prob=tracked.signal.model_prob,
+            confidence=tracked.signal.confidence,
+            strategy=tracked.signal.strategy,
+            market_id=tracked.signal.market_id,
+            domain=tracked.signal.domain,
+            meta_prob=tracked.signal.meta_prob,
+            kelly_fraction=tracked.signal.kelly_fraction,
+            metadata=new_metadata,
+        )
+
+    async def sweep_stale_orders(self) -> list[Order]:
+        """Cancel and requote stale maker orders.
+
+        Iterates tracked orders. For active orders with max_age_seconds > 0,
+        checks if they've exceeded their timeout. Cancels stale orders and
+        optionally requotes at an improved price.
+
+        Returns list of replacement orders submitted.
+        """
+        now = datetime.now(UTC)
+        replacements: list[Order] = []
+
+        # Collect stale order IDs first to avoid mutating dict during iteration
+        stale_ids: list[str] = []
+        for order_id, tracked in self._tracked.items():
+            if (
+                tracked.order.is_active
+                and tracked.max_age_seconds > 0
+                and (now - tracked.submitted_at).total_seconds() > tracked.max_age_seconds
+            ):
+                stale_ids.append(order_id)
+
+        for order_id in stale_ids:
+            tracked = self._tracked.get(order_id)
+            if tracked is None:
+                continue
+
+            cancelled = await self.cancel_order(order_id)
+            if cancelled is None:
+                continue
+
+            # Race condition: order filled between staleness check and cancel
+            if cancelled.status == OrderStatus.FILLED:
+                logger.info(
+                    "Stale order %s filled before cancel (race condition)",
+                    order_id[:8],
+                )
+                continue
+
+            if tracked.requote_count < tracked.max_requotes:
+                requote_signal = self._build_requote_signal(tracked)
+                if requote_signal is not None:
+                    new_order = await self.submit_signal(requote_signal)
+                    # Transfer maker management fields to the new tracked order
+                    new_tracked = self._tracked.get(new_order.order_id)
+                    if new_tracked is not None:
+                        new_tracked.requote_count = tracked.requote_count + 1
+                        new_tracked.max_age_seconds = tracked.max_age_seconds
+                        new_tracked.max_requotes = tracked.max_requotes
+                        new_tracked.requote_aggression_cents = tracked.requote_aggression_cents
+                    replacements.append(new_order)
+                    logger.info(
+                        "Requoted stale order %s → %s (requote %d/%d, price %d→%d¢)",
+                        order_id[:8],
+                        new_order.order_id[:8],
+                        tracked.requote_count + 1,
+                        tracked.max_requotes,
+                        tracked.signal.price_cents,
+                        requote_signal.price_cents,
+                    )
+                else:
+                    logger.info(
+                        "Stale order %s: requote price out of bounds, giving up",
+                        order_id[:8],
+                    )
+            else:
+                logger.info(
+                    "Stale order %s: max requotes (%d) exhausted",
+                    order_id[:8],
+                    tracked.max_requotes,
+                )
+
+        return replacements
 
     # -------------------------------------------------------------------
     # Internal submission

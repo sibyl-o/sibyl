@@ -305,6 +305,14 @@ class LiveTrader:
         else:
             self._consecutive_empty_cycles = 0
 
+        # Sweep stale maker orders
+        try:
+            replacements = await self._executor.sweep_stale_orders()
+            if replacements:
+                logger.info("Requoted %d stale maker orders", len(replacements))
+        except Exception:
+            logger.warning("Stale order sweep error", exc_info=True)
+
         # Notify observer
         if self._on_cycle is not None:
             try:

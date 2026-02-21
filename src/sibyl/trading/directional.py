@@ -118,6 +118,14 @@ class DirectionalConfig(StrategyConfig):
     no_highprice_threshold_cents: int = 90  # NO above this gets edge bonus
     no_highprice_edge_multiplier: float = 0.5  # NO edge multiplier at high prices
 
+    # Maker positioning (Becker 2025): post passively when spread is wide
+    maker_enabled: bool = True
+    maker_spread_threshold_cents: int = 4     # Post passively when spread >= this
+    maker_offset_cents: int = 0               # Cents inside BBO (0 = at BBO)
+    maker_max_wait_seconds: float = 60.0      # Cancel-replace timeout
+    maker_requote_aggression_cents: int = 1   # Price improvement per requote
+    maker_max_requotes: int = 3               # Max requotes before giving up
+
 
 @dataclass
 class CachedPrediction:
@@ -370,6 +378,29 @@ class DirectionalStrategy(TradingStrategy):
             meta_prob=meta_prob,
             metadata=self._build_signal_metadata(prediction, contract_id),
         )
+
+        # Maker positioning: post passively when spread is wide enough
+        if (
+            self._config.maker_enabled
+            and orderbook is not None
+            and orderbook.spread_cents is not None
+            and orderbook.spread_cents >= self._config.maker_spread_threshold_cents
+        ):
+            passive_price = self._compute_maker_price(
+                side, orderbook, model_prob_cents, min_edge,
+            )
+            if passive_price is not None:
+                signal.price_cents = passive_price
+                signal.metadata["execution_style"] = "maker"
+                signal.metadata["maker_max_wait_seconds"] = (
+                    self._config.maker_max_wait_seconds
+                )
+                signal.metadata["maker_max_requotes"] = (
+                    self._config.maker_max_requotes
+                )
+                signal.metadata["maker_requote_aggression_cents"] = (
+                    self._config.maker_requote_aggression_cents
+                )
 
         self._record_signal(contract_id)
 
@@ -667,6 +698,45 @@ class DirectionalStrategy(TradingStrategy):
             multiplier = min(multiplier, self._config.no_highprice_edge_multiplier)
 
         return max(1, round(base * multiplier))
+
+    def _compute_maker_price(
+        self,
+        side: Side,
+        orderbook: OrderBook,
+        model_prob_cents: int,
+        min_edge: int,
+    ) -> int | None:
+        """Compute passive maker price at/near the BBO.
+
+        When the spread is wide enough, posting passively saves the
+        half-spread (~+2.24pp per trade, Becker 2025) vs crossing.
+
+        Returns a price in cents for the given side, or None if:
+        - Order book lacks best_bid or best_ask
+        - Passive price would violate the minimum edge requirement
+        """
+        best_bid = orderbook.best_bid_cents
+        best_ask = orderbook.best_ask_cents
+        if best_bid is None or best_ask is None:
+            return None
+
+        offset = self._config.maker_offset_cents
+
+        if side == Side.YES:
+            # YES buy: join bid side, offset moves toward ask
+            passive_price = best_bid + offset
+            # Edge check: model_prob_cents - passive_price >= min_edge
+            if passive_price > model_prob_cents - min_edge:
+                return None
+            return max(1, min(99, passive_price))
+
+        # Side.NO: NO buy price = 100 - ask price, offset goes toward aggressive
+        passive_price = (100 - best_ask) + offset
+        # NO prob = 100 - model_prob_cents; edge = no_prob - passive_price >= min_edge
+        no_prob_cents = 100 - model_prob_cents
+        if passive_price > no_prob_cents - min_edge:
+            return None
+        return max(1, min(99, passive_price))
 
     def _compute_meta_prob(
         self, full_output: dict[str, Any], market_price_cents: int
