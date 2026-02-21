@@ -644,7 +644,7 @@ class LiveTrader:
                             outcome=favorable,
                             realized_pnl_cents=pnl,
                             side=sig_data.get("side", ""),
-                            domain="",
+                            domain=sig_data.get("domain", ""),
                             settled_at=datetime.now(UTC),
                         )
                     )

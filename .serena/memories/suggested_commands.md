@@ -12,6 +12,9 @@ uv run pytest tests/unit/domains/nfl/ -o "addopts=" -q
 uv run pytest tests/unit/domains/nfl/features/ -o "addopts=" -q
 uv run pytest tests/unit/domains/nhl/ -q
 uv run pytest tests/unit/domains/nhl/features/ -q
+uv run pytest tests/unit/learning/ -o "addopts=" -q
+uv run pytest tests/unit/domains/mlb/test_ratings.py -o "addopts=" -q
+uv run pytest tests/unit/domains/nhl/test_ratings.py -o "addopts=" -q
 
 # Single test file
 uv run pytest tests/unit/trading/test_strategy.py -v

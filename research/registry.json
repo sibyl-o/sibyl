@@ -42,7 +42,7 @@
   "autoencoder-drift": {
     "title": "Autoencoder OOD Detection",
     "category": "drift",
-    "status": "proposed",
+    "status": "implementing",
     "priority": 2,
     "effort": "medium",
     "ev_impact": "significant",
@@ -1356,7 +1356,7 @@
   "venn-abers": {
     "title": "Venn-ABERS Calibration",
     "category": "calibration",
-    "status": "proposed",
+    "status": "implementing",
     "priority": 2,
     "effort": "low",
     "ev_impact": "moderate",

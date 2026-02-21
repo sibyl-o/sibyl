@@ -59,7 +59,7 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | `src/sibyl/domains/nhl/` | NHL domain: plugin, parser, XGBoost model (win/puck_line/total), trainer, 7 sub-extractors (~80 features), DB (5 tables), NHL Stats API fetcher, ingestion |
 | `src/sibyl/domains/nhl/features/` | 80+ feature extractor: goaltending (22), offense (19), defense (18), situational (21), momentum (12), matchup (17), market (20) |
 | `src/sibyl/domains/nhl/data/` | NHL Stats API client (api-web.nhle.com, no auth), ingestion pipeline (delete-season-then-insert) |
-| `src/sibyl/learning/` | Online learning: SettlementBus (pub/sub), BayesianCalibrationTracker (Beta posteriors per decile), CalibrationDriftDetector (ADWIN from River) |
+| `src/sibyl/learning/` | Online learning: SettlementBus (pub/sub), BayesianCalibrationTracker (Beta posteriors per decile), CalibrationDriftDetector (ADWIN from River), PerModelTracker (per-domain metrics), BayesianRefitTrigger + EloRefitTrigger + EconomicsRefitTrigger (model refit recommendations), VennAbersCalibrator (conformal prediction intervals via PAVA), PCADriftDetector (feature distribution shift via SVD reconstruction error) |
 | `src/sibyl/trading/_legacy_parsing.py` | Extracted NFL regex parsing for backwards compat |
 | `src/sibyl/models/` | Local model registry (JSON-backed catalog, lifecycle management, CLI commands) |
 | `src/sibyl/research/` | Research registry (JSON-backed ML enhancement tracker, 33 items across 9 categories, CLI commands) |
@@ -83,7 +83,15 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 - `MLBFeatureExtractor` — orchestrates 6 sub-extractors with _safe_merge (~80 features)
 - `NHLModelTrainer` — mirrors MLB: query games → 7 sub-extractors (parallel) → temporal CV → 3 XGBoost models → pruning → Platt calibration
 - `NHLFeatureExtractor` — orchestrates 7 sub-extractors with _safe_merge (~80+ features): goaltending, offense, defense, situational, momentum, matchup, market
-- `EloRatings` — power ratings with HFA, regression, offseason adjustments
+- `EloRatings` — NFL power ratings with HFA, regression, offseason adjustments
+- `NHLEloRatings` — NHL Elo (K=8, HFA=30, OT/SO partial credit 0.4)
+- `MLBEloRatings` — MLB Elo (K=4, HFA=24, no ties)
+- `PerModelTracker` — per-domain accuracy, Brier score, P&L with Beta posteriors
+- `BayesianRefitTrigger` — Beta posterior on model accuracy, recommends refit when degraded
+- `EloRefitTrigger` — sport-specific refit thresholds (NFL 0.55, NHL 0.53, MLB 0.52)
+- `EconomicsRefitTrigger` — per-indicator (CPI/GDP/PAYROLLS/RATE_CUTS) Beta posteriors
+- `VennAbersCalibrator` — conformal prediction intervals [p_lower, p_upper] via PAVA isotonic regression
+- `PCADriftDetector` — feature distribution shift detection via SVD reconstruction error
 - `SeasonSimulator` — Monte Carlo season simulation (playoffs, win totals, SB probabilities)
 - `NFLMarketScanner` — discovers live NFL markets on Kalshi across 7 series tickers
 - `NFLBacktester` — walk-forward train/predict/evaluate with Kelly ROI and calibration
@@ -173,10 +181,10 @@ Dev: pytest, ruff, mypy
 - nflfastR writes R `logical` → PostgreSQL `boolean` (not int) — UNION queries must match types
 - All R scripts use delete-season-then-insert pattern for idempotent loads
 
-## Stats (Sessions 1-35)
+## Stats (Sessions 1-35 + B1-B2)
 
-- 179 source files (164 Python + 7 R + 3 SQL) + 20 deploy files, ~41K LOC src, ~39K LOC tests
-- 2649 unit tests + 58 integration tests (all passing)
+- 187 source files (172 Python + 7 R + 3 SQL) + 20 deploy files, ~42.7K LOC src, ~40.9K LOC tests
+- 2799 unit tests + 58 integration tests (all passing, 4 skipped)
 - Integration tests excluded by default (`addopts`), opt-in via `uv run pytest -m integration`
 - ruff src/ tests/: 0 errors
 - 5 domains: NFL (19 DB tables + 1 view, XGBoost), Crypto (BS baseline + XGBoost + Platt, parquet store), Economics (rule-based, FRED), MLB (6 DB tables, XGBoost win/spread/total, ~80 features), NHL (5 DB tables, XGBoost win/puck_line/total, ~80+ features, 7 sub-extractors)

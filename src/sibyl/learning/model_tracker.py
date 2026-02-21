@@ -1,0 +1,150 @@
+"""Per-model performance tracker — domain-keyed metrics with Beta posteriors.
+
+Tracks prediction accuracy, Brier score, and P&L per domain.  Each domain
+maintains a Beta(alpha, beta) posterior on model accuracy, enabling Bayesian
+estimates even with small sample sizes.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from dataclasses import dataclass
+from pathlib import Path
+
+from sibyl.learning.settlement_bus import SettlementEvent
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass
+class DomainMetrics:
+    """Per-domain accumulated metrics."""
+
+    domain: str
+    n_predictions: int = 0
+    n_correct: int = 0
+    brier_sum: float = 0.0  # sum of (predicted - outcome)^2
+    realized_pnl_cents: int = 0
+    alpha: float = 5.0  # Beta posterior (prior_strength + wins)
+    beta: float = 5.0  # Beta posterior (prior_strength + losses)
+
+
+class PerModelTracker:
+    """Track prediction performance per domain. SettlementSubscriber."""
+
+    def __init__(
+        self,
+        alert_manager: object | None = None,
+        accuracy_alert_threshold: float = 0.40,
+        min_predictions_for_alert: int = 20,
+        prior_strength: float = 5.0,
+    ) -> None:
+        self._alert_manager = alert_manager
+        self._accuracy_alert_threshold = accuracy_alert_threshold
+        self._min_predictions_for_alert = min_predictions_for_alert
+        self._prior_strength = prior_strength
+        self._domains: dict[str, DomainMetrics] = {}
+
+    # -- SettlementSubscriber protocol ------------------------------------
+
+    def on_settlement(self, event: SettlementEvent) -> None:
+        domain = event.domain or "unknown"
+        metrics = self._domains.get(domain)
+        if metrics is None:
+            metrics = DomainMetrics(
+                domain=domain,
+                alpha=self._prior_strength,
+                beta=self._prior_strength,
+            )
+            self._domains[domain] = metrics
+
+        metrics.n_predictions += 1
+        metrics.brier_sum += (event.predicted_prob - float(event.outcome)) ** 2
+        metrics.realized_pnl_cents += event.realized_pnl_cents
+
+        # Determine correctness: predicted >0.5 and outcome True, or <0.5 and False
+        predicted_yes = event.predicted_prob >= 0.5
+        if predicted_yes == event.outcome:
+            metrics.n_correct += 1
+            metrics.alpha += 1
+        else:
+            metrics.beta += 1
+
+        # Alert on poor accuracy
+        if (
+            self._alert_manager is not None
+            and metrics.n_predictions >= self._min_predictions_for_alert
+        ):
+            acc = metrics.n_correct / metrics.n_predictions
+            if acc < self._accuracy_alert_threshold:
+                try:
+                    self._alert_manager.send_alert(  # type: ignore[attr-defined]
+                        f"Low accuracy for {domain}: {acc:.1%} "
+                        f"({metrics.n_correct}/{metrics.n_predictions})",
+                        level="warning",
+                    )
+                except Exception:
+                    logger.debug("Alert manager call failed for %s", domain)
+
+    # -- Query methods ----------------------------------------------------
+
+    def get_metrics(self, domain: str) -> DomainMetrics | None:
+        return self._domains.get(domain)
+
+    def all_metrics(self) -> dict[str, DomainMetrics]:
+        return dict(self._domains)
+
+    def brier_score(self, domain: str) -> float:
+        metrics = self._domains.get(domain)
+        if metrics is None or metrics.n_predictions == 0:
+            return 0.0
+        return metrics.brier_sum / metrics.n_predictions
+
+    def accuracy(self, domain: str) -> float:
+        metrics = self._domains.get(domain)
+        if metrics is None or metrics.n_predictions == 0:
+            return 0.0
+        return metrics.n_correct / metrics.n_predictions
+
+    # -- Persistence ------------------------------------------------------
+
+    def save(self, path: Path) -> None:
+        data = {
+            "accuracy_alert_threshold": self._accuracy_alert_threshold,
+            "min_predictions_for_alert": self._min_predictions_for_alert,
+            "prior_strength": self._prior_strength,
+            "domains": {
+                name: {
+                    "domain": m.domain,
+                    "n_predictions": m.n_predictions,
+                    "n_correct": m.n_correct,
+                    "brier_sum": m.brier_sum,
+                    "realized_pnl_cents": m.realized_pnl_cents,
+                    "alpha": m.alpha,
+                    "beta": m.beta,
+                }
+                for name, m in self._domains.items()
+            },
+        }
+        path.write_text(json.dumps(data, indent=2))
+
+    @classmethod
+    def load(cls, path: Path) -> PerModelTracker:
+        data = json.loads(path.read_text())
+        tracker = cls(
+            accuracy_alert_threshold=data.get("accuracy_alert_threshold", 0.40),
+            min_predictions_for_alert=data.get("min_predictions_for_alert", 20),
+            prior_strength=data.get("prior_strength", 5.0),
+        )
+        for name, m_data in data.get("domains", {}).items():
+            tracker._domains[name] = DomainMetrics(
+                domain=m_data["domain"],
+                n_predictions=m_data["n_predictions"],
+                n_correct=m_data["n_correct"],
+                brier_sum=m_data["brier_sum"],
+                realized_pnl_cents=m_data["realized_pnl_cents"],
+                alpha=m_data["alpha"],
+                beta=m_data["beta"],
+            )
+        return tracker

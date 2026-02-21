@@ -88,12 +88,12 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 - Auto-settlement: `_contract_settler` callback settles expired contracts at intrinsic value (side-aware, FIFO avg entry)
 
 ## Stats (Sessions 1-35)
-- 174 source files (159 Python + 7 R + 3 SQL) + 20 deploy files (in deploy/)
-- ~41K LOC src, ~39K LOC tests
-- 2557 unit tests + 58 integration tests (all passing)
+- 187 source files (172 Python + 7 R + 3 SQL) + 20 deploy files (in deploy/)
+- ~42.7K LOC src, ~40.9K LOC tests
+- 2799 unit tests + 58 integration tests (all passing)
 - ruff: 0 errors
 - 5 domains: NFL (19 tables + 1 view, XGBoost), Crypto (BS + XGBoost + Platt, parquet), Economics (rule-based, FRED), MLB (6 tables, XGBoost, ~80 features), NHL (5 tables, XGBoost, ~80+ features)
-- Research registry: 12 ML enhancement items across 4 priority phases, `sibyl research` CLI
+- Research registry: 33 ML enhancement items across 4 priority phases, `sibyl research` CLI
 - Trained models: NFL v4 (92 features, 62.5% win acc, 0.677 AUC), Crypto v6 (36 features, 80.78% acc, 0.893 AUC)
 - Correlation-aware Kelly sizing, FIFO mark-to-market P&L, signal immutability
 - Production deploy infra: 9 systemd units, post-receive hook, bootstraps (full + crypto-only + Debian), PG tuning
@@ -110,3 +110,5 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 - **Session 34**: Zero-trade bugfix — crypto paper trading bootstrap deadlock. Factory bootstrap error handling, refresher always created, PaperPriceFeed.refresh_assets() breaks empty-contract deadlock, signal chain logging in directional.py. +12 tests.
 - **Session 35**: NHL domain (5th domain) — 18 source files, 17 test files, +490 tests. Parser (6 contract types: moneyline/puck_line/total/stanley_cup/conference/division), XGBoost model (win_prob/puck_line/total), 7 feature sub-extractors (~80+ features), DB (5 tables), NHL Stats API fetcher, trainer, factory+CLI wired.
 - **Session 30**: Market expansion — 3 new crypto microstructure features (IBS, return_skewness, sma_cross → 56 total), new Economics domain (parser, rule-based model, 17-feature extractor, plugin, contract generator), shared calendar module refactored from crypto, FRED data wiring in factory, paper trading config, +76 tests
+- **Session B1**: Online learning foundation — SettlementBus (pub/sub), BayesianCalibrationTracker (Beta posteriors per decile), CalibrationDriftDetector (ADWIN from River), DriftGate (risk layer), +92 tests
+- **Session B2**: Refit triggers, PCA drift, Venn-ABERS, per-model tracker — PerModelTracker (per-domain metrics with Beta posteriors), BayesianRefitTrigger + EloRefitTrigger (NFL/NHL/MLB) + EconomicsRefitTrigger (per-indicator), VennAbersCalibrator (conformal prediction intervals via PAVA), PCADriftDetector (feature drift via SVD reconstruction error), NHLEloRatings + MLBEloRatings, live_trader domain fix, +150 tests
