@@ -233,6 +233,10 @@ class BorutaSHAPSelector:
         import xgboost as xgb
 
         n_features = X.shape[1]
+        if n_features != len(feature_names):
+            raise ValueError(
+                f"X has {n_features} columns but {len(feature_names)} feature names"
+            )
         rng = np.random.default_rng(self._random_state)
 
         hit_counts = np.zeros(n_features, dtype=int)

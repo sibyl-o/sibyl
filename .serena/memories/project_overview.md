@@ -87,10 +87,10 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 - Position retention: checkpoint positions merged into contract list on restore + refresh (prevents orphaned positions)
 - Auto-settlement: `_contract_settler` callback settles expired contracts at intrinsic value (side-aware, FIFO avg entry)
 
-## Stats (Sessions 1-35 + B1-B10 + C1-C3)
-- 198 source files (188 Python + 7 R + 3 SQL) + 20 deploy files (in deploy/)
-- ~52K LOC src, ~48K LOC tests
-- 3210 unit tests + 58 integration tests (all passing, 7 skipped)
+## Stats (Sessions 1-35 + B1-B10 + C1-C5)
+- 201 source files (191 Python + 7 R + 3 SQL) + 20 deploy files (in deploy/)
+- ~52K LOC src, ~49K LOC tests
+- 3321 unit tests + 58 integration tests (all passing, 7 skipped)
 - ruff: 0 errors
 - 5 domains: NFL (19 tables + 1 view, XGBoost), Crypto (BS + diverse ensemble [XGB+LGB+CB] + Platt + Beta + DirichletStacker + MetaLabeler + HMM regime, parquet), Economics (rule-based, FRED), MLB (6 tables, XGBoost, ~80 features), NHL (5 tables, XGBoost, ~80+ features)
 - Research registry: 37 ML enhancement items (15 implemented, 21 proposed, 1 implementing) across 4 priority phases, `sibyl research` CLI
@@ -123,4 +123,6 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 - **Session C1**: Crypto pipeline fixes + new alpha — 4-way val split (val_es/val_cal_prune/val_cal_calibrate), decay halflife 180→60d, Baker-McHale n_effective 250→2000, dynamic BS realized vol, Venn-ABERS width monitoring, on-chain fetcher (Blockchain.com), DeFi fetcher (DeFi Llama), expanded FRED (5→9), funding term structure, liquidation cascade, FOMC features. Feature count 56→67, +46 tests
 - **Session C2**: Options/derivatives alpha + HMM regime — options_fetcher.py (Deribit GEX/gamma/max pain), options expiry features, IV skew features, HMMRegimeDetector (3-state bull/neutral/bear on returns+vol), feature count 67→~80, +54 tests
 - **Session C3**: Meta-labeling + ensemble diversification — MetaLabeler (2nd-level XGBoost, 12 domain-agnostic meta-features, P(trade profitable)), BaseLearner wrapper (unified XGB/LGB/CB interface with .meta.json sidecar), diverse ensemble (seeds 42-43 XGB, 44 XGB-shallow, 45 LGB, 46 CB with optional dep fallback), _compute_meta_prob() domain-agnostic, pyproject crypto-ml extras (hmmlearn+lightgbm+catboost), +54 tests
+- **Session C4**: Strategy-level improvements — favorite-longshot bias filter (longshots <15¢ require 2x edge, favorites >85¢ reduced to 0.6x), YES/NO asymmetry correction (YES <10¢ penalized 2.5x, NO >90¢ bonus 0.5x via _compute_effective_min_edge()), DynamicCostModel (order-book-aware slippage: half_spread + linear market impact, extends CostModel), ThompsonStrategySelector (multi-armed bandit with Beta posteriors, SettlementBus subscriber, save/load JSON), +69 tests
+- **Session C5**: Feature selection + denoising — BorutaSHAPSelector (learning/boruta_shap.py: shadow feature permutation, SHAP importance or XGBoost gain fallback, confirmed/rejected/tentative classification, shap>=0.43 optional dep), SavitzkyGolayDenoiser (domains/crypto/features/denoising.py: S-G polynomial smoothing on 23 noisy time-series features during training, NaN-safe interpolation, auto-adjusting window), +42 tests
 - **Session B9**: Registry audit + codebase fixes — 4 registry status corrections (adaptive-correlation/deep-ensemble/liquidity-scoring→implemented B7, drift-detection metadata), 4 new registry entries (dirichlet-stacking B5, feature-health-system B8, pca-drift-detection B3, per-model-tracker B2), MLB+NHL models wired to feature extractors (context-driven DataFrames, graceful fallback), backtest CLI extended to NFL, factory import logging. Registry now 37 items (15 implemented, 21 proposed, 1 implementing).
