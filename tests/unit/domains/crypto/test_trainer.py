@@ -299,7 +299,7 @@ class TestMLPipelineE2E:
             "KXBTC-240601-T55000", meta, prices=prices, as_of=as_of,
         )
 
-        assert result["model_type"] == "crypto_ml"
+        assert result["model_type"] in ("crypto_ml", "crypto_ml_stacked")
         assert 0.01 <= result["probability"] <= 0.99
         assert result["n_features"] == len(feature_names)
 

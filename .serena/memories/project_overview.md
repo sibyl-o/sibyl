@@ -38,7 +38,7 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 | `src/sibyl/markets/` | MarketClient ABC, Order, Position, OrderBook, paper client |
 | `src/sibyl/trading/` | Strategies (directional, market maker, hybrid, arbitrage, stat arb) |
 | `src/sibyl/risk/` | Kill switch, drawdown, position limits, feature health, risk manager |
-| `src/sibyl/execution/` | Trade executor, live trader, reconciliation, price feed |
+| `src/sibyl/execution/` | Trade executor, live trader, reconciliation, price feed, microprice estimator |
 | `src/sibyl/monitoring/` | PnL tracker, trade logger (signal metadata, settlement events), alert manager, calibration, performance report (per-asset/daily/calibration/risk) |
 | `src/sibyl/agents/` | Trading validator, portfolio monitor, execution auditor |
 | `src/sibyl/exchanges/kalshi/` | Kalshi auth, client, schemas, websocket |
@@ -52,7 +52,7 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 | `src/sibyl/domains/crypto/data/` | Crypto data pipeline: OHLCV fetcher, derivatives/IV/macro fetchers, parquet store, price service |
 | `src/sibyl/domains/crypto/features/` | 56-feature extractor: core 31 (momentum, volatility, volume, regime, calendar, microstructure) + 13 Tier 1 (VRP, event calendar, cross-asset, S/R, contrarian) + 12 supplementary (derivatives, IV, macro, Fear & Greed opt-in) |
 | `src/sibyl/domains/economics/` | Economics domain: plugin, parser, rule-based model, 17-feature extractor, contract generator |
-| `src/sibyl/domains/shared/` | Shared utilities: FOMC/CPI calendar (used by crypto + economics) |
+| `src/sibyl/domains/shared/` | Shared utilities: FOMC/CPI calendar (used by crypto + economics), Glicko-2 rating system (sport-agnostic) |
 | `src/sibyl/config/` | TOML config loader, schema (incl. TraderConfig) |
 | `src/sibyl/domains/mlb/` | MLB domain: plugin, parser, XGBoost model (win/spread/total), trainer, 6 sub-extractors (~80 features), DB (6 tables), API fetcher, Statcast, ingestion |
 | `src/sibyl/domains/nhl/` | NHL domain: plugin, parser, XGBoost model (win/puck_line/total), trainer, 7 sub-extractors (~80+ features), DB (5 tables), NHL Stats API fetcher, ingestion |
@@ -87,12 +87,12 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 - Position retention: checkpoint positions merged into contract list on restore + refresh (prevents orphaned positions)
 - Auto-settlement: `_contract_settler` callback settles expired contracts at intrinsic value (side-aware, FIFO avg entry)
 
-## Stats (Sessions 1-35)
-- 187 source files (172 Python + 7 R + 3 SQL) + 20 deploy files (in deploy/)
-- ~42.7K LOC src, ~40.9K LOC tests
-- 2799 unit tests + 58 integration tests (all passing)
+## Stats (Sessions 1-35 + B1-B5)
+- 185 source files (175 Python + 7 R + 3 SQL) + 22 deploy files (in deploy/)
+- ~46.7K LOC src, ~43.2K LOC tests
+- 2914 unit tests + 58 integration tests (all passing, 4 skipped)
 - ruff: 0 errors
-- 5 domains: NFL (19 tables + 1 view, XGBoost), Crypto (BS + XGBoost + Platt, parquet), Economics (rule-based, FRED), MLB (6 tables, XGBoost, ~80 features), NHL (5 tables, XGBoost, ~80+ features)
+- 5 domains: NFL (19 tables + 1 view, XGBoost), Crypto (BS + XGBoost + Platt + DirichletStacker, parquet), Economics (rule-based, FRED), MLB (6 tables, XGBoost, ~80 features), NHL (5 tables, XGBoost, ~80+ features)
 - Research registry: 33 ML enhancement items across 4 priority phases, `sibyl research` CLI
 - Trained models: NFL v4 (92 features, 62.5% win acc, 0.677 AUC), Crypto v6 (36 features, 80.78% acc, 0.893 AUC)
 - Correlation-aware Kelly sizing, FIFO mark-to-market P&L, signal immutability
@@ -112,3 +112,6 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 - **Session 30**: Market expansion — 3 new crypto microstructure features (IBS, return_skewness, sma_cross → 56 total), new Economics domain (parser, rule-based model, 17-feature extractor, plugin, contract generator), shared calendar module refactored from crypto, FRED data wiring in factory, paper trading config, +76 tests
 - **Session B1**: Online learning foundation — SettlementBus (pub/sub), BayesianCalibrationTracker (Beta posteriors per decile), CalibrationDriftDetector (ADWIN from River), DriftGate (risk layer), +92 tests
 - **Session B2**: Refit triggers, PCA drift, Venn-ABERS, per-model tracker — PerModelTracker (per-domain metrics with Beta posteriors), BayesianRefitTrigger + EloRefitTrigger (NFL/NHL/MLB) + EconomicsRefitTrigger (per-indicator), VennAbersCalibrator (conformal prediction intervals via PAVA), PCADriftDetector (feature drift via SVD reconstruction error), NHLEloRatings + MLBEloRatings, live_trader domain fix, +150 tests
+- **Session B3**: Wiring + Glicko-2 — PCA drift wired into FeatureHealthChecker (soft warning), SettlementBus + PerModelTracker + refit triggers + CalibrationDriftDetector + DriftGate wired into factory/LiveTrader, Venn-ABERS prediction intervals (prob_lower/prob_upper) surfaced in all 4 XGBoost domain models, Glicko-2 rating system (sport-agnostic, Glickman Algorithm 5.1) in domains/shared/glicko2.py, +85 tests
+- **Session B4**: Kelly sizing pipeline — Brier-optimized model selection (4 trainers AUC→Brier), Stoikov microprice estimator (execution/microprice.py), KL-divergence bounded Kelly (_bounded_kelly), Baker-McHale shrinkage (_apply_shrinkage, _get_n_effective), Bayesian Kelly integration over Venn-ABERS intervals (_bayesian_kelly), NO-side interval flip, default_n_effective config, 5 research items implemented, +32 tests
+- **Session B5**: Dirichlet stacking — DirichletStacker class (learning/dirichlet_stacker.py, responsibility-weighted ML+BS combination), CryptoBacktester extended with combined predictions, trainer fits stacker alongside Platt/Venn-ABERS (saves dirichlet_stacker.json), model loads stacker and combines ML+BS in predict_full() (model_type crypto_ml_stacked), factory subscribes stacker to settlement bus for online weight updates, validation script (scripts/validate_dirichlet.py), +51 tests

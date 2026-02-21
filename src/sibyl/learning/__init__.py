@@ -1,5 +1,6 @@
 """Online learning: Bayesian calibration, drift detection, settlement bus."""
 
+from sibyl.learning.dirichlet_stacker import DirichletStacker
 from sibyl.learning.economics_refit_trigger import EconomicsRefitTrigger
 from sibyl.learning.elo_refit_trigger import EloRefitTrigger
 from sibyl.learning.feature_drift import PCADriftDetector
@@ -9,6 +10,7 @@ from sibyl.learning.venn_abers import VennAbersCalibrator
 
 __all__ = [
     "BayesianRefitTrigger",
+    "DirichletStacker",
     "EconomicsRefitTrigger",
     "EloRefitTrigger",
     "PCADriftDetector",

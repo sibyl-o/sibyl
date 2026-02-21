@@ -71,6 +71,7 @@ class CryptoPredictionModel(PredictionModel):
         self._extractor: Any = None
         self._platt: dict[str, float] | None = None
         self._venn_abers: Any = None
+        self._stacker: Any = None
         self.calibration_tracker: BayesianCalibrationTracker | None = None
 
     def load(self) -> None:
@@ -110,6 +111,15 @@ class CryptoPredictionModel(PredictionModel):
                 else:
                     self._venn_abers = None
 
+                # Load Dirichlet stacker if available
+                stacker_path = Path(self._model_dir) / "dirichlet_stacker.json"
+                if stacker_path.exists():
+                    from sibyl.learning.dirichlet_stacker import DirichletStacker
+                    self._stacker = DirichletStacker.load(stacker_path)
+                    logger.info("Dirichlet stacker loaded from %s", stacker_path)
+                else:
+                    self._stacker = None
+
                 logger.info(
                     "Crypto ML model loaded from %s (%d features)",
                     self._model_dir, len(self._feature_names),
@@ -132,6 +142,7 @@ class CryptoPredictionModel(PredictionModel):
         self._extractor = None
         self._platt = None
         self._venn_abers = None
+        self._stacker = None
 
     @property
     def is_ml(self) -> bool:
@@ -168,6 +179,20 @@ class CryptoPredictionModel(PredictionModel):
         if self._xgb_model is not None:
             result = self._predict_ml(metadata, **context)
             if result is not None:
+                # Combine with BS via Dirichlet stacker when available
+                if self._stacker is not None:
+                    bs_result = self._predict_baseline(metadata, **context)
+                    ml_prob = result["probability"]
+                    bs_prob = bs_result["probability"]
+                    combined = self._stacker.combine(
+                        {"ml": ml_prob, "bs": bs_prob},
+                        contract_id,
+                    )
+                    result["probability"] = combined
+                    result["model_type"] = "crypto_ml_stacked"
+                    result["stacker_weights"] = self._stacker.weights()
+                    result["ml_prob"] = ml_prob
+                    result["bs_prob"] = bs_prob
                 return result
             # Fall through to baseline if ML fails (e.g., no price data)
 

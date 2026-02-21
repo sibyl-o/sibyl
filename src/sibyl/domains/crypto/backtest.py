@@ -22,6 +22,7 @@ import pandas as pd
 from sibyl.domains.crypto.data.store import CryptoDataStore
 from sibyl.domains.crypto.features.extractor import CryptoFeatureExtractor
 from sibyl.domains.crypto.model import _normal_cdf
+from sibyl.learning.dirichlet_stacker import DirichletStacker
 
 logger = logging.getLogger(__name__)
 
@@ -88,6 +89,13 @@ class BacktestResult:
     # Aggregated predictions for calibration analysis
     all_ml_preds: list[float] = field(default_factory=list)
     all_labels: list[int] = field(default_factory=list)
+    # Combined (Dirichlet stacker) predictions
+    all_combined_preds: list[float] = field(default_factory=list)
+    all_baseline_preds: list[float] = field(default_factory=list)
+    combined_brier: float = 0.0
+    combined_accuracy: float = 0.0
+    combined_auc: float = 0.0
+    combined_kelly_roi: dict[float, float] = field(default_factory=dict)
 
     @property
     def ml_beats_baseline(self) -> bool:
@@ -200,6 +208,7 @@ class CryptoBacktester:
         result = BacktestResult()
         all_ml_preds: list[float] = []
         all_baseline_preds: list[float] = []
+        all_combined_preds: list[float] = []
         all_labels: list[int] = []
 
         test_start = datetime(start_year, 1, 1, tzinfo=UTC)
@@ -251,6 +260,26 @@ class CryptoBacktester:
                 for _, row in test_df.iterrows()
             ])
 
+            # Dirichlet stacker: fit on training data, evaluate on test data
+            stacker = DirichletStacker(expert_names=["ml", "bs"])
+            train_ml_probs = model.predict_proba(X_train)[:, 1]
+            train_bs_probs = np.array([
+                self._baseline_predict(row)
+                for _, row in train_df.iterrows()
+            ])
+            stacker.fit(
+                {"ml": train_ml_probs.tolist(), "bs": train_bs_probs.tolist()},
+                y_train.tolist(),
+            )
+
+            combined_probs = np.array([
+                stacker.combine(
+                    {"ml": float(ml_p), "bs": float(bs_p)},
+                    f"bt-{current.strftime('%Y%m')}-{idx}",
+                )
+                for idx, (ml_p, bs_p) in enumerate(zip(ml_probs, baseline_probs))
+            ])
+
             # Period metrics
             period = BacktestPeriod(
                 start=current,
@@ -270,6 +299,7 @@ class CryptoBacktester:
 
             all_ml_preds.extend(ml_probs.tolist())
             all_baseline_preds.extend(baseline_probs.tolist())
+            all_combined_preds.extend(combined_probs.tolist())
             all_labels.extend(y_test.tolist())
 
             logger.info(
@@ -285,10 +315,13 @@ class CryptoBacktester:
             y_all = np.array(all_labels)
             ml_all = np.array(all_ml_preds)
             bl_all = np.array(all_baseline_preds)
+            cb_all = np.array(all_combined_preds)
 
             result.n_total = len(y_all)
             result.all_ml_preds = all_ml_preds
             result.all_labels = all_labels
+            result.all_baseline_preds = all_baseline_preds
+            result.all_combined_preds = all_combined_preds
             result.ml_accuracy = float(accuracy_score(y_all, (ml_all >= 0.5).astype(int)))
             result.ml_brier = float(brier_score_loss(y_all, ml_all))
             result.ml_auc = float(roc_auc_score(y_all, ml_all))
@@ -297,14 +330,22 @@ class CryptoBacktester:
             )
             result.baseline_brier = float(brier_score_loss(y_all, bl_all))
 
+            # Combined (Dirichlet stacker) aggregate metrics
+            result.combined_accuracy = float(
+                accuracy_score(y_all, (cb_all >= 0.5).astype(int))
+            )
+            result.combined_brier = float(brier_score_loss(y_all, cb_all))
+            result.combined_auc = float(roc_auc_score(y_all, cb_all))
+
             for frac in kelly_fractions:
                 result.kelly_roi[frac] = self._kelly_roi(ml_all, y_all, frac)
+                result.combined_kelly_roi[frac] = self._kelly_roi(cb_all, y_all, frac)
 
         logger.info(
             "Backtest complete: %d periods, %d samples, "
-            "ML brier=%.4f vs baseline=%.4f, ML beats baseline=%s",
+            "ML brier=%.4f, BS brier=%.4f, combined brier=%.4f",
             len(result.periods), result.n_total,
-            result.ml_brier, result.baseline_brier, result.ml_beats_baseline,
+            result.ml_brier, result.baseline_brier, result.combined_brier,
         )
         return result
 

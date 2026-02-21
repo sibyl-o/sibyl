@@ -15,6 +15,10 @@ uv run pytest tests/unit/domains/nhl/features/ -q
 uv run pytest tests/unit/learning/ -o "addopts=" -q
 uv run pytest tests/unit/domains/mlb/test_ratings.py -o "addopts=" -q
 uv run pytest tests/unit/domains/nhl/test_ratings.py -o "addopts=" -q
+uv run pytest tests/unit/domains/shared/ -o "addopts=" -q
+uv run pytest tests/unit/cli/test_factory_learning.py -o "addopts=" -q
+uv run pytest tests/unit/risk/test_feature_health_pca.py -o "addopts=" -q
+uv run pytest tests/unit/execution/test_microprice.py -o "addopts=" -q
 
 # Single test file
 uv run pytest tests/unit/trading/test_strategy.py -v
@@ -54,7 +58,8 @@ uv run sibyl train crypto                 # Train crypto model (v6: 36 features 
 uv run sibyl train crypto --tune          # Train with hyperparameter grid search
 uv run sibyl train crypto --mlflow --experiment my-exp  # Train with MLflow tracking
 uv run sibyl train crypto --include-fg    # Include Fear & Greed features (opt-in)
-uv run sibyl backtest crypto              # Walk-forward backtest
+uv run sibyl backtest crypto              # Walk-forward backtest (includes Dirichlet combined)
+uv run python scripts/validate_dirichlet.py  # Validate Dirichlet stacking vs ML-only and BS-only
 uv run sibyl flow crypto-data --assets BTC,ETH  # Prefect: parallel data fetch
 uv run sibyl flow crypto-train --val-year 2025  # Prefect: fetch → train → evaluate
 uv run sibyl flow crypto-daily            # Prefect: daily fetch + conditional retrain

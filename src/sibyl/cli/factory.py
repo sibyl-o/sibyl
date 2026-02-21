@@ -536,6 +536,16 @@ def create_live_trader(
         domain_names, alert_manager=alert_manager,
     )
 
+    # Subscribe Dirichlet stacker to settlement bus for online weight updates
+    if "crypto" in domain_names:
+        crypto_plugin = registry._plugins.get("crypto")
+        if crypto_plugin is not None:
+            _crypto_model = getattr(crypto_plugin, "_model", None)
+            _stacker = getattr(_crypto_model, "_stacker", None) if _crypto_model else None
+            if _stacker is not None:
+                settlement_bus.subscribe(_stacker)
+                logger.info("Dirichlet stacker subscribed to settlement bus")
+
     # Wire calibration drift gate into risk manager
     drift_gate = None
     for sub in learning_subscribers:

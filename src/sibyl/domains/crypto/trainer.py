@@ -238,6 +238,10 @@ class CryptoModelTrainer:
         # Venn-ABERS conformal calibration: prediction intervals
         venn_abers = self._fit_venn_abers(y_pred_proba, y_val)
 
+        # Dirichlet stacker: ML + BS combination weights
+        bs_val_probs = self._compute_bs_validation_probs(val_df)
+        dirichlet_stacker = self._fit_dirichlet_stacker(y_pred_proba, bs_val_probs, y_val)
+
         metrics = {
             "accuracy": float(accuracy_score(y_val, y_pred)),
             "auc": float(roc_auc_score(y_val, y_pred_proba)),
@@ -271,7 +275,10 @@ class CryptoModelTrainer:
                 logger.warning("MLflow logging failed", exc_info=True)
 
         # Save model
-        self._save_model(model, pruned_features, metrics, platt_params, importance, venn_abers)
+        self._save_model(
+            model, pruned_features, metrics, platt_params,
+            importance, venn_abers, dirichlet_stacker,
+        )
 
         # Log artifacts to MLflow
         if tracker is not None:
@@ -296,22 +303,22 @@ class CryptoModelTrainer:
             Fold 1: train up to val_year-2, val on val_year-1
             Fold 2: train up to val_year-1, val on val_year
 
-        Returns best hyperparameters by mean AUC.
+        Returns best hyperparameters by mean Brier score (lower is better).
         """
         import xgboost as xgb
-        from sklearn.metrics import roc_auc_score
+        from sklearn.metrics import brier_score_loss
 
         fold_years = [val_year - 1, val_year]
         keys = list(_PARAM_GRID.keys())
         grid_values: list[list[int | float]] = [_PARAM_GRID[k] for k in keys]
         combos = list(itertools.product(*grid_values))
 
-        best_auc = -1.0
+        best_brier = float("inf")
         best_params: dict[str, Any] = {}
 
         for combo in combos:
             override = dict(zip(keys, combo))
-            fold_aucs = []
+            fold_briers: list[float] = []
 
             for fold_val_year in fold_years:
                 fold_val_start = pd.Timestamp(datetime(fold_val_year, 1, 1, tzinfo=UTC))
@@ -348,18 +355,18 @@ class CryptoModelTrainer:
 
                 proba = model.predict_proba(X_v)[:, 1]
                 try:
-                    auc = roc_auc_score(y_v, proba)
-                    fold_aucs.append(auc)
+                    brier = brier_score_loss(y_v, proba)
+                    fold_briers.append(brier)
                 except ValueError:
                     pass
 
-            if fold_aucs:
-                mean_auc = np.mean(fold_aucs)
-                if mean_auc > best_auc:
-                    best_auc = mean_auc
+            if fold_briers:
+                mean_brier = float(np.mean(fold_briers))
+                if mean_brier < best_brier:
+                    best_brier = mean_brier
                     best_params = override
 
-        logger.info("Grid search best AUC=%.4f with params=%s", best_auc, best_params)
+        logger.info("Grid search best Brier=%.4f with params=%s", best_brier, best_params)
         return best_params
 
     def _generate_samples(
@@ -562,6 +569,7 @@ class CryptoModelTrainer:
                 row["as_of"] = as_of
                 row["asset"] = asset
                 row["strike"] = strike
+                row["spot"] = current_price
                 row["expiry_days"] = days
 
                 rows.append(row)
@@ -684,6 +692,7 @@ class CryptoModelTrainer:
                     row["as_of"] = as_of
                     row["asset"] = asset
                     row["strike"] = strike
+                    row["spot"] = current_price
                     row["expiry_days"] = days
 
                     rows.append(row)
@@ -754,6 +763,65 @@ class CryptoModelTrainer:
             logger.warning("Venn-ABERS calibration failed, skipping", exc_info=True)
             return None
 
+    def _compute_bs_validation_probs(
+        self,
+        val_df: pd.DataFrame,
+    ) -> np.ndarray:
+        """Compute Black-Scholes N(d2) for each validation sample.
+
+        Requires 'spot', 'strike', and 'expiry_days' columns in val_df.
+        """
+        from sibyl.domains.crypto.model import _normal_cdf
+
+        probs = []
+        for _, row in val_df.iterrows():
+            spot = row.get("spot", 0)
+            strike = row.get("strike", 0)
+            days = row.get("expiry_days", 7)
+
+            if spot <= 0 or strike <= 0 or days <= 0:
+                probs.append(0.5)
+                continue
+
+            tte = days / 365.25
+            vol = 0.65  # Approximate BTC annualized vol
+            r = 0.045
+
+            d2 = (math.log(spot / strike) + (r - 0.5 * vol**2) * tte) / (
+                vol * math.sqrt(tte)
+            )
+            probs.append(max(0.01, min(0.99, _normal_cdf(d2))))
+
+        return np.array(probs)
+
+    def _fit_dirichlet_stacker(
+        self,
+        ml_probs: np.ndarray,
+        bs_probs: np.ndarray,
+        y_val: np.ndarray,
+    ) -> Any | None:
+        """Fit Dirichlet stacker on ML + BS validation predictions.
+
+        Returns a DirichletStacker, or None if fitting fails.
+        """
+        try:
+            from sibyl.learning.dirichlet_stacker import DirichletStacker
+
+            stacker = DirichletStacker(expert_names=["ml", "bs"])
+            stacker.fit(
+                {"ml": ml_probs.tolist(), "bs": bs_probs.tolist()},
+                [int(v) for v in y_val.tolist()],
+            )
+            w = stacker.weights()
+            logger.info(
+                "Dirichlet stacker fitted on %d samples (ml=%.3f, bs=%.3f)",
+                len(y_val), w["ml"], w["bs"],
+            )
+            return stacker
+        except Exception:
+            logger.warning("Dirichlet stacker fitting failed, skipping", exc_info=True)
+            return None
+
     def _save_model(
         self,
         model: Any,
@@ -762,6 +830,7 @@ class CryptoModelTrainer:
         platt_params: dict[str, float] | None = None,
         feature_importance: dict[str, float] | None = None,
         venn_abers: Any | None = None,
+        dirichlet_stacker: Any | None = None,
     ) -> None:
         """Save model artifacts to output directory."""
         self._output_dir.mkdir(parents=True, exist_ok=True)
@@ -799,5 +868,11 @@ class CryptoModelTrainer:
             venn_path = self._output_dir / "venn_abers.json"
             venn_abers.save(venn_path)
             logger.info("Venn-ABERS calibrator saved to %s", venn_path)
+
+        # Save Dirichlet stacker
+        if dirichlet_stacker is not None:
+            stacker_path = self._output_dir / "dirichlet_stacker.json"
+            dirichlet_stacker.save(stacker_path)
+            logger.info("Dirichlet stacker saved to %s", stacker_path)
 
         logger.info("Model saved to %s", self._output_dir)
