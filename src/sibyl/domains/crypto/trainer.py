@@ -249,12 +249,48 @@ class CryptoModelTrainer:
                     len(pruned_features), best_iteration + 1, params["n_estimators"],
                 )
 
+        # Train ensemble: 4 additional seeds (primary seed 42 is already trained)
+        ensemble_seeds = [43, 44, 45, 46]
+        ensemble_models = []
+        # Determine which training arrays to use (pruned or original)
+        pruning_happened = min_feature_importance > 0 and len(pruned_features) < len(feature_cols)
+        if pruning_happened:
+            pruned_idx = [feature_cols.index(f) for f in pruned_features]
+            _X_train_ens = X_train[:, pruned_idx]
+            _X_val_es_ens = X_val_es[:, pruned_idx]
+        else:
+            _X_train_ens = X_train
+            _X_val_es_ens = X_val_es
+
+        for seed in ensemble_seeds:
+            ens_model = xgb.XGBClassifier(
+                **params,
+                early_stopping_rounds=15,
+                eval_metric="logloss",
+                random_state=seed,
+            )
+            ens_model.fit(
+                _X_train_ens, y_train,
+                sample_weight=weights,
+                eval_set=[(_X_val_es_ens, y_val_es)],
+                verbose=False,
+            )
+            ensemble_models.append((seed, ens_model))
+
+        logger.info(
+            "Ensemble: trained %d additional models (seeds %s)",
+            len(ensemble_models), ensemble_seeds,
+        )
+
         # Evaluate on val_cal (held out from early stopping)
         y_pred_proba_cal = model.predict_proba(X_val_cal)[:, 1]
         y_pred_cal = (y_pred_proba_cal >= 0.5).astype(int)
 
-        # Platt calibration on val_cal (never seen during ES)
+        # Platt calibration on val_cal (never seen during ES) — kept for backward compat
         platt_params = self._fit_platt(y_pred_proba_cal, y_val_cal)
+
+        # Beta calibration on val_cal (3-param, strictly more expressive than Platt)
+        beta_cal = self._fit_beta_calibration(y_pred_proba_cal, y_val_cal)
 
         # Venn-ABERS conformal calibration on val_cal
         venn_abers = self._fit_venn_abers(y_pred_proba_cal, y_val_cal)
@@ -302,7 +338,8 @@ class CryptoModelTrainer:
         # Save model
         self._save_model(
             model, pruned_features, metrics, platt_params,
-            importance, venn_abers, dirichlet_stacker,
+            importance, venn_abers, dirichlet_stacker, beta_cal,
+            ensemble_models,
         )
 
         # Log artifacts to MLflow
@@ -788,6 +825,26 @@ class CryptoModelTrainer:
             logger.warning("Venn-ABERS calibration failed, skipping", exc_info=True)
             return None
 
+    def _fit_beta_calibration(
+        self,
+        y_pred_proba: np.ndarray,
+        y_val: np.ndarray,
+    ) -> Any | None:
+        """Fit 3-param beta calibration on validation predictions.
+
+        Returns a BetaCalibrator, or None if fitting fails.
+        """
+        try:
+            from sibyl.learning.beta_calibration import BetaCalibrator
+
+            cal = BetaCalibrator()
+            cal.fit(y_pred_proba.tolist(), [int(v) for v in y_val.tolist()])
+            logger.info("Beta calibrator fitted on %d samples", len(y_val))
+            return cal
+        except Exception:
+            logger.warning("Beta calibration failed, skipping", exc_info=True)
+            return None
+
     def _compute_bs_validation_probs(
         self,
         val_df: pd.DataFrame,
@@ -856,13 +913,28 @@ class CryptoModelTrainer:
         feature_importance: dict[str, float] | None = None,
         venn_abers: Any | None = None,
         dirichlet_stacker: Any | None = None,
+        beta_cal: Any | None = None,
+        ensemble_models: list[tuple[int, Any]] | None = None,
     ) -> None:
         """Save model artifacts to output directory."""
         self._output_dir.mkdir(parents=True, exist_ok=True)
 
-        # Save XGBoost model
+        # Save XGBoost model (primary, seed 42)
         model_path = self._output_dir / "model.json"
         model.save_model(str(model_path))
+
+        # Save ensemble models (additional seeds)
+        if ensemble_models:
+            # Also save primary as model_seed_42.json for consistent naming
+            model.save_model(str(self._output_dir / "model_seed_42.json"))
+            for seed, ens_model in ensemble_models:
+                ens_path = self._output_dir / f"model_seed_{seed}.json"
+                ens_model.save_model(str(ens_path))
+            logger.info(
+                "Ensemble saved: %d models (seeds 42, %s)",
+                len(ensemble_models) + 1,
+                ", ".join(str(s) for s, _ in ensemble_models),
+            )
 
         # Save feature names
         features_path = self._output_dir / "features.json"
@@ -893,6 +965,12 @@ class CryptoModelTrainer:
             venn_path = self._output_dir / "venn_abers.json"
             venn_abers.save(venn_path)
             logger.info("Venn-ABERS calibrator saved to %s", venn_path)
+
+        # Save beta calibrator
+        if beta_cal is not None:
+            beta_path = self._output_dir / "beta_cal.json"
+            beta_cal.save(beta_path)
+            logger.info("Beta calibrator saved to %s", beta_path)
 
         # Save Dirichlet stacker
         if dirichlet_stacker is not None:

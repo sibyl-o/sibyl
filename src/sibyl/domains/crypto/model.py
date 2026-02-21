@@ -70,8 +70,10 @@ class CryptoPredictionModel(PredictionModel):
         self._feature_names: list[str] = []
         self._extractor: Any = None
         self._platt: dict[str, float] | None = None
+        self._beta_cal: Any = None
         self._venn_abers: Any = None
         self._stacker: Any = None
+        self._ensemble_models: list[Any] = []
         self.calibration_tracker: BayesianCalibrationTracker | None = None
 
     def load(self) -> None:
@@ -102,6 +104,16 @@ class CryptoPredictionModel(PredictionModel):
                         self._platt["coef"], self._platt["intercept"],
                     )
 
+                # Load beta calibration (preferred over Platt)
+                beta_path = Path(self._model_dir) / "beta_cal.json"
+                if beta_path.exists():
+                    from sibyl.learning.beta_calibration import BetaCalibrator
+                    self._beta_cal = BetaCalibrator.load(beta_path)
+                    logger.info(
+                        "Beta calibration loaded (a=%.4f, b=%.4f, c=%.4f)",
+                        self._beta_cal.a, self._beta_cal.b, self._beta_cal.c,
+                    )
+
                 # Load Venn-ABERS calibrator if available
                 venn_path = Path(self._model_dir) / "venn_abers.json"
                 if venn_path.exists():
@@ -119,6 +131,17 @@ class CryptoPredictionModel(PredictionModel):
                     logger.info("Dirichlet stacker loaded from %s", stacker_path)
                 else:
                     self._stacker = None
+
+                # Load ensemble models (seeds 42-46)
+                self._ensemble_models = []
+                for seed in [42, 43, 44, 45, 46]:
+                    ens_path = Path(self._model_dir) / f"model_seed_{seed}.json"
+                    if ens_path.exists():
+                        ens = xgb.XGBClassifier()
+                        ens.load_model(str(ens_path))
+                        self._ensemble_models.append(ens)
+                if len(self._ensemble_models) >= 2:
+                    logger.info("Ensemble loaded: %d models", len(self._ensemble_models))
 
                 logger.info(
                     "Crypto ML model loaded from %s (%d features)",
@@ -141,8 +164,10 @@ class CryptoPredictionModel(PredictionModel):
         self._feature_names = []
         self._extractor = None
         self._platt = None
+        self._beta_cal = None
         self._venn_abers = None
         self._stacker = None
+        self._ensemble_models = []
 
     @property
     def is_ml(self) -> bool:
@@ -233,10 +258,19 @@ class CryptoPredictionModel(PredictionModel):
         # Replace remaining NaNs with 0 for XGBoost
         X = np.nan_to_num(X, nan=0.0)
 
-        prob = float(self._xgb_model.predict_proba(X)[0, 1])
+        # Ensemble prediction: average probabilities across all seed models
+        ensemble_std = None
+        if len(self._ensemble_models) >= 2:
+            ens_probs = [float(m.predict_proba(X)[0, 1]) for m in self._ensemble_models]
+            prob = float(np.mean(ens_probs))
+            ensemble_std = float(np.std(ens_probs))
+        else:
+            prob = float(self._xgb_model.predict_proba(X)[0, 1])
 
-        # Apply Platt calibration if available
-        if self._platt is not None:
+        # Apply calibration: beta cal (preferred) > Platt (legacy fallback)
+        if self._beta_cal is not None:
+            prob = self._beta_cal.transform(prob)
+        elif self._platt is not None:
             prob_clipped = max(1e-7, min(1.0 - 1e-7, prob))
             logit = math.log(prob_clipped / (1.0 - prob_clipped))
             calibrated = 1.0 / (
@@ -280,7 +314,7 @@ class CryptoPredictionModel(PredictionModel):
         spot = self._spot_prices.get(asset, 0.0)
         tte = self._time_to_expiry(metadata)
 
-        return {
+        result = {
             "probability": prob,
             "confidence": confidence,
             "prob_lower": prob_lower,
@@ -294,6 +328,10 @@ class CryptoPredictionModel(PredictionModel):
             "top_features": top_features,
             "n_features": len(self._feature_names),
         }
+        if ensemble_std is not None:
+            result["ensemble_std"] = round(ensemble_std, 6)
+            result["ensemble_uncertainty"] = round(ensemble_std, 6)
+        return result
 
     def _predict_baseline(
         self, metadata: ContractMetadata, **context: Any

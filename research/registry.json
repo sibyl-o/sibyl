@@ -42,7 +42,7 @@
   "autoencoder-drift": {
     "title": "Autoencoder OOD Detection",
     "category": "drift",
-    "status": "implementing",
+    "status": "proposed",
     "priority": 2,
     "effort": "medium",
     "ev_impact": "significant",
@@ -195,8 +195,8 @@
     "notes_file": "research/papers/beta-calibration.md",
     "proposed_at": "2026-02-20T00:00:00+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-02-20T00:00:00+00:00",
+    "implemented_in_session": "B5",
     "benchmark": null
   },
   "black-litterman": {
@@ -1356,7 +1356,7 @@
   "venn-abers": {
     "title": "Venn-ABERS Calibration",
     "category": "calibration",
-    "status": "implementing",
+    "status": "implemented",
     "priority": 2,
     "effort": "low",
     "ev_impact": "moderate",
@@ -1401,8 +1401,8 @@
     "notes_file": "research/papers/venn-abers.md",
     "proposed_at": "2026-02-20T00:00:00+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-02-20",
+    "implemented_in_session": "B3",
     "benchmark": null
   },
   "wasserstein-kelly": {

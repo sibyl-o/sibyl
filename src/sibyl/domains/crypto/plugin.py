@@ -7,10 +7,12 @@ Handles BTC/ETH binary contracts on Kalshi prediction markets.
 from __future__ import annotations
 
 import logging
+import math
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from sibyl.domains.base import ContractMetadata, ContractParser, DomainPlugin, PredictionModel
+from sibyl.domains.crypto.correlation import EWMACorrelationTracker
 from sibyl.domains.crypto.parser import CryptoContractParser
 
 if TYPE_CHECKING:
@@ -33,6 +35,7 @@ class CryptoDomainPlugin(DomainPlugin):
         self._parser = CryptoContractParser()
         self._model: PredictionModel | None = None
         self._price_service = price_service
+        self._correlation_tracker = EWMACorrelationTracker()
 
     @property
     def name(self) -> str:
@@ -67,6 +70,26 @@ class CryptoDomainPlugin(DomainPlugin):
         cross_prices = self._price_service.get_prices(cross_asset)
         if not cross_prices.empty:
             ctx["cross_asset_prices"] = cross_prices
+
+            # Update EWMA correlation tracker with latest log returns
+            if len(prices) >= 2 and len(cross_prices) >= 2:
+                asset_ret = math.log(
+                    float(prices["close"].iloc[-1])
+                    / float(prices["close"].iloc[-2])
+                )
+                cross_ret = math.log(
+                    float(cross_prices["close"].iloc[-1])
+                    / float(cross_prices["close"].iloc[-2])
+                )
+                # Canonical order: BTC first, ETH second
+                if asset == "BTC":
+                    self._correlation_tracker.update(asset_ret, cross_ret)
+                else:
+                    self._correlation_tracker.update(cross_ret, asset_ret)
+
+                corr = self._correlation_tracker.correlation
+                if corr is not None:
+                    ctx["cross_asset_correlation"] = corr
 
         # Supplementary data (gracefully empty if not available)
         ctx["funding_rates"] = self._price_service.get_funding_rates(asset)

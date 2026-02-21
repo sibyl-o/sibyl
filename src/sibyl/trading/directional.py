@@ -96,6 +96,11 @@ class DirectionalConfig(StrategyConfig):
     # doesn't provide calibration_n or Venn-ABERS intervals.
     default_n_effective: float = 250.0
 
+    # Cross-asset correlation scaling: when correlation exceeds threshold,
+    # scale Kelly down linearly to min_scale at correlation=1.0.
+    correlation_scale_threshold: float = 0.85
+    correlation_min_scale: float = 0.3
+
 
 @dataclass
 class CachedPrediction:
@@ -763,6 +768,19 @@ class DirectionalStrategy(TradingStrategy):
         edge = abs(p - c)
         n_eff = self._get_n_effective(full_output)
         kelly_raw = self._apply_shrinkage(kelly_raw, edge, n_eff)
+
+        if kelly_raw <= 0:
+            return 0
+
+        # Cross-asset correlation scaling: reduce Kelly when assets are highly correlated
+        corr = full_output.get("cross_asset_correlation") if full_output else None
+        if corr is not None and abs(corr) > self._config.correlation_scale_threshold:
+            corr_scale = max(
+                self._config.correlation_min_scale,
+                1.0 - (abs(corr) - self._config.correlation_scale_threshold)
+                / (1.0 - self._config.correlation_scale_threshold),
+            )
+            kelly_raw *= corr_scale
 
         if kelly_raw <= 0:
             return 0

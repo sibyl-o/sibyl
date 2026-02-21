@@ -490,6 +490,9 @@ class MLBModelTrainer:
         win_probs_va = win_prob_model.predict_proba(X_val_cal_final)[:, 1]
         venn_abers = self._fit_venn_abers(win_probs_va, y_val_cal["home_win"].values)
 
+        # Fit beta calibration (3-param) on val_cal predictions
+        beta_cal = self._fit_beta_calibration(win_probs_va, y_val_cal["home_win"].values)
+
         if tune:
             metrics["tuned_params"] = best_params
 
@@ -528,6 +531,10 @@ class MLBModelTrainer:
         # Save Venn-ABERS calibrator
         if venn_abers is not None:
             venn_abers.save(self.output_dir / "venn_abers.json")
+
+        # Save beta calibrator
+        if beta_cal is not None:
+            beta_cal.save(self.output_dir / "beta_cal.json")
 
         spread_rmse = metrics["spread_rmse"]
         total_rmse = metrics["total_rmse"]
@@ -582,6 +589,26 @@ class MLBModelTrainer:
             return cal
         except Exception:
             logger.warning("Venn-ABERS calibration failed, skipping", exc_info=True)
+            return None
+
+    def _fit_beta_calibration(
+        self,
+        y_pred_proba: np.ndarray,
+        y_val: np.ndarray,
+    ) -> Any | None:
+        """Fit 3-param beta calibration on validation predictions.
+
+        Returns a BetaCalibrator, or None if fitting fails.
+        """
+        try:
+            from sibyl.learning.beta_calibration import BetaCalibrator
+
+            cal = BetaCalibrator()
+            cal.fit(y_pred_proba.tolist(), [int(v) for v in y_val.tolist()])
+            logger.info("Beta calibrator fitted on %d samples", len(y_val))
+            return cal
+        except Exception:
+            logger.warning("Beta calibration failed, skipping", exc_info=True)
             return None
 
     def _train_three_models(

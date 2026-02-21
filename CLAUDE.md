@@ -37,7 +37,7 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 |--------|---------|
 | `src/sibyl/markets/` | MarketClient ABC, Order, Position, OrderBook, paper client |
 | `src/sibyl/trading/` | Strategies (directional, market maker, hybrid, arbitrage, stat arb) |
-| `src/sibyl/risk/` | Kill switch, drawdown, position limits, feature health, risk manager |
+| `src/sibyl/risk/` | Kill switch, drawdown, position limits, feature health, liquidity gate, risk manager |
 | `src/sibyl/execution/` | Trade executor, live trader, reconciliation, price feed, microprice estimator |
 | `src/sibyl/monitoring/` | PnL tracker, trade logger, alert manager, calibration, performance report |
 | `src/sibyl/agents/` | Trading validator, portfolio monitor, execution auditor |
@@ -59,7 +59,7 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | `src/sibyl/domains/nhl/` | NHL domain: plugin, parser, XGBoost model (win/puck_line/total), trainer, 7 sub-extractors (~80 features), DB (5 tables), NHL Stats API fetcher, ingestion |
 | `src/sibyl/domains/nhl/features/` | 80+ feature extractor: goaltending (22), offense (19), defense (18), situational (21), momentum (12), matchup (17), market (20) |
 | `src/sibyl/domains/nhl/data/` | NHL Stats API client (api-web.nhle.com, no auth), ingestion pipeline (delete-season-then-insert) |
-| `src/sibyl/learning/` | Online learning: SettlementBus (pub/sub), BayesianCalibrationTracker (Beta posteriors per decile), CalibrationDriftDetector (ADWIN from River), PerModelTracker (per-domain metrics), BayesianRefitTrigger + EloRefitTrigger + EconomicsRefitTrigger (model refit recommendations), VennAbersCalibrator (conformal prediction intervals via PAVA), PCADriftDetector (feature distribution shift via SVD reconstruction error), DirichletStacker (responsibility-weighted ML+BS combination). B3 wired into production: factory creates SettlementBus + subscribers, DriftGate in RiskManager, PCA in FeatureHealthChecker, Venn-ABERS intervals in domain model output, DirichletStacker in crypto model + settlement bus |
+| `src/sibyl/learning/` | Online learning: SettlementBus (pub/sub), BayesianCalibrationTracker (Beta posteriors per decile), CalibrationDriftDetector (ADWIN from River), PerModelTracker (per-domain metrics), BayesianRefitTrigger + EloRefitTrigger + EconomicsRefitTrigger (model refit recommendations), VennAbersCalibrator (conformal prediction intervals via PAVA), PCADriftDetector (feature distribution shift via SVD reconstruction error), DirichletStacker (responsibility-weighted ML+BS combination), BetaCalibrator (3-param beta calibration, Kull et al. 2017). B3 wired into production: factory creates SettlementBus + subscribers, DriftGate in RiskManager, PCA in FeatureHealthChecker, Venn-ABERS intervals in domain model output, DirichletStacker in crypto model + settlement bus |
 | `src/sibyl/trading/_legacy_parsing.py` | Extracted NFL regex parsing for backwards compat |
 | `src/sibyl/models/` | Local model registry (JSON-backed catalog, lifecycle management, CLI commands) |
 | `src/sibyl/research/` | Research registry (JSON-backed ML enhancement tracker, 33 items across 9 categories, CLI commands) |
@@ -74,7 +74,7 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 
 - `TradingStrategy` (ABC) → `DirectionalStrategy`, `MarketMaker`, `HybridStrategy`, `ArbitrageStrategy`, `StatArbStrategy`
 - `MarketClient` (ABC) → `KalshiClient`, `PolymarketClient` (live), `PaperMarketClient` (sim)
-- `RiskManager.check_signal()` — gates ALL signals through risk hierarchy
+- `RiskManager.check_signal()` — gates ALL signals through risk hierarchy: FeatureHealth → LiquidityGate → KillSwitch → DriftGate → PositionLimits
 - `LiveTrader.run()` — main async orchestration loop (systemd watchdog, SIGTERM/SIGUSR1 handlers)
 - `DomainPlugin` (ABC) → `NFLDomainPlugin`, `CryptoDomainPlugin`, `EconomicsDomainPlugin`, `MLBDomainPlugin`, `NHLDomainPlugin`
 - `PredictionModel` (ABC) → `NFLPredictionModel` (XGBoost game-level), `NFLFuturesModel` (Elo+MC), `CryptoPredictionModel` (XGBoost ML + BS fallback, Platt calibration, Dirichlet stacking), `EconomicsPredictionModel` (rule-based, FRED data), `MLBPredictionModel` (XGBoost win/spread/total), `NHLPredictionModel` (XGBoost win/puck_line/total)
@@ -106,6 +106,9 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 - `CalibrationDriftDetector` — ADWIN-based drift monitor, latches `is_drifting` when error distribution shifts
 - `DriftGate` — risk layer that scales position sizes to 0.5x when calibration drift is detected
 - `DirichletStacker` — responsibility-weighted combination of ML + BS expert predictions, online weight updates via settlement bus
+- `BetaCalibrator` — 3-parameter beta calibration (Kull et al. 2017): `calibrated(p) = 1/(1 + 1/(exp(c)·p^a·(1-p)^b))`, fit via Nelder-Mead, all 5 domains
+- `LiquidityGate` — pre-trade risk layer: hard-block on wide spreads (>15%) or thin books (<10 contracts), soft-scale (0.5x) on moderate spreads (8-15%)
+- `EWMACorrelationTracker` — RiskMetrics EWMA cross-asset correlation (BTC↔ETH), λ=0.94, feeds into Kelly sizing scaling when |corr| > 0.85
 
 ## Prices
 
@@ -184,14 +187,14 @@ Dev: pytest, ruff, mypy
 - nflfastR writes R `logical` → PostgreSQL `boolean` (not int) — UNION queries must match types
 - All R scripts use delete-season-then-insert pattern for idempotent loads
 
-## Stats (Sessions 1-35 + B1-B6)
+## Stats (Sessions 1-35 + B1-B7)
 
-- 185 source files (175 Python + 7 R + 3 SQL) + 22 deploy files, ~47.0K LOC src, ~43.4K LOC tests
-- 2918 unit tests + 58 integration tests (all passing, 4 skipped)
+- 188 source files (178 Python + 7 R + 3 SQL) + 22 deploy files, ~47.6K LOC src, ~44.3K LOC tests
+- 3027 tests (3023 passed, 4 skipped)
 - Integration tests excluded by default (`addopts`), opt-in via `uv run pytest -m integration`
 - ruff src/ tests/: 0 errors
-- 5 domains: NFL (19 DB tables + 1 view, XGBoost), Crypto (BS baseline + XGBoost + Platt + DirichletStacker, parquet store), Economics (rule-based, FRED), MLB (6 DB tables, XGBoost win/spread/total, ~80 features), NHL (5 DB tables, XGBoost win/puck_line/total, ~80+ features, 7 sub-extractors)
-- Trained models: NFL v4 (92 features, 62.5% win acc, 0.677 AUC), Crypto v6 (36 features, 80.78% acc, 0.893 AUC) — production
+- 5 domains: NFL (19 DB tables + 1 view, XGBoost + 5-seed ensemble), Crypto (BS baseline + XGBoost + 5-seed ensemble + beta calibration + DirichletStacker, parquet store, EWMA correlation tracker), Economics (rule-based, FRED), MLB (6 DB tables, XGBoost win/spread/total + beta calibration, ~80 features), NHL (5 DB tables, XGBoost win/puck_line/total + beta calibration, ~80+ features, 7 sub-extractors)
+- Trained models: NFL v3 (418 features, 61.8% win acc, 0.661 AUC), Crypto v6 (36 features, 80.78% acc, 0.893 AUC) — production
 - Production infra: 9 systemd units, deploy hook, 3 bootstrap scripts (full + crypto-only + Debian), PG tuning
 - Strategy layer: domain-agnostic via DomainRegistry routing + domain context injection
 - Observability: signal metadata (JSONL), settlement-outcome pairing, calibration analysis (ECE), per-asset/daily P&L
@@ -199,6 +202,7 @@ Dev: pytest, ruff, mypy
 - Kelly pipeline (B4): Brier-optimized model selection, Stoikov microprice, KL-divergence bounded Kelly, Baker-McHale shrinkage, Bayesian Kelly integration over Venn-ABERS intervals
 - Dirichlet stacking (B5): responsibility-weighted ML+BS combination in crypto, backtest validation, trainer integration, online weight updates via settlement bus
 - Data leakage fixes (B6): 3-way val split (val_es/val_cal) in crypto/MLB/NHL trainers, nested CV feature pruning + ES carve-out in NFL trainer, known-limitation docstrings for MLB/NHL season-cumulative stats
+- Calibration+ensemble+risk (B7): 3-param beta calibration (Kull et al. 2017) in all 5 domains, 5-seed XGBoost ensemble (crypto+NFL) with epistemic uncertainty, pre-trade liquidity gate (spread/depth checks + soft scaling), EWMA cross-asset correlation scaling (λ=0.94) in Kelly sizing
 - Integrations: MLflow experiment tracking, DuckDB query engine, Prefect workflow orchestration (all optional)
 - Research registry: 33 ML enhancement items tracked across 4 priority phases and 9 categories, `sibyl research` CLI
 

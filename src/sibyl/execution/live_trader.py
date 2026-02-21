@@ -327,9 +327,9 @@ class LiveTrader:
         for signal in signals:
             self._signals_generated += 1
 
-            # Risk check
+            # Risk check (includes liquidity gate via order book)
             positions = await self._client.get_positions()
-            result = self._risk_manager.check_signal(signal, positions=positions)
+            result = self._risk_manager.check_signal(signal, positions=positions, orderbook=ob)
 
             if self._trade_logger:
                 self._trade_logger.log_signal(signal, result)

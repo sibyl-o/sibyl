@@ -87,14 +87,14 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 - Position retention: checkpoint positions merged into contract list on restore + refresh (prevents orphaned positions)
 - Auto-settlement: `_contract_settler` callback settles expired contracts at intrinsic value (side-aware, FIFO avg entry)
 
-## Stats (Sessions 1-35 + B1-B6)
-- 185 source files (175 Python + 7 R + 3 SQL) + 22 deploy files (in deploy/)
-- ~47.0K LOC src, ~43.4K LOC tests
-- 2918 unit tests + 58 integration tests (all passing, 4 skipped)
+## Stats (Sessions 1-35 + B1-B7)
+- 188 source files (178 Python + 7 R + 3 SQL) + 22 deploy files (in deploy/)
+- ~47.6K LOC src, ~44.3K LOC tests
+- 3027 tests (3023 passed, 4 skipped)
 - ruff: 0 errors
 - 5 domains: NFL (19 tables + 1 view, XGBoost), Crypto (BS + XGBoost + Platt + DirichletStacker, parquet), Economics (rule-based, FRED), MLB (6 tables, XGBoost, ~80 features), NHL (5 tables, XGBoost, ~80+ features)
 - Research registry: 33 ML enhancement items across 4 priority phases, `sibyl research` CLI
-- Trained models: NFL v4 (92 features, 62.5% win acc, 0.677 AUC), Crypto v6 (36 features, 80.78% acc, 0.893 AUC)
+- Trained models: NFL v3 (418 features, 61.8% win acc, 0.661 AUC), Crypto v6 (36 features, 80.78% acc, 0.893 AUC)
 - Correlation-aware Kelly sizing, FIFO mark-to-market P&L, signal immutability
 - Production deploy infra: 9 systemd units, post-receive hook, bootstraps (full + crypto-only + Debian), PG tuning
 - Crypto deploy: service decoupled from PG, config.paper-crypto.toml, bootstrap-crypto.sh (no PG/R/NFL)
@@ -117,3 +117,4 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 - **Session B5**: Dirichlet stacking — DirichletStacker class (learning/dirichlet_stacker.py, responsibility-weighted ML+BS combination), CryptoBacktester extended with combined predictions, trainer fits stacker alongside Platt/Venn-ABERS (saves dirichlet_stacker.json), model loads stacker and combines ML+BS in predict_full() (model_type crypto_ml_stacked), factory subscribes stacker to settlement bus for online weight updates, validation script (scripts/validate_dirichlet.py), +51 tests
 - **Session B6**: Data leakage fixes — 3-way val split (val_es/val_cal) in crypto/MLB/NHL trainers, NFL nested CV feature pruning + ES carve-out from penultimate season, known-limitation docstrings for season-cumulative stats, +4 tests
 - **Session B6**: Data leakage fixes — Crypto/MLB/NHL trainers: 3-way val split (val_es 60% for early stopping, val_cal 40% for calibration). NFL trainer: nested CV feature pruning (_prune_features_cv, intersection of fold survivors), ES carved from penultimate training season (not val). MLB/NHL: known-limitation docstrings for season-cumulative stats. New metrics: n_val_es/n_val_cal (crypto/MLB/NHL), n_train_core/n_train_es (NFL). +4 tests
+- **Session B7**: Calibration+ensemble+risk — BetaCalibrator (3-param, Kull et al. 2017) in all 5 domain trainers/models, 5-seed XGBoost ensemble (crypto+NFL) with epistemic uncertainty (ensemble_std feeds Baker-McHale shrinkage), LiquidityGate in risk pipeline (spread/depth checks, soft scaling), EWMACorrelationTracker (λ=0.94 BTC↔ETH) with Kelly sizing scaling when |corr|>0.85, +105 tests

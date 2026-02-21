@@ -70,6 +70,7 @@ class NHLPredictionModel(PredictionModel):
         self._puck_std: float = _DEFAULT_PUCK_STD
         self._total_std: float = _DEFAULT_TOTAL_STD
         self._loaded: bool = False
+        self._beta_cal: Any = None
         self._venn_abers: Any = None
         self.calibration_tracker: BayesianCalibrationTracker | None = None
 
@@ -132,6 +133,13 @@ class NHLPredictionModel(PredictionModel):
             else:
                 self._venn_abers = None
 
+            # Load beta calibrator if available
+            beta_path = model_path / "beta_cal.json"
+            if beta_path.exists():
+                from sibyl.learning.beta_calibration import BetaCalibrator
+                self._beta_cal = BetaCalibrator.load(beta_path)
+                logger.info("Beta calibrator loaded from %s", beta_path)
+
             self._loaded = True
             logger.info(
                 "Loaded NHL models from %s (%d features, puck_std=%.1f, total_std=%.1f)",
@@ -150,6 +158,7 @@ class NHLPredictionModel(PredictionModel):
         self._spread_model = None
         self._total_model = None
         self._feature_names = None
+        self._beta_cal = None
         self._venn_abers = None
         self._loaded = False
 
@@ -178,6 +187,10 @@ class NHLPredictionModel(PredictionModel):
         home_win_prob = 0.5
         home_spread = 0.0
         total_goals = 6.0  # NHL average ~5.5-6 goals per game
+
+        # Apply beta calibration if available
+        if self._beta_cal is not None:
+            home_win_prob = self._beta_cal.transform(home_win_prob)
 
         prob = self._contract_probability(
             metadata.contract_type,

@@ -34,7 +34,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from sibyl.learning.feature_drift import PCADriftDetector
 
-from sibyl.markets.base import Position
+from sibyl.markets.base import OrderBook, Position
 from sibyl.risk.drift_gate import DriftGate
 from sibyl.risk.feature_health import (
     FeatureHealthChecker,
@@ -42,6 +42,7 @@ from sibyl.risk.feature_health import (
     HealthConfig,
 )
 from sibyl.risk.kill_switch import KillSwitch, KillSwitchConfig, KillSwitchEvent
+from sibyl.risk.liquidity_gate import LiquidityCheckResult, LiquidityConfig, LiquidityGate
 from sibyl.risk.position_limits import LimitCheckResult, LimitConfig, PositionLimitChecker
 from sibyl.trading.signal import Signal
 
@@ -56,6 +57,7 @@ class RiskManagerConfig:
     limit_config: LimitConfig = field(default_factory=LimitConfig)
     kill_switch_config: KillSwitchConfig = field(default_factory=KillSwitchConfig)
     health_config: HealthConfig = field(default_factory=HealthConfig)
+    liquidity_config: LiquidityConfig = field(default_factory=LiquidityConfig)
 
     # Feature health check frequency — don't re-check on every signal
     health_check_cache_seconds: int = 60
@@ -65,6 +67,7 @@ class RiskManagerConfig:
     enforce_kill_switch: bool = True
     enforce_position_limits: bool = True
     enforce_drift_gate: bool = True
+    enforce_liquidity: bool = True
 
 
 @dataclass
@@ -81,6 +84,7 @@ class RiskCheckResult:
     # Sub-results for observability
     health_result: HealthCheckResult | None = None
     limit_result: LimitCheckResult | None = None
+    liquidity_result: LiquidityCheckResult | None = None
     kill_switch_active: bool = False
 
     @property
@@ -138,6 +142,9 @@ class RiskManager:
         # Drift gate (optional)
         self._drift_gate = drift_gate
 
+        # Liquidity gate
+        self._liquidity_gate = LiquidityGate(self.config.liquidity_config)
+
         # Stats
         self._total_checks = 0
         self._total_approved = 0
@@ -177,6 +184,7 @@ class RiskManager:
         signal: Signal,
         features: dict[str, float] | None = None,
         positions: list[Position] | None = None,
+        orderbook: OrderBook | None = None,
     ) -> RiskCheckResult:
         """Run a signal through all risk layers.
 
@@ -187,6 +195,8 @@ class RiskManager:
                 check uses the last cached result.
             positions: Current open positions (for limit checks).
                 If None, assumes no open positions.
+            orderbook: Current order book snapshot (for liquidity check).
+                If None, the liquidity gate passes through.
 
         Returns:
             RiskCheckResult with approval status and any modifications.
@@ -201,6 +211,23 @@ class RiskManager:
             if result is not None:
                 self._record_block("feature_health")
                 return result
+
+        # Liquidity gate: block or scale based on order book quality
+        if self.config.enforce_liquidity:
+            liq_result = self._liquidity_gate.check(signal, orderbook)
+            if not liq_result.approved:
+                self._record_block("liquidity")
+                return RiskCheckResult(
+                    approved=False,
+                    signal=signal,
+                    reason=f"Liquidity block: {liq_result.reason}",
+                    layer="liquidity",
+                    original_quantity=original_qty,
+                    liquidity_result=liq_result,
+                )
+            if liq_result.scaled:
+                signal = copy.copy(signal)
+                signal.quantity = max(1, int(signal.quantity * liq_result.scale))
 
         # Layer 6: Kill switch
         if self.config.enforce_kill_switch:

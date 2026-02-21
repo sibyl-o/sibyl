@@ -65,7 +65,9 @@ class NFLPredictionModel(PredictionModel):
         self._loaded: bool = False
         self._current_season: int | None = None
         self._current_week: int | None = None
+        self._beta_cal: Any = None
         self._venn_abers: Any = None
+        self._ensemble_win_prob: list[Any] = []
         self.calibration_tracker: BayesianCalibrationTracker | None = None
 
     def set_week(self, season: int, week: int) -> None:
@@ -134,6 +136,24 @@ class NFLPredictionModel(PredictionModel):
                 self._venn_abers = VennAbersCalibrator.load(venn_path)
                 logger.info("Venn-ABERS calibrator loaded")
 
+            # Load beta calibrator if available
+            beta_path = model_path / "beta_cal.json"
+            if beta_path.exists():
+                from sibyl.learning.beta_calibration import BetaCalibrator
+                self._beta_cal = BetaCalibrator.load(beta_path)
+                logger.info("Beta calibrator loaded")
+
+            # Load ensemble win_prob models (seeds 42-46)
+            self._ensemble_win_prob = []
+            for seed in [42, 43, 44, 45, 46]:
+                ens_path = model_path / f"win_prob_seed_{seed}.json"
+                if ens_path.exists():
+                    ens = xgb.XGBClassifier()
+                    ens.load_model(str(ens_path))
+                    self._ensemble_win_prob.append(ens)
+            if len(self._ensemble_win_prob) >= 2:
+                logger.info("Ensemble loaded: %d win_prob models", len(self._ensemble_win_prob))
+
             self._loaded = True
             logger.info(
                 "Loaded NFL models from %s (%d features, spread_std=%.1f, total_std=%.1f)",
@@ -150,7 +170,9 @@ class NFLPredictionModel(PredictionModel):
         self._win_prob_model = None
         self._feature_names = None
         self._feature_extractor = None
+        self._beta_cal = None
         self._venn_abers = None
+        self._ensemble_win_prob = []
         self._loaded = False
 
     def predict(self, contract_id: str, metadata: ContractMetadata, **context: Any) -> float:
@@ -192,7 +214,19 @@ class NFLPredictionModel(PredictionModel):
             # Run inference
             home_spread = float(self._spread_model.predict(X)[0])
             total_points = float(self._total_model.predict(X)[0])
-            home_win_prob = float(self._win_prob_model.predict_proba(X)[0, 1])
+
+            # Ensemble win_prob prediction
+            ensemble_std = None
+            if len(self._ensemble_win_prob) >= 2:
+                ens_probs = [float(m.predict_proba(X)[0, 1]) for m in self._ensemble_win_prob]
+                home_win_prob = float(np.mean(ens_probs))
+                ensemble_std = float(np.std(ens_probs))
+            else:
+                home_win_prob = float(self._win_prob_model.predict_proba(X)[0, 1])
+
+            # Apply beta calibration if available
+            if self._beta_cal is not None:
+                home_win_prob = self._beta_cal.transform(home_win_prob)
 
             # Convert to contract probability
             prob = self._contract_probability(
@@ -214,7 +248,7 @@ class NFLPredictionModel(PredictionModel):
 
             confidence = max(0.1, 1.0 - (self._spread_std / 20.0))
 
-            return {
+            result = {
                 "probability": prob,
                 "confidence": confidence,
                 "prob_lower": prob_lower,
@@ -225,6 +259,10 @@ class NFLPredictionModel(PredictionModel):
                 "spread_std": round(self._spread_std, 2),
                 "total_std": round(self._total_std, 2),
             }
+            if ensemble_std is not None:
+                result["ensemble_std"] = round(ensemble_std, 6)
+                result["ensemble_uncertainty"] = round(ensemble_std, 6)
+            return result
 
         except Exception:
             logger.exception("predict_full failed for %s", contract_id)

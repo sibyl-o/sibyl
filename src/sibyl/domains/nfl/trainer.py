@@ -403,6 +403,28 @@ class NFLModelTrainer:
             X_val, y_val, metrics,
         )
 
+        # Train ensemble: 4 additional win_prob classifiers with different seeds
+        ensemble_seeds = [43, 44, 45, 46]
+        ensemble_win_prob_models: list[tuple[int, Any]] = []
+        for seed in ensemble_seeds:
+            ens_model = xgb.XGBClassifier(
+                **params,
+                early_stopping_rounds=50,
+                random_state=seed,
+                eval_metric="logloss",
+            )
+            self._fit_with_early_stopping(
+                ens_model, X_train_core, y_train_core["home_win"],
+                X_train_es, y_train_es["home_win"], f"win_prob_seed{seed}",
+                sample_weight=w_core,
+            )
+            ensemble_win_prob_models.append((seed, ens_model))
+
+        logger.info(
+            "Ensemble: trained %d additional win_prob models",
+            len(ensemble_win_prob_models),
+        )
+
         # Collect feature importance from win_prob model (primary)
         feature_importance = {
             f: float(v)
@@ -412,6 +434,9 @@ class NFLModelTrainer:
         # Fit Venn-ABERS on val predictions (val is the only data not used in training)
         win_probs_va = win_prob_model.predict_proba(X_val)[:, 1]
         venn_abers = self._fit_venn_abers(win_probs_va, y_val["home_win"].values)
+
+        # Fit beta calibration (3-param) on val predictions
+        beta_cal = self._fit_beta_calibration(win_probs_va, y_val["home_win"].values)
 
         if tune:
             metrics["tuned_params"] = best_params
@@ -438,6 +463,11 @@ class NFLModelTrainer:
         total_model.save_model(str(self.output_dir / "total_model.json"))
         win_prob_model.save_model(str(self.output_dir / "win_prob_model.json"))
 
+        # Save ensemble win_prob models
+        win_prob_model.save_model(str(self.output_dir / "win_prob_seed_42.json"))
+        for seed, ens_model in ensemble_win_prob_models:
+            ens_model.save_model(str(self.output_dir / f"win_prob_seed_{seed}.json"))
+
         with open(self.output_dir / "feature_names.json", "w") as f:
             json.dump(pruned_features, f, indent=2)
 
@@ -451,6 +481,10 @@ class NFLModelTrainer:
         # Save Venn-ABERS calibrator
         if venn_abers is not None:
             venn_abers.save(self.output_dir / "venn_abers.json")
+
+        # Save beta calibrator
+        if beta_cal is not None:
+            beta_cal.save(self.output_dir / "beta_cal.json")
 
         spread_rmse = metrics["spread_rmse"]
         total_rmse = metrics["total_rmse"]
@@ -505,6 +539,26 @@ class NFLModelTrainer:
             return cal
         except Exception:
             logger.warning("Venn-ABERS calibration failed, skipping", exc_info=True)
+            return None
+
+    def _fit_beta_calibration(
+        self,
+        y_pred_proba: np.ndarray,
+        y_val: np.ndarray,
+    ) -> Any | None:
+        """Fit 3-param beta calibration on validation predictions.
+
+        Returns a BetaCalibrator, or None if fitting fails.
+        """
+        try:
+            from sibyl.learning.beta_calibration import BetaCalibrator
+
+            cal = BetaCalibrator()
+            cal.fit(y_pred_proba.tolist(), [int(v) for v in y_val.tolist()])
+            logger.info("Beta calibrator fitted on %d samples", len(y_val))
+            return cal
+        except Exception:
+            logger.warning("Beta calibration failed, skipping", exc_info=True)
             return None
 
     def _train_three_models(
