@@ -77,6 +77,9 @@ uv run sibyl research show venn-abers      # Full details + papers + code target
 uv run sibyl research roadmap              # Phase-grouped view with dependencies
 uv run sibyl research status venn-abers evaluating  # Update status
 uv run sibyl research benchmark venn-abers auc=0.901 brier=0.131  # Record results
+uv run sibyl train mlb                    # Train MLB model
+uv run sibyl train mlb --tune             # Train with hyperparameter grid search
+uv run sibyl ingest mlb --seasons 2024 2025 2026  # Ingest MLB data
 uv run sibyl train nhl                    # Train NHL model
 uv run sibyl train nhl --tune             # Train with hyperparameter grid search
 uv run sibyl ingest nhl --seasons 2024 2025 2026  # Ingest NHL data

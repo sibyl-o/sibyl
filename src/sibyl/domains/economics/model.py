@@ -57,7 +57,7 @@ class EconomicsPredictionModel(PredictionModel):
     ) -> float:
         """Produce probability estimate for an economics contract."""
         result = self.predict_full(contract_id, metadata, **context)
-        return result["probability"]
+        return float(result["probability"])
 
     def predict_full(
         self, contract_id: str, metadata: ContractMetadata, **context: Any,

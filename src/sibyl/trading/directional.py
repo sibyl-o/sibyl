@@ -572,7 +572,8 @@ class DirectionalStrategy(TradingStrategy):
                     from sibyl.execution.microprice import compute_microprice
 
                     return round(compute_microprice(bid, ask, bid_size, ask_size))
-                return round(orderbook.mid_price_cents)
+                mid = orderbook.mid_price_cents
+                return round(mid) if mid is not None else 50
         if market_data.last_price_cents and 1 <= market_data.last_price_cents <= 99:
             return market_data.last_price_cents
         if market_data.yes_ask_cents and 1 <= market_data.yes_ask_cents <= 99:
@@ -699,7 +700,7 @@ class DirectionalStrategy(TradingStrategy):
         p_lo = full_output.get("prob_lower")
         p_hi = full_output.get("prob_upper")
         if p_lo is not None and p_hi is not None:
-            width = max(p_hi - p_lo, 1e-6)
+            width = max(float(p_hi) - float(p_lo), 1e-6)
             return 1.0 / (width * width)
         return self._config.default_n_effective
 

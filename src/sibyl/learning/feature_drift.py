@@ -131,6 +131,7 @@ class PCADriftDetector:
     def save(self, path: Path) -> None:
         if not self._fitted:
             raise RuntimeError("must call fit() before save()")
+        assert self._mean is not None and self._components is not None
         data = {
             "n_components_param": self._n_components_param,
             "threshold_k": self._threshold_k,
@@ -161,7 +162,9 @@ class PCADriftDetector:
 
     def _compute_errors(self, centered: np.ndarray) -> np.ndarray:
         """Per-sample reconstruction error (squared L2 norm of residual)."""
+        assert self._components is not None
         projected = centered @ self._components.T  # (n, k)
         reconstructed = projected @ self._components  # (n, d)
         residual = centered - reconstructed
-        return np.sum(residual**2, axis=1)
+        result: np.ndarray = np.sum(residual**2, axis=1)
+        return result

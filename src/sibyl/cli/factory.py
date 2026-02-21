@@ -68,24 +68,24 @@ def create_settlement_subscribers(
         if domain in ("nfl", "nhl", "mlb"):
             from sibyl.learning.elo_refit_trigger import EloRefitTrigger
 
-            trigger = EloRefitTrigger(domain=domain)
-            bus.subscribe(trigger)
-            subscribers.append(trigger)
+            elo_trigger = EloRefitTrigger(domain=domain)
+            bus.subscribe(elo_trigger)
+            subscribers.append(elo_trigger)
         elif domain == "economics":
             from sibyl.learning.economics_refit_trigger import EconomicsRefitTrigger
 
-            trigger = EconomicsRefitTrigger()
-            bus.subscribe(trigger)
-            subscribers.append(trigger)
+            econ_trigger = EconomicsRefitTrigger()
+            bus.subscribe(econ_trigger)
+            subscribers.append(econ_trigger)
         else:
             # Generic refit trigger for other domains (crypto, etc.)
             from sibyl.learning.refit_trigger import BayesianRefitTrigger
 
-            trigger = BayesianRefitTrigger(
+            refit_trigger = BayesianRefitTrigger(
                 domain=domain, model_name=f"{domain}_model",
             )
-            bus.subscribe(trigger)
-            subscribers.append(trigger)
+            bus.subscribe(refit_trigger)
+            subscribers.append(refit_trigger)
 
     # Calibration drift detector → feeds the DriftGate
     from sibyl.learning.drift_detector import CalibrationDriftDetector
@@ -192,12 +192,12 @@ def create_domain_plugin(
         from sibyl.domains.mlb.plugin import MLBDomainPlugin
 
         domain_cfg = config.domains.get("mlb")
-        plugin = MLBDomainPlugin(
+        mlb_plugin = MLBDomainPlugin(
             model_dir=domain_cfg.model_dir if domain_cfg else "",
         )
         if domain_cfg:
-            plugin.configure({"model_dir": domain_cfg.model_dir, **domain_cfg.extra})
-        return plugin
+            mlb_plugin.configure({"model_dir": domain_cfg.model_dir, **domain_cfg.extra})
+        return mlb_plugin
 
     if domain == "nhl":
         from sibyl.domains.nhl.plugin import NHLDomainPlugin
@@ -799,7 +799,8 @@ def _wire_economics_macro(
             logger.warning("Failed to fetch FRED data for economics", exc_info=True)
 
     if macro:
-        plugin.set_macro_data(macro)
+        if hasattr(plugin, "set_macro_data"):
+            plugin.set_macro_data(macro)
         logger.info(
             "Loaded macro data for economics: %s",
             {k: len(v) for k, v in macro.items()},

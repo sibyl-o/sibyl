@@ -86,7 +86,7 @@ class GoaltendingFeatureExtractor:
             )
             return team_goalies.iloc[0]
 
-        def _goalie_stats(row: pd.Series | None) -> dict[str, float | None]:
+        def _goalie_stats(row: pd.Series | None) -> dict[str, float]:
             """Extract individual goalie features from a stats row."""
             if row is None:
                 return {

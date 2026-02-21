@@ -66,7 +66,7 @@ class OffenseFeatureExtractor:
             if "game_state" in df.columns:
                 df = df[df["game_state"].str.upper().isin(["FINAL", "OFF"])]
 
-            def _team_gf(team: str) -> tuple[float | None, float | None]:
+            def _team_gf(team: str) -> tuple[float, float]:
                 """Return (gf_per_game, shots_per_game) for a team."""
                 home_mask = df["home_team"] == team
                 away_mask = df["away_team"] == team
@@ -121,7 +121,7 @@ class OffenseFeatureExtractor:
             if season is not None and "season" in sk.columns:
                 sk = sk[sk["season"] == season]
 
-            def _pp_stats(team: str) -> tuple[float | None, float | None]:
+            def _pp_stats(team: str) -> tuple[float, float]:
                 """Return (pp_pct, pp_goals_per_game) for a team."""
                 team_sk = sk[sk["team"] == team]
                 if team_sk.empty:

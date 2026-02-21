@@ -25,7 +25,7 @@ def _parse_game_date(game: dict) -> date | None:
     if isinstance(raw, date):
         return raw
     try:
-        return pd.Timestamp(raw).date()
+        return pd.Timestamp(raw).date()  # type: ignore[no-any-return]
     except Exception:
         return None
 
@@ -154,7 +154,7 @@ class MomentumFeatureExtractor:
             denom = gf_p + ga_p
             if denom <= 0:
                 return nan
-            return gf_p / denom
+            return float(gf_p / denom)
 
         def _scoring_trend(tg: pd.DataFrame, n_games: int) -> float | None:
             subset = tg.tail(n_games)

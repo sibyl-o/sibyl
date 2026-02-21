@@ -270,6 +270,8 @@ class FeatureHealthChecker:
         """Check feature distribution drift via PCA reconstruction error."""
         import numpy as np
 
+        if self._pca_detector is None:
+            return None
         vals = [features.get(f, 0.0) for f in self._pca_feature_names]
         X = np.array(vals).reshape(1, -1)
         try:

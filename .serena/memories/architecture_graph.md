@@ -1,0 +1,100 @@
+# Sibyl Architecture Graph
+
+## ABC → Implementation Map
+
+| ABC | Implementations | Location |
+|-----|----------------|----------|
+| `DomainPlugin` | `NFLDomainPlugin`, `CryptoDomainPlugin`, `EconomicsDomainPlugin`, `MLBDomainPlugin`, `NHLDomainPlugin` | `domains/base.py` → `domains/{nfl,crypto,economics,mlb,nhl}/plugin.py` |
+| `ContractParser` | `NFLContractParser`, `CryptoContractParser`, `EconomicsContractParser`, `MLBContractParser`, `NHLContractParser` | `domains/base.py` → `domains/{nfl,crypto,economics,mlb,nhl}/parser.py` |
+| `PredictionModel` | `NFLPredictionModel`, `NFLFuturesModel`, `CryptoPredictionModel`, `EconomicsPredictionModel`, `MLBPredictionModel`, `NHLPredictionModel` | `domains/base.py` → `domains/{nfl,crypto,economics,mlb,nhl}/model.py` + `nfl/futures/model.py` |
+| `TradingStrategy` | `DirectionalStrategy`, `MarketMaker`, `HybridStrategy`, `ArbitrageStrategy`, `StatArbStrategy` | `trading/strategy.py` → `trading/{directional,market_maker,hybrid,arbitrage,stat_arb}.py` |
+| `MarketClient` | `KalshiClient`, `PolymarketClient`, `PaperMarketClient` | `markets/base.py` → `exchanges/{kalshi,polymarket}/client.py` + `markets/paper_client.py` |
+
+## LiveTrader Dependency Tree
+
+```
+LiveTrader (execution/live_trader.py)
+├── TradeExecutor (execution/trade_executor.py)
+│   └── MarketClient (markets/base.py)
+├── TradingStrategy (trading/strategy.py)
+│   └── DomainRegistry (domains/registry.py)
+│       └── DomainPlugin[] (domains/base.py)
+│           ├── ContractParser
+│           └── PredictionModel
+├── RiskManager (risk/risk_manager.py)
+│   ├── KillSwitch (risk/kill_switch.py)
+│   ├── DrawdownMonitor (risk/drawdown_monitor.py)
+│   ├── PositionLimits (risk/position_limits.py)
+│   ├── FeatureHealthChecker (risk/feature_health.py)
+│   │   └── PCADriftDetector [optional] (learning/feature_drift.py)
+│   └── DriftGate [optional] (risk/drift_gate.py)
+│       └── CalibrationDriftDetector (learning/drift_detector.py)
+├── SettlementBus (learning/settlement_bus.py) [B3 wired]
+│   ├── PerModelTracker (learning/model_tracker.py)
+│   ├── CalibrationDriftDetector (learning/drift_detector.py)
+│   ├── RefitTriggers (Bayesian/Elo/Economics per domain)
+│   └── DirichletStacker [crypto only] (learning/dirichlet_stacker.py)
+├── PnLTracker (monitoring/pnl_tracker.py)
+├── TradeLogger (monitoring/trade_logger.py)
+├── AlertManager (monitoring/alert_manager.py)
+├── PaperPriceFeed (execution/price_feed.py) [paper mode only]
+└── Callbacks (wired by factory.py):
+    ├── _contract_refresher → contract auto-rotation
+    └── _contract_settler → domain-specific settlement
+```
+
+## Signal Flow Pipeline
+
+```
+MarketData (price_feed / exchange WS)
+  → Strategy.on_market_data(contracts, prices, positions)
+    → DomainPlugin.get_prediction_context() → model.predict()
+    → Signal(contract_id, side, price, size, confidence, metadata)
+  → RiskManager.check_signal(signal)
+    → KillSwitch.is_active() → DrawdownMonitor → PositionLimits → FeatureHealth
+    → returns approved/modified Signal or None
+  → TradeExecutor.submit(signal)
+    → MarketClient.place_order() → Fill
+  → PnLTracker.record_fill(fill)
+  → TradeLogger.log_fill(fill) + log_signal(signal)
+```
+
+## Factory Functions (cli/factory.py)
+
+| Function | Creates | Notes |
+|----------|---------|-------|
+| `create_domain_plugin(domain, config)` | DomainPlugin | Routes "nfl"/"crypto"/"economics"/"mlb"/"nhl" |
+| `create_strategy(config, registry)` | TradingStrategy | Maps strategy_type string → class |
+| `create_risk_manager(config)` | RiskManager | Wires kill switch, drawdown, position limits, feature health |
+| `create_exchange_client(config)` | MarketClient | "kalshi"/"polymarket"/"paper" |
+| `create_trader(config)` | LiveTrader | Full assembly: strategy + risk + executor + monitoring + callbacks |
+| `create_settlement_subscribers(domain_names, alert_manager)` | SettlementBus + subscribers | B3: PerModelTracker + CalibrationDriftDetector + domain refit triggers |
+| `_wire_economics_macro(plugin, config)` | — | Injects FRED data into economics plugin |
+| `_make_crypto_settler(plugin, pnl)` | Callable | Contract settlement callback for crypto domain |
+
+## Config Schema Hierarchy
+
+```
+SibylConfig (config/schema.py)
+├── ExchangeConfig (exchange, api_key, api_secret, ...)
+├── StrategyConfig → DirectionalStrategyConfig (edge thresholds, Kelly, vol-target)
+├── RiskConfig (max_drawdown, daily_loss_limit, position_limits)
+├── LiveTraderConfig (poll_interval, contracts, checkpoint, auto_generate)
+├── DomainConfig (domain name → extra config dict)
+├── IntegrationsConfig
+│   └── MLflowConfig (tracking_uri, experiment_name)
+└── LoggingConfig (level, file)
+```
+
+## Key Architectural Patterns
+
+1. **Plugin routing**: `DomainRegistry` holds all plugins, `ContractParser.can_handle(contract_id)` dispatches
+2. **Lazy model loading**: Models load XGBoost/Platt artifacts on first `predict()`, not on construction
+3. **Callback coupling**: LiveTrader uses closure callbacks (`_contract_refresher`, `_contract_settler`) wired by factory — no circular imports
+4. **Checkpoint persistence**: `PnLTracker.save_checkpoint()` → JSON (atomic tmp+rename), `from_checkpoint()` restores; factory merges open positions into contract list
+5. **Feature core/supplementary split**: `core_feature_names()` = OHLCV-derived (always available), supplementary = external data (IV, derivatives, F&G) — `dropna` only checks core
+6. **Cents everywhere**: All prices/monetary values in integer cents (1-99 = 1-99% implied prob)
+7. **Paper mode**: `PaperMarketClient` + `PaperPriceFeed` (BS-derived prices) — exchange-agnostic simulation
+8. **Signal metadata**: `Signal.metadata` carries model context (spot, strike, vol, tte, top_features) for JSONL audit trail
+9. **DuckDB fast path**: `CryptoDataStore.query_engine` lazy property → trainer dispatches `_generate_samples_duckdb()` vs `_generate_samples_pandas()`
+10. **Deferred imports**: Prefect/MLflow/DuckDB imported at runtime only — modules importable without optional deps

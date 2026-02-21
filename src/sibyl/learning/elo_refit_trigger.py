@@ -8,6 +8,8 @@ mean each prediction counts more; MLB has the lowest (0.52) because
 
 from __future__ import annotations
 
+from typing import Any
+
 from sibyl.learning.refit_trigger import BayesianRefitTrigger
 
 
@@ -24,7 +26,7 @@ class EloRefitTrigger(BayesianRefitTrigger):
         self,
         domain: str,
         accuracy_threshold: float | None = None,
-        **kwargs: object,
+        **kwargs: Any,
     ) -> None:
         threshold = accuracy_threshold or self.THRESHOLDS.get(domain, 0.52)
         super().__init__(

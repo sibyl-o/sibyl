@@ -1,0 +1,209 @@
+# Domain & Module Symbol Index
+
+Quick-reference for navigating the Sibyl codebase. All paths relative to `src/sibyl/`.
+
+## NFL Domain (`domains/nfl/`)
+
+| Symbol | File | Notes |
+|--------|------|-------|
+| `NFLDomainPlugin` | `domains/nfl/plugin.py` | Season/week context, DB-backed |
+| `NFLContractParser` | `domains/nfl/parser.py` | 10 regex patterns (game, spread, total, futures) |
+| `NFLPredictionModel` | `domains/nfl/model.py` | XGBoost game-level (v4: 92 features) |
+| `NFLFuturesModel` | `domains/nfl/futures/model.py` | Elo + Monte Carlo |
+| `EloRatings` | `domains/nfl/futures/ratings.py` | Power ratings with HFA, regression |
+| `SeasonSimulator` | `domains/nfl/futures/simulator.py` | MC season sim (playoffs, SB probs) |
+| `NFLFeatureExtractor` | `domains/nfl/features/extractor.py` | Orchestrates 8 sub-extractors |
+| Sub-extractors | `domains/nfl/features/` | `play_features`, `tracking_features`, `opponent_features`, `situational_features`, `synthetic_features`, `qbr_features`, `market_features`, `semantic_features` |
+| `NFLModelTrainer` | `domains/nfl/trainer.py` | XGBoost training, feature pruning, temporal CV tuning |
+| `NFLBacktester` | `domains/nfl/backtest.py` | Walk-forward with Kelly ROI |
+| `NFLMarketScanner` | `domains/nfl/market_scanner.py` | Kalshi NFL market discovery |
+| `NFLDatabase` | `domains/nfl/db.py` | psycopg2 pool, `fetch_dataframe()` |
+| `TEAMS` | `domains/nfl/teams.py` | Team abbreviation constants |
+
+## Crypto Domain (`domains/crypto/`)
+
+| Symbol | File | Notes |
+|--------|------|-------|
+| `CryptoDomainPlugin` | `domains/crypto/plugin.py` | Spot price context, price service |
+| `CryptoContractParser` | `domains/crypto/parser.py` | KXBTC/KXETH patterns (numeric + alpha formats) |
+| `CryptoPredictionModel` | `domains/crypto/model.py` | XGBoost ML + BS fallback + Platt calibration + DirichletStacker (ML+BS combination) |
+| `CryptoFeatureExtractor` | `domains/crypto/features/extractor.py` | 56 features: momentum, vol, volume, regime, calendar, microstructure, derivatives, IV, macro, VRP, event calendar, cross-asset, S/R, contrarian, fear & greed |
+| `CryptoModelTrainer` | `domains/crypto/trainer.py` | Early stopping, pruning, tuning, DuckDB fast path, 3-way val split, DirichletStacker fitting |
+| `CryptoBacktester` | `domains/crypto/backtest.py` | Walk-forward backtesting |
+| `generate_paper_contracts()` | `domains/crypto/contract_generator.py` | Pure function for contract auto-rotation |
+| `CryptoMarketScanner` | `domains/crypto/market_scanner.py` | Kalshi crypto market discovery |
+| **Data pipeline** (`domains/crypto/data/`): | | |
+| `CryptoDataFetcher` | `domains/crypto/data/fetcher.py` | OHLCV from Binance US |
+| `DerivativesFetcher` | `domains/crypto/data/derivatives_fetcher.py` | OKX primary, Bybit fallback |
+| `IVFetcher` | `domains/crypto/data/iv_fetcher.py` | Deribit implied vol |
+| `MacroFetcher` | `domains/crypto/data/macro_fetcher.py` | FRED API (VIX, DXY, yields) |
+| `FearGreedFetcher` | `domains/crypto/data/fear_greed_fetcher.py` | alternative.me API |
+| `CryptoDataStore` | `domains/crypto/data/store.py` | Parquet storage, DuckDB lazy property |
+| `CryptoPriceService` | `domains/crypto/data/price_service.py` | Rolling OHLCV cache, interval-aware cooldown |
+| Data schemas | `domains/crypto/data/schema.py` | `FearGreedPoint`, etc. |
+| Calendar (re-export) | `domains/crypto/data/calendar.py` | Re-exports from `domains/shared/calendar` |
+
+## Economics Domain (`domains/economics/`)
+
+| Symbol | File | Notes |
+|--------|------|-------|
+| `EconomicsDomainPlugin` | `domains/economics/plugin.py` | FRED data injection via `set_macro_data()` |
+| `EconomicsContractParser` | `domains/economics/parser.py` | KXCPI, KXGDP, KXRATECUTCOUNT, KXPAYROLLS |
+| `EconomicsPredictionModel` | `domains/economics/model.py` | Rule-based (not ML), prob clamped [0.02, 0.98] |
+| `EconomicsFeatureExtractor` | `domains/economics/features.py` | 17 features from FRED data |
+| `generate_economics_contracts()` | `domains/economics/contract_generator.py` | Paper contract generation |
+
+## MLB Domain (`domains/mlb/`)
+
+| Symbol | File | Notes |
+|--------|------|-------|
+| `MLBDomainPlugin` | `domains/mlb/plugin.py` | Season/date context, DB-backed |
+| `MLBContractParser` | `domains/mlb/parser.py` | KXMLB-YY-WIN/SPREAD/TOTAL/WS/PENNANT/DIV |
+| `MLBPredictionModel` | `domains/mlb/model.py` | XGBoost win/spread/total with math.erfc CDF |
+| `MLBFeatureExtractor` | `domains/mlb/features/extractor.py` | 6 sub-extractors (~80 features) |
+| Sub-extractors | `domains/mlb/features/` | `pitching`, `batting`, `situational`, `momentum`, `injuries`, `market` |
+| `MLBModelTrainer` | `domains/mlb/trainer.py` | XGBoost training, 3-way val split, temporal CV, pruning, Platt, Venn-ABERS |
+| `MLBDatabase` | `domains/mlb/db.py` | psycopg2 pool, `fetch_dataframe()` |
+| `MLBStatsAPI` | `domains/mlb/data/fetcher.py` | MLB Stats API client (httpx) |
+| `MLBEloRatings` | `domains/mlb/ratings.py` | MLB Elo (K=4, HFA=24, no ties) |
+| Data ingestion | `domains/mlb/data/ingest.py` | Delete-season-then-insert pattern |
+
+## NHL Domain (`domains/nhl/`)
+
+| Symbol | File | Notes |
+|--------|------|-------|
+| `NHLDomainPlugin` | `domains/nhl/plugin.py` | Season/date context, DB-backed |
+| `NHLContractParser` | `domains/nhl/parser.py` | KXNHLGAME-* (game) + KXNHL-* (futures) |
+| `NHLPredictionModel` | `domains/nhl/model.py` | XGBoost win/puck_line/total with math.erfc CDF |
+| `NHLFeatureExtractor` | `domains/nhl/features/extractor.py` | 7 sub-extractors (~80+ features) |
+| Sub-extractors | `domains/nhl/features/` | `goaltending`, `offense`, `defense`, `situational`, `momentum`, `matchup`, `market` |
+| `NHLModelTrainer` | `domains/nhl/trainer.py` | XGBoost training, 3-way val split, temporal CV, pruning, Platt, Venn-ABERS |
+| `NHLDatabase` | `domains/nhl/db.py` | psycopg2 pool, `fetch_dataframe()` |
+| `NHLStatsAPI` | `domains/nhl/data/fetcher.py` | NHL Stats API client (api-web.nhle.com, no auth) |
+| `NHLEloRatings` | `domains/nhl/ratings.py` | NHL Elo (K=8, HFA=30, OT/SO partial credit 0.4) |
+| Data ingestion | `domains/nhl/data/ingest.py` | Delete-season-then-insert pattern |
+
+## Shared (`domains/shared/`)
+
+| Symbol | File | Notes |
+|--------|------|-------|
+| `days_to_next_fomc()`, `days_to_next_cpi()`, etc. | `domains/shared/calendar.py` | FOMC (8/yr) + CPI (12/yr), 2024-2027 |
+| `Glicko2System` | `domains/shared/glicko2.py` | Sport-agnostic Glicko-2 ratings (mu/phi/sigma, volatility, Glickman Algo 5.1) |
+| `Glicko2Rating` | `domains/shared/glicko2.py` | Dataclass: mu, phi, sigma; elo/rd properties for Elo-scale conversion |
+
+## Domain ABCs & Registry (`domains/`)
+
+| Symbol | File | Notes |
+|--------|------|-------|
+| `DomainPlugin`, `ContractParser`, `PredictionModel` | `domains/base.py` | ABCs for all domains |
+| `DomainRegistry` | `domains/registry.py` | Routes contracts to plugins via `can_handle()` |
+
+## Learning (`learning/`)
+
+| Symbol | File | Notes |
+|--------|------|-------|
+| `SettlementBus` | `learning/settlement_bus.py` | Pub/sub for settlement events |
+| `BayesianCalibrationTracker` | `learning/calibration_tracker.py` | Per-bucket Beta posteriors, online calibration adjustment |
+| `CalibrationDriftDetector` | `learning/drift_detector.py` | ADWIN-based drift monitor (from River) |
+| `PerModelTracker` | `learning/model_tracker.py` | Per-domain accuracy, Brier score, P&L with Beta posteriors |
+| `BayesianRefitTrigger` | `learning/refit_trigger.py` | Beta posterior on model accuracy, recommends refit |
+| `EloRefitTrigger` | `learning/elo_refit_trigger.py` | Sport-specific refit thresholds (NFL 0.55, NHL 0.53, MLB 0.52) |
+| `EconomicsRefitTrigger` | `learning/economics_refit_trigger.py` | Per-indicator Beta posteriors |
+| `VennAbersCalibrator` | `learning/venn_abers.py` | Conformal prediction intervals [p_lower, p_upper] via PAVA |
+| `PCADriftDetector` | `learning/feature_drift.py` | Feature distribution shift via SVD reconstruction error |
+| `DirichletStacker` | `learning/dirichlet_stacker.py` | Responsibility-weighted ML+BS combination, online weight updates via settlement bus |
+
+## Trading Strategies (`trading/`)
+
+| Symbol | File | Notes |
+|--------|------|-------|
+| `TradingStrategy` (ABC) | `trading/strategy.py` | Base with `on_market_data()`, `on_cycle_start()` |
+| `DirectionalStrategy` | `trading/directional.py` | Edge-based with Kelly sizing, correlation-aware |
+| `MarketMaker` | `trading/market_maker.py` | Bid/ask spread strategy |
+| `HybridStrategy` | `trading/hybrid.py` | Directional + market-making combined |
+| `ArbitrageStrategy` | `trading/arbitrage.py` | Cross-contract arbitrage |
+| `StatArbStrategy` | `trading/stat_arb.py` | Statistical arbitrage |
+| `Signal` | `trading/signal.py` | Signal dataclass with metadata dict |
+| `ClaudeSignalValidator` | `trading/claude_signal_validator.py` | Optional AI signal review |
+
+## Risk Management (`risk/`)
+
+| Symbol | File |
+|--------|------|
+| `RiskManager` | `risk/risk_manager.py` |
+| `KillSwitch` | `risk/kill_switch.py` |
+| `DrawdownMonitor` | `risk/drawdown_monitor.py` |
+| `PositionLimits` | `risk/position_limits.py` |
+| `FeatureHealthChecker` | `risk/feature_health.py` (+ optional PCADriftDetector integration) |
+
+## Execution (`execution/`)
+
+| Symbol | File | Notes |
+|--------|------|-------|
+| `LiveTrader` | `execution/live_trader.py` | Main async loop, systemd watchdog, SIGTERM/SIGUSR1 |
+| `TradeExecutor` | `execution/trade_executor.py` | Order submission, fill tracking |
+| `PaperPriceFeed` | `execution/price_feed.py` | BS-derived contract prices for paper mode |
+| `ReconciliationEngine` | `execution/reconciliation.py` | Position reconciliation |
+| `MicropriceEstimator` | `execution/microprice.py` | Stoikov volume-weighted microprice from order book imbalance |
+
+## Markets & Exchanges (`markets/`, `exchanges/`)
+
+| Symbol | File |
+|--------|------|
+| `MarketClient` (ABC) | `markets/base.py` |
+| `PaperMarketClient` | `markets/paper_client.py` |
+| `MarketRouter` | `markets/market_router.py` |
+| `KalshiClient` + `KalshiAuth` | `exchanges/kalshi/client.py`, `exchanges/kalshi/auth.py` |
+| `PolymarketClient` + `PolymarketAuth` | `exchanges/polymarket/client.py`, `exchanges/polymarket/auth.py` |
+| Kalshi/Polymarket schemas | `exchanges/{kalshi,polymarket}/schemas.py` |
+| Kalshi/Polymarket websocket | `exchanges/{kalshi,polymarket}/websocket.py` |
+
+## Monitoring (`monitoring/`)
+
+| Symbol | File |
+|--------|------|
+| `PnLTracker` | `monitoring/pnl_tracker.py` |
+| `TradeLogger` | `monitoring/trade_logger.py` |
+| `AlertManager` | `monitoring/alert_manager.py` |
+| `CalibrationTracker` | `monitoring/calibration_tracker.py` |
+| `PerformanceDashboard` | `monitoring/performance_dashboard.py` |
+| `summarize()` | `monitoring/report.py` |
+
+## Config (`config/`)
+
+| Symbol | File |
+|--------|------|
+| `SibylConfig`, `ExchangeConfig`, `StrategyConfig`, `DirectionalStrategyConfig`, `RiskConfig`, `LiveTraderConfig`, `DomainConfig`, `IntegrationsConfig`, `MLflowConfig` | `config/schema.py` |
+| `load_config()` | `config/loader.py` |
+
+## CLI (`cli/`)
+
+| Symbol | File | Notes |
+|--------|------|-------|
+| `app` (Typer) | `cli/__init__.py` | Entry point: `sibyl` command |
+| Factory functions | `cli/factory.py` | `create_domain_plugin()`, `create_strategy()`, `create_risk_manager()`, `create_exchange_client()`, `create_trader()` |
+
+## Model Registry (`models/`)
+
+| Symbol | File |
+|--------|------|
+| `ModelRegistry`, `ModelEntry` | `models/registry.py` |
+| Registry data | `models/registry.json` |
+| NFL v4 artifacts | `models/nfl_v4/` |
+| Crypto v6 artifacts | `models/crypto_v6/` |
+
+## Integrations (`integrations/`)
+
+| Symbol | File | Notes |
+|--------|------|-------|
+| `SibylMLflowTracker` | `integrations/mlflow_tracking.py` | Context manager, flattens params |
+| `DuckDBQueryEngine` | `integrations/duckdb_store.py` | In-memory DuckDB over parquet |
+| Prefect flows | `integrations/prefect_flows.py` | `crypto_data_flow()`, `crypto_train_flow()`, `crypto_daily_flow()` |
+
+## Agents (`agents/`)
+
+| Symbol | File |
+|--------|------|
+| `TradingValidator` | `agents/trading_validator.py` |
+| `PortfolioMonitor` | `agents/portfolio_monitor.py` |
+| `ExecutionAuditor` | `agents/execution_auditor.py` |

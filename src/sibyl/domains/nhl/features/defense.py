@@ -68,7 +68,7 @@ class DefenseFeatureExtractor:
             if "game_state" in df.columns:
                 df = df[df["game_state"].str.upper().isin(["FINAL", "OFF"])]
 
-            def _team_defense(team: str) -> tuple[float | None, float | None]:
+            def _team_defense(team: str) -> tuple[float, float]:
                 """Return (ga_per_game, sa_per_game) for a team."""
                 home_mask = df["home_team"] == team
                 away_mask = df["away_team"] == team
