@@ -6,7 +6,7 @@ When a coding task is completed, run these steps in order:
    ```bash
    uv run pytest tests/ -q
    ```
-   Unit tests only (integration excluded by default via addopts). Current count: 3027 tests (3023 passed, 4 skipped).
+   Unit tests only (integration excluded by default via addopts). Current count: 3004 unit + 58 integration tests (all passing, 4 skipped).
    For all tests: `uv run pytest tests/ -o "addopts=" -q`
 
 2. **Check imports**:
@@ -99,4 +99,4 @@ When a coding task is completed, run these steps in order:
 - Training auto-registers new models as `experimental`
 - `models/registry.json`: catalogs all 6 models with full metadata
 - +38 tests in `tests/unit/models/test_registry.py`
-- Test count: 3027 tests (3023 passed, 4 skipped, as of session B7)
+- Test count: 3004 unit + 58 integration (all passing, 4 skipped, as of session B8)

@@ -38,7 +38,7 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | `src/sibyl/markets/` | MarketClient ABC, Order, Position, OrderBook, paper client |
 | `src/sibyl/trading/` | Strategies (directional, market maker, hybrid, arbitrage, stat arb) |
 | `src/sibyl/risk/` | Kill switch, drawdown, position limits, feature health, liquidity gate, risk manager |
-| `src/sibyl/execution/` | Trade executor, live trader, reconciliation, price feed, microprice estimator |
+| `src/sibyl/execution/` | Trade executor (+ CostModel slippage/fees), live trader, reconciliation, price feed, microprice estimator |
 | `src/sibyl/monitoring/` | PnL tracker, trade logger, alert manager, calibration, performance report |
 | `src/sibyl/agents/` | Trading validator, portfolio monitor, execution auditor |
 | `src/sibyl/exchanges/kalshi/` | Kalshi auth, client, schemas, websocket |
@@ -74,7 +74,7 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 
 - `TradingStrategy` (ABC) → `DirectionalStrategy`, `MarketMaker`, `HybridStrategy`, `ArbitrageStrategy`, `StatArbStrategy`
 - `MarketClient` (ABC) → `KalshiClient`, `PolymarketClient` (live), `PaperMarketClient` (sim)
-- `RiskManager.check_signal()` — gates ALL signals through risk hierarchy: FeatureHealth → LiquidityGate → KillSwitch → DriftGate → PositionLimits
+- `RiskManager.check_signal()` — gates ALL signals through risk hierarchy: KillSwitch → PositionLimits → LiquidityGate → FeatureHealth → DriftGate
 - `LiveTrader.run()` — main async orchestration loop (systemd watchdog, SIGTERM/SIGUSR1 handlers)
 - `DomainPlugin` (ABC) → `NFLDomainPlugin`, `CryptoDomainPlugin`, `EconomicsDomainPlugin`, `MLBDomainPlugin`, `NHLDomainPlugin`
 - `PredictionModel` (ABC) → `NFLPredictionModel` (XGBoost game-level), `NFLFuturesModel` (Elo+MC), `CryptoPredictionModel` (XGBoost ML + BS fallback, Platt calibration, Dirichlet stacking), `EconomicsPredictionModel` (rule-based, FRED data), `MLBPredictionModel` (XGBoost win/spread/total), `NHLPredictionModel` (XGBoost win/puck_line/total)
@@ -109,6 +109,8 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 - `BetaCalibrator` — 3-parameter beta calibration (Kull et al. 2017): `calibrated(p) = 1/(1 + 1/(exp(c)·p^a·(1-p)^b))`, fit via Nelder-Mead, all 5 domains
 - `LiquidityGate` — pre-trade risk layer: hard-block on wide spreads (>15%) or thin books (<10 contracts), soft-scale (0.5x) on moderate spreads (8-15%)
 - `EWMACorrelationTracker` — RiskMetrics EWMA cross-asset correlation (BTC↔ETH), λ=0.94, feeds into Kelly sizing scaling when |corr| > 0.85
+- `CostModel` — configurable slippage + exchange fees (per-side cost, round-trip cost, price adjustment), preset `KALSHI_COSTS` and `POLYMARKET_COSTS`
+- `DomainPlugin.get_feature_groups()` — feature group definitions for FeatureHealthChecker (all 5 domains implement)
 
 ## Prices
 
@@ -187,10 +189,10 @@ Dev: pytest, ruff, mypy
 - nflfastR writes R `logical` → PostgreSQL `boolean` (not int) — UNION queries must match types
 - All R scripts use delete-season-then-insert pattern for idempotent loads
 
-## Stats (Sessions 1-35 + B1-B7)
+## Stats (Sessions 1-35 + B1-B8)
 
-- 188 source files (178 Python + 7 R + 3 SQL) + 22 deploy files, ~47.6K LOC src, ~44.3K LOC tests
-- 3027 tests (3023 passed, 4 skipped)
+- 188 source files (178 Python + 7 R + 3 SQL) + 20 deploy files, ~45.2K LOC src, ~44.7K LOC tests
+- 3004 unit tests + 58 integration tests (all passing, 4 skipped)
 - Integration tests excluded by default (`addopts`), opt-in via `uv run pytest -m integration`
 - ruff src/ tests/: 0 errors
 - 5 domains: NFL (19 DB tables + 1 view, XGBoost + 5-seed ensemble), Crypto (BS baseline + XGBoost + 5-seed ensemble + beta calibration + DirichletStacker, parquet store, EWMA correlation tracker), Economics (rule-based, FRED), MLB (6 DB tables, XGBoost win/spread/total + beta calibration, ~80 features), NHL (5 DB tables, XGBoost win/puck_line/total + beta calibration, ~80+ features, 7 sub-extractors)
@@ -203,6 +205,7 @@ Dev: pytest, ruff, mypy
 - Dirichlet stacking (B5): responsibility-weighted ML+BS combination in crypto, backtest validation, trainer integration, online weight updates via settlement bus
 - Data leakage fixes (B6): 3-way val split (val_es/val_cal) in crypto/MLB/NHL trainers, nested CV feature pruning + ES carve-out in NFL trainer, known-limitation docstrings for MLB/NHL season-cumulative stats
 - Calibration+ensemble+risk (B7): 3-param beta calibration (Kull et al. 2017) in all 5 domains, 5-seed XGBoost ensemble (crypto+NFL) with epistemic uncertainty, pre-trade liquidity gate (spread/depth checks + soft scaling), EWMA cross-asset correlation scaling (λ=0.94) in Kelly sizing
+- CTO audit fixes (B8): HybridStrategy bounded Kelly + shrinkage, PositionLimits net exposure, FeatureHealthChecker wired in all 5 domains, NaN→native XGBoost handling, risk layer reorder (KillSwitch first), CostModel slippage+fees in TradeExecutor, NFL EPA temporal safety verified
 - Integrations: MLflow experiment tracking, DuckDB query engine, Prefect workflow orchestration (all optional)
 - Research registry: 33 ML enhancement items tracked across 4 priority phases and 9 categories, `sibyl research` CLI
 

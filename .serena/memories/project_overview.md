@@ -37,8 +37,8 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 |--------|---------|
 | `src/sibyl/markets/` | MarketClient ABC, Order, Position, OrderBook, paper client |
 | `src/sibyl/trading/` | Strategies (directional, market maker, hybrid, arbitrage, stat arb) |
-| `src/sibyl/risk/` | Kill switch, drawdown, position limits, feature health, risk manager |
-| `src/sibyl/execution/` | Trade executor, live trader, reconciliation, price feed, microprice estimator |
+| `src/sibyl/risk/` | Kill switch, drawdown, position limits, feature health, liquidity gate, drift gate, risk manager |
+| `src/sibyl/execution/` | Trade executor (+ CostModel slippage/fees), live trader, reconciliation, price feed, microprice estimator |
 | `src/sibyl/monitoring/` | PnL tracker, trade logger (signal metadata, settlement events), alert manager, calibration, performance report (per-asset/daily/calibration/risk) |
 | `src/sibyl/agents/` | Trading validator, portfolio monitor, execution auditor |
 | `src/sibyl/exchanges/kalshi/` | Kalshi auth, client, schemas, websocket |
@@ -88,9 +88,9 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 - Auto-settlement: `_contract_settler` callback settles expired contracts at intrinsic value (side-aware, FIFO avg entry)
 
 ## Stats (Sessions 1-35 + B1-B7)
-- 188 source files (178 Python + 7 R + 3 SQL) + 22 deploy files (in deploy/)
-- ~47.6K LOC src, ~44.3K LOC tests
-- 3027 tests (3023 passed, 4 skipped)
+- 188 source files (178 Python + 7 R + 3 SQL) + 20 deploy files (in deploy/)
+- ~45.2K LOC src, ~44.7K LOC tests
+- 3004 unit tests + 58 integration tests (all passing, 4 skipped)
 - ruff: 0 errors
 - 5 domains: NFL (19 tables + 1 view, XGBoost), Crypto (BS + XGBoost + Platt + DirichletStacker, parquet), Economics (rule-based, FRED), MLB (6 tables, XGBoost, ~80 features), NHL (5 tables, XGBoost, ~80+ features)
 - Research registry: 33 ML enhancement items across 4 priority phases, `sibyl research` CLI
@@ -118,3 +118,4 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 - **Session B6**: Data leakage fixes — 3-way val split (val_es/val_cal) in crypto/MLB/NHL trainers, NFL nested CV feature pruning + ES carve-out from penultimate season, known-limitation docstrings for season-cumulative stats, +4 tests
 - **Session B6**: Data leakage fixes — Crypto/MLB/NHL trainers: 3-way val split (val_es 60% for early stopping, val_cal 40% for calibration). NFL trainer: nested CV feature pruning (_prune_features_cv, intersection of fold survivors), ES carved from penultimate training season (not val). MLB/NHL: known-limitation docstrings for season-cumulative stats. New metrics: n_val_es/n_val_cal (crypto/MLB/NHL), n_train_core/n_train_es (NFL). +4 tests
 - **Session B7**: Calibration+ensemble+risk — BetaCalibrator (3-param, Kull et al. 2017) in all 5 domain trainers/models, 5-seed XGBoost ensemble (crypto+NFL) with epistemic uncertainty (ensemble_std feeds Baker-McHale shrinkage), LiquidityGate in risk pipeline (spread/depth checks, soft scaling), EWMACorrelationTracker (λ=0.94 BTC↔ETH) with Kelly sizing scaling when |corr|>0.85, +105 tests
+- **Session B8**: CTO audit — 7 critical fixes: HybridStrategy bounded Kelly, PositionLimits net exposure, FeatureHealthChecker wired in all 5 domains (get_feature_groups()), NaN→native XGBoost handling, risk layer reorder (KillSwitch→PositionLimits→Liquidity→FeatureHealth→DriftGate), CostModel slippage+fees (KALSHI_COSTS/POLYMARKET_COSTS), NFL EPA temporal safety verified, +70 tests
