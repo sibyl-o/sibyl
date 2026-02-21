@@ -356,7 +356,12 @@ class TestDirectionalWithRegistry:
 
     async def test_registry_generates_signal(self, strategy, registry):
         """Registry-routed prediction generates a signal."""
-        # Model says 20% prob, market at 10% -> edge = 10 cents -> YES signal
+        # Model says 30% prob, market at 10% -> edge = 20 cents -> YES signal
+        # (needs >13¢ edge due to YES low-price bias penalty at 10¢)
+        registry.get_model_for_contract.return_value.predict_full.return_value = {
+            "probability": 0.30,
+            "confidence": 0.7,
+        }
         md = MarketData(
             contract_id="KXSB-26-KC",
             last_price_cents=10,

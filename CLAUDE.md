@@ -36,9 +36,9 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | Module | Purpose |
 |--------|---------|
 | `src/sibyl/markets/` | MarketClient ABC, Order, Position, OrderBook, paper client |
-| `src/sibyl/trading/` | Strategies (directional, market maker, hybrid, arbitrage, stat arb) |
+| `src/sibyl/trading/` | Strategies (directional, market maker, hybrid, arbitrage, stat arb), ThompsonStrategySelector (multi-armed bandit strategy switching) |
 | `src/sibyl/risk/` | Kill switch, drawdown, position limits, feature health, liquidity gate, risk manager |
-| `src/sibyl/execution/` | Trade executor (+ CostModel slippage/fees), live trader, reconciliation, price feed, microprice estimator |
+| `src/sibyl/execution/` | Trade executor (+ CostModel/DynamicCostModel slippage/fees), live trader, reconciliation, price feed, microprice estimator |
 | `src/sibyl/monitoring/` | PnL tracker, trade logger, alert manager, calibration, performance report |
 | `src/sibyl/agents/` | Trading validator, portfolio monitor, execution auditor |
 | `src/sibyl/exchanges/kalshi/` | Kalshi auth, client, schemas, websocket |
@@ -110,6 +110,8 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 - `LiquidityGate` — pre-trade risk layer: hard-block on wide spreads (>15%) or thin books (<10 contracts), soft-scale (0.5x) on moderate spreads (8-15%)
 - `EWMACorrelationTracker` — RiskMetrics EWMA cross-asset correlation (BTC↔ETH), λ=0.94, feeds into Kelly sizing scaling when |corr| > 0.85
 - `CostModel` — configurable slippage + exchange fees (per-side cost, round-trip cost, price adjustment), preset `KALSHI_COSTS` and `POLYMARKET_COSTS`
+- `DynamicCostModel(CostModel)` — order-book-aware slippage: half_spread + linear market impact, preset `KALSHI_DYNAMIC_COSTS` and `POLYMARKET_DYNAMIC_COSTS`
+- `ThompsonStrategySelector` — multi-armed bandit strategy switching via Beta posteriors, SettlementBus subscriber, save/load JSON state
 - `MetaLabeler` — 2nd-level XGBoost classifier: predicts P(trade profitable) from 12 domain-agnostic meta-features (model_confidence, edge_magnitude, interval_width, ensemble_std, vol, hmm_regime, etc.), De Prado AFML Ch.3
 - `BaseLearner` — unified wrapper for diverse ensemble members (XGBoost/LightGBM/CatBoost), consistent predict_proba/save/load interface with .meta.json sidecar for type detection
 - `DomainPlugin.get_feature_groups()` — feature group definitions for FeatureHealthChecker (all 5 domains implement)
@@ -196,10 +198,10 @@ Dev: pytest, ruff, mypy
 - nflfastR writes R `logical` → PostgreSQL `boolean` (not int) — UNION queries must match types
 - All R scripts use delete-season-then-insert pattern for idempotent loads
 
-## Stats (Sessions 1-35 + B1-B10 + C1-C3)
+## Stats (Sessions 1-35 + B1-B10 + C1-C4)
 
-- 198 source files (188 Python + 7 R + 3 SQL) + 20 deploy files, ~52K LOC src, ~48K LOC tests
-- 3210 unit tests + 58 integration tests (all passing, 7 skipped)
+- 199 source files (189 Python + 7 R + 3 SQL) + 20 deploy files, ~52K LOC src, ~49K LOC tests
+- 3279 unit tests + 58 integration tests (all passing, 7 skipped)
 - Integration tests excluded by default (`addopts`), opt-in via `uv run pytest -m integration`
 - ruff src/ tests/: 0 errors
 - 5 domains: NFL (19 DB tables + 1 view, XGBoost + 5-seed ensemble), Crypto (BS baseline + XGBoost + diverse ensemble (XGB+LGB+CB) + beta calibration + DirichletStacker + MetaLabeler, parquet store, EWMA correlation tracker), Economics (rule-based, FRED), MLB (6 DB tables, XGBoost win/spread/total + beta calibration, ~80 features), NHL (5 DB tables, XGBoost win/puck_line/total + beta calibration, ~80+ features, 7 sub-extractors)
@@ -218,6 +220,7 @@ Dev: pytest, ruff, mypy
 - Crypto pipeline fixes + new alpha (C1): 4-way val split (val_es 60% / val_cal_prune 28% / val_cal_calibrate 12%), decay halflife 180d→60d, Baker-McHale n_effective 250→2000, dynamic BS realized vol from context, Venn-ABERS interval width monitoring, on-chain fetcher (Blockchain.com API), DeFi fetcher (DeFi Llama), expanded FRED (5→9 series), funding term structure features, liquidation cascade indicators, FOMC intraday features, feature count 56→67
 - Options/derivatives alpha + regime detection (C2): Deribit options chain fetcher (OptionsFetcher, OptionSummary, OptionsChain), GEX features (dealer gamma, gamma flip distance, max pain distance, total options OI), options expiry features (days to expiry, expiry week flag, IV term structure slope), IV skew features (25d skew proxy, BTC/ETH IV divergence, IV term structure), HMM regime detection (3-state Gaussian HMM in learning/hmm_regime.py, hmmlearn optional dep), feature count 67→80
 - Meta-labeling + ensemble diversification (C3): MetaLabeler (2nd-level XGBoost, 12 domain-agnostic meta-features, De Prado AFML Ch.3), BaseLearner wrapper (unified XGBoost/LightGBM/CatBoost interface with .meta.json sidecar), diverse ensemble in trainer (seeds 42-43 XGBoost + seed 44 XGBoost shallow + seed 45 LightGBM + seed 46 CatBoost, graceful fallback to XGBoost), _compute_meta_prob() updated for domain-agnostic MetaLabeler + legacy NFL path, crypto model loads meta_labeler.json + diverse ensemble, pyproject.toml crypto-ml extended (lightgbm>=4.0, catboost>=1.2)
+- Strategy-level improvements (C4): favorite-longshot bias filter (longshots <15¢ require 2x edge, favorites >85¢ reduced to 0.6x), YES/NO asymmetry correction (YES <10¢ penalized 2.5x, NO >90¢ bonus 0.5x), DynamicCostModel (order-book-aware slippage: half_spread + linear market impact), ThompsonStrategySelector (multi-armed bandit strategy switching, Beta posteriors, SettlementBus subscriber)
 - Integrations: MLflow experiment tracking, DuckDB query engine, Prefect workflow orchestration (all optional)
 - Research registry: 37 ML enhancement items tracked (15 implemented, 21 proposed, 1 implementing) across 4 priority phases and 9 categories, `sibyl research` CLI
 
