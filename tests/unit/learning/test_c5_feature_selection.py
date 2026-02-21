@@ -220,7 +220,7 @@ class TestBorutaSHAPExtras:
         import tomllib
         from pathlib import Path
 
-        pyproject = Path("/home/dro/rice/sibyl/pyproject.toml")
+        pyproject = Path(__file__).resolve().parents[3] / "pyproject.toml"
         data = tomllib.loads(pyproject.read_text())
         crypto_ml = data["project"]["optional-dependencies"]["crypto-ml"]
         shap_deps = [d for d in crypto_ml if d.startswith("shap")]
