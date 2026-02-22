@@ -71,8 +71,20 @@ This audit maps the crypto domain implementation from data ingestion through exe
 **Audit notes**
 - End-to-end path is wired through CLI factory for crypto plugin creation, price service, parser registration, and optional dual-exchange/arb orchestration.
 - Calibration auditing for crypto is exposed via `sibyl calibrate crypto`.
+- Drift + health monitoring are wired in production: `PCADriftDetector` (`src/sibyl/learning/feature_drift.py`) flows through `FeatureHealthChecker` (`src/sibyl/risk/feature_health.py`), and `CalibrationDriftDetector` (`src/sibyl/learning/drift_detector.py`) feeds `DriftGate` (`src/sibyl/risk/drift_gate.py`) in `RiskManager`.
+- Refit recommendation infrastructure exists (`BayesianRefitTrigger`, `EloRefitTrigger`, `EconomicsRefitTrigger`), though this repository currently focuses on recommendation signaling rather than an automatic retrain scheduler loop.
+- Cross-exchange slippage/cost budgeting is implemented with layered controls: strategy-level net-edge checks (`src/sibyl/trading/cross_exchange_arb.py`), per-exchange cost configuration in factory wiring, and executor-level price adjustment (`CostModel.adjusted_price` in `src/sibyl/execution/trade_executor.py`).
+- IV-related fallback paths exist in crypto modeling (realized-vol and defaults) plus conservative fail-safe behavior in `OptionsImpliedCalculator` when option-derived signals are unavailable.
 
-## 6) Operational Verification Checklist
+## 6) Clarified Gap Assessment
+
+Based on current code wiring, the most defensible remaining gaps are:
+
+- **Manual event-calendar maintenance**: shared FOMC/CPI calendars are file-maintained (no external auto-sync fetcher).
+- **Last-mile refit automation**: refit triggers provide recommendations, but no built-in scheduler loop in this repo automatically executes retraining from those recommendations.
+- **Explicit settlement-lag modeling**: cross-exchange basis-risk haircuts are present, but there is no dedicated settlement timing model for asynchronous venue settlement mechanics.
+
+## 7) Operational Verification Checklist
 
 Run these targeted checks to validate the crypto path end-to-end:
 
