@@ -374,9 +374,27 @@ def create_strategy(
         )
         return LongshotFaderStrategy(config=lf_cfg)
 
+    if name == "ensemble":
+        from sibyl.trading.signal_ensemble import EnsembleConfig, SignalEnsembleStrategy
+
+        ens_cfg = config.strategies.ensemble
+        child_strategies = [
+            create_strategy(child_name, config, registry=registry)
+            for child_name in ens_cfg.strategies
+        ]
+        return SignalEnsembleStrategy(
+            strategies=child_strategies,
+            config=EnsembleConfig(
+                min_agreement=ens_cfg.min_agreement,
+                combination_method=ens_cfg.combination_method,
+                require_unanimous_edge=ens_cfg.require_unanimous_edge,
+            ),
+        )
+
     raise ValueError(
         f"Unknown strategy: {name!r}. "
-        "Valid: directional, market_maker, arbitrage, stat_arb, hybrid, longshot_fader"
+        "Valid: directional, market_maker, arbitrage, stat_arb, hybrid, "
+        "longshot_fader, ensemble"
     )
 
 
@@ -384,6 +402,7 @@ def create_risk_manager(
     config: SibylConfig,
     feature_groups: dict[str, dict] | None = None,
     drift_gate: Any | None = None,
+    cvar_gate: Any | None = None,
 ) -> RiskManager:
     """Create a risk manager from config.
 
@@ -391,6 +410,7 @@ def create_risk_manager(
         config: Sibyl configuration.
         feature_groups: Domain-specific feature groups for health checking.
         drift_gate: Optional DriftGate for calibration drift scaling.
+        cvar_gate: Optional CVaRGate for tail risk scaling/blocking.
 
     Returns:
         A configured RiskManager.
@@ -415,12 +435,14 @@ def create_risk_manager(
         enforce_feature_health=risk.enforce_feature_health,
         enforce_kill_switch=risk.enforce_kill_switch,
         enforce_position_limits=risk.enforce_position_limits,
+        enforce_cvar_gate=risk.enforce_cvar_gate,
     )
     return RiskManager(
         bankroll_cents=risk.bankroll_cents,
         config=rm_config,
         feature_groups=feature_groups,
         drift_gate=drift_gate,
+        cvar_gate=cvar_gate,
     )
 
 
@@ -587,8 +609,25 @@ def create_live_trader(
             drift_gate = DriftGate(detector=sub, alert_manager=alert_manager)
             break
 
+    # CVaR gate (EVT tail risk)
+    cvar_gate = None
+    if config.risk.enforce_cvar_gate:
+        from sibyl.risk.tail_risk import CVaRGate, TailRiskConfig
+
+        cvar_config = TailRiskConfig(
+            cvar_confidence=config.risk.cvar_confidence,
+            threshold_quantile=config.risk.cvar_threshold_quantile,
+            min_observations=config.risk.cvar_min_observations,
+            elevated_cvar_cents=config.risk.cvar_elevated_cents,
+            extreme_cvar_cents=config.risk.cvar_extreme_cents,
+            equity_cents=config.risk.bankroll_cents,
+        )
+        cvar_gate = CVaRGate(config=cvar_config)
+
     # Risk
-    risk_mgr = create_risk_manager(config, feature_groups, drift_gate=drift_gate)
+    risk_mgr = create_risk_manager(
+        config, feature_groups, drift_gate=drift_gate, cvar_gate=cvar_gate,
+    )
 
     # Execution — wire appropriate CostModel per exchange
     from sibyl.execution.trade_executor import (

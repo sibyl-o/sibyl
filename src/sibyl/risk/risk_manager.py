@@ -7,7 +7,8 @@ Runs every signal through the full risk hierarchy before allowing execution:
     Layer 2: POSITION LIMITS   — Check/reduce position size, exposure, correlation
     Layer 3: LIQUIDITY GATE    — Block or scale on thin order books
     Layer 4: FEATURE HEALTH    — Block if data pipeline is degraded
-    Layer 5: DRIFT GATE        — Scale position sizes when calibration drift detected
+    Layer 5: CVAR GATE         — Scale/block on EVT tail risk (GPD-based CVaR)
+    Layer 6: DRIFT GATE        — Scale position sizes when calibration drift detected
 
 The risk manager is the single entry point for all risk checks. Strategies
 produce Signals, the risk manager validates them, and only approved signals
@@ -34,6 +35,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from sibyl.learning.feature_drift import PCADriftDetector
+    from sibyl.risk.tail_risk import CVaRGate
 
 from sibyl.markets.base import OrderBook, Position
 from sibyl.risk.drift_gate import DriftGate
@@ -69,6 +71,7 @@ class RiskManagerConfig:
     enforce_position_limits: bool = True
     enforce_drift_gate: bool = True
     enforce_liquidity: bool = True
+    enforce_cvar_gate: bool = True
 
 
 @dataclass
@@ -114,6 +117,7 @@ class RiskManager:
         drift_gate: DriftGate | None = None,
         pca_detector: PCADriftDetector | None = None,
         pca_feature_names: list[str] | None = None,
+        cvar_gate: CVaRGate | None = None,
     ):
         self.config = config or RiskManagerConfig()
 
@@ -142,6 +146,9 @@ class RiskManager:
 
         # Drift gate (optional)
         self._drift_gate = drift_gate
+
+        # CVaR gate (optional)
+        self._cvar_gate = cvar_gate
 
         # Liquidity gate
         self._liquidity_gate = LiquidityGate(self.config.liquidity_config)
@@ -255,7 +262,23 @@ class RiskManager:
                 self._record_block("feature_health")
                 return result
 
-        # Layer 5: Drift gate — scaling only, not blocking
+        # Layer 5: CVaR gate — tail risk scaling/blocking
+        if self.config.enforce_cvar_gate and self._cvar_gate is not None:
+            cvar_result = self._cvar_gate.check(signal)
+            if not cvar_result.approved:
+                self._record_block("cvar_gate")
+                return RiskCheckResult(
+                    approved=False,
+                    signal=signal,
+                    reason=f"CVaR gate: {cvar_result.reason}",
+                    layer="cvar_gate",
+                    original_quantity=original_qty,
+                )
+            if cvar_result.is_elevated:
+                signal = copy.copy(signal)
+                signal.quantity = max(1, int(signal.quantity * cvar_result.scale))
+
+        # Layer 6: Drift gate — scaling only, not blocking
         if self.config.enforce_drift_gate and self._drift_gate is not None:
             drift_result = self._drift_gate.check(signal)
             if drift_result.is_drifting:

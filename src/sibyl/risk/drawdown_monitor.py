@@ -256,6 +256,11 @@ class DrawdownMonitor:
     # ------------------------------------------------------------------
 
     @property
+    def daily_returns(self) -> list[float]:
+        """Daily return series for external consumers (GPD fitting, etc.)."""
+        return list(self._daily_returns)
+
+    @property
     def rolling_max_drawdown_pct(self) -> float:
         """Maximum drawdown within the rolling window.
 

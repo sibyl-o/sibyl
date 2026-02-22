@@ -55,6 +55,12 @@ class RiskConfig:
     enforce_feature_health: bool = True
     enforce_kill_switch: bool = True
     enforce_position_limits: bool = True
+    enforce_cvar_gate: bool = True
+    cvar_confidence: float = 0.95
+    cvar_threshold_quantile: float = 0.90
+    cvar_min_observations: int = 30
+    cvar_elevated_cents: int = 5000
+    cvar_extreme_cents: int = 10000
 
 
 @dataclass
@@ -125,6 +131,28 @@ class CrossExchangeArbStrategyConfig:
 
 
 @dataclass
+class EnsembleStrategyConfig:
+    """Signal ensemble (multi-strategy voting) parameters."""
+
+    enabled: bool = False
+    strategies: list[str] = field(default_factory=lambda: ["directional", "longshot_fader"])
+    min_agreement: float = 0.5
+    combination_method: str = "confidence_weighted"
+    require_unanimous_edge: bool = True
+
+
+@dataclass
+class ContextualBanditStrategyConfig:
+    """Contextual bandit strategy selector parameters."""
+
+    enabled: bool = False  # Off by default (requires market data)
+    alpha: float = 1.0
+    context_dim: int = 7
+    fallback_to_thompson: bool = True
+    min_context_updates: int = 10
+
+
+@dataclass
 class StrategyConfigs:
     """All strategy configurations."""
 
@@ -134,6 +162,10 @@ class StrategyConfigs:
     market_maker: MarketMakerStrategyConfig = field(default_factory=MarketMakerStrategyConfig)
     cross_exchange_arb: CrossExchangeArbStrategyConfig = field(
         default_factory=CrossExchangeArbStrategyConfig,
+    )
+    ensemble: EnsembleStrategyConfig = field(default_factory=EnsembleStrategyConfig)
+    contextual_bandit: ContextualBanditStrategyConfig = field(
+        default_factory=ContextualBanditStrategyConfig,
     )
 
 

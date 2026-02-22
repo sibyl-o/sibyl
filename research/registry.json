@@ -460,7 +460,7 @@
   "contextual-bandits": {
     "title": "Contextual Bandits for Strategy Selection",
     "category": "execution",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 4,
     "effort": "medium",
     "ev_impact": "moderate",
@@ -474,16 +474,22 @@
     ],
     "code_targets": [
       {
-        "file": "src/sibyl/trading/strategy_selector.py",
-        "symbol": "StrategySelector",
+        "file": "src/sibyl/trading/contextual_selector.py",
+        "symbol": "ContextualStrategySelector",
         "action": "new",
-        "notes": "LinUCB/Thompson Sampling wrapper for strategy selection per contract"
+        "notes": "LinUCB (7-dim context) with Thompson fallback, extends ThompsonStrategySelector (C10)"
       },
       {
-        "file": "src/sibyl/execution/live_trader.py",
-        "symbol": "LiveTrader._poll_cycle",
-        "action": "extend",
-        "notes": "Bandit-selected strategy per contract based on market state"
+        "file": "src/sibyl/trading/contextual_selector.py",
+        "symbol": "LinUCBArm",
+        "action": "new",
+        "notes": "Per-arm A/b matrices, UCB score, rank-1 update, JSON serialization (C10)"
+      },
+      {
+        "file": "src/sibyl/config/schema.py",
+        "symbol": "ContextualBanditStrategyConfig",
+        "action": "new",
+        "notes": "Config: alpha, context_dim, fallback_to_thompson, min_context_updates (C10)"
       }
     ],
     "depends_on": ["thompson-strategy"],
@@ -493,8 +499,8 @@
     "notes_file": "research/papers/contextual-bandits.md",
     "proposed_at": "2026-02-20T00:00:00+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-02-21T00:00:00+00:00",
+    "implemented_in_session": "C10",
     "benchmark": null
   },
   "cpcv-backtest": {
@@ -752,9 +758,9 @@
     "benchmark": null
   },
   "evt-cvar": {
-    "title": "EVT-GPD Tail Risk (Layer 4)",
+    "title": "EVT-GPD Tail Risk (CVaR Gate)",
     "category": "risk",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 2,
     "effort": "medium",
     "ev_impact": "significant",
@@ -771,19 +777,25 @@
         "file": "src/sibyl/risk/tail_risk.py",
         "symbol": "TailRiskEstimator",
         "action": "new",
-        "notes": "Fit GPD to P&L tails, compute CVaR at 95%/99% confidence"
+        "notes": "GPD MLE fit via scipy.stats.genpareto, VaR/CVaR computation (C10)"
+      },
+      {
+        "file": "src/sibyl/risk/tail_risk.py",
+        "symbol": "CVaRGate",
+        "action": "new",
+        "notes": "Risk gate: normal/elevated(0.5x)/extreme(block) based on CVaR (C10)"
       },
       {
         "file": "src/sibyl/risk/risk_manager.py",
         "symbol": "RiskManager.check_signal",
         "action": "extend",
-        "notes": "Fill Layer 4 CVaR gate (currently placeholder in risk hierarchy)"
+        "notes": "Layer 5 CVaR gate between FeatureHealth and DriftGate (C10)"
       },
       {
-        "file": "src/sibyl/monitoring/drawdown_monitor.py",
-        "symbol": "DrawdownMonitor",
-        "action": "extend",
-        "notes": "Feed daily P&L to tail risk estimator for rolling GPD fit"
+        "file": "src/sibyl/risk/drawdown_monitor.py",
+        "symbol": "DrawdownMonitor.daily_returns",
+        "action": "new",
+        "notes": "Property exposing daily return series for GPD fitting (C10)"
       }
     ],
     "depends_on": [],
@@ -793,8 +805,8 @@
     "notes_file": "research/papers/evt-cvar.md",
     "proposed_at": "2026-02-20T00:00:00+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-02-21T00:00:00+00:00",
+    "implemented_in_session": "C10",
     "benchmark": null
   },
   "feature-health-system": {
@@ -1227,7 +1239,7 @@
   "signal-ensemble": {
     "title": "Multi-Strategy Signal Voting",
     "category": "ensemble",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 1,
     "effort": "low",
     "ev_impact": "moderate",
@@ -1241,16 +1253,22 @@
     ],
     "code_targets": [
       {
-        "file": "src/sibyl/trading/signal_combiner.py",
-        "symbol": "SignalCombiner",
+        "file": "src/sibyl/trading/signal_ensemble.py",
+        "symbol": "SignalEnsembleStrategy",
         "action": "new",
-        "notes": "Confidence-weighted vote across strategy signals before risk manager"
+        "notes": "Wrapper strategy: N children, majority voting, confidence-weighted combination (C10)"
       },
       {
-        "file": "src/sibyl/execution/live_trader.py",
-        "symbol": "LiveTrader._poll_cycle",
+        "file": "src/sibyl/config/schema.py",
+        "symbol": "EnsembleStrategyConfig",
+        "action": "new",
+        "notes": "Config for strategy list, min_agreement, combination_method (C10)"
+      },
+      {
+        "file": "src/sibyl/cli/factory.py",
+        "symbol": "create_strategy",
         "action": "extend",
-        "notes": "Collect signals from multiple strategies, combine before risk check"
+        "notes": "Recursive child strategy creation for ensemble (C10)"
       }
     ],
     "depends_on": [],
@@ -1260,8 +1278,8 @@
     "notes_file": "research/papers/signal-ensemble.md",
     "proposed_at": "2026-02-20T00:00:00+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-02-21T00:00:00+00:00",
+    "implemented_in_session": "C10",
     "benchmark": null
   },
   "stacking-ensemble": {
@@ -1599,7 +1617,7 @@
   "cross-exchange-arb": {
     "title": "Cross-Exchange Arbitrage (Kalshi ↔ Polymarket)",
     "category": "execution",
-    "status": "implementing",
+    "status": "implemented",
     "priority": 1,
     "effort": "high",
     "ev_impact": "significant",
@@ -1644,8 +1662,8 @@
     "notes_file": "research/papers/cross-exchange-arb.md",
     "proposed_at": "2026-02-21T00:00:00+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": "C7",
+    "implemented_at": "2026-02-21T00:00:00+00:00",
+    "implemented_in_session": "C7/C9",
     "benchmark": null
   }
 }
