@@ -20,6 +20,7 @@ dependencies = [
     "tomli>=2.0; python_version < '3.11'",
     "pyarrow>=23.0.0",
     "river>=0.21",
+    "structlog>=24.1.0",
     "typing-extensions>=4.0",
 ]
 

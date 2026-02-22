@@ -48,7 +48,7 @@
   "autoencoder-drift": {
     "title": "Autoencoder OOD Detection",
     "category": "drift",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 2,
     "effort": "medium",
     "ev_impact": "significant",
@@ -208,7 +208,7 @@
   "black-litterman": {
     "title": "Cross-Domain Capital Allocation (Black-Litterman)",
     "category": "sizing",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 2,
     "effort": "medium",
     "ev_impact": "significant",
@@ -368,7 +368,7 @@
   "catboost-stacking": {
     "title": "CatBoost as Stacking Member",
     "category": "ensemble",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 2,
     "effort": "low",
     "ev_impact": "significant",
@@ -408,7 +408,7 @@
   "conformal-prediction": {
     "title": "Conformal Prediction Sets (MAPIE/SC-CP)",
     "category": "calibration",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 2,
     "effort": "medium",
     "ev_impact": "significant",
@@ -506,7 +506,7 @@
   "cpcv-backtest": {
     "title": "Combinatorial Purged Cross-Validation",
     "category": "backtesting",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 2,
     "effort": "medium",
     "ev_impact": "significant",

@@ -1,7 +1,14 @@
 """Online learning: Bayesian calibration, drift detection, settlement bus."""
 
+from sibyl.learning.autoencoder_drift import AutoencoderDriftDetector
 from sibyl.learning.beta_calibration import BetaCalibrator
 from sibyl.learning.boruta_shap import BorutaResult, BorutaSHAPSelector
+from sibyl.learning.catboost_stacker import CatBoostMetaStacker
+from sibyl.learning.conformal_prediction import (
+    AdaptiveConformalPredictor,
+    ConformalInterval,
+    SplitConformalPredictor,
+)
 from sibyl.learning.dirichlet_stacker import DirichletStacker
 from sibyl.learning.economics_refit_trigger import EconomicsRefitTrigger
 from sibyl.learning.elo_refit_trigger import EloRefitTrigger
@@ -14,11 +21,15 @@ from sibyl.learning.refit_trigger import BayesianRefitTrigger, RefitRecommendati
 from sibyl.learning.venn_abers import VennAbersCalibrator
 
 __all__ = [
+    "AdaptiveConformalPredictor",
+    "AutoencoderDriftDetector",
     "BaseLearner",
     "BayesianRefitTrigger",
     "BetaCalibrator",
     "BorutaResult",
     "BorutaSHAPSelector",
+    "CatBoostMetaStacker",
+    "ConformalInterval",
     "DirichletStacker",
     "EconomicsRefitTrigger",
     "EloRefitTrigger",
@@ -27,5 +38,6 @@ __all__ = [
     "PCADriftDetector",
     "PerModelTracker",
     "RefitRecommendation",
+    "SplitConformalPredictor",
     "VennAbersCalibrator",
 ]

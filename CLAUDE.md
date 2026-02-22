@@ -36,7 +36,7 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | Module | Purpose |
 |--------|---------|
 | `src/sibyl/markets/` | MarketClient ABC, Order, Position, OrderBook, paper client |
-| `src/sibyl/trading/` | Strategies (directional, market maker, hybrid, arbitrage, stat arb, cross-exchange arb, longshot fader), SignalEnsembleStrategy (multi-strategy voting), ThompsonStrategySelector (bandit switching), ContextualStrategySelector (LinUCB context-aware switching) |
+| `src/sibyl/trading/` | Strategies (directional, market maker, hybrid, arbitrage, stat arb, cross-exchange arb, longshot fader), SignalEnsembleStrategy (multi-strategy voting), ThompsonStrategySelector (bandit switching), ContextualStrategySelector (LinUCB context-aware switching), BlackLittermanAllocator (cross-domain capital allocation) |
 | `src/sibyl/risk/` | Kill switch, drawdown, position limits, feature health, liquidity gate, CVaR tail risk gate (EVT-GPD), risk manager |
 | `src/sibyl/execution/` | Trade executor (+ CostModel/DynamicCostModel slippage/fees + maker positioning + stale order sweep), live trader, dual exchange executor, arb orchestrator, reconciliation, price feed, microprice estimator |
 | `src/sibyl/monitoring/` | PnL tracker, trade logger, alert manager, calibration, performance report |
@@ -51,7 +51,7 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | `src/sibyl/domains/crypto/` | Crypto domain: plugin, parser, BS+ML models, features, trainer, backtest, contract generator, cross-exchange matching (contract_matcher, contract_registry), Polymarket scanner (Gamma API), Polymarket parser (registry-backed token ID parser) |
 | `src/sibyl/domains/crypto/data/` | Crypto data pipeline: OHLCV fetcher, derivatives/IV/macro/fear-greed/on-chain/DeFi fetchers, parquet store, price service |
 | `src/sibyl/domains/crypto/features/` | 80-feature extractor: momentum, volatility, volume, regime, calendar, microstructure (IBS, skew, SMA cross), derivatives (funding term structure), IV, macro (9 FRED series), VRP, event calendar (FOMC), cross-asset, S/R, contrarian, fear & greed, liquidation, options expiry, IV skew, GEX (gamma exposure), HMM regime |
-| `src/sibyl/domains/shared/` | Shared utilities: FOMC/CPI calendar (used by crypto + economics), Glicko-2 rating system (sport-agnostic), Becker dataset loader (optional 33GB parquet) |
+| `src/sibyl/domains/shared/` | Shared utilities: FOMC/CPI calendar (used by crypto + economics), Glicko-2 rating system (sport-agnostic), Becker dataset loader (optional 33GB parquet), CPCVSplitter (Combinatorial Purged Cross-Validation, PBO, Deflated Sharpe) |
 | `src/sibyl/domains/economics/` | Economics domain: plugin, parser, rule-based model, 17-feature extractor, contract generator |
 | `src/sibyl/domains/mlb/` | MLB domain: plugin, parser, XGBoost model (win/spread/total, context-driven features), trainer, 6 sub-extractors (~80 features), DB (6 tables), API fetcher, Statcast, ingestion |
 | `src/sibyl/domains/mlb/features/` | 80-feature extractor: pitching (20), batting (20), situational (15), momentum (12), injuries (5), market (8) |
@@ -62,7 +62,7 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | `src/sibyl/domains/weather/` | Weather domain: plugin, parser (KXHIGH/KXLOW/KXSNOW), bias-corrected GFS model (normal CDF), Open-Meteo + NWS fetchers, per-city bias correction |
 | `src/sibyl/domains/weather/data/` | Open-Meteo GFS fetcher (free API, file-cached), NWS observation fetcher, per-city/season bias correction (train/save/load) |
 | `src/sibyl/domains/crypto/options_implied.py` | Options-implied probability calculator: vertical spread (Moontower), Z-score (BS-style), touch probability (barrier), weighted consensus |
-| `src/sibyl/learning/` | Online learning: SettlementBus (pub/sub), BayesianCalibrationTracker (Beta posteriors per decile), CalibrationDriftDetector (ADWIN from River), PerModelTracker (per-domain metrics), BayesianRefitTrigger + EloRefitTrigger + EconomicsRefitTrigger (model refit recommendations), VennAbersCalibrator (conformal prediction intervals via PAVA), PCADriftDetector (feature distribution shift via SVD reconstruction error), DirichletStacker (responsibility-weighted ML+BS combination), BetaCalibrator (3-param beta calibration, Kull et al. 2017), MetaLabeler (2nd-level XGBoost: predicts P(trade profitable) from 12 domain-agnostic meta-features, De Prado AFML Ch.3), BaseLearner (unified wrapper for diverse ensemble: XGBoost/LightGBM/CatBoost), HMMRegimeDetector (3-state Gaussian HMM), BorutaSHAPSelector (statistical feature selection via shadow features + SHAP importance). B3 wired into production: factory creates SettlementBus + subscribers, DriftGate in RiskManager, PCA in FeatureHealthChecker, Venn-ABERS intervals in domain model output, DirichletStacker in crypto model + settlement bus |
+| `src/sibyl/learning/` | Online learning: SettlementBus (pub/sub), BayesianCalibrationTracker (Beta posteriors per decile), CalibrationDriftDetector (ADWIN from River), PerModelTracker (per-domain metrics), BayesianRefitTrigger + EloRefitTrigger + EconomicsRefitTrigger (model refit recommendations), VennAbersCalibrator (conformal prediction intervals via PAVA), SplitConformalPredictor + AdaptiveConformalPredictor (finite-sample coverage, online alpha adjustment), PCADriftDetector (feature distribution shift via SVD reconstruction error), AutoencoderDriftDetector (non-linear OOD detection via reconstruction error), DirichletStacker (responsibility-weighted ML+BS combination), CatBoostMetaStacker (non-linear context-dependent expert combination, 8 meta-features), BetaCalibrator (3-param beta calibration, Kull et al. 2017), MetaLabeler (2nd-level XGBoost: predicts P(trade profitable) from 12 domain-agnostic meta-features, De Prado AFML Ch.3), BaseLearner (unified wrapper for diverse ensemble: XGBoost/LightGBM/CatBoost), HMMRegimeDetector (3-state Gaussian HMM), BorutaSHAPSelector (statistical feature selection via shadow features + SHAP importance). B3 wired into production: factory creates SettlementBus + subscribers, DriftGate in RiskManager, PCA+AE in FeatureHealthChecker, Venn-ABERS + conformal intervals in domain model output, DirichletStacker + CatBoostMetaStacker in crypto model + settlement bus |
 | `src/sibyl/domains/crypto/features/denoising.py` | Savitzky-Golay feature denoising: S-G polynomial smoothing on momentum/volatility/volume features during training (23 target features, window=7, poly=2) |
 | `src/sibyl/trading/_legacy_parsing.py` | Extracted NFL regex parsing for backwards compat |
 | `src/sibyl/models/` | Local model registry (JSON-backed catalog, lifecycle management, CLI commands) |
@@ -153,6 +153,13 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 - `ContextualStrategySelector(ThompsonStrategySelector)` — LinUCB contextual bandit for strategy selection: 7-dim context (spread_pct, vol, time_to_expiry, depth_ratio, regime, domain, win_rate), falls back to Thompson when context unavailable
 - `LinUCBArm` — per-arm d×d matrix A + d×1 vector b, UCB score = θᵀx + α√(xᵀA⁻¹x), rank-1 Sherman-Morrison update
 - `ContextualBanditConfig` — alpha=1.0, context_dim=7, fallback_to_thompson=True, min_context_updates=10
+- `CPCVSplitter` — Combinatorial Purged Cross-Validation (De Prado AFML Ch.12): `split()`, `evaluate()`, `probability_of_backtest_overfit()`, `deflated_sharpe_ratio()`
+- `SplitConformalPredictor` — finite-sample coverage prediction intervals: nonconformity scores |p-y|, quantile at ceil((n+1)(1-alpha))/n
+- `AdaptiveConformalPredictor` — online alpha adjustment: alpha_{t+1} = alpha_t + gamma * (err_t - alpha_target), SettlementBus subscriber
+- `AutoencoderDriftDetector` — non-linear OOD detection: d→d//2→d//4→d//2→d autoencoder, Z-score threshold on reconstruction error, mirrors PCADriftDetector interface
+- `CatBoostMetaStacker` — non-linear meta-level expert combination: 8 meta-features (ml_prob, bs_prob, options_prob, ensemble_std, interval_width, time_to_expiry, vol, hmm_regime), ordered boosting prevents target leakage, batch settlement cache for periodic retrain
+- `BlackLittermanAllocator` — cross-domain capital allocation: 6×6 domain covariance, equilibrium from PerModelTracker or equal-weighted, views from signal edges, weights constrained [0.05, 0.60]
+- `PortfolioConfig` — BL allocator config: risk_aversion=2.5, tau=0.05, min_weight=0.05, max_weight=0.60, equilibrium_method="equal"
 
 ## Prices
 
@@ -234,8 +241,8 @@ Dev: pytest, ruff, mypy
 
 ## Stats (Sessions 1-35 + B1-B10 + C1-C10)
 
-- 219 source files (209 Python + 7 R + 3 SQL) + 20 deploy files, ~57.6K LOC src, ~55.6K LOC tests
-- 3723 unit tests + 58 integration tests (all passing, 7 skipped)
+- 224 source files (214 Python + 7 R + 3 SQL) + 20 deploy files, ~58.8K LOC src, ~57.3K LOC tests
+- 3913 unit tests + 58 integration tests (all passing, 7 skipped)
 - Integration tests excluded by default (`addopts`), opt-in via `uv run pytest -m integration`
 - ruff src/ tests/: 0 errors
 - 6 domains: NFL (19 DB tables + 1 view, XGBoost + 5-seed ensemble), Crypto (BS baseline + XGBoost + diverse ensemble (XGB+LGB+CB) + beta calibration + DirichletStacker + MetaLabeler + options-implied 3rd expert, parquet store, EWMA correlation tracker), Economics (rule-based, FRED), MLB (6 DB tables, XGBoost win/spread/total + beta calibration, ~80 features), NHL (5 DB tables, XGBoost win/puck_line/total + beta calibration, ~80+ features, 7 sub-extractors), Weather (bias-corrected GFS, normal CDF, Open-Meteo + NWS APIs)
@@ -262,7 +269,7 @@ Dev: pytest, ruff, mypy
 - Crash recovery + arb safety (C9): KillSwitch/DrawdownMonitor snapshot/restore wired into PnL checkpoint (fixes killer bug: peak equity reset on restart doubled permissible daily loss), abort_pair() cancels resting exchange orders + unwinds filled legs, atomic arb pair risk-check (both legs or neither), pending orphan detection in get_stale_pairs(), settlement source metadata + basis risk haircut (2¢ default), MLB/NHL DB plugin wiring with graceful psycopg2 fallback (+77 tests)
 - Registry fix + research implementation (C10): cross-exchange-arb status fix (implementing→implemented), SignalEnsembleStrategy (multi-strategy voting wrapper, confidence-weighted combination, majority agreement filter), TailRiskEstimator + CVaRGate (EVT-GPD tail risk, 6-layer risk hierarchy), ContextualStrategySelector (LinUCB contextual bandits extending Thompson, 7-dim context, Sherman-Morrison updates) (+102 tests)
 - Integrations: MLflow experiment tracking, DuckDB query engine, Prefect workflow orchestration (all optional)
-- Research registry: 38 ML enhancement items tracked (23 implemented, 15 proposed) across 4 priority phases and 9 categories, `sibyl research` CLI
+- Research registry: 38 ML enhancement items tracked (28 implemented, 10 proposed) across 4 priority phases and 9 categories, `sibyl research` CLI
 
 ## Documentation Sync
 

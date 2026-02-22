@@ -142,6 +142,18 @@ class EnsembleStrategyConfig:
 
 
 @dataclass
+class PortfolioAllocatorConfig:
+    """Black-Litterman cross-domain portfolio allocation parameters."""
+
+    enabled: bool = False  # Off by default — requires multiple active domains
+    risk_aversion: float = 2.5
+    tau: float = 0.05
+    min_weight: float = 0.05
+    max_weight: float = 0.60
+    equilibrium_method: str = "equal"  # "equal" or "tracker"
+
+
+@dataclass
 class ContextualBanditStrategyConfig:
     """Contextual bandit strategy selector parameters."""
 
@@ -167,6 +179,19 @@ class StrategyConfigs:
     contextual_bandit: ContextualBanditStrategyConfig = field(
         default_factory=ContextualBanditStrategyConfig,
     )
+    portfolio: PortfolioAllocatorConfig = field(
+        default_factory=PortfolioAllocatorConfig,
+    )
+
+
+@dataclass
+class LoggingConfig:
+    """Structured logging configuration."""
+
+    level: str = "INFO"
+    json_output: bool | None = None  # None = auto-detect (TTY→pretty, non-TTY→JSON)
+    log_dir: str = ""
+    domain_levels: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -244,6 +269,7 @@ class SibylConfig:
     risk: RiskConfig = field(default_factory=RiskConfig)
     strategies: StrategyConfigs = field(default_factory=StrategyConfigs)
     monitoring: MonitoringConfig = field(default_factory=MonitoringConfig)
+    logging: LoggingConfig = field(default_factory=LoggingConfig)
     domains: dict[str, DomainConfig] = field(default_factory=dict)
     claude_validator: ClaudeValidatorConfig = field(default_factory=ClaudeValidatorConfig)
     integrations: IntegrationsConfig = field(default_factory=IntegrationsConfig)

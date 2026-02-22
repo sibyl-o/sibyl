@@ -417,6 +417,15 @@ class CryptoModelTrainer:
             y_pred_proba_cal, bs_val_probs, y_val_cal,
         )
 
+        # Split conformal predictor on val_cal_calibrate
+        conformal = self._fit_conformal(y_pred_proba_cal, y_val_cal)
+
+        # CatBoost meta-stacker on val_cal_calibrate
+        catboost_stacker = self._fit_catboost_stacker(
+            y_pred_proba_cal, bs_val_probs, y_val_cal,
+            venn_abers, val_cal_calibrate_df,
+        )
+
         # Venn-ABERS interval width monitoring
         va_width_metrics = self._compute_va_width_metrics(venn_abers, y_pred_proba_cal)
 
@@ -462,6 +471,8 @@ class CryptoModelTrainer:
             model, pruned_features, metrics, platt_params,
             importance, venn_abers, dirichlet_stacker, beta_cal,
             ensemble_learners,
+            conformal=conformal,
+            catboost_stacker=catboost_stacker,
         )
 
         # Log artifacts to MLflow
@@ -1125,6 +1136,88 @@ class CryptoModelTrainer:
             logger.warning("Dirichlet stacker fitting failed, skipping", exc_info=True)
             return None
 
+    def _fit_conformal(
+        self,
+        y_pred_proba: np.ndarray,
+        y_val: np.ndarray,
+    ) -> Any | None:
+        """Fit split conformal predictor on validation predictions.
+
+        Returns a SplitConformalPredictor, or None if fitting fails.
+        """
+        try:
+            from sibyl.learning.conformal_prediction import SplitConformalPredictor
+
+            scp = SplitConformalPredictor(alpha=0.1)
+            scp.fit(y_pred_proba.tolist(), [int(v) for v in y_val.tolist()])
+            logger.info("Conformal predictor fitted on %d samples", len(y_val))
+            return scp
+        except Exception:
+            logger.warning("Conformal predictor fitting failed, skipping", exc_info=True)
+            return None
+
+    def _fit_catboost_stacker(
+        self,
+        ml_probs: np.ndarray,
+        bs_probs: np.ndarray,
+        y_val: np.ndarray,
+        venn_abers: Any | None,
+        val_df: pd.DataFrame,
+    ) -> Any | None:
+        """Fit CatBoost meta-stacker on ML + BS + context meta-features.
+
+        Returns a CatBoostMetaStacker, or None if catboost is not installed
+        or fitting fails.
+        """
+        try:
+            from sibyl.learning.catboost_stacker import CatBoostMetaStacker
+
+            rows = []
+            for i in range(len(ml_probs)):
+                # Compute interval width from Venn-ABERS
+                interval_width = float("nan")
+                if venn_abers is not None:
+                    try:
+                        p_lo, p_hi = venn_abers.predict_interval(float(ml_probs[i]))
+                        interval_width = p_hi - p_lo
+                    except Exception:
+                        pass
+
+                tte_years = float("nan")
+                vol = float("nan")
+                if "expiry_days" in val_df.columns:
+                    tte_years = float(val_df.iloc[i].get("expiry_days", 7)) / 365.25
+
+                rows.append({
+                    "ml_prob": float(ml_probs[i]),
+                    "bs_prob": float(bs_probs[i]),
+                    "options_prob": float("nan"),
+                    "ensemble_std": float("nan"),
+                    "interval_width": interval_width,
+                    "time_to_expiry": tte_years,
+                    "vol": vol,
+                    "hmm_regime": float("nan"),
+                })
+
+            meta_df = pd.DataFrame(rows)
+            stacker = CatBoostMetaStacker(
+                n_estimators=200, max_depth=4, lr=0.03, seed=42,
+            )
+            stacker.fit(meta_df, [int(v) for v in y_val.tolist()])
+            logger.info(
+                "CatBoost meta-stacker fitted on %d samples", len(y_val),
+            )
+            return stacker
+        except ImportError:
+            logger.debug("catboost not installed, skipping meta-stacker")
+            return None
+        except Exception:
+            logger.warning(
+                "CatBoost meta-stacker fitting failed, skipping",
+                exc_info=True,
+            )
+            return None
+
     def _save_model(
         self,
         model: Any,
@@ -1137,6 +1230,8 @@ class CryptoModelTrainer:
         beta_cal: Any | None = None,
         ensemble_learners: list[Any] | None = None,
         meta_labeler: Any | None = None,
+        conformal: Any | None = None,
+        catboost_stacker: Any | None = None,
     ) -> None:
         """Save model artifacts to output directory."""
         from sibyl.learning.ensemble_base import BaseLearner
@@ -1210,5 +1305,17 @@ class CryptoModelTrainer:
             meta_labeler_path = self._output_dir / "meta_labeler.json"
             meta_labeler.save(meta_labeler_path)
             logger.info("Meta-labeler saved to %s", meta_labeler_path)
+
+        # Save conformal predictor
+        if conformal is not None:
+            conformal_path = self._output_dir / "conformal.json"
+            conformal.save(conformal_path)
+            logger.info("Conformal predictor saved to %s", conformal_path)
+
+        # Save CatBoost meta-stacker
+        if catboost_stacker is not None:
+            catboost_stacker_path = self._output_dir / "catboost_stacker.cbm"
+            catboost_stacker.save(catboost_stacker_path)
+            logger.info("CatBoost meta-stacker saved to %s", catboost_stacker_path)
 
         logger.info("Model saved to %s", self._output_dir)
