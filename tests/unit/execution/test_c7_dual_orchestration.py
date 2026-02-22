@@ -773,8 +773,8 @@ class TestResearchRegistry:
         """cross-exchange-arb entry should exist."""
         assert "cross-exchange-arb" in registry_data
         entry = registry_data["cross-exchange-arb"]
-        assert entry["status"] == "implementing"
-        assert entry["implemented_in_session"] == "C7"
+        assert entry["status"] == "implemented"
+        assert entry["implemented_in_session"] == "C7/C9"
         assert entry["category"] == "execution"
         assert "crypto" in entry["domains"]
 

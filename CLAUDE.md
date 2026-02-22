@@ -16,7 +16,7 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 
 ### Domain Plugin System
 
-Domains (NFL, crypto, economics, MLB, NHL) register as plugins. The core system routes contracts to the correct domain via `ContractParser.can_handle()`:
+Domains (NFL, crypto, economics, MLB, NHL, weather) register as plugins. The core system routes contracts to the correct domain via `ContractParser.can_handle()`:
 
 ```
 Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
@@ -36,8 +36,8 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | Module | Purpose |
 |--------|---------|
 | `src/sibyl/markets/` | MarketClient ABC, Order, Position, OrderBook, paper client |
-| `src/sibyl/trading/` | Strategies (directional, market maker, hybrid, arbitrage, stat arb, cross-exchange arb), ThompsonStrategySelector (multi-armed bandit strategy switching) |
-| `src/sibyl/risk/` | Kill switch, drawdown, position limits, feature health, liquidity gate, risk manager |
+| `src/sibyl/trading/` | Strategies (directional, market maker, hybrid, arbitrage, stat arb, cross-exchange arb, longshot fader), SignalEnsembleStrategy (multi-strategy voting), ThompsonStrategySelector (bandit switching), ContextualStrategySelector (LinUCB context-aware switching) |
+| `src/sibyl/risk/` | Kill switch, drawdown, position limits, feature health, liquidity gate, CVaR tail risk gate (EVT-GPD), risk manager |
 | `src/sibyl/execution/` | Trade executor (+ CostModel/DynamicCostModel slippage/fees + maker positioning + stale order sweep), live trader, dual exchange executor, arb orchestrator, reconciliation, price feed, microprice estimator |
 | `src/sibyl/monitoring/` | PnL tracker, trade logger, alert manager, calibration, performance report |
 | `src/sibyl/agents/` | Trading validator, portfolio monitor, execution auditor |
@@ -79,7 +79,7 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 
 - `TradingStrategy` (ABC) → `DirectionalStrategy`, `MarketMaker`, `HybridStrategy`, `ArbitrageStrategy`, `StatArbStrategy`, `CrossExchangeArbStrategy`, `LongshotFaderStrategy`
 - `MarketClient` (ABC) → `KalshiClient`, `PolymarketClient` (live), `PaperMarketClient` (sim)
-- `RiskManager.check_signal()` — gates ALL signals through risk hierarchy: KillSwitch → PositionLimits → LiquidityGate → FeatureHealth → DriftGate
+- `RiskManager.check_signal()` — gates ALL signals through 6-layer risk hierarchy: KillSwitch → PositionLimits → LiquidityGate → FeatureHealth → CVaRGate → DriftGate
 - `LiveTrader.run()` — main async orchestration loop (systemd watchdog, SIGTERM/SIGUSR1 handlers)
 - `DomainPlugin` (ABC) → `NFLDomainPlugin`, `CryptoDomainPlugin`, `EconomicsDomainPlugin`, `MLBDomainPlugin`, `NHLDomainPlugin`, `WeatherDomainPlugin`
 - `PredictionModel` (ABC) → `NFLPredictionModel` (XGBoost game-level), `NFLFuturesModel` (Elo+MC), `CryptoPredictionModel` (XGBoost ML + BS fallback, Platt calibration, Dirichlet stacking, options-implied 3rd expert), `EconomicsPredictionModel` (rule-based, FRED data), `MLBPredictionModel` (XGBoost win/spread/total), `NHLPredictionModel` (XGBoost win/puck_line/total), `WeatherPredictionModel` (bias-corrected GFS normal CDF)
@@ -145,6 +145,14 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 - `NWSFetcher` — NWS observations API (settlement source), C-to-F conversion
 - `BiasCorrector` — per-city per-season GFS bias model: train from (forecast, observed) pairs, save/load JSON, conservative defaults
 - `OptionsImpliedCalculator` — 3-method probability extraction from Deribit options chains: vertical spread (Moontower), Z-score (BS normal CDF), touch probability (2×|delta|), weighted consensus
+- `SignalEnsembleStrategy` — multi-strategy voting wrapper: wraps N child strategies, runs in parallel, combines via confidence-weighted majority vote, agreement filtering as alpha source
+- `EnsembleConfig` — min_agreement (strict majority), combination_method (confidence/equal weighted), require_unanimous_edge
+- `TailRiskEstimator` — EVT-based tail risk: fits GPD to daily P&L losses via POT method (scipy.stats.genpareto MLE), computes VaR/CVaR at configurable confidence levels
+- `CVaRGate` — risk Layer 5: scales 0.5x when CVaR elevated (>$50), blocks when extreme (>$100), cold start pass-through
+- `TailRiskConfig` — cvar_confidence=0.95, threshold_quantile=0.90, min_observations=30, window_days=60, elevated/extreme thresholds
+- `ContextualStrategySelector(ThompsonStrategySelector)` — LinUCB contextual bandit for strategy selection: 7-dim context (spread_pct, vol, time_to_expiry, depth_ratio, regime, domain, win_rate), falls back to Thompson when context unavailable
+- `LinUCBArm` — per-arm d×d matrix A + d×1 vector b, UCB score = θᵀx + α√(xᵀA⁻¹x), rank-1 Sherman-Morrison update
+- `ContextualBanditConfig` — alpha=1.0, context_dim=7, fallback_to_thompson=True, min_context_updates=10
 
 ## Prices
 
@@ -224,10 +232,10 @@ Dev: pytest, ruff, mypy
 - nflfastR writes R `logical` → PostgreSQL `boolean` (not int) — UNION queries must match types
 - All R scripts use delete-season-then-insert pattern for idempotent loads
 
-## Stats (Sessions 1-35 + B1-B10 + C1-C9)
+## Stats (Sessions 1-35 + B1-B10 + C1-C10)
 
-- 216 source files (206 Python + 7 R + 3 SQL) + 20 deploy files, ~53.8K LOC src, ~53.7K LOC tests
-- 3621 unit tests + 58 integration tests (all passing, 7 skipped)
+- 219 source files (209 Python + 7 R + 3 SQL) + 20 deploy files, ~57.6K LOC src, ~55.6K LOC tests
+- 3723 unit tests + 58 integration tests (all passing, 7 skipped)
 - Integration tests excluded by default (`addopts`), opt-in via `uv run pytest -m integration`
 - ruff src/ tests/: 0 errors
 - 6 domains: NFL (19 DB tables + 1 view, XGBoost + 5-seed ensemble), Crypto (BS baseline + XGBoost + diverse ensemble (XGB+LGB+CB) + beta calibration + DirichletStacker + MetaLabeler + options-implied 3rd expert, parquet store, EWMA correlation tracker), Economics (rule-based, FRED), MLB (6 DB tables, XGBoost win/spread/total + beta calibration, ~80 features), NHL (5 DB tables, XGBoost win/puck_line/total + beta calibration, ~80+ features, 7 sub-extractors), Weather (bias-corrected GFS, normal CDF, Open-Meteo + NWS APIs)
@@ -252,8 +260,9 @@ Dev: pytest, ruff, mypy
 - Dual-client orchestration (C7): DualExchangeExecutor (signal routing by target_exchange metadata), ArbOrchestrator (async scan→execute→monitor loop, parallel scanners, risk-gated submission), `create_arb_trader()` factory, `sibyl arb` CLI command, CrossExchangeArbStrategyConfig in config schema, 4 registry status fixes (thompson-strategy/boruta-shap/meta-labeling/glicko2→implemented)
 - Strategy research implementation (C8): CalibrationAuditor (Brier decomposition, regime classification, `sibyl calibrate` CLI), calibration regime gate in DirectionalStrategy, LongshotFaderStrategy (standalone bias fading, half-Kelly sizing), Weather domain (6th domain: WeatherDomainPlugin, GFS bias-corrected model, Open-Meteo + NWS fetchers, per-city BiasCorrector), OptionsImpliedCalculator (vertical spread + Z-score + touch probability, integrated as 3rd DirichletStacker expert in crypto model), Becker dataset loader (+134 tests)
 - Crash recovery + arb safety (C9): KillSwitch/DrawdownMonitor snapshot/restore wired into PnL checkpoint (fixes killer bug: peak equity reset on restart doubled permissible daily loss), abort_pair() cancels resting exchange orders + unwinds filled legs, atomic arb pair risk-check (both legs or neither), pending orphan detection in get_stale_pairs(), settlement source metadata + basis risk haircut (2¢ default), MLB/NHL DB plugin wiring with graceful psycopg2 fallback (+77 tests)
+- Registry fix + research implementation (C10): cross-exchange-arb status fix (implementing→implemented), SignalEnsembleStrategy (multi-strategy voting wrapper, confidence-weighted combination, majority agreement filter), TailRiskEstimator + CVaRGate (EVT-GPD tail risk, 6-layer risk hierarchy), ContextualStrategySelector (LinUCB contextual bandits extending Thompson, 7-dim context, Sherman-Morrison updates) (+102 tests)
 - Integrations: MLflow experiment tracking, DuckDB query engine, Prefect workflow orchestration (all optional)
-- Research registry: 38 ML enhancement items tracked (19 implemented, 18 proposed, 1 implementing) across 4 priority phases and 9 categories, `sibyl research` CLI
+- Research registry: 38 ML enhancement items tracked (23 implemented, 15 proposed) across 4 priority phases and 9 categories, `sibyl research` CLI
 
 ## Documentation Sync
 

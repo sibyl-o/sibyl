@@ -1,0 +1,568 @@
+"""Tests for SignalEnsembleStrategy -- multi-strategy confidence-weighted voting."""
+
+from __future__ import annotations
+
+import pytest
+
+from sibyl.markets.base import MarketData, OrderBook, Side
+from sibyl.trading.signal import Signal
+from sibyl.trading.signal_ensemble import EnsembleConfig, SignalEnsembleStrategy
+
+
+# -------------------------------------------------------------------
+# Helpers
+# -------------------------------------------------------------------
+
+
+class FakeStrategy:
+    """Mock strategy that returns predetermined signals."""
+
+    def __init__(self, name: str, signals: list[Signal] | None = None) -> None:
+        self._name = name
+        self._signals = signals or []
+        self.fill_calls: list[tuple[str, str, int, int]] = []
+        self.started = False
+        self.stopped = False
+        self.cycle_started = False
+
+    @property
+    def name(self) -> str:
+        return self._name
+
+    async def on_market_data(
+        self,
+        contract_id: str,
+        market_data: MarketData,
+        orderbook: OrderBook | None = None,
+        positions=None,
+    ) -> list[Signal]:
+        return [s for s in self._signals if s.contract_id == contract_id]
+
+    async def on_fill(
+        self, contract_id: str, side: str, price_cents: int, quantity: int,
+    ) -> None:
+        self.fill_calls.append((contract_id, side, price_cents, quantity))
+
+    async def on_start(self) -> None:
+        self.started = True
+
+    async def on_stop(self) -> None:
+        self.stopped = True
+
+    async def on_cycle_start(self) -> None:
+        self.cycle_started = True
+
+
+class ErrorStrategy(FakeStrategy):
+    """Strategy that raises on on_market_data."""
+
+    async def on_market_data(self, contract_id, market_data, orderbook=None, positions=None):
+        raise RuntimeError("boom")
+
+
+def make_signal(
+    contract_id: str = "TEST-1",
+    side: Side = Side.YES,
+    quantity: int = 10,
+    price_cents: int = 50,
+    edge_cents: int = 5,
+    model_prob: float = 0.55,
+    confidence: float = 0.7,
+    strategy: str = "test",
+    market_id: str = "",
+    domain: str = "",
+) -> Signal:
+    return Signal(
+        contract_id=contract_id,
+        side=side,
+        quantity=quantity,
+        price_cents=price_cents,
+        edge_cents=edge_cents,
+        model_prob=model_prob,
+        confidence=confidence,
+        strategy=strategy,
+        market_id=market_id,
+        domain=domain,
+    )
+
+
+def _md(contract_id: str = "TEST-1") -> MarketData:
+    return MarketData(
+        contract_id=contract_id,
+        last_price_cents=50,
+        yes_bid_cents=49,
+        yes_ask_cents=51,
+        volume_24h=1000,
+        open_interest=500,
+    )
+
+
+# -------------------------------------------------------------------
+# TestInit
+# -------------------------------------------------------------------
+
+
+class TestInit:
+    def test_init_requires_at_least_two_strategies(self) -> None:
+        """ValueError on 0 or 1 strategy."""
+        with pytest.raises(ValueError, match="at least 2"):
+            SignalEnsembleStrategy(strategies=[])
+
+        with pytest.raises(ValueError, match="at least 2"):
+            SignalEnsembleStrategy(strategies=[FakeStrategy("only_one")])
+
+    def test_init_with_two_strategies(self) -> None:
+        """Two strategies should be accepted."""
+        ens = SignalEnsembleStrategy(
+            strategies=[FakeStrategy("a"), FakeStrategy("b")],
+        )
+        assert len(ens._strategies) == 2
+
+    def test_name_property(self) -> None:
+        """Name should always be 'signal_ensemble'."""
+        ens = SignalEnsembleStrategy(
+            strategies=[FakeStrategy("a"), FakeStrategy("b")],
+        )
+        assert ens.name == "signal_ensemble"
+
+
+# -------------------------------------------------------------------
+# TestSignalCombination
+# -------------------------------------------------------------------
+
+
+class TestSignalCombination:
+    @pytest.mark.asyncio
+    async def test_empty_signals_from_children(self) -> None:
+        """No children emit signals -> empty list."""
+        s1 = FakeStrategy("s1")
+        s2 = FakeStrategy("s2")
+        ens = SignalEnsembleStrategy(strategies=[s1, s2])
+
+        result = await ens.on_market_data("TEST-1", _md())
+        assert result == []
+
+    @pytest.mark.asyncio
+    async def test_unanimous_agreement(self) -> None:
+        """All 3 strategies agree -> combined signal emitted."""
+        sig1 = make_signal(strategy="s1", confidence=0.8, edge_cents=5)
+        sig2 = make_signal(strategy="s2", confidence=0.6, edge_cents=3)
+        sig3 = make_signal(strategy="s3", confidence=0.7, edge_cents=4)
+
+        s1 = FakeStrategy("s1", [sig1])
+        s2 = FakeStrategy("s2", [sig2])
+        s3 = FakeStrategy("s3", [sig3])
+        ens = SignalEnsembleStrategy(strategies=[s1, s2, s3])
+
+        result = await ens.on_market_data("TEST-1", _md())
+        assert len(result) == 1
+        assert result[0].strategy == "signal_ensemble"
+        assert result[0].side == Side.YES
+        assert result[0].contract_id == "TEST-1"
+        # agreement_ratio should be 1.0
+        assert result[0].metadata["vote_agreement"] == pytest.approx(1.0)
+
+    @pytest.mark.asyncio
+    async def test_majority_agreement_2_of_3(self) -> None:
+        """2/3 agree -> signal emitted (agreement_ratio ~ 0.67)."""
+        sig1 = make_signal(strategy="s1", confidence=0.8, edge_cents=5)
+        sig2 = make_signal(strategy="s2", confidence=0.6, edge_cents=3)
+        # s3 does not emit for this contract
+
+        s1 = FakeStrategy("s1", [sig1])
+        s2 = FakeStrategy("s2", [sig2])
+        s3 = FakeStrategy("s3", [])
+        ens = SignalEnsembleStrategy(strategies=[s1, s2, s3])
+
+        result = await ens.on_market_data("TEST-1", _md())
+        assert len(result) == 1
+        assert result[0].metadata["vote_agreement"] == pytest.approx(2.0 / 3.0)
+
+    @pytest.mark.asyncio
+    async def test_minority_disagreement(self) -> None:
+        """1/3 agree -> no signal (below strict majority at default 0.5)."""
+        sig1 = make_signal(strategy="s1", confidence=0.8, edge_cents=5)
+        # Only 1 out of 3 strategies emit
+
+        s1 = FakeStrategy("s1", [sig1])
+        s2 = FakeStrategy("s2", [])
+        s3 = FakeStrategy("s3", [])
+        ens = SignalEnsembleStrategy(strategies=[s1, s2, s3])
+
+        result = await ens.on_market_data("TEST-1", _md())
+        assert len(result) == 0
+
+    @pytest.mark.asyncio
+    async def test_confidence_weighted_combination(self) -> None:
+        """Verify quantity/price/confidence weighting with unequal confidences."""
+        sig1 = make_signal(
+            strategy="s1", confidence=0.9, quantity=20, price_cents=60,
+            model_prob=0.70, edge_cents=10,
+        )
+        sig2 = make_signal(
+            strategy="s2", confidence=0.1, quantity=10, price_cents=40,
+            model_prob=0.50, edge_cents=2,
+        )
+
+        s1 = FakeStrategy("s1", [sig1])
+        s2 = FakeStrategy("s2", [sig2])
+        ens = SignalEnsembleStrategy(strategies=[s1, s2])
+
+        result = await ens.on_market_data("TEST-1", _md())
+        assert len(result) == 1
+
+        combined = result[0]
+        # Weights: s1 = 0.9/1.0 = 0.9, s2 = 0.1/1.0 = 0.1
+        expected_quantity = round(0.9 * 20 + 0.1 * 10)  # 19
+        assert combined.quantity == expected_quantity
+        expected_price = round(0.9 * 60 + 0.1 * 40)  # 58
+        assert combined.price_cents == expected_price
+
+    @pytest.mark.asyncio
+    async def test_edge_is_minimum(self) -> None:
+        """Combined edge should be min of individual edges."""
+        sig1 = make_signal(strategy="s1", edge_cents=10)
+        sig2 = make_signal(strategy="s2", edge_cents=3)
+        sig3 = make_signal(strategy="s3", edge_cents=7)
+
+        s1 = FakeStrategy("s1", [sig1])
+        s2 = FakeStrategy("s2", [sig2])
+        s3 = FakeStrategy("s3", [sig3])
+        ens = SignalEnsembleStrategy(strategies=[s1, s2, s3])
+
+        result = await ens.on_market_data("TEST-1", _md())
+        assert len(result) == 1
+        assert result[0].edge_cents == 3
+
+    @pytest.mark.asyncio
+    async def test_model_prob_weighted(self) -> None:
+        """model_prob should be confidence-weighted average."""
+        sig1 = make_signal(strategy="s1", confidence=0.6, model_prob=0.80)
+        sig2 = make_signal(strategy="s2", confidence=0.4, model_prob=0.50)
+
+        s1 = FakeStrategy("s1", [sig1])
+        s2 = FakeStrategy("s2", [sig2])
+        ens = SignalEnsembleStrategy(strategies=[s1, s2])
+
+        result = await ens.on_market_data("TEST-1", _md())
+        assert len(result) == 1
+        # Weights: 0.6/1.0=0.6, 0.4/1.0=0.4
+        expected = 0.6 * 0.80 + 0.4 * 0.50  # 0.68
+        assert result[0].model_prob == pytest.approx(expected)
+
+    @pytest.mark.asyncio
+    async def test_metadata_includes_contributors(self) -> None:
+        """Check contributing_strategies, vote_agreement, combination_method."""
+        sig1 = make_signal(strategy="alpha", edge_cents=5, confidence=0.7)
+        sig2 = make_signal(strategy="beta", edge_cents=3, confidence=0.6)
+
+        s1 = FakeStrategy("alpha", [sig1])
+        s2 = FakeStrategy("beta", [sig2])
+        ens = SignalEnsembleStrategy(strategies=[s1, s2])
+
+        result = await ens.on_market_data("TEST-1", _md())
+        assert len(result) == 1
+        meta = result[0].metadata
+        assert meta["contributing_strategies"] == ["alpha", "beta"]
+        assert meta["vote_agreement"] == pytest.approx(1.0)
+        assert meta["combination_method"] == "confidence_weighted"
+        assert meta["individual_edges"] == [5, 3]
+        assert meta["individual_confidences"] == [0.7, 0.6]
+
+
+# -------------------------------------------------------------------
+# TestEdgeFilter
+# -------------------------------------------------------------------
+
+
+class TestEdgeFilter:
+    @pytest.mark.asyncio
+    async def test_require_unanimous_edge_blocks(self) -> None:
+        """One strategy has edge<=0 -> no signal when require_unanimous_edge=True."""
+        sig1 = make_signal(strategy="s1", edge_cents=5, confidence=0.7)
+        sig2 = make_signal(strategy="s2", edge_cents=0, confidence=0.6)
+
+        s1 = FakeStrategy("s1", [sig1])
+        s2 = FakeStrategy("s2", [sig2])
+        ens = SignalEnsembleStrategy(
+            strategies=[s1, s2],
+            config=EnsembleConfig(require_unanimous_edge=True),
+        )
+
+        result = await ens.on_market_data("TEST-1", _md())
+        assert len(result) == 0
+
+    @pytest.mark.asyncio
+    async def test_require_unanimous_edge_disabled(self) -> None:
+        """Setting require_unanimous_edge=False allows edge<=0."""
+        sig1 = make_signal(strategy="s1", edge_cents=5, confidence=0.7)
+        sig2 = make_signal(strategy="s2", edge_cents=0, confidence=0.6)
+
+        s1 = FakeStrategy("s1", [sig1])
+        s2 = FakeStrategy("s2", [sig2])
+        ens = SignalEnsembleStrategy(
+            strategies=[s1, s2],
+            config=EnsembleConfig(require_unanimous_edge=False),
+        )
+
+        result = await ens.on_market_data("TEST-1", _md())
+        assert len(result) == 1
+        # Edge is min of [5, 0] = 0
+        assert result[0].edge_cents == 0
+
+    @pytest.mark.asyncio
+    async def test_negative_edge_blocked(self) -> None:
+        """Negative edge should be blocked by default."""
+        sig1 = make_signal(strategy="s1", edge_cents=5, confidence=0.7)
+        sig2 = make_signal(strategy="s2", edge_cents=-2, confidence=0.6)
+
+        s1 = FakeStrategy("s1", [sig1])
+        s2 = FakeStrategy("s2", [sig2])
+        ens = SignalEnsembleStrategy(strategies=[s1, s2])
+
+        result = await ens.on_market_data("TEST-1", _md())
+        assert len(result) == 0
+
+
+# -------------------------------------------------------------------
+# TestMultipleContracts
+# -------------------------------------------------------------------
+
+
+class TestMultipleContracts:
+    @pytest.mark.asyncio
+    async def test_multiple_contracts(self) -> None:
+        """Signals for different contracts should be combined independently."""
+        sig1a = make_signal(contract_id="A", strategy="s1", edge_cents=5)
+        sig1b = make_signal(contract_id="B", strategy="s1", edge_cents=4)
+        sig2a = make_signal(contract_id="A", strategy="s2", edge_cents=3)
+        # s2 does not emit for contract B
+
+        s1 = FakeStrategy("s1", [sig1a, sig1b])
+        s2 = FakeStrategy("s2", [sig2a])
+        ens = SignalEnsembleStrategy(strategies=[s1, s2])
+
+        # Ask about contract A
+        result_a = await ens.on_market_data("A", _md("A"))
+        assert len(result_a) == 1
+        assert result_a[0].contract_id == "A"
+
+        # Ask about contract B -- only 1/2 agree, at default min_agreement=0.5
+        # 1/2 = 0.5, which is NOT strictly greater than 0.5
+        result_b = await ens.on_market_data("B", _md("B"))
+        assert len(result_b) == 0
+
+    @pytest.mark.asyncio
+    async def test_different_sides_not_combined(self) -> None:
+        """YES and NO signals for same contract stay separate."""
+        sig_yes = make_signal(
+            contract_id="TEST-1", side=Side.YES, strategy="s1",
+            edge_cents=5, confidence=0.7,
+        )
+        sig_no = make_signal(
+            contract_id="TEST-1", side=Side.NO, strategy="s2",
+            edge_cents=3, confidence=0.6, price_cents=50,
+        )
+
+        s1 = FakeStrategy("s1", [sig_yes])
+        s2 = FakeStrategy("s2", [sig_no])
+        ens = SignalEnsembleStrategy(strategies=[s1, s2])
+
+        result = await ens.on_market_data("TEST-1", _md())
+        # Each side has only 1/2 = 0.5, not >0.5 -> no signal
+        assert len(result) == 0
+
+
+# -------------------------------------------------------------------
+# TestLifecycleDelegation
+# -------------------------------------------------------------------
+
+
+class TestLifecycleDelegation:
+    @pytest.mark.asyncio
+    async def test_on_fill_delegates_to_all(self) -> None:
+        """on_fill should be called on each child strategy."""
+        s1 = FakeStrategy("s1")
+        s2 = FakeStrategy("s2")
+        s3 = FakeStrategy("s3")
+        ens = SignalEnsembleStrategy(strategies=[s1, s2, s3])
+
+        await ens.on_fill("TEST-1", "yes", 55, 10)
+
+        assert s1.fill_calls == [("TEST-1", "yes", 55, 10)]
+        assert s2.fill_calls == [("TEST-1", "yes", 55, 10)]
+        assert s3.fill_calls == [("TEST-1", "yes", 55, 10)]
+
+    @pytest.mark.asyncio
+    async def test_on_start_stop_delegates(self) -> None:
+        """Lifecycle events delegated to all children."""
+        s1 = FakeStrategy("s1")
+        s2 = FakeStrategy("s2")
+        ens = SignalEnsembleStrategy(strategies=[s1, s2])
+
+        await ens.on_start()
+        assert s1.started is True
+        assert s2.started is True
+
+        await ens.on_stop()
+        assert s1.stopped is True
+        assert s2.stopped is True
+
+    @pytest.mark.asyncio
+    async def test_on_cycle_start_delegates(self) -> None:
+        """Cycle start delegated to all children."""
+        s1 = FakeStrategy("s1")
+        s2 = FakeStrategy("s2")
+        ens = SignalEnsembleStrategy(strategies=[s1, s2])
+
+        await ens.on_cycle_start()
+        assert s1.cycle_started is True
+        assert s2.cycle_started is True
+
+
+# -------------------------------------------------------------------
+# TestEqualWeighted
+# -------------------------------------------------------------------
+
+
+class TestEqualWeighted:
+    @pytest.mark.asyncio
+    async def test_equal_weighted_combination(self) -> None:
+        """combination_method='equal_weighted' ignores confidence for weighting."""
+        sig1 = make_signal(
+            strategy="s1", confidence=0.9, quantity=20, price_cents=60,
+            model_prob=0.80, edge_cents=10,
+        )
+        sig2 = make_signal(
+            strategy="s2", confidence=0.1, quantity=10, price_cents=40,
+            model_prob=0.40, edge_cents=2,
+        )
+
+        s1 = FakeStrategy("s1", [sig1])
+        s2 = FakeStrategy("s2", [sig2])
+        ens = SignalEnsembleStrategy(
+            strategies=[s1, s2],
+            config=EnsembleConfig(combination_method="equal_weighted"),
+        )
+
+        result = await ens.on_market_data("TEST-1", _md())
+        assert len(result) == 1
+        combined = result[0]
+
+        # Equal weights: 0.5, 0.5
+        expected_quantity = round(0.5 * 20 + 0.5 * 10)  # 15
+        assert combined.quantity == expected_quantity
+        expected_price = round(0.5 * 60 + 0.5 * 40)  # 50
+        assert combined.price_cents == expected_price
+        expected_prob = 0.5 * 0.80 + 0.5 * 0.40  # 0.60
+        assert combined.model_prob == pytest.approx(expected_prob)
+        assert combined.metadata["combination_method"] == "equal_weighted"
+
+
+# -------------------------------------------------------------------
+# TestZeroConfidence
+# -------------------------------------------------------------------
+
+
+class TestZeroConfidence:
+    @pytest.mark.asyncio
+    async def test_zero_confidence_fallback(self) -> None:
+        """Zero confidence across all strategies -> equal weighting fallback."""
+        sig1 = make_signal(
+            strategy="s1", confidence=0.0, quantity=20, price_cents=60,
+            model_prob=0.80, edge_cents=5,
+        )
+        sig2 = make_signal(
+            strategy="s2", confidence=0.0, quantity=10, price_cents=40,
+            model_prob=0.40, edge_cents=3,
+        )
+
+        s1 = FakeStrategy("s1", [sig1])
+        s2 = FakeStrategy("s2", [sig2])
+        ens = SignalEnsembleStrategy(strategies=[s1, s2])
+
+        result = await ens.on_market_data("TEST-1", _md())
+        assert len(result) == 1
+        combined = result[0]
+
+        # Fallback to equal weights: 0.5, 0.5
+        expected_quantity = round(0.5 * 20 + 0.5 * 10)  # 15
+        assert combined.quantity == expected_quantity
+
+        # Confidence should be (0+0)/2 * 1.0 = 0.0
+        assert combined.confidence == pytest.approx(0.0)
+
+
+# -------------------------------------------------------------------
+# TestConfigDefaults
+# -------------------------------------------------------------------
+
+
+class TestConfigDefaults:
+    def test_config_defaults(self) -> None:
+        """Default EnsembleConfig values."""
+        cfg = EnsembleConfig()
+        assert cfg.min_agreement == 0.5
+        assert cfg.combination_method == "confidence_weighted"
+        assert cfg.require_unanimous_edge is True
+
+
+# -------------------------------------------------------------------
+# TestErrorHandling
+# -------------------------------------------------------------------
+
+
+class TestErrorHandling:
+    @pytest.mark.asyncio
+    async def test_child_error_skipped(self) -> None:
+        """A child strategy that raises should be skipped, not crash the ensemble."""
+        sig = make_signal(strategy="good", edge_cents=5, confidence=0.7)
+        good = FakeStrategy("good", [sig])
+        bad = ErrorStrategy("bad")
+        also_good = FakeStrategy("also_good", [
+            make_signal(strategy="also_good", edge_cents=3, confidence=0.6),
+        ])
+        ens = SignalEnsembleStrategy(strategies=[good, bad, also_good])
+
+        result = await ens.on_market_data("TEST-1", _md())
+        # 2 out of 3 agree -> majority
+        assert len(result) == 1
+        assert result[0].strategy == "signal_ensemble"
+
+    @pytest.mark.asyncio
+    async def test_confidence_combination_with_agreement(self) -> None:
+        """Confidence = mean(confidences) * agreement_ratio."""
+        sig1 = make_signal(strategy="s1", confidence=0.8, edge_cents=5)
+        sig2 = make_signal(strategy="s2", confidence=0.6, edge_cents=3)
+
+        s1 = FakeStrategy("s1", [sig1])
+        s2 = FakeStrategy("s2", [sig2])
+        s3 = FakeStrategy("s3", [])
+        ens = SignalEnsembleStrategy(strategies=[s1, s2, s3])
+
+        result = await ens.on_market_data("TEST-1", _md())
+        assert len(result) == 1
+        # mean(0.8, 0.6) = 0.7, agreement = 2/3
+        expected_confidence = 0.7 * (2.0 / 3.0)
+        assert result[0].confidence == pytest.approx(expected_confidence, rel=1e-6)
+
+
+# -------------------------------------------------------------------
+# TestQuantityClamping
+# -------------------------------------------------------------------
+
+
+class TestQuantityClamping:
+    @pytest.mark.asyncio
+    async def test_quantity_at_least_one(self) -> None:
+        """Combined quantity should never be less than 1."""
+        sig1 = make_signal(strategy="s1", confidence=0.9, quantity=1, edge_cents=5)
+        sig2 = make_signal(strategy="s2", confidence=0.1, quantity=1, edge_cents=3)
+
+        s1 = FakeStrategy("s1", [sig1])
+        s2 = FakeStrategy("s2", [sig2])
+        ens = SignalEnsembleStrategy(strategies=[s1, s2])
+
+        result = await ens.on_market_data("TEST-1", _md())
+        assert len(result) == 1
+        assert result[0].quantity >= 1

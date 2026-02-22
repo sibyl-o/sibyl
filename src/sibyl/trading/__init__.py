@@ -1,17 +1,21 @@
 from sibyl.trading.thompson_selector import ThompsonStrategySelector
 
 __all__ = [
+    "ContextualBanditConfig",
+    "ContextualStrategySelector",
     "CrossExchangeArbConfig",
     "CrossExchangeArbStrategy",
+    "EnsembleConfig",
+    "SignalEnsembleStrategy",
     "ThompsonStrategySelector",
 ]
 
 
 def __getattr__(name: str):
-    """Lazy import for cross_exchange_arb to avoid circular import.
+    """Lazy import for modules that would cause circular imports.
 
-    The circular chain: trading/__init__ → cross_exchange_arb →
-    execution.trade_executor → trading.signal. Deferring the import
+    The circular chain: trading/__init__ -> cross_exchange_arb ->
+    execution.trade_executor -> trading.signal. Deferring the import
     breaks the cycle.
     """
     if name in ("CrossExchangeArbConfig", "CrossExchangeArbStrategy"):
@@ -24,4 +28,27 @@ def __getattr__(name: str):
             "CrossExchangeArbStrategy": CrossExchangeArbStrategy,
         }
         return _map[name]
+
+    if name in ("SignalEnsembleStrategy", "EnsembleConfig"):
+        from sibyl.trading.signal_ensemble import (
+            EnsembleConfig,
+            SignalEnsembleStrategy,
+        )
+        _map = {
+            "SignalEnsembleStrategy": SignalEnsembleStrategy,
+            "EnsembleConfig": EnsembleConfig,
+        }
+        return _map[name]
+
+    if name in ("ContextualStrategySelector", "ContextualBanditConfig"):
+        from sibyl.trading.contextual_selector import (
+            ContextualBanditConfig,
+            ContextualStrategySelector,
+        )
+        _map = {
+            "ContextualStrategySelector": ContextualStrategySelector,
+            "ContextualBanditConfig": ContextualBanditConfig,
+        }
+        return _map[name]
+
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

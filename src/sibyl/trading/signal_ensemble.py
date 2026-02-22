@@ -1,0 +1,200 @@
+"""
+Multi-strategy signal ensemble with confidence-weighted voting.
+
+Wraps N child strategies, runs them in parallel on each market data event,
+and combines signals via majority voting. Only emits a combined signal when
+a strict majority of strategies agree on the side for a given contract.
+
+Combination rules:
+- Side: strict majority (>50% of strategies that emit a signal)
+- Quantity: confidence-weighted average
+- Edge: min(edges) -- conservative, only trade if all see edge
+- Price: confidence-weighted average
+- Confidence: mean(confidences) * agreement_ratio
+- Metadata: contributing_strategies, vote_agreement, combination_method
+
+Pipeline:
+    MarketData -> [Strategy_1, Strategy_2, ..., Strategy_N]
+        -> group by (contract_id, side)
+        -> majority vote filter
+        -> confidence-weighted combination
+        -> list[Signal]
+"""
+
+from __future__ import annotations
+
+import logging
+from collections import defaultdict
+from dataclasses import dataclass
+
+from sibyl.markets.base import MarketData, OrderBook, Position
+from sibyl.trading.signal import Signal
+from sibyl.trading.strategy import TradingStrategy
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass
+class EnsembleConfig:
+    """Configuration for signal ensemble."""
+
+    min_agreement: float = 0.5  # Minimum fraction of strategies that must agree (strict majority)
+    combination_method: str = "confidence_weighted"  # "confidence_weighted" or "equal_weighted"
+    require_unanimous_edge: bool = True  # Only emit if ALL agreeing strategies see edge > 0
+
+
+class SignalEnsembleStrategy(TradingStrategy):
+    """Multi-strategy signal ensemble with confidence-weighted voting.
+
+    Wraps N child strategies, runs each on every market data event, and
+    combines their signals via majority voting.  Only emits a combined
+    signal when a strict majority of strategies agree on the same side
+    for a given contract.
+
+    Args:
+        strategies: List of child TradingStrategy instances (minimum 2).
+        config: Optional EnsembleConfig for tuning combination behavior.
+
+    Raises:
+        ValueError: If fewer than 2 strategies are provided.
+    """
+
+    def __init__(
+        self,
+        strategies: list[TradingStrategy],
+        config: EnsembleConfig | None = None,
+    ) -> None:
+        if len(strategies) < 2:
+            raise ValueError(
+                f"SignalEnsembleStrategy requires at least 2 child strategies, "
+                f"got {len(strategies)}"
+            )
+        # Do not call super().__init__() with a StrategyConfig -- the ensemble
+        # does not use cooldown or edge thresholds itself; those belong to the
+        # children.
+        super().__init__()
+        self._strategies = strategies
+        self._config = config or EnsembleConfig()
+
+    @property
+    def name(self) -> str:
+        return "signal_ensemble"
+
+    async def on_market_data(
+        self,
+        contract_id: str,
+        market_data: MarketData,
+        orderbook: OrderBook | None = None,
+        positions: list[Position] | None = None,
+    ) -> list[Signal]:
+        """Collect signals from all children and combine via majority vote."""
+        # 1. Collect signals from all children
+        all_signals: list[Signal] = []
+        for strat in self._strategies:
+            try:
+                signals = await strat.on_market_data(
+                    contract_id, market_data, orderbook, positions,
+                )
+                all_signals.extend(signals)
+            except Exception:
+                logger.warning(
+                    "Child strategy %s raised on %s, skipping",
+                    strat.name, contract_id, exc_info=True,
+                )
+
+        if not all_signals:
+            return []
+
+        # 2. Group by (contract_id, side)
+        groups: dict[tuple[str, str], list[Signal]] = defaultdict(list)
+        for sig in all_signals:
+            groups[(sig.contract_id, sig.side)].append(sig)
+
+        # 3. For each group, check majority agreement
+        combined: list[Signal] = []
+        n_strategies = len(self._strategies)
+
+        for (cid, side), sigs in groups.items():
+            agreement = len(sigs) / n_strategies
+            if agreement <= self._config.min_agreement:
+                continue
+
+            # Check unanimous edge if required
+            if self._config.require_unanimous_edge:
+                if any(s.edge_cents <= 0 for s in sigs):
+                    continue
+
+            combined.append(self._combine_signals(sigs, agreement))
+
+        return combined
+
+    def _combine_signals(self, signals: list[Signal], agreement_ratio: float) -> Signal:
+        """Combine a group of agreeing signals into one combined signal."""
+        if self._config.combination_method == "equal_weighted":
+            weights = [1.0 / len(signals)] * len(signals)
+        else:
+            # confidence_weighted
+            total_conf = sum(s.confidence for s in signals)
+            if total_conf == 0:
+                # Fallback to equal weights when all confidences are zero
+                weights = [1.0 / len(signals)] * len(signals)
+            else:
+                weights = [s.confidence / total_conf for s in signals]
+
+        quantity = max(1, round(sum(w * s.quantity for w, s in zip(weights, signals))))
+        price = round(sum(w * s.price_cents for w, s in zip(weights, signals)))
+        # Clamp price to valid range 1-99
+        price = max(1, min(99, price))
+        edge = min(s.edge_cents for s in signals)  # conservative
+        model_prob = sum(w * s.model_prob for w, s in zip(weights, signals))
+        confidence = (sum(s.confidence for s in signals) / len(signals)) * agreement_ratio
+
+        return Signal(
+            contract_id=signals[0].contract_id,
+            side=signals[0].side,
+            quantity=quantity,
+            price_cents=price,
+            edge_cents=edge,
+            model_prob=model_prob,
+            confidence=confidence,
+            strategy="signal_ensemble",
+            market_id=signals[0].market_id,
+            domain=signals[0].domain,
+            metadata={
+                "contributing_strategies": [s.strategy for s in signals],
+                "vote_agreement": agreement_ratio,
+                "combination_method": self._config.combination_method,
+                "individual_edges": [s.edge_cents for s in signals],
+                "individual_confidences": [s.confidence for s in signals],
+            },
+        )
+
+    async def on_fill(
+        self, contract_id: str, side: str, price_cents: int, quantity: int,
+    ) -> None:
+        """Delegate fill notifications to ALL child strategies."""
+        for strat in self._strategies:
+            try:
+                await strat.on_fill(contract_id, side, price_cents, quantity)
+            except Exception:
+                logger.warning(
+                    "Child strategy %s raised on on_fill, skipping",
+                    strat.name, exc_info=True,
+                )
+
+    async def on_start(self) -> None:
+        """Start all child strategies, then mark self as active."""
+        for strat in self._strategies:
+            await strat.on_start()
+        await super().on_start()
+
+    async def on_stop(self) -> None:
+        """Stop all child strategies, then mark self as inactive."""
+        for strat in self._strategies:
+            await strat.on_stop()
+        await super().on_stop()
+
+    async def on_cycle_start(self) -> None:
+        """Delegate cycle start to all child strategies."""
+        for strat in self._strategies:
+            await strat.on_cycle_start()

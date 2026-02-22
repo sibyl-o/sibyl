@@ -53,8 +53,8 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 | Module | Purpose |
 |--------|---------|
 | `src/sibyl/markets/` | MarketClient ABC, Order, Position, OrderBook, paper client |
-| `src/sibyl/trading/` | Strategies (directional, market maker, hybrid, arbitrage, stat arb, cross-exchange arb), ThompsonStrategySelector |
-| `src/sibyl/risk/` | Kill switch, drawdown, position limits, feature health, liquidity gate, drift gate, risk manager |
+| `src/sibyl/trading/` | Strategies (directional, market maker, hybrid, arbitrage, stat arb, cross-exchange arb, longshot fader), SignalEnsembleStrategy (multi-strategy voting), ThompsonStrategySelector, ContextualStrategySelector (LinUCB) |
+| `src/sibyl/risk/` | Kill switch, drawdown, position limits, feature health, liquidity gate, CVaR tail risk gate (EVT-GPD), drift gate, risk manager |
 | `src/sibyl/execution/` | Trade executor (+ CostModel/DynamicCostModel slippage/fees + maker positioning + stale order sweep), live trader, dual exchange executor, arb orchestrator, reconciliation, price feed, microprice estimator |
 | `src/sibyl/monitoring/` | PnL tracker, trade logger (signal metadata, settlement events), alert manager, calibration, performance report (per-asset/daily/calibration/risk) |
 | `src/sibyl/agents/` | Trading validator, portfolio monitor, execution auditor |
@@ -107,13 +107,13 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 - Position retention: checkpoint positions merged into contract list on restore + refresh (prevents orphaned positions)
 - Auto-settlement: `_contract_settler` callback settles expired contracts at intrinsic value (side-aware, FIFO avg entry)
 
-## Stats (Sessions 1-35 + B1-B10 + C1-C8)
-- 216 source files (206 Python + 7 R + 3 SQL) + 20 deploy files (in deploy/)
-- ~53.4K LOC src, ~52.4K LOC tests
-- 3544 unit tests + 58 integration tests (all passing, 7 skipped)
+## Stats (Sessions 1-35 + B1-B10 + C1-C10)
+- 219 source files (209 Python + 7 R + 3 SQL) + 20 deploy files (in deploy/)
+- ~57.6K LOC src, ~55.6K LOC tests
+- 3723 unit tests + 58 integration tests (all passing, 7 skipped)
 - ruff: 0 errors
 - 6 domains: NFL (19 tables + 1 view, XGBoost), Crypto (BS + diverse ensemble [XGB+LGB+CB] + Platt + Beta + DirichletStacker + MetaLabeler + HMM regime + options-implied 3rd expert, parquet), Economics (rule-based, FRED), MLB (6 tables, XGBoost, ~80 features), NHL (5 tables, XGBoost, ~80+ features), Weather (bias-corrected GFS, normal CDF, Open-Meteo + NWS)
-- Research registry: 38 ML enhancement items (19 implemented, 18 proposed, 1 implementing) across 4 priority phases, `sibyl research` CLI
+- Research registry: 38 ML enhancement items (23 implemented, 15 proposed) across 4 priority phases, `sibyl research` CLI
 - Trained models: NFL v3 (418 features, 61.8% win acc, 0.661 AUC), Crypto v6 (36 features, 80.78% acc, 0.893 AUC)
 - Correlation-aware Kelly sizing, FIFO mark-to-market P&L, signal immutability
 - Production deploy infra: 9 systemd units, post-receive hook, bootstraps (full + crypto-only + Debian), PG tuning
@@ -148,4 +148,6 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 - **Session C6**: Execution alpha — maker positioning in DirectionalStrategy (passive BBO posting when spread >= threshold, Becker 2025 +2.24pp), stale order sweep in TradeExecutor (cancel-replace with progressive requoting, TrackedOrder extensions), CrossExchangeArbStrategy (Kalshi↔Polymarket arb detection, paired signals, leg fill tracking, per-exchange CostModel), lazy import via __getattr__ in trading/__init__.py, +50 tests
 - **Session C7**: Dual-client orchestration — DualExchangeExecutor (signal routing by target_exchange metadata to Kalshi/Polymarket TradeExecutors), ArbOrchestrator (async scan→execute→monitor loop, parallel scanners, risk-gated submission, stale pair unwinding), create_arb_trader() factory function, `sibyl arb` CLI command, CrossExchangeArbStrategyConfig in config schema, 4 registry status corrections (thompson-strategy/boruta-shap/meta-labeling/glicko2→implemented), +39 tests
 - **Session C8**: Strategy research implementation — CalibrationAuditor (Brier decomposition, regime classification, `sibyl calibrate` CLI), calibration regime gate in DirectionalStrategy, LongshotFaderStrategy (standalone bias fading, half-Kelly sizing), Weather domain (6th: GFS bias-corrected model, Open-Meteo + NWS fetchers, per-city BiasCorrector), OptionsImpliedCalculator (vertical spread + Z-score + touch probability, 3rd DirichletStacker expert), Becker dataset loader, +134 tests
-- **Session B9**: Registry audit + codebase fixes — 4 registry status corrections (adaptive-correlation/deep-ensemble/liquidity-scoring→implemented B7, drift-detection metadata), 4 new registry entries (dirichlet-stacking B5, feature-health-system B8, pca-drift-detection B3, per-model-tracker B2), MLB+NHL models wired to feature extractors (context-driven DataFrames, graceful fallback), backtest CLI extended to NFL, factory import logging. Registry now 38 items (19 implemented, 18 proposed, 1 implementing).
+- **Session C9**: Crash recovery + arb safety — KillSwitch/DrawdownMonitor snapshot/restore via PnL checkpoint (fixes peak equity reset on restart), abort_pair() cancels resting exchange orders + unwinds filled legs, atomic arb pair risk-check, pending orphan detection, settlement source metadata + basis risk haircut (2¢ default), MLB/NHL DB plugin wiring with graceful psycopg2 fallback, +77 tests
+- **Session B9**: Registry audit + codebase fixes — 4 registry status corrections (adaptive-correlation/deep-ensemble/liquidity-scoring→implemented B7, drift-detection metadata), 4 new registry entries (dirichlet-stacking B5, feature-health-system B8, pca-drift-detection B3, per-model-tracker B2), MLB+NHL models wired to feature extractors (context-driven DataFrames, graceful fallback), backtest CLI extended to NFL, factory import logging.
+- **Session C10**: Registry fix + research implementation — cross-exchange-arb status fix (implementing→implemented), SignalEnsembleStrategy (multi-strategy voting wrapper, confidence-weighted majority combination), TailRiskEstimator + CVaRGate (EVT-GPD tail risk as risk Layer 5, 6-layer hierarchy), ContextualStrategySelector (LinUCB contextual bandits extending Thompson, 7-dim context, Sherman-Morrison updates). Registry now 38 items (23 implemented, 15 proposed). +102 tests.
