@@ -39,7 +39,9 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | `src/sibyl/trading/` | Strategies (directional, market maker, hybrid, arbitrage, stat arb, cross-exchange arb, longshot fader), SignalEnsembleStrategy (multi-strategy voting), ThompsonStrategySelector (bandit switching), ContextualStrategySelector (LinUCB context-aware switching), BlackLittermanAllocator (cross-domain capital allocation) |
 | `src/sibyl/risk/` | Kill switch, drawdown, position limits, feature health, liquidity gate, CVaR tail risk gate (EVT-GPD), risk manager |
 | `src/sibyl/execution/` | Trade executor (+ CostModel/DynamicCostModel slippage/fees + maker positioning + stale order sweep), live trader, dual exchange executor, arb orchestrator, reconciliation, price feed, microprice estimator |
-| `src/sibyl/monitoring/` | PnL tracker, trade logger, alert manager, calibration, performance report |
+| `src/sibyl/cache.py` | TTLCache: generic monotonic-clock in-process TTL cache (lazy eviction, not thread-safe) |
+| `src/sibyl/log_config.py` | Centralized structlog config: configure_logging() wraps 145+ stdlib loggers via ProcessorFormatter, log_timing() context manager |
+| `src/sibyl/monitoring/` | PnL tracker, trade logger (trace_id injection via contextvars), alert manager, calibration, performance report, LogQueryEngine (DuckDB JSONL querying) |
 | `src/sibyl/agents/` | Trading validator, portfolio monitor, execution auditor |
 | `src/sibyl/exchanges/kalshi/` | Kalshi auth, client, schemas, websocket |
 | `src/sibyl/exchanges/polymarket/` | Polymarket auth, CLOB client, schemas, websocket |
@@ -69,7 +71,7 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | `src/sibyl/research/` | Research registry (JSON-backed ML enhancement tracker, 38 items across 9 categories, CLI commands) |
 | `research/` | Research artifacts: `registry.json` (catalog), `papers/` (12 topic notes), `benchmarks/` (gitignored) |
 | `src/sibyl/config/` | TOML config loader, schema (incl. TraderConfig) |
-| `src/sibyl/cli/` | Typer CLI entry point, component factory, `sibyl markets` + `sibyl model` + `sibyl research` + `sibyl compare` + `sibyl arb` + `sibyl calibrate` commands |
+| `src/sibyl/cli/` | Typer CLI entry point, component factory, `sibyl markets` + `sibyl model` + `sibyl research` + `sibyl compare` + `sibyl arb` + `sibyl calibrate` + `sibyl logs` commands |
 | `src/sibyl/monitoring/report.py` | Performance reporting: checkpoint + trade log → summary stats |
 | `src/sibyl/monitoring/calibration_audit.py` | Calibration audit: Brier decomposition (Murphy 1973), regime classification (well_calibrated/overconfident/underconfident), ECE, `sibyl calibrate` CLI |
 | `src/sibyl/integrations/` | Optional integrations: MLflow tracking, DuckDB analytics, Prefect workflows |
@@ -213,7 +215,7 @@ Simple commit messages. NEVER add Co-Authored-By or AI attribution headers.
 
 ## Dependencies
 
-Core: httpx, websockets, cryptography, typer, rich, tomli, river (ADWIN drift detection), typing-extensions
+Core: httpx, websockets, cryptography, typer, rich, tomli, river (ADWIN drift detection), structlog (structured logging), typing-extensions
 ML/Data: xgboost, pandas, numpy, scikit-learn, pyarrow
 Optional: anthropic (Claude signal validator), prefect (workflows), duckdb (analytics), mlflow (experiment tracking — install separately, conflicts w/ pyarrow>=23), pybaseball (MLB Statcast data)
 Dev: pytest, ruff, mypy
@@ -239,10 +241,10 @@ Dev: pytest, ruff, mypy
 - nflfastR writes R `logical` → PostgreSQL `boolean` (not int) — UNION queries must match types
 - All R scripts use delete-season-then-insert pattern for idempotent loads
 
-## Stats (Sessions 1-35 + B1-B10 + C1-C10)
+## Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D4)
 
-- 224 source files (214 Python + 7 R + 3 SQL) + 20 deploy files, ~58.8K LOC src, ~57.3K LOC tests
-- 3913 unit tests + 58 integration tests (all passing, 7 skipped)
+- 227 source files (217 Python + 7 R + 3 SQL) + 22 deploy files, ~57.8K LOC src, ~59.0K LOC tests
+- 4003 unit tests + 58 integration tests (4000 passing, 3 skipped)
 - Integration tests excluded by default (`addopts`), opt-in via `uv run pytest -m integration`
 - ruff src/ tests/: 0 errors
 - 6 domains: NFL (19 DB tables + 1 view, XGBoost + 5-seed ensemble), Crypto (BS baseline + XGBoost + diverse ensemble (XGB+LGB+CB) + beta calibration + DirichletStacker + MetaLabeler + options-implied 3rd expert, parquet store, EWMA correlation tracker), Economics (rule-based, FRED), MLB (6 DB tables, XGBoost win/spread/total + beta calibration, ~80 features), NHL (5 DB tables, XGBoost win/puck_line/total + beta calibration, ~80+ features, 7 sub-extractors), Weather (bias-corrected GFS, normal CDF, Open-Meteo + NWS APIs)
@@ -268,6 +270,10 @@ Dev: pytest, ruff, mypy
 - Strategy research implementation (C8): CalibrationAuditor (Brier decomposition, regime classification, `sibyl calibrate` CLI), calibration regime gate in DirectionalStrategy, LongshotFaderStrategy (standalone bias fading, half-Kelly sizing), Weather domain (6th domain: WeatherDomainPlugin, GFS bias-corrected model, Open-Meteo + NWS fetchers, per-city BiasCorrector), OptionsImpliedCalculator (vertical spread + Z-score + touch probability, integrated as 3rd DirichletStacker expert in crypto model), Becker dataset loader (+134 tests)
 - Crash recovery + arb safety (C9): KillSwitch/DrawdownMonitor snapshot/restore wired into PnL checkpoint (fixes killer bug: peak equity reset on restart doubled permissible daily loss), abort_pair() cancels resting exchange orders + unwinds filled legs, atomic arb pair risk-check (both legs or neither), pending orphan detection in get_stale_pairs(), settlement source metadata + basis risk haircut (2¢ default), MLB/NHL DB plugin wiring with graceful psycopg2 fallback (+77 tests)
 - Registry fix + research implementation (C10): cross-exchange-arb status fix (implementing→implemented), SignalEnsembleStrategy (multi-strategy voting wrapper, confidence-weighted combination, majority agreement filter), TailRiskEstimator + CVaRGate (EVT-GPD tail risk, 6-layer risk hierarchy), ContextualStrategySelector (LinUCB contextual bandits extending Thompson, 7-dim context, Sherman-Morrison updates) (+102 tests)
+- Production readiness audit (D1): PnL cash arithmetic fix, DualExchangeExecutor+SignalEnsemble asyncio.gather, checkpoint JSON validation, AlertManager webhook retry, TradeLogger health monitoring, DrawdownMonitor UTC normalization, LiveTrader bankroll-on-fill, ArbOrchestrator exchange-down detection, FIFO flip warning, RiskManager audit_mode, KillSwitch zero-equity guard, LiquidityGate linear interpolation, CVaRGate infinite-mean block (+38 tests)
+- P2 research registry (D2): CPCVSplitter (CPCV+PBO+Deflated Sharpe), SplitConformalPredictor+AdaptiveConformalPredictor (finite-sample coverage), AutoencoderDriftDetector (pure-numpy OOD), CatBoostMetaStacker (non-linear meta-expert combination), BlackLittermanAllocator (cross-domain capital allocation). Registry 23→28 implemented (+190 tests)
+- Logging infrastructure (D3): structlog centralized config (configure_logging + log_timing), trace ID propagation via contextvars (LiveTrader → TradeLogger), LoggingConfig schema + TOML/env, DuckDB LogQueryEngine (JSONL querying), `sibyl logs` CLI, --log-level/--log-format on `sibyl run` (+31 tests)
+- Domain plugin audit (D4): DomainRegistry routing hardened — try/except per parser in routing loop (one bad parser no longer crashes all routing), parse() fallthrough when can_handle=True but parse=None, model load failure cached as None sentinel (prevents infinite retry), None/empty contract_id guard, exception-safe unload_all/configure_all, status() diagnostics, TTLCache utility (src/sibyl/cache.py) (+38 tests)
 - Integrations: MLflow experiment tracking, DuckDB query engine, Prefect workflow orchestration (all optional)
 - Research registry: 38 ML enhancement items tracked (28 implemented, 10 proposed) across 4 priority phases and 9 categories, `sibyl research` CLI
 
