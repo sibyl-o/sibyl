@@ -34,9 +34,12 @@ import asyncio
 import functools
 import logging
 import signal as _signal
+import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
+
+import structlog.contextvars
 
 from sibyl.execution.trade_executor import TradeExecutor
 from sibyl.learning.settlement_bus import SettlementBus, SettlementEvent
@@ -241,7 +244,10 @@ class LiveTrader:
 
         while self._running:
             try:
-                await self._poll_cycle()
+                from sibyl.log_config import log_timing
+
+                with log_timing(logger, "poll_cycle", cycle=self._cycles + 1):
+                    await self._poll_cycle()
 
                 # Tell systemd watchdog we're alive
                 if self._sd_notify:
@@ -351,6 +357,12 @@ class LiveTrader:
         ob: OrderBook,
     ) -> None:
         """Signal pipeline for a single contract: strategy → risk → execute."""
+        # Bind trace context for this contract's pipeline
+        trace_id = uuid.uuid4().hex[:12]
+        structlog.contextvars.bind_contextvars(
+            trace_id=trace_id, contract_id=contract_id, cycle=self._cycles,
+        )
+
         positions = await self._client.get_positions()
         signals = await self._strategy.on_market_data(
             contract_id, md, ob, positions=positions,
@@ -368,6 +380,10 @@ class LiveTrader:
 
             if result.approved:
                 self._signals_approved += 1
+                # Persist trace_id in signal metadata for async fill callback
+                if not signal.metadata:
+                    signal.metadata = {}
+                signal.metadata["trace_id"] = trace_id
                 # Register signal for settlement pairing
                 self._signal_registry[signal.contract_id] = {
                     "model_prob": signal.model_prob,
@@ -422,6 +438,13 @@ class LiveTrader:
 
         Updates PnL, drawdown monitor, kill switch, and notifies strategy.
         """
+        # Re-bind trace context from signal metadata (async boundary)
+        fill_trace_id = (signal.metadata or {}).get("trace_id", "")
+        if fill_trace_id:
+            structlog.contextvars.bind_contextvars(
+                trace_id=fill_trace_id, contract_id=order.contract_id,
+            )
+
         # Update PnL
         self._pnl_tracker.record_fill(
             order.contract_id,

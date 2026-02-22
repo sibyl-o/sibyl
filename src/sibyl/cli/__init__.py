@@ -125,6 +125,10 @@ def run(
     exchange: str = typer.Option("kalshi", help="Exchange to trade on"),
     paper: bool = typer.Option(True, help="Paper trading mode (simulated)"),
     config: str | None = typer.Option(None, help="Path to config file"),
+    log_level: str = typer.Option("INFO", "--log-level", help="Log level (DEBUG/INFO/WARNING)"),
+    log_format: str | None = typer.Option(
+        None, "--log-format", help="Log format: json or pretty (auto-detect if omitted)",
+    ),
     yes: bool = typer.Option(
         False, "--yes", "-y", help="Skip confirmation prompt (for headless/systemd)",
     ),
@@ -133,6 +137,22 @@ def run(
     from sibyl.config.loader import load_config
 
     cfg = load_config(config)
+
+    # Configure structured logging
+    from sibyl.log_config import configure_logging
+
+    json_output: bool | None = None
+    if log_format == "json":
+        json_output = True
+    elif log_format in ("pretty", "console", "text"):
+        json_output = False
+
+    configure_logging(
+        level=log_level,
+        json_output=json_output,
+        log_dir=cfg.logging.log_dir,
+        domain_levels=cfg.logging.domain_levels or None,
+    )
     domain = domain or cfg.trader.domain or "nfl"
     mode = "PAPER" if paper or cfg.paper_mode else "LIVE"
 
@@ -2188,6 +2208,116 @@ def flow(
         raise typer.Exit(1)
 
     console.print("\n[bold green]Flow complete![/]")
+
+
+# ---------------------------------------------------------------------------
+# Log querying commands
+# ---------------------------------------------------------------------------
+logs_app = typer.Typer(help="Query structured trade logs (requires duckdb)")
+app.add_typer(logs_app, name="logs")
+
+
+def _get_log_engine(log_dir: str | None = None) -> Any:
+    """Create a LogQueryEngine, exit with helpful message if duckdb missing."""
+    try:
+        from sibyl.monitoring.log_query import LogQueryEngine
+    except ImportError:
+        console.print("[red]DuckDB required for log querying.[/]")
+        console.print("Install: [cyan]uv pip install 'sibyl[duckdb]'[/]")
+        raise typer.Exit(1) from None
+
+    # Auto-detect log dir
+    search = log_dir or ""
+    if not search:
+        for candidate in ("logs/trading", "logs"):
+            if Path(candidate).is_dir():
+                search = candidate
+                break
+    if not search:
+        console.print("[yellow]No log directory found. Specify --log-dir.[/]")
+        raise typer.Exit(1)
+
+    return LogQueryEngine(log_dir=search)
+
+
+@logs_app.command("signals")
+def logs_signals(
+    last_n: int = typer.Option(50, "--last", help="Number of recent signals"),
+    contract_id: str = typer.Option("", "--contract", help="Filter by contract ID"),
+    log_dir: str | None = typer.Option(None, "--log-dir", help="Trade log directory"),
+) -> None:
+    """Show recent trading signals."""
+    engine = _get_log_engine(log_dir)
+    df = engine.signals(last_n=last_n, contract_id=contract_id)
+    if df.empty:
+        console.print("[yellow]No signals found.[/]")
+        return
+    console.print(f"[bold]Signals[/] ({len(df)} rows)")
+    console.print(df.to_string(index=False))
+
+
+@logs_app.command("fills")
+def logs_fills(
+    since: str = typer.Option("", "--since", help="Filter fills since date (YYYY-MM-DD)"),
+    contract_id: str = typer.Option("", "--contract", help="Filter by contract ID"),
+    log_dir: str | None = typer.Option(None, "--log-dir", help="Trade log directory"),
+) -> None:
+    """Show trade fills."""
+    engine = _get_log_engine(log_dir)
+    df = engine.fills(since=since, contract_id=contract_id)
+    if df.empty:
+        console.print("[yellow]No fills found.[/]")
+        return
+    console.print(f"[bold]Fills[/] ({len(df)} rows)")
+    console.print(df.to_string(index=False))
+
+
+@logs_app.command("trace")
+def logs_trace(
+    trace_id: str = typer.Argument(help="Trace ID to follow"),
+    log_dir: str | None = typer.Option(None, "--log-dir", help="Trade log directory"),
+) -> None:
+    """Show full lifecycle of a traced signal."""
+    engine = _get_log_engine(log_dir)
+    df = engine.trace(trace_id)
+    if df.empty:
+        console.print(f"[yellow]No events found for trace_id={trace_id}[/]")
+        return
+    console.print(f"[bold]Trace[/] {trace_id} ({len(df)} events)")
+    console.print(df.to_string(index=False))
+
+
+@logs_app.command("latency")
+def logs_latency(
+    since: str = typer.Option("", "--since", help="Filter since date (YYYY-MM-DD)"),
+    log_dir: str | None = typer.Option(None, "--log-dir", help="Trade log directory"),
+) -> None:
+    """Show signal-to-fill latency statistics."""
+    engine = _get_log_engine(log_dir)
+    df = engine.latency_stats(since=since)
+    if df.empty:
+        console.print("[yellow]No latency data found.[/]")
+        return
+    console.print("[bold]Latency Stats[/]")
+    console.print(df.to_string(index=False))
+
+
+@logs_app.command("query")
+def logs_query(
+    sql: str = typer.Argument(help="SQL query over trade log JSONL"),
+    log_dir: str | None = typer.Option(None, "--log-dir", help="Trade log directory"),
+) -> None:
+    """Run raw SQL over JSONL trade logs."""
+    engine = _get_log_engine(log_dir)
+    try:
+        df = engine.query(sql)
+    except Exception as e:
+        console.print(f"[red]Query failed: {e}[/]")
+        raise typer.Exit(1) from e
+    if df.empty:
+        console.print("[yellow]No results.[/]")
+        return
+    console.print(df.to_string(index=False))
 
 
 # ---------------------------------------------------------------------------

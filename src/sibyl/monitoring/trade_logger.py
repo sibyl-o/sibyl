@@ -112,7 +112,22 @@ class TradeLogger:
         return self._handler.failed_writes
 
     def _log(self, level: int, event: str, data: dict) -> None:
-        """Emit a structured log entry."""
+        """Emit a structured log entry.
+
+        Auto-injects trace_id and cycle from structlog contextvars when present,
+        so fill/signal events are linked to their originating pipeline trace.
+        """
+        # Inject trace context from structlog contextvars (additive — no schema change)
+        try:
+            import structlog.contextvars
+
+            ctx = structlog.contextvars.get_contextvars()
+            for key in ("trace_id", "cycle"):
+                if key in ctx and key not in data:
+                    data[key] = ctx[key]
+        except Exception:
+            pass  # structlog not configured or unavailable
+
         record = self._logger.makeRecord(
             name=self._logger.name,
             level=level,

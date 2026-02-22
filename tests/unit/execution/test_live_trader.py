@@ -773,7 +773,10 @@ class TestSignalRegistry:
         assert entry["model_prob"] == 0.72
         assert entry["confidence"] == 0.85
         assert entry["side"] == "yes"
-        assert entry["metadata"] == {"iv": 0.65}
+        assert "iv" in entry["metadata"]
+        assert entry["metadata"]["iv"] == 0.65
+        # trace_id is injected by _handle_market_data
+        assert "trace_id" in entry["metadata"]
         await trader.stop()
 
     async def test_settlement_logging_in_settle_expired(self):
