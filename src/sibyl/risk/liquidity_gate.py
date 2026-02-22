@@ -123,12 +123,18 @@ class LiquidityGate:
             )
             return base
 
-        # Soft scale: moderate spread
+        # Soft scale: moderate spread — linear interpolation from 1.0 to scale_factor
         if spread_pct > self.config.scale_threshold_pct:
             base.scaled = True
-            base.scale = self.config.scale_factor
+            spread_range = self.config.max_spread_pct - self.config.scale_threshold_pct
+            if spread_range > 0:
+                t = (spread_pct - self.config.scale_threshold_pct) / spread_range
+                base.scale = 1.0 - t * (1.0 - self.config.scale_factor)
+            else:
+                base.scale = self.config.scale_factor
             base.reason = (
-                f"moderate_spread ({spread_pct:.1%} > {self.config.scale_threshold_pct:.0%})"
+                f"moderate_spread ({spread_pct:.1%} > {self.config.scale_threshold_pct:.0%}, "
+                f"scale={base.scale:.2f})"
             )
             return base
 

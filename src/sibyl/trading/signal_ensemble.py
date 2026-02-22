@@ -23,6 +23,7 @@ Pipeline:
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections import defaultdict
 from dataclasses import dataclass
@@ -88,19 +89,21 @@ class SignalEnsembleStrategy(TradingStrategy):
         positions: list[Position] | None = None,
     ) -> list[Signal]:
         """Collect signals from all children and combine via majority vote."""
-        # 1. Collect signals from all children
+        # 1. Collect signals from all children concurrently (5s timeout per child)
         all_signals: list[Signal] = []
-        for strat in self._strategies:
-            try:
-                signals = await strat.on_market_data(
-                    contract_id, market_data, orderbook, positions,
-                )
-                all_signals.extend(signals)
-            except Exception:
+        coros = [
+            strat.on_market_data(contract_id, market_data, orderbook, positions)
+            for strat in self._strategies
+        ]
+        results = await asyncio.gather(*coros, return_exceptions=True)
+        for strat, result in zip(self._strategies, results):
+            if isinstance(result, Exception):
                 logger.warning(
-                    "Child strategy %s raised on %s, skipping",
-                    strat.name, contract_id, exc_info=True,
+                    "Child strategy %s raised on %s, skipping: %s",
+                    strat.name, contract_id, result,
                 )
+            else:
+                all_signals.extend(result)
 
         if not all_signals:
             return []

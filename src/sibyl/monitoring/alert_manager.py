@@ -15,6 +15,9 @@ Usage:
 from __future__ import annotations
 
 import logging
+import platform
+import time
+import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -55,8 +58,8 @@ class AlertManager:
     """Dispatches alerts with per-title cooldown.
 
     Always logs alerts via Python logging. If a webhook_url is configured,
-    also POSTs the alert payload. Webhook failures are swallowed to avoid
-    blocking the trading loop.
+    also POSTs the alert payload with retry. Webhook failures are logged
+    and counted to avoid silent alert loss.
     """
 
     def __init__(self, config: AlertConfig | None = None):
@@ -64,6 +67,7 @@ class AlertManager:
         self._last_alert_time: dict[str, datetime] = {}
         self._total_alerts = 0
         self._suppressed_alerts = 0
+        self._failed_alerts = 0
 
     def alert(
         self,
@@ -180,23 +184,49 @@ class AlertManager:
         return elapsed >= self.config.alert_cooldown_seconds
 
     def _send_webhook(self, alert: Alert) -> None:
-        """POST alert to webhook URL. Fire-and-forget, swallows exceptions."""
+        """POST alert to webhook URL with retry (3 attempts, exponential backoff)."""
+
+        backoffs = [0.5, 2.0, 5.0]
+
         try:
             import httpx
+        except ImportError:
+            logger.warning("httpx not installed, cannot send webhook for: %s", alert.title)
+            self._failed_alerts += 1
+            return
 
-            payload: dict[str, Any] = {
-                "level": alert.level.value,
-                "title": alert.title,
-                "message": alert.message,
-                "timestamp": alert.timestamp.isoformat(),
-            }
-            if alert.metadata:
-                payload["metadata"] = alert.metadata
+        payload: dict[str, Any] = {
+            "level": alert.level.value,
+            "title": alert.title,
+            "message": alert.message,
+            "timestamp": alert.timestamp.isoformat(),
+            "hostname": platform.node(),
+            "correlation_id": uuid.uuid4().hex[:12],
+        }
+        if alert.metadata:
+            payload["metadata"] = alert.metadata
 
-            with httpx.Client(timeout=5.0) as client:
-                client.post(self.config.webhook_url, json=payload)  # type: ignore[arg-type]
-        except Exception:
-            logger.debug("Webhook dispatch failed for alert: %s", alert.title, exc_info=True)
+        last_exc: Exception | None = None
+        for attempt, backoff in enumerate(backoffs, 1):
+            try:
+                with httpx.Client(timeout=5.0) as client:
+                    client.post(self.config.webhook_url, json=payload)  # type: ignore[arg-type]
+                return  # Success
+            except Exception as exc:
+                last_exc = exc
+                logger.debug(
+                    "Webhook attempt %d/%d failed for '%s': %s",
+                    attempt, len(backoffs), alert.title, exc,
+                )
+                if attempt < len(backoffs):
+                    time.sleep(backoff)
+
+        # All retries exhausted
+        self._failed_alerts += 1
+        logger.critical(
+            "Webhook delivery FAILED after %d attempts for '%s': %s",
+            len(backoffs), alert.title, last_exc,
+        )
 
     # ------------------------------------------------------------------
     # Summary
@@ -209,5 +239,6 @@ class AlertManager:
             "webhook_configured": self.config.webhook_url is not None,
             "total_alerts": self._total_alerts,
             "suppressed_alerts": self._suppressed_alerts,
+            "failed_alerts": self._failed_alerts,
             "cooldown_seconds": self.config.alert_cooldown_seconds,
         }

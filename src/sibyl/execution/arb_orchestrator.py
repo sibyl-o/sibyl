@@ -28,7 +28,6 @@ from sibyl.domains.crypto.contract_matcher import MatchedContract
 from sibyl.domains.crypto.contract_registry import UnifiedContractEntry
 from sibyl.execution.dual_executor import DualExchangeExecutor
 from sibyl.markets.base import Order, Side
-from sibyl.trading.cross_exchange_arb import ArbLeg
 from sibyl.trading.signal import Signal
 
 if TYPE_CHECKING:
@@ -86,6 +85,10 @@ class ArbOrchestrator:
         self._running = False
         self._scan_count = 0
         self._signals_submitted = 0
+
+        # Exchange-down detection: pause arb scanning after N consecutive failures
+        self._consecutive_failures: dict[str, int] = {"kalshi": 0, "polymarket": 0}
+        self._max_consecutive_failures = 3
 
     # ------------------------------------------------------------------
     # Lifecycle
@@ -170,19 +173,66 @@ class ArbOrchestrator:
         self._scan_count += 1
 
     async def _scan_kalshi(self):
-        """Scan Kalshi, return None on failure."""
+        """Scan Kalshi, return None on failure. Tracks consecutive failures."""
+        if self._consecutive_failures["kalshi"] >= self._max_consecutive_failures:
+            return None  # Paused due to repeated failures
         try:
-            return await self._kalshi_scanner.scan()
+            result = await self._kalshi_scanner.scan()
+            self._consecutive_failures["kalshi"] = 0
+            return result
         except Exception:
-            logger.warning("Kalshi scanner failed", exc_info=True)
+            self._consecutive_failures["kalshi"] += 1
+            logger.warning(
+                "Kalshi scanner failed (%d/%d consecutive)",
+                self._consecutive_failures["kalshi"],
+                self._max_consecutive_failures,
+                exc_info=True,
+            )
+            if self._consecutive_failures["kalshi"] >= self._max_consecutive_failures:
+                max_f = self._max_consecutive_failures
+                logger.error(
+                    "Kalshi scanner paused — %d consecutive failures", max_f,
+                )
+                if self._alert_manager is not None:
+                    from sibyl.monitoring.alert_manager import AlertLevel
+                    self._alert_manager.alert(
+                        AlertLevel.CRITICAL,
+                        "Exchange Down: Kalshi",
+                        f"Kalshi scanner failed {max_f} times "
+                        "consecutively, arb scanning paused",
+                    )
             return None
 
     async def _scan_polymarket(self):
-        """Scan Polymarket, return None on failure."""
+        """Scan Polymarket, return None on failure. Tracks consecutive failures."""
+        if self._consecutive_failures["polymarket"] >= self._max_consecutive_failures:
+            return None  # Paused due to repeated failures
         try:
-            return await self._poly_scanner.scan()
+            result = await self._poly_scanner.scan()
+            self._consecutive_failures["polymarket"] = 0
+            return result
         except Exception:
-            logger.warning("Polymarket scanner failed", exc_info=True)
+            self._consecutive_failures["polymarket"] += 1
+            logger.warning(
+                "Polymarket scanner failed (%d/%d consecutive)",
+                self._consecutive_failures["polymarket"],
+                self._max_consecutive_failures,
+                exc_info=True,
+            )
+            if self._consecutive_failures["polymarket"] >= self._max_consecutive_failures:
+                max_f = self._max_consecutive_failures
+                logger.error(
+                    "Polymarket scanner paused — %d consecutive failures",
+                    max_f,
+                )
+                if self._alert_manager is not None:
+                    from sibyl.monitoring.alert_manager import AlertLevel
+                    self._alert_manager.alert(
+                        AlertLevel.CRITICAL,
+                        "Exchange Down: Polymarket",
+                        f"Polymarket scanner failed {max_f} times "
+                        "consecutively, arb scanning paused",
+                    )
             return None
 
     # ------------------------------------------------------------------
@@ -378,6 +428,14 @@ class ArbOrchestrator:
     # ------------------------------------------------------------------
     # Helpers
     # ------------------------------------------------------------------
+
+    def reset_exchange_failures(self, exchange: str | None = None) -> None:
+        """Reset consecutive failure counter for an exchange (or all)."""
+        if exchange is None:
+            self._consecutive_failures = {"kalshi": 0, "polymarket": 0}
+        elif exchange in self._consecutive_failures:
+            self._consecutive_failures[exchange] = 0
+        logger.info("Exchange failure counters reset: %s", exchange or "all")
 
     def _to_matched_contracts(
         self,

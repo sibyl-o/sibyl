@@ -193,6 +193,8 @@ class RiskManager:
         features: dict[str, float] | None = None,
         positions: list[Position] | None = None,
         orderbook: OrderBook | None = None,
+        *,
+        audit_mode: bool = False,
     ) -> RiskCheckResult:
         """Run a signal through all risk layers.
 
@@ -205,6 +207,9 @@ class RiskManager:
                 If None, assumes no open positions.
             orderbook: Current order book snapshot (for liquidity check).
                 If None, the liquidity gate passes through.
+            audit_mode: If True, runs ALL layers regardless of blocking
+                for diagnostic purposes. The result reflects the first
+                blocker but all layers are evaluated.
 
         Returns:
             RiskCheckResult with approval status and any modifications.
@@ -212,13 +217,19 @@ class RiskManager:
         self._total_checks += 1
         original_qty = signal.quantity
         positions = positions or []
+        first_block: RiskCheckResult | None = None
+        audit_blocks: list[str] = []
 
         # Layer 1: Kill switch — cheapest check, highest severity (O(1) boolean)
         if self.config.enforce_kill_switch:
             result = self._check_kill_switch(signal)
             if result is not None:
                 self._record_block("kill_switch")
-                return result
+                if not audit_mode:
+                    return result
+                if first_block is None:
+                    first_block = result
+                audit_blocks.append("kill_switch")
 
         # Layer 2: Position limits — stateful, blocks overexposure
         working_signal = copy.copy(signal)
@@ -226,7 +237,7 @@ class RiskManager:
             limit_result = self._position_checker.check(working_signal, positions)
             if not limit_result.approved:
                 self._record_block(limit_result.layer)
-                return RiskCheckResult(
+                block_result = RiskCheckResult(
                     approved=False,
                     signal=working_signal,
                     reason=limit_result.reason,
@@ -234,16 +245,22 @@ class RiskManager:
                     original_quantity=original_qty,
                     limit_result=limit_result,
                 )
-            if limit_result.reduced:
-                self._total_reduced += 1
-            signal = working_signal
+                if not audit_mode:
+                    return block_result
+                if first_block is None:
+                    first_block = block_result
+                audit_blocks.append(limit_result.layer)
+            else:
+                if limit_result.reduced:
+                    self._total_reduced += 1
+                signal = working_signal
 
         # Layer 3: Liquidity gate — market data check, block or scale
         if self.config.enforce_liquidity:
             liq_result = self._liquidity_gate.check(signal, orderbook)
             if not liq_result.approved:
                 self._record_block("liquidity")
-                return RiskCheckResult(
+                block_result = RiskCheckResult(
                     approved=False,
                     signal=signal,
                     reason=f"Liquidity block: {liq_result.reason}",
@@ -251,39 +268,76 @@ class RiskManager:
                     original_quantity=original_qty,
                     liquidity_result=liq_result,
                 )
-            if liq_result.scaled:
+                if not audit_mode:
+                    return block_result
+                if first_block is None:
+                    first_block = block_result
+                audit_blocks.append("liquidity")
+            elif liq_result.scaled:
+                new_qty = max(1, int(signal.quantity * liq_result.scale))
+                logger.info(
+                    "Liquidity scale: %s qty %d→%d (%.0f%%, %s)",
+                    signal.contract_id, signal.quantity, new_qty,
+                    liq_result.scale * 100, liq_result.reason,
+                )
                 signal = copy.copy(signal)
-                signal.quantity = max(1, int(signal.quantity * liq_result.scale))
+                signal.quantity = new_qty
 
         # Layer 4: Feature health — checks data pipeline quality
         if self.config.enforce_feature_health:
             result = self._check_feature_health(signal, features)
             if result is not None:
                 self._record_block("feature_health")
-                return result
+                if not audit_mode:
+                    return result
+                if first_block is None:
+                    first_block = result
+                audit_blocks.append("feature_health")
 
         # Layer 5: CVaR gate — tail risk scaling/blocking
         if self.config.enforce_cvar_gate and self._cvar_gate is not None:
             cvar_result = self._cvar_gate.check(signal)
             if not cvar_result.approved:
                 self._record_block("cvar_gate")
-                return RiskCheckResult(
+                block_result = RiskCheckResult(
                     approved=False,
                     signal=signal,
                     reason=f"CVaR gate: {cvar_result.reason}",
                     layer="cvar_gate",
                     original_quantity=original_qty,
                 )
-            if cvar_result.is_elevated:
+                if not audit_mode:
+                    return block_result
+                if first_block is None:
+                    first_block = block_result
+                audit_blocks.append("cvar_gate")
+            elif cvar_result.is_elevated:
+                new_qty = max(1, int(signal.quantity * cvar_result.scale))
+                logger.info(
+                    "CVaR scale: %s qty %d→%d (%.0f%%, CVaR=%d¢)",
+                    signal.contract_id, signal.quantity, new_qty,
+                    cvar_result.scale * 100, cvar_result.cvar_cents,
+                )
                 signal = copy.copy(signal)
-                signal.quantity = max(1, int(signal.quantity * cvar_result.scale))
+                signal.quantity = new_qty
 
         # Layer 6: Drift gate — scaling only, not blocking
         if self.config.enforce_drift_gate and self._drift_gate is not None:
             drift_result = self._drift_gate.check(signal)
             if drift_result.is_drifting:
+                new_qty = max(1, int(signal.quantity * drift_result.scale))
+                logger.info(
+                    "Drift scale: %s qty %d→%d (%.0f%%)",
+                    signal.contract_id, signal.quantity, new_qty,
+                    drift_result.scale * 100,
+                )
                 signal = copy.copy(signal)
-                signal.quantity = max(1, int(signal.quantity * drift_result.scale))
+                signal.quantity = new_qty
+
+        # In audit mode, return the first block with all layers evaluated
+        if audit_mode and first_block is not None:
+            logger.info("Audit mode: %d layers blocked: %s", len(audit_blocks), audit_blocks)
+            return first_block
 
         # All layers passed
         self._total_approved += 1

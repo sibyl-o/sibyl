@@ -92,6 +92,10 @@ class DrawdownMonitor:
         initial_equity_cents: int,
         config: DrawdownConfig | None = None,
     ):
+        if initial_equity_cents <= 0:
+            raise ValueError(
+                f"DrawdownMonitor requires positive initial equity, got {initial_equity_cents}"
+            )
         self.config = config or DrawdownConfig()
 
         # Equity series
@@ -134,6 +138,8 @@ class DrawdownMonitor:
         Updates drawdown tracking and daily return series.
         """
         ts = timestamp or datetime.now(UTC)
+        if ts.tzinfo is None:
+            ts = ts.replace(tzinfo=UTC)  # Assume UTC for naive datetimes
         self._snapshots.append(EquitySnapshot(equity_cents=equity_cents, timestamp=ts))
 
         # Trim old snapshots beyond rolling window
@@ -141,7 +147,7 @@ class DrawdownMonitor:
         while len(self._snapshots) > cutoff_days * 100:  # ~100 updates/day max
             self._snapshots.popleft()
 
-        # Daily return tracking
+        # Daily return tracking (always compare in UTC)
         today = ts.strftime("%Y-%m-%d")
         if today != self._last_day:
             # New day — compute yesterday's return

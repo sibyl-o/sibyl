@@ -73,22 +73,17 @@ class TestLiquidityGate:
         assert result.bid_depth == 5
 
     def test_moderate_spread_scales(self) -> None:
-        """Order book with moderate spread (10%) scales down quantity."""
-        gate = LiquidityGate()
-        # spread=10, mid=50, 20% — wait, that's > max_spread. Let me make it moderate.
-        # spread_threshold=8%, max=15%. So 10% spread = moderate zone.
-        # bid=45, ask=55 → spread=10, mid=50, 20% → too wide.
-        # bid=46, ask=54 → spread=8, mid=50, 16% → too wide.
-        # Let me use custom config: max=0.20, scale_threshold=0.08
+        """Order book with moderate spread scales down via linear interpolation."""
+        # max=20%, threshold=8%, factor=0.5
         config = LiquidityConfig(max_spread_pct=0.20, scale_threshold_pct=0.08)
         gate = LiquidityGate(config)
-        ob = _orderbook(bid_price=45, ask_price=55)  # spread=10, mid=50, 20% → exactly at max
-        # Actually 20% == max, so > 0.15 but == 0.20, let me adjust
-        ob = _orderbook(bid_price=46, ask_price=54)  # spread=8, mid=50, 16% → > 8% < 20%
+        ob = _orderbook(bid_price=46, ask_price=54)  # spread=8, mid=50, 16%
         result = gate.check(_signal(), ob)
         assert result.approved
         assert result.scaled
-        assert result.scale == 0.5
+        # Linear interpolation: t=(0.16-0.08)/(0.20-0.08)=0.667
+        # scale = 1.0 - 0.667 * (1.0 - 0.5) = 0.667
+        assert 0.6 < result.scale < 0.7
 
     def test_config_thresholds_respected(self) -> None:
         """Custom config thresholds work correctly."""
@@ -101,14 +96,14 @@ class TestLiquidityGate:
         gate = LiquidityGate(config)
 
         # 6% spread: should scale (between 5% and 10%)
-        ob = _orderbook(bid_price=47, ask_price=53, bid_qty=100, ask_qty=100)
-        # spread=6, mid=50, 12% → > max_spread_pct of 10% → blocked
-        # Let me fix: bid=48, ask=51 → spread=3, mid=49.5, 6.06%
+        # bid=48, ask=51 → spread=3, mid=49.5, 6.06%
         ob = _orderbook(bid_price=48, ask_price=51, bid_qty=100, ask_qty=100)
         result = gate.check(_signal(), ob)
         assert result.approved
         assert result.scaled
-        assert result.scale == 0.3
+        # Linear interpolation: t=(0.0606-0.05)/(0.10-0.05)=0.212
+        # scale = 1.0 - 0.212 * (1.0 - 0.3) = 0.852
+        assert 0.8 < result.scale < 0.9
 
     def test_no_quotes_passes(self) -> None:
         """Order book with no bids/asks passes through."""

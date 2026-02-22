@@ -15,6 +15,7 @@ Usage:
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Callable
 from typing import Any
@@ -76,12 +77,19 @@ class DualExchangeExecutor:
             else:
                 kalshi_signals.append(sig)
 
-        results: list[Order] = []
+        tasks: list[asyncio.Task] = []
         if kalshi_signals:
-            results.extend(await self.kalshi.submit_signals(kalshi_signals))
+            tasks.append(self.kalshi.submit_signals(kalshi_signals))
         if poly_signals:
-            results.extend(await self.polymarket.submit_signals(poly_signals))
+            tasks.append(self.polymarket.submit_signals(poly_signals))
 
+        if not tasks:
+            return []
+
+        gathered = await asyncio.gather(*tasks)
+        results: list[Order] = []
+        for r in gathered:
+            results.extend(r)
         return results
 
     # ------------------------------------------------------------------
@@ -89,15 +97,19 @@ class DualExchangeExecutor:
     # ------------------------------------------------------------------
 
     async def cancel_all(self, contract_id: str | None = None) -> int:
-        """Cancel orders on BOTH exchanges, return total count."""
-        k = await self.kalshi.cancel_all(contract_id)
-        p = await self.polymarket.cancel_all(contract_id)
+        """Cancel orders on BOTH exchanges concurrently, return total count."""
+        k, p = await asyncio.gather(
+            self.kalshi.cancel_all(contract_id),
+            self.polymarket.cancel_all(contract_id),
+        )
         return k + p
 
     async def sweep_stale_orders(self) -> list[Order]:
-        """Sweep stale maker orders on both exchanges, merge results."""
-        k_replacements = await self.kalshi.sweep_stale_orders()
-        p_replacements = await self.polymarket.sweep_stale_orders()
+        """Sweep stale maker orders on both exchanges concurrently."""
+        k_replacements, p_replacements = await asyncio.gather(
+            self.kalshi.sweep_stale_orders(),
+            self.polymarket.sweep_stale_orders(),
+        )
         return k_replacements + p_replacements
 
     # ------------------------------------------------------------------

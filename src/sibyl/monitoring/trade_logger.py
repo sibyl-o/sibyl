@@ -56,6 +56,18 @@ class _JsonFormatter(logging.Formatter):
         return json.dumps(data, default=str)
 
 
+class _MonitoredRotatingHandler(logging.handlers.RotatingFileHandler):
+    """RotatingFileHandler that counts I/O failures for health monitoring."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.failed_writes = 0
+
+    def handleError(self, record: logging.LogRecord) -> None:
+        self.failed_writes += 1
+        super().handleError(record)
+
+
 class TradeLogger:
     """Structured JSON logger for all trading events.
 
@@ -72,18 +84,32 @@ class TradeLogger:
         self._logger = logging.getLogger(f"trade_logger.{id(self)}")
         self._logger.setLevel(logging.DEBUG)
         self._logger.propagate = False
+        self._handler: _MonitoredRotatingHandler | None = None
 
         if self.config.log_dir:
             log_path = Path(self.config.log_dir)
             log_path.mkdir(parents=True, exist_ok=True)
 
-            handler = logging.handlers.RotatingFileHandler(
+            self._handler = _MonitoredRotatingHandler(
                 log_path / "trades.jsonl",
                 maxBytes=self.config.max_file_size_mb * 1024 * 1024,
                 backupCount=self.config.rotate_count,
             )
-            handler.setFormatter(_JsonFormatter())
-            self._logger.addHandler(handler)
+            self._handler.setFormatter(_JsonFormatter())
+            self._logger.addHandler(self._handler)
+
+    def is_healthy(self) -> bool:
+        """Check if the trade logger is operating without I/O errors."""
+        if self._handler is None:
+            return True  # No file handler = in-memory only (testing)
+        return self._handler.failed_writes == 0
+
+    @property
+    def failed_writes(self) -> int:
+        """Number of I/O failures since startup."""
+        if self._handler is None:
+            return 0
+        return self._handler.failed_writes
 
     def _log(self, level: int, event: str, data: dict) -> None:
         """Emit a structured log entry."""
