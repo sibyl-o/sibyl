@@ -142,7 +142,7 @@ class PnLTracker:
             # (the "exit price" is what the other side pays us)
             pnl = (price_cents - entry_price) * matched
             self._realized_pnl_cents += pnl
-            self._cash_cents += (entry_price + pnl) * matched  # Return cost basis + pnl
+            self._cash_cents += price_cents * matched  # Exit proceeds = exit_price × qty
 
             self._trade_count += 1
             if pnl > 0:
@@ -158,6 +158,12 @@ class PnLTracker:
 
         # If we still have remaining, we flipped sides
         if remaining > 0:
+            logger.warning(
+                "Position flip on %s: closing %d but had %d, "
+                "flipping to %s with %d residual",
+                contract_id, quantity, quantity - remaining,
+                side.value, remaining,
+            )
             self._cash_cents -= price_cents * remaining
             pos.side = side
             pos.quantity = remaining
@@ -420,7 +426,20 @@ class PnLTracker:
             FileNotFoundError: If checkpoint file does not exist.
         """
         p = Path(path)
-        state = json.loads(p.read_text())
+        try:
+            state = json.loads(p.read_text())
+        except json.JSONDecodeError as exc:
+            logger.error("Checkpoint corrupt (invalid JSON): %s", p)
+            raise ValueError(f"Checkpoint corrupt: {p}") from exc
+
+        _required = {
+            "initial_equity_cents", "cash_cents", "realized_pnl_cents",
+            "unrealized_pnl_cents", "day_start_equity_cents",
+            "trade_count", "winning_trades",
+        }
+        missing = _required - set(state.keys())
+        if missing:
+            raise ValueError(f"Checkpoint {p} missing keys: {missing}")
 
         tracker = cls(initial_equity_cents=state["initial_equity_cents"])
         tracker._cash_cents = state["cash_cents"]

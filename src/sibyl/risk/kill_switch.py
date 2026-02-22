@@ -235,8 +235,18 @@ class KillSwitch:
         """Reset daily tracking for a new trading day.
 
         Call at market open or at the start of each trading session.
+
+        Raises:
+            ValueError: If equity is zero or negative — system should not
+                trade with no capital.
         """
-        self._day_start_equity_cents = equity_cents or self._current_equity_cents
+        day_equity = equity_cents if equity_cents is not None else self._current_equity_cents
+        if day_equity <= 0:
+            raise ValueError(
+                f"Cannot start trading day with equity={day_equity}¢ "
+                f"(zero or negative). Deposit funds or check checkpoint."
+            )
+        self._day_start_equity_cents = day_equity
         self._current_day = datetime.now(UTC).strftime("%Y-%m-%d")
         self._consecutive_errors = 0
 

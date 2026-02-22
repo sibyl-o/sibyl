@@ -175,6 +175,7 @@ class DirectionalStrategy(TradingStrategy):
         *,
         registry: DomainRegistry | None = None,
         contract_registry: Any | None = None,
+        allocator: Any | None = None,
         # Allow dependency injection for testing (legacy interface)
         model: Any | None = None,
         meta_classifier: Any | None = None,
@@ -188,6 +189,9 @@ class DirectionalStrategy(TradingStrategy):
 
         # Cross-exchange contract registry (for signal metadata enrichment)
         self._contract_registry = contract_registry
+
+        # Black-Litterman cross-domain capital allocator
+        self._allocator = allocator
 
         # Legacy: direct model injection (for testing without registry)
         self._model = model
@@ -272,9 +276,9 @@ class DirectionalStrategy(TradingStrategy):
         if prediction is None:
             return []
 
-        # Skip signals on expired/zero-confidence contracts
-        if prediction.confidence <= 0.0:
-            logger.debug("%s: skipped (confidence=%.3f)", contract_id, prediction.confidence)
+        # Skip signals on expired/zero/missing-confidence contracts
+        if prediction.confidence is None or prediction.confidence <= 0.0:
+            logger.debug("%s: skipped (confidence=%s)", contract_id, prediction.confidence)
             return []
 
         # Get market price (mid-point or last trade)
@@ -1045,7 +1049,15 @@ class DirectionalStrategy(TradingStrategy):
             vol_scalar = min(self._config.vol_target / realized_vol, 2.0)
             kelly_capped *= vol_scalar
 
-        bankroll_dollars = self._config.bankroll_cents / 100.0
+        # Scale bankroll by domain weight from BL allocator
+        effective_bankroll_cents = self._config.bankroll_cents
+        if self._allocator is not None and group is not None:
+            domain_weight = self._allocator.get_domain_weight(group)
+            effective_bankroll_cents = round(
+                self._config.bankroll_cents * domain_weight,
+            )
+
+        bankroll_dollars = effective_bankroll_cents / 100.0
         dollars_to_risk = kelly_capped * bankroll_dollars
         quantity = int(dollars_to_risk / c)
 

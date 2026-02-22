@@ -294,9 +294,17 @@ class CVaRGate:
             cvar_cents = self._estimator.cvar_cents(
                 self.config.cvar_confidence, self.config.equity_cents,
             )
-        except (ValueError, RuntimeError):
-            # Infinite mean or other numerical issue -- pass through
-            return CVaRCheckResult(approved=True, scale=1.0, reason="cvar_error")
+        except ValueError:
+            # shape >= 1.0 → infinite mean → extreme tail risk, block
+            logger.warning("CVaR undefined (shape >= 1.0), blocking signal")
+            return CVaRCheckResult(
+                approved=False, scale=0.0,
+                reason="infinite_mean_tail_risk (GPD shape >= 1.0)",
+                is_extreme=True,
+            )
+        except RuntimeError:
+            # Not fitted — pass through (cold start)
+            return CVaRCheckResult(approved=True, scale=1.0, reason="cvar_not_fitted")
 
         if cvar_cents >= self.config.extreme_cvar_cents:
             return CVaRCheckResult(

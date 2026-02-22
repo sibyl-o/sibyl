@@ -18,9 +18,11 @@ Usage:
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from typing import Any
 
 from sibyl.markets.base import Fill, MarketClient, Position
 
@@ -125,35 +127,52 @@ class Reconciler:
         local_balance_cents: int | None = None,
         local_fills: list[Fill] | None = None,
         balance_tolerance_cents: int = 100,  # Allow 100¢ ($1) tolerance
+        alert_manager: Any | None = None,
     ):
         self._client = client
         self._local_positions = local_positions or []
         self._local_balance = local_balance_cents
         self._local_fills = local_fills or []
         self._balance_tolerance = balance_tolerance_cents
+        self._alert_manager = alert_manager
 
-    async def run(self, auto_fix: bool = False) -> ReconciliationReport:
+    async def run(
+        self, auto_fix: bool = False, timeout_seconds: float = 30.0,
+    ) -> ReconciliationReport:
         """Run full reconciliation against exchange.
 
         Args:
             auto_fix: If True, attempt to auto-correct minor discrepancies
                 by overwriting local state with exchange truth.
+            timeout_seconds: Max time for all exchange API calls.
 
         Returns:
             ReconciliationReport with all findings.
         """
         report = ReconciliationReport()
 
-        # 1. Reconcile positions
-        await self._check_positions(report)
+        try:
+            async with asyncio.timeout(timeout_seconds):
+                # 1. Reconcile positions
+                await self._check_positions(report)
 
-        # 2. Reconcile balance
-        if self._local_balance is not None:
-            await self._check_balance(report)
+                # 2. Reconcile balance
+                if self._local_balance is not None:
+                    await self._check_balance(report)
 
-        # 3. Reconcile fills
-        if self._local_fills:
-            await self._check_fills(report)
+                # 3. Reconcile fills
+                if self._local_fills:
+                    await self._check_fills(report)
+        except TimeoutError:
+            logger.error("Reconciliation timed out after %.0fs", timeout_seconds)
+            report.discrepancies.append(Discrepancy(
+                category="system",
+                contract_id="",
+                description=f"Reconciliation timed out after {timeout_seconds}s",
+                local_value="timeout",
+                exchange_value="unknown",
+                severity="warning",
+            ))
 
         if report.clean:
             logger.info("Reconciliation CLEAN — all state matches exchange")
@@ -163,6 +182,24 @@ class Reconciler:
                 len(report.discrepancies),
                 report.critical_count,
             )
+            # Alert operator on any mismatch
+            if self._alert_manager is not None:
+                from sibyl.monitoring.alert_manager import AlertLevel
+
+                level = AlertLevel.CRITICAL if report.critical_count > 0 else AlertLevel.WARNING
+                self._alert_manager.alert(
+                    level,
+                    "Reconciliation Mismatch",
+                    f"{len(report.discrepancies)} discrepancies "
+                    f"({report.critical_count} critical)",
+                    metadata={
+                        "discrepancies": [
+                            {"category": d.category, "contract_id": d.contract_id,
+                             "description": d.description, "severity": d.severity}
+                            for d in report.discrepancies
+                        ],
+                    },
+                )
 
         return report
 

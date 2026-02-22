@@ -430,9 +430,10 @@ class LiveTrader:
             order.filled_quantity,
         )
 
-        # Update kill switch equity
+        # Update kill switch equity and position limit bankroll
         equity = self._pnl_tracker.total_equity_cents
         ks_event = self._risk_manager.update_equity(equity)
+        self._risk_manager.update_bankroll(equity)
 
         # Update drawdown monitor
         if self._drawdown_monitor:
