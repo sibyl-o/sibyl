@@ -56,7 +56,9 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 | `src/sibyl/trading/` | Strategies (directional, market maker, hybrid, arbitrage, stat arb, cross-exchange arb, longshot fader), SignalEnsembleStrategy (multi-strategy voting), ThompsonStrategySelector, ContextualStrategySelector (LinUCB) |
 | `src/sibyl/risk/` | Kill switch, drawdown, position limits, feature health, liquidity gate, CVaR tail risk gate (EVT-GPD), drift gate, risk manager |
 | `src/sibyl/execution/` | Trade executor (+ CostModel/DynamicCostModel slippage/fees + maker positioning + stale order sweep), live trader, dual exchange executor, arb orchestrator, reconciliation, price feed, microprice estimator |
-| `src/sibyl/monitoring/` | PnL tracker, trade logger (signal metadata, settlement events), alert manager, calibration, performance report (per-asset/daily/calibration/risk) |
+| `src/sibyl/monitoring/` | PnL tracker, trade logger (signal metadata, settlement events, trace_id injection), alert manager, calibration, performance report (per-asset/daily/calibration/risk), LogQueryEngine (DuckDB JSONL querying) |
+| `src/sibyl/cache.py` | TTLCache: generic monotonic-clock in-process TTL cache (lazy eviction, not thread-safe) |
+| `src/sibyl/log_config.py` | Centralized structlog config: configure_logging() + log_timing(), ProcessorFormatter wraps all 145+ stdlib loggers |
 | `src/sibyl/agents/` | Trading validator, portfolio monitor, execution auditor |
 | `src/sibyl/exchanges/kalshi/` | Kalshi auth, client, schemas, websocket |
 | `src/sibyl/exchanges/polymarket/` | Polymarket auth, CLOB client, schemas, websocket |
@@ -78,7 +80,7 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 | `src/sibyl/domains/weather/` | Weather domain: plugin, parser (KXHIGH/KXLOW/KXSNOW), GFS bias-corrected model, Open-Meteo + NWS fetchers, per-city bias correction |
 | `src/sibyl/domains/crypto/options_implied.py` | Options-implied probability: vertical spread, Z-score, touch prob, weighted consensus |
 | `src/sibyl/monitoring/calibration_audit.py` | Calibration audit: Brier decomposition, regime classification, ECE, `sibyl calibrate` CLI |
-| `src/sibyl/cli/` | Typer CLI entry point, component factory, `sibyl markets` + `sibyl model` + `sibyl research` + `sibyl compare` + `sibyl arb` + `sibyl calibrate` commands |
+| `src/sibyl/cli/` | Typer CLI entry point, component factory, `sibyl markets` + `sibyl model` + `sibyl research` + `sibyl compare` + `sibyl arb` + `sibyl calibrate` + `sibyl logs` commands |
 | `src/sibyl/monitoring/report.py` | Performance reporting: checkpoint + trade log → summary stats |
 | `src/sibyl/models/` | Local model registry: JSON-backed catalog, lifecycle management (production/staging/deprecated/experimental) |
 | `src/sibyl/integrations/` | Optional integrations: MLflow tracking, DuckDB analytics, Prefect workflows |
@@ -107,13 +109,13 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 - Position retention: checkpoint positions merged into contract list on restore + refresh (prevents orphaned positions)
 - Auto-settlement: `_contract_settler` callback settles expired contracts at intrinsic value (side-aware, FIFO avg entry)
 
-## Stats (Sessions 1-35 + B1-B10 + C1-C10)
-- 219 source files (209 Python + 7 R + 3 SQL) + 20 deploy files (in deploy/)
-- ~57.6K LOC src, ~55.6K LOC tests
-- 3723 unit tests + 58 integration tests (all passing, 7 skipped)
+## Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D4)
+- 227 source files (217 Python + 7 R + 3 SQL) + 22 deploy files (in deploy/)
+- ~57.8K LOC src, ~59K LOC tests
+- 4003 unit tests + 58 integration tests (4000 passing, 3 skipped)
 - ruff: 0 errors
 - 6 domains: NFL (19 tables + 1 view, XGBoost), Crypto (BS + diverse ensemble [XGB+LGB+CB] + Platt + Beta + DirichletStacker + MetaLabeler + HMM regime + options-implied 3rd expert, parquet), Economics (rule-based, FRED), MLB (6 tables, XGBoost, ~80 features), NHL (5 tables, XGBoost, ~80+ features), Weather (bias-corrected GFS, normal CDF, Open-Meteo + NWS)
-- Research registry: 38 ML enhancement items (23 implemented, 15 proposed) across 4 priority phases, `sibyl research` CLI
+- Research registry: 38 ML enhancement items (28 implemented, 10 proposed) across 4 priority phases, `sibyl research` CLI
 - Trained models: NFL v3 (418 features, 61.8% win acc, 0.661 AUC), Crypto v6 (36 features, 80.78% acc, 0.893 AUC)
 - Correlation-aware Kelly sizing, FIFO mark-to-market P&L, signal immutability
 - Production deploy infra: 9 systemd units, post-receive hook, bootstraps (full + crypto-only + Debian), PG tuning
@@ -151,3 +153,7 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 - **Session C9**: Crash recovery + arb safety — KillSwitch/DrawdownMonitor snapshot/restore via PnL checkpoint (fixes peak equity reset on restart), abort_pair() cancels resting exchange orders + unwinds filled legs, atomic arb pair risk-check, pending orphan detection, settlement source metadata + basis risk haircut (2¢ default), MLB/NHL DB plugin wiring with graceful psycopg2 fallback, +77 tests
 - **Session B9**: Registry audit + codebase fixes — 4 registry status corrections (adaptive-correlation/deep-ensemble/liquidity-scoring→implemented B7, drift-detection metadata), 4 new registry entries (dirichlet-stacking B5, feature-health-system B8, pca-drift-detection B3, per-model-tracker B2), MLB+NHL models wired to feature extractors (context-driven DataFrames, graceful fallback), backtest CLI extended to NFL, factory import logging.
 - **Session C10**: Registry fix + research implementation — cross-exchange-arb status fix (implementing→implemented), SignalEnsembleStrategy (multi-strategy voting wrapper, confidence-weighted majority combination), TailRiskEstimator + CVaRGate (EVT-GPD tail risk as risk Layer 5, 6-layer hierarchy), ContextualStrategySelector (LinUCB contextual bandits extending Thompson, 7-dim context, Sherman-Morrison updates). Registry now 38 items (23 implemented, 15 proposed). +102 tests.
+- **Session D1**: Production readiness audit — 9-component pipeline hardening (16 files, +1200/-98 lines): PnL cash arithmetic fix (matched>1 double-count), DualExchangeExecutor+SignalEnsemble asyncio.gather concurrency, checkpoint JSON validation, AlertManager 3-attempt webhook retry, TradeLogger health monitoring, DrawdownMonitor UTC normalization, DirectionalStrategy confidence None-check, LiveTrader bankroll-on-fill, ArbOrchestrator exchange-down detection, FIFO flip warning, RiskManager audit_mode, KillSwitch zero-equity guard, Reconciliation alert+timeout, LiquidityGate linear interpolation scaling, CVaRGate infinite-mean block. +38 tests.
+- **Session D2**: P2 research registry — 5 items: CPCVSplitter (CPCV backtest, PBO, De Prado AFML Ch.12), SplitConformalPredictor+AdaptiveConformalPredictor (finite-sample coverage, online alpha), AutoencoderDriftDetector (pure-numpy autoencoder OOD, FeatureHealth integration), CatBoostMetaStacker (non-linear 8-feature meta-level expert combination, preferred over DirichletStacker), BlackLittermanAllocator (cross-domain capital allocation, domain weight scaling in Kelly). Integrated into crypto model/trainer, DirectionalStrategy, factory. Registry 23→28 implemented. +190 tests.
+- **Session D3**: Logging infrastructure — structlog centralized config (configure_logging + log_timing), trace ID propagation via contextvars (uuid4 hex[:12] in LiveTrader, auto-inject in TradeLogger), LoggingConfig schema + TOML/env parsing, DuckDB LogQueryEngine (JSONL querying: signals/fills/trace/latency/raw SQL), `sibyl logs` CLI command group, --log-level/--log-format on `sibyl run`. structlog>=24.1.0 dep. +31 tests (17 log_config + 14 log_query).
+- **Session D4**: Domain plugin audit — DomainRegistry routing hardened: try/except per parser (one bad parser no longer crashes all routing), parse() fallthrough on can_handle=True+parse=None, model load failure cached as None sentinel (prevents infinite retry), None/empty contract_id guard, exception-safe unload_all/configure_all, status() diagnostics. TTLCache utility (src/sibyl/cache.py, ~55 LOC generic monotonic-clock cache). +38 tests (25 registry audit + 13 cache).

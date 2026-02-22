@@ -76,6 +76,11 @@ uv run sibyl soak --config configs/paper_crypto.toml    # Soak test
 uv run sibyl arb --paper --scan-interval 15             # Cross-exchange arbitrage
 uv run sibyl calibrate crypto                          # Calibration audit (Brier decomposition, regime report)
 uv run sibyl calibrate nfl --output audit.json         # NFL calibration audit, save for regime gate
+uv run sibyl logs signals --limit 50                   # Recent signals from JSONL trade logs
+uv run sibyl logs fills --since 2026-02-20             # Fills since date
+uv run sibyl logs trace <trace_id>                     # Full lifecycle for a trace ID
+uv run sibyl logs latency                              # Poll cycle latency percentiles
+uv run sibyl logs query "SELECT * FROM logs WHERE ..."  # Raw DuckDB SQL on JSONL
 uv run sibyl model list                   # List all registered models
 uv run sibyl model list --domain crypto   # Filter by domain
 uv run sibyl model show crypto_v6         # Full model details

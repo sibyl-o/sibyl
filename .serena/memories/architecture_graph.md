@@ -4,10 +4,10 @@
 
 | ABC | Implementations | Location |
 |-----|----------------|----------|
-| `DomainPlugin` | `NFLDomainPlugin`, `CryptoDomainPlugin`, `EconomicsDomainPlugin`, `MLBDomainPlugin`, `NHLDomainPlugin` | `domains/base.py` → `domains/{nfl,crypto,economics,mlb,nhl}/plugin.py` |
-| `ContractParser` | `NFLContractParser`, `CryptoContractParser`, `EconomicsContractParser`, `MLBContractParser`, `NHLContractParser` | `domains/base.py` → `domains/{nfl,crypto,economics,mlb,nhl}/parser.py` |
-| `PredictionModel` | `NFLPredictionModel`, `NFLFuturesModel`, `CryptoPredictionModel`, `EconomicsPredictionModel`, `MLBPredictionModel`, `NHLPredictionModel` | `domains/base.py` → `domains/{nfl,crypto,economics,mlb,nhl}/model.py` + `nfl/futures/model.py` |
-| `TradingStrategy` | `DirectionalStrategy`, `MarketMaker`, `HybridStrategy`, `ArbitrageStrategy`, `StatArbStrategy`, `CrossExchangeArbStrategy` | `trading/strategy.py` → `trading/{directional,market_maker,hybrid,arbitrage,stat_arb,cross_exchange_arb}.py` |
+| `DomainPlugin` | `NFLDomainPlugin`, `CryptoDomainPlugin`, `EconomicsDomainPlugin`, `MLBDomainPlugin`, `NHLDomainPlugin`, `WeatherDomainPlugin` | `domains/base.py` → `domains/{nfl,crypto,economics,mlb,nhl,weather}/plugin.py` |
+| `ContractParser` | `NFLContractParser`, `CryptoContractParser`, `EconomicsContractParser`, `MLBContractParser`, `NHLContractParser`, `WeatherContractParser` | `domains/base.py` → `domains/{nfl,crypto,economics,mlb,nhl,weather}/parser.py` |
+| `PredictionModel` | `NFLPredictionModel`, `NFLFuturesModel`, `CryptoPredictionModel`, `EconomicsPredictionModel`, `MLBPredictionModel`, `NHLPredictionModel`, `WeatherPredictionModel` | `domains/base.py` → `domains/{nfl,crypto,economics,mlb,nhl,weather}/model.py` + `nfl/futures/model.py` |
+| `TradingStrategy` | `DirectionalStrategy`, `MarketMaker`, `HybridStrategy`, `ArbitrageStrategy`, `StatArbStrategy`, `CrossExchangeArbStrategy`, `LongshotFaderStrategy`, `SignalEnsembleStrategy` | `trading/strategy.py` → `trading/{directional,market_maker,hybrid,arbitrage,stat_arb,cross_exchange_arb,longshot_fader,signal_ensemble}.py` |
 | `MarketClient` | `KalshiClient`, `PolymarketClient`, `PaperMarketClient` | `markets/base.py` → `exchanges/{kalshi,polymarket}/client.py` + `markets/paper_client.py` |
 
 ## LiveTrader Dependency Tree
@@ -22,11 +22,13 @@ LiveTrader (execution/live_trader.py)
 │           ├── ContractParser
 │           └── PredictionModel
 ├── RiskManager (risk/risk_manager.py)
-│   ├── KillSwitch (risk/kill_switch.py)
-│   ├── DrawdownMonitor (risk/drawdown_monitor.py)
+│   ├── KillSwitch (risk/kill_switch.py) [zero-equity guard D1]
+│   ├── DrawdownMonitor (risk/drawdown_monitor.py) [UTC normalization D1]
 │   ├── PositionLimits (risk/position_limits.py)
+│   ├── LiquidityGate (risk/liquidity_gate.py) [linear scaling D1]
 │   ├── FeatureHealthChecker (risk/feature_health.py)
 │   │   └── PCADriftDetector [optional] (learning/feature_drift.py)
+│   ├── CVaRGate (risk/tail_risk.py) [infinite-mean block D1]
 │   └── DriftGate [optional] (risk/drift_gate.py)
 │       └── CalibrationDriftDetector (learning/drift_detector.py)
 ├── SettlementBus (learning/settlement_bus.py) [B3 wired]
@@ -102,7 +104,8 @@ SibylConfig (config/schema.py)
 ├── IntegrationsConfig
 │   └── MLflowConfig (tracking_uri, experiment_name)
 ├── CrossExchangeArbStrategyConfig (enabled, min_edge_cents, max_contracts_per_leg, cooldown, max_open_pairs, scan_interval)
-└── LoggingConfig (level, file)
+├── PortfolioAllocatorConfig (enabled, risk_aversion, tau, min_weight, max_weight, equilibrium_method)
+└── LoggingConfig (level, json_output, log_dir, domain_levels)
 ```
 
 ## Key Architectural Patterns
