@@ -224,10 +224,10 @@ Dev: pytest, ruff, mypy
 - nflfastR writes R `logical` → PostgreSQL `boolean` (not int) — UNION queries must match types
 - All R scripts use delete-season-then-insert pattern for idempotent loads
 
-## Stats (Sessions 1-35 + B1-B10 + C1-C8)
+## Stats (Sessions 1-35 + B1-B10 + C1-C9)
 
-- 216 source files (206 Python + 7 R + 3 SQL) + 20 deploy files, ~53.4K LOC src, ~52.4K LOC tests
-- 3544 unit tests + 58 integration tests (all passing, 7 skipped)
+- 216 source files (206 Python + 7 R + 3 SQL) + 20 deploy files, ~53.8K LOC src, ~53.7K LOC tests
+- 3621 unit tests + 58 integration tests (all passing, 9 skipped)
 - Integration tests excluded by default (`addopts`), opt-in via `uv run pytest -m integration`
 - ruff src/ tests/: 0 errors
 - 6 domains: NFL (19 DB tables + 1 view, XGBoost + 5-seed ensemble), Crypto (BS baseline + XGBoost + diverse ensemble (XGB+LGB+CB) + beta calibration + DirichletStacker + MetaLabeler + options-implied 3rd expert, parquet store, EWMA correlation tracker), Economics (rule-based, FRED), MLB (6 DB tables, XGBoost win/spread/total + beta calibration, ~80 features), NHL (5 DB tables, XGBoost win/puck_line/total + beta calibration, ~80+ features, 7 sub-extractors), Weather (bias-corrected GFS, normal CDF, Open-Meteo + NWS APIs)
@@ -251,6 +251,7 @@ Dev: pytest, ruff, mypy
 - Execution alpha (C6): maker positioning in DirectionalStrategy (passive BBO posting when spread >= threshold, +2.24pp structural per Becker 2025), stale order sweep in TradeExecutor (cancel-replace with progressive requoting), CrossExchangeArbStrategy (Kalshi↔Polymarket price divergence detection, paired signals, leg fill tracking)
 - Dual-client orchestration (C7): DualExchangeExecutor (signal routing by target_exchange metadata), ArbOrchestrator (async scan→execute→monitor loop, parallel scanners, risk-gated submission), `create_arb_trader()` factory, `sibyl arb` CLI command, CrossExchangeArbStrategyConfig in config schema, 4 registry status fixes (thompson-strategy/boruta-shap/meta-labeling/glicko2→implemented)
 - Strategy research implementation (C8): CalibrationAuditor (Brier decomposition, regime classification, `sibyl calibrate` CLI), calibration regime gate in DirectionalStrategy, LongshotFaderStrategy (standalone bias fading, half-Kelly sizing), Weather domain (6th domain: WeatherDomainPlugin, GFS bias-corrected model, Open-Meteo + NWS fetchers, per-city BiasCorrector), OptionsImpliedCalculator (vertical spread + Z-score + touch probability, integrated as 3rd DirichletStacker expert in crypto model), Becker dataset loader (+134 tests)
+- Crash recovery + arb safety (C9): KillSwitch/DrawdownMonitor snapshot/restore wired into PnL checkpoint (fixes killer bug: peak equity reset on restart doubled permissible daily loss), abort_pair() cancels resting exchange orders + unwinds filled legs, atomic arb pair risk-check (both legs or neither), pending orphan detection in get_stale_pairs(), settlement source metadata + basis risk haircut (2¢ default), MLB/NHL DB plugin wiring with graceful psycopg2 fallback (+77 tests)
 - Integrations: MLflow experiment tracking, DuckDB query engine, Prefect workflow orchestration (all optional)
 - Research registry: 38 ML enhancement items tracked (19 implemented, 18 proposed, 1 implementing) across 4 priority phases and 9 categories, `sibyl research` CLI
 
