@@ -227,7 +227,7 @@ Dev: pytest, ruff, mypy
 ## Stats (Sessions 1-35 + B1-B10 + C1-C9)
 
 - 216 source files (206 Python + 7 R + 3 SQL) + 20 deploy files, ~53.8K LOC src, ~53.7K LOC tests
-- 3621 unit tests + 58 integration tests (all passing, 9 skipped)
+- 3621 unit tests + 58 integration tests (all passing, 7 skipped)
 - Integration tests excluded by default (`addopts`), opt-in via `uv run pytest -m integration`
 - ruff src/ tests/: 0 errors
 - 6 domains: NFL (19 DB tables + 1 view, XGBoost + 5-seed ensemble), Crypto (BS baseline + XGBoost + diverse ensemble (XGB+LGB+CB) + beta calibration + DirichletStacker + MetaLabeler + options-implied 3rd expert, parquet store, EWMA correlation tracker), Economics (rule-based, FRED), MLB (6 DB tables, XGBoost win/spread/total + beta calibration, ~80 features), NHL (5 DB tables, XGBoost win/puck_line/total + beta calibration, ~80+ features, 7 sub-extractors), Weather (bias-corrected GFS, normal CDF, Open-Meteo + NWS APIs)
