@@ -35,6 +35,7 @@ from sibyl.config.schema import (
     DirectionalStrategyConfig,
     DomainConfig,
     KalshiExchangeConfig,
+    LoggingConfig,
     MarketMakerStrategyConfig,
     MonitoringConfig,
     PolymarketExchangeConfig,
@@ -146,6 +147,8 @@ def _apply_env_overrides(raw: dict[str, Any]) -> None:
         "POLYMARKET_ADDRESS": ("exchange", "polymarket", "address"),
         "SIBYL_BANKROLL_CENTS": ("risk", "bankroll_cents"),
         "SIBYL_PAPER_MODE": ("paper_mode",),
+        "SIBYL_LOG_LEVEL": ("logging", "level"),
+        "SIBYL_LOG_FORMAT": ("logging", "json_output"),
         "ANTHROPIC_API_KEY": ("claude_validator", "api_key"),
     }
 
@@ -196,6 +199,7 @@ def _build_config(raw: dict[str, Any]) -> SibylConfig:
     )
     risk = _build_dataclass(RiskConfig, raw.get("risk", {}))
     monitoring = _build_dataclass(MonitoringConfig, raw.get("monitoring", {}))
+    logging_cfg = _build_dataclass(LoggingConfig, raw.get("logging", {}))
     claude = _build_dataclass(ClaudeValidatorConfig, raw.get("claude_validator", {}))
     trader = _build_dataclass(TraderConfig, raw.get("trader", {}))
 
@@ -220,6 +224,7 @@ def _build_config(raw: dict[str, Any]) -> SibylConfig:
         risk=risk,
         strategies=strategies,
         monitoring=monitoring,
+        logging=logging_cfg,
         domains=domains,
         claude_validator=claude,
         trader=trader,

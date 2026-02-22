@@ -32,6 +32,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from sibyl.learning.autoencoder_drift import AutoencoderDriftDetector
     from sibyl.learning.feature_drift import PCADriftDetector
 
 logger = logging.getLogger(__name__)
@@ -87,6 +88,7 @@ class HealthCheckResult:
     issues: list[str] = field(default_factory=list)
     checked_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     pca_drift_detected: bool = False
+    ae_drift_detected: bool = False
 
     @property
     def nonzero_ratio(self) -> float:
@@ -132,11 +134,15 @@ class FeatureHealthChecker:
         feature_groups: dict[str, dict] | None = None,
         pca_detector: PCADriftDetector | None = None,
         pca_feature_names: list[str] | None = None,
+        autoencoder_detector: AutoencoderDriftDetector | None = None,
+        autoencoder_feature_names: list[str] | None = None,
     ):
         self.config = config or HealthConfig()
         self._feature_groups = feature_groups or DEFAULT_FEATURE_GROUPS
         self._pca_detector = pca_detector
         self._pca_feature_names = pca_feature_names or []
+        self._ae_detector = autoencoder_detector
+        self._ae_feature_names = autoencoder_feature_names or []
         self._last_check: HealthCheckResult | None = None
 
     @property
@@ -191,6 +197,18 @@ class FeatureHealthChecker:
                     f"{pca_result.threshold:.4f}"
                 )
 
+        # Autoencoder feature drift check (soft warning — does not block)
+        ae_drift = False
+        if self._ae_detector is not None and self._ae_feature_names:
+            ae_result = self._check_ae_drift(features)
+            if ae_result is not None and ae_result.is_drifting:
+                ae_drift = True
+                issues.append(
+                    f"Autoencoder drift detected: reconstruction_error="
+                    f"{ae_result.reconstruction_error:.4f} > threshold="
+                    f"{ae_result.threshold:.4f}"
+                )
+
         # Determine overall health
         healthy = True
         if self.config.block_on_critical:
@@ -207,6 +225,7 @@ class FeatureHealthChecker:
             group_statuses=group_statuses,
             issues=issues,
             pca_drift_detected=pca_drift,
+            ae_drift_detected=ae_drift,
         )
 
         self._last_check = result
@@ -278,4 +297,18 @@ class FeatureHealthChecker:
             return self._pca_detector.check(X)
         except Exception:
             logger.debug("PCA drift check failed", exc_info=True)
+            return None
+
+    def _check_ae_drift(self, features: dict[str, float]):
+        """Check feature distribution drift via autoencoder reconstruction error."""
+        import numpy as np
+
+        if self._ae_detector is None:
+            return None
+        vals = [features.get(f, 0.0) for f in self._ae_feature_names]
+        X = np.array(vals).reshape(1, -1)
+        try:
+            return self._ae_detector.check(X)
+        except Exception:
+            logger.debug("Autoencoder drift check failed", exc_info=True)
             return None

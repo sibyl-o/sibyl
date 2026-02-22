@@ -303,7 +303,30 @@ def create_strategy(
             cross_group_correlation=strat_cfg.cross_group_correlation,
             vol_target=strat_cfg.vol_target,
         )
-        return DirectionalStrategy(config=dc, registry=registry)
+
+        # Create Black-Litterman allocator if enabled
+        allocator = None
+        portfolio_cfg = config.strategies.portfolio
+        if portfolio_cfg.enabled:
+            from sibyl.trading.portfolio_allocator import (
+                BlackLittermanAllocator,
+                PortfolioConfig,
+            )
+
+            allocator = BlackLittermanAllocator(
+                config=PortfolioConfig(
+                    risk_aversion=portfolio_cfg.risk_aversion,
+                    tau=portfolio_cfg.tau,
+                    min_weight=portfolio_cfg.min_weight,
+                    max_weight=portfolio_cfg.max_weight,
+                    equilibrium_method=portfolio_cfg.equilibrium_method,
+                ),
+            )
+            logger.info("Black-Litterman allocator created for directional strategy")
+
+        return DirectionalStrategy(
+            config=dc, registry=registry, allocator=allocator,
+        )
 
     if name == "market_maker":
         from sibyl.trading.market_maker import MarketMaker, MarketMakerConfig

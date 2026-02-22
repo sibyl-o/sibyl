@@ -75,6 +75,8 @@ class CryptoPredictionModel(PredictionModel):
         self._stacker: Any = None
         self._ensemble_models: list[Any] = []
         self._meta_labeler: Any = None
+        self._conformal: Any = None
+        self._catboost_stacker: Any = None
         self.calibration_tracker: BayesianCalibrationTracker | None = None
 
     def load(self) -> None:
@@ -180,6 +182,39 @@ class CryptoPredictionModel(PredictionModel):
                 else:
                     self._meta_labeler = None
 
+                # Load conformal predictor if available
+                conformal_path = Path(self._model_dir) / "conformal.json"
+                if conformal_path.exists():
+                    from sibyl.learning.conformal_prediction import (
+                        SplitConformalPredictor,
+                    )
+                    self._conformal = SplitConformalPredictor.load(conformal_path)
+                    logger.info("Conformal predictor loaded from %s", conformal_path)
+                else:
+                    self._conformal = None
+
+                # Load CatBoost meta-stacker if available
+                catboost_stacker_path = Path(self._model_dir) / "catboost_stacker.cbm"
+                if catboost_stacker_path.exists():
+                    try:
+                        from sibyl.learning.catboost_stacker import (
+                            CatBoostMetaStacker,
+                        )
+                        self._catboost_stacker = CatBoostMetaStacker.load(
+                            catboost_stacker_path,
+                        )
+                        logger.info(
+                            "CatBoost meta-stacker loaded from %s",
+                            catboost_stacker_path,
+                        )
+                    except ImportError:
+                        logger.debug(
+                            "catboost not installed, skipping meta-stacker",
+                        )
+                        self._catboost_stacker = None
+                else:
+                    self._catboost_stacker = None
+
                 logger.info(
                     "Crypto ML model loaded from %s (%d features)",
                     self._model_dir, len(self._feature_names),
@@ -206,6 +241,8 @@ class CryptoPredictionModel(PredictionModel):
         self._stacker = None
         self._ensemble_models = []
         self._meta_labeler = None
+        self._conformal = None
+        self._catboost_stacker = None
 
     @property
     def meta_labeler(self) -> Any:
@@ -251,22 +288,53 @@ class CryptoPredictionModel(PredictionModel):
         if self._xgb_model is not None:
             result = self._predict_ml(metadata, **context)
             if result is not None:
-                # Combine with BS (and options if available) via Dirichlet stacker
-                if self._stacker is not None:
-                    bs_result = self._predict_baseline(metadata, **context)
-                    ml_prob = result["probability"]
-                    bs_prob = bs_result["probability"]
+                # Combine experts: CatBoost meta-stacker > Dirichlet stacker
+                bs_result = self._predict_baseline(metadata, **context)
+                ml_prob = result["probability"]
+                bs_prob = bs_result["probability"]
+
+                # Add options-implied expert if chain data is available
+                options_prob = self._get_options_implied_prob(
+                    metadata, context,
+                )
+                if options_prob is not None:
+                    result["options_implied_prob"] = options_prob
+
+                # Prefer CatBoost meta-stacker over DirichletStacker
+                if (
+                    self._catboost_stacker is not None
+                    and self._catboost_stacker.fitted
+                ):
+                    from sibyl.learning.catboost_stacker import (
+                        CatBoostMetaStacker,
+                    )
+
+                    meta_feats = CatBoostMetaStacker.extract_meta_features(
+                        ml_prob, bs_prob, options_prob, result,
+                    )
+                    try:
+                        combined = self._catboost_stacker.predict(meta_feats)
+                        result["probability"] = combined
+                        result["model_type"] = "crypto_ml_catboost_stacked"
+                        result["ml_prob"] = ml_prob
+                        result["bs_prob"] = bs_prob
+                    except Exception:
+                        logger.debug(
+                            "CatBoost stacker failed, falling back",
+                            exc_info=True,
+                        )
+                        # Fall through to Dirichlet stacker below
+
+                # Fallback: Dirichlet stacker
+                if (
+                    result.get("model_type") != "crypto_ml_catboost_stacked"
+                    and self._stacker is not None
+                ):
                     expert_probs: dict[str, float] = {
                         "ml": ml_prob, "bs": bs_prob,
                     }
-
-                    # Add options-implied expert if chain data is available
-                    options_prob = self._get_options_implied_prob(
-                        metadata, context,
-                    )
                     if options_prob is not None:
                         expert_probs["options"] = options_prob
-                        result["options_implied_prob"] = options_prob
 
                     combined = self._stacker.combine(
                         expert_probs, contract_id,
@@ -355,6 +423,16 @@ class CryptoPredictionModel(PredictionModel):
             except Exception:
                 logger.debug("Venn-ABERS interval failed", exc_info=True)
 
+        # Split conformal prediction interval (complements Venn-ABERS)
+        conformal_lower = None
+        conformal_upper = None
+        if self._conformal is not None:
+            try:
+                ci = self._conformal.predict_interval(prob)
+                conformal_lower, conformal_upper = ci.lower, ci.upper
+            except Exception:
+                logger.debug("Conformal interval failed", exc_info=True)
+
         # ML confidence based on distance from 0.5 (more decisive = more confident)
         raw_confidence = abs(prob - 0.5) * 2.0  # 0.0-1.0 scale
         confidence = max(0.2, min(0.9, 0.3 + raw_confidence))
@@ -378,6 +456,8 @@ class CryptoPredictionModel(PredictionModel):
             "confidence": confidence,
             "prob_lower": prob_lower,
             "prob_upper": prob_upper,
+            "conformal_lower": conformal_lower,
+            "conformal_upper": conformal_upper,
             "model_type": "crypto_ml",
             "asset": asset,
             "strike": metadata.extra.get("strike", 0),
