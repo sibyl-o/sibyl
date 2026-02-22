@@ -58,7 +58,11 @@ class DomainRegistry:
         self._plugins[name] = plugin
         parser = plugin.get_parser()
         self._parsers.append((name, parser))
-        logger.info("Registered domain plugin: %s", name)
+        logger.info(
+            "Registered domain plugin: %s (parser position: %d)",
+            name,
+            len(self._parsers) - 1,
+        )
 
     def add_parser(self, domain: str, parser: ContractParser) -> None:
         """Register an additional parser for an existing domain.
@@ -76,16 +80,27 @@ class DomainRegistry:
         if domain not in self._plugins:
             raise ValueError(f"Domain '{domain}' is not registered")
         self._parsers.append((domain, parser))
-        logger.info("Added parser for domain: %s", domain)
+        logger.info(
+            "Added parser for domain '%s' (position: %d)", domain, len(self._parsers) - 1
+        )
 
     def get_plugin(self, contract_id: str) -> DomainPlugin | None:
         """Find the plugin that handles a contract ID.
 
         Returns None if no registered domain can handle the contract.
         """
+        if not contract_id or not isinstance(contract_id, str):
+            return None
+
         for name, parser in self._parsers:
-            if parser.can_handle(contract_id):
-                return self._plugins[name]
+            try:
+                if parser.can_handle(contract_id):
+                    return self._plugins[name]
+            except Exception:
+                logger.exception(
+                    "Parser error in domain '%s' for contract '%s'", name, contract_id
+                )
+        logger.debug("No domain matched contract: %s", contract_id)
         return None
 
     def parse_contract(self, contract_id: str) -> ContractMetadata | None:
@@ -93,25 +108,46 @@ class DomainRegistry:
 
         Returns None if no domain can handle the contract.
         """
+        if not contract_id or not isinstance(contract_id, str):
+            return None
+
         for name, parser in self._parsers:
-            if parser.can_handle(contract_id):
-                return parser.parse(contract_id)
+            try:
+                if parser.can_handle(contract_id):
+                    result = parser.parse(contract_id)
+                    if result is not None:
+                        return result
+                    logger.warning(
+                        "Parser '%s' claimed can_handle but parse returned None for '%s'",
+                        name,
+                        contract_id,
+                    )
+            except Exception:
+                logger.exception(
+                    "Parser error in domain '%s' for contract '%s'", name, contract_id
+                )
+        logger.debug("No domain matched contract: %s", contract_id)
         return None
 
     def get_model(self, domain: str) -> PredictionModel | None:
         """Get the prediction model for a domain (lazy-loaded, cached).
 
-        Returns None if the domain is not registered.
+        Returns None if the domain is not registered or if model load failed.
+        A failed load is cached as None to prevent infinite retry in hot loops.
         """
         if domain not in self._plugins:
             return None
 
         if domain not in self._models:
-            model = self._plugins[domain].get_model()
-            model.load()
-            self._models[domain] = model
+            try:
+                model = self._plugins[domain].get_model()
+                model.load()
+                self._models[domain] = model
+            except Exception:
+                logger.exception("Failed to load model for domain '%s'", domain)
+                self._models[domain] = None  # Sentinel — prevent infinite retry
 
-        return self._models[domain]
+        return self._models.get(domain)
 
     def get_model_for_contract(self, contract_id: str) -> PredictionModel | None:
         """Get the prediction model for a contract ID.
@@ -128,6 +164,15 @@ class DomainRegistry:
         """List of registered domain names."""
         return list(self._plugins.keys())
 
+    def status(self) -> dict[str, Any]:
+        """Return registry health summary for diagnostics."""
+        return {
+            "registered_domains": list(self._plugins.keys()),
+            "parser_count": len(self._parsers),
+            "loaded_models": [d for d, m in self._models.items() if m is not None],
+            "failed_models": [d for d, m in self._models.items() if m is None],
+        }
+
     def configure_all(self, config: dict[str, dict[str, Any]]) -> None:
         """Apply configuration to all registered plugins.
 
@@ -137,10 +182,18 @@ class DomainRegistry:
         """
         for name, plugin in self._plugins.items():
             if name in config:
-                plugin.configure(config[name])
+                try:
+                    plugin.configure(config[name])
+                except Exception:
+                    logger.exception("Failed to configure domain '%s'", name)
 
     def unload_all(self) -> None:
         """Unload all cached models. Called on shutdown."""
-        for model in self._models.values():
-            model.unload()
+        for domain, model in self._models.items():
+            if model is None:
+                continue  # Sentinel from failed load
+            try:
+                model.unload()
+            except Exception:
+                logger.exception("Failed to unload model for domain '%s'", domain)
         self._models.clear()
