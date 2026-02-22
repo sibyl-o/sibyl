@@ -27,7 +27,8 @@ from typing import TYPE_CHECKING, Any
 from sibyl.domains.crypto.contract_matcher import MatchedContract
 from sibyl.domains.crypto.contract_registry import UnifiedContractEntry
 from sibyl.execution.dual_executor import DualExchangeExecutor
-from sibyl.markets.base import Order
+from sibyl.markets.base import Order, Side
+from sibyl.trading.cross_exchange_arb import ArbLeg
 from sibyl.trading.signal import Signal
 
 if TYPE_CHECKING:
@@ -154,20 +155,9 @@ class ArbOrchestrator:
             self._scan_count += 1
             return
 
-        # 6. Risk-check and submit
+        # 6. Risk-check arb pairs atomically (both legs or neither)
         approved: list[Signal] = []
-        for signal in signals:
-            if self._risk_manager is not None:
-                result = self._risk_manager.check_signal(signal)
-                if not result.approved:
-                    logger.debug(
-                        "Arb signal blocked by %s: %s",
-                        result.layer, result.reason,
-                    )
-                    continue
-                signal = result.signal  # May have reduced quantity
-
-            approved.append(signal)
+        approved.extend(self._risk_check_pairs(signals))
 
         if approved:
             orders = await self._executor.submit_signals(approved)
@@ -219,14 +209,108 @@ class ArbOrchestrator:
             logger.warning("No running event loop for arb fill callback")
 
     # ------------------------------------------------------------------
+    # Atomic risk checking for arb pairs
+    # ------------------------------------------------------------------
+
+    def _risk_check_pairs(self, signals: list[Signal]) -> list[Signal]:
+        """Risk-check arb signal pairs atomically: both legs or neither.
+
+        Signals are grouped by ``arb_pair_id``. If any leg in a pair is
+        blocked by the risk manager, the entire pair is rejected. This
+        prevents split pairs where one leg is risk-blocked and the other
+        goes through, creating unhedged directional exposure.
+
+        Signals without an ``arb_pair_id`` are checked individually.
+        """
+        if self._risk_manager is None:
+            return list(signals)
+
+        # Group signals by arb_pair_id
+        pair_groups: dict[str, list[Signal]] = {}
+        solo_signals: list[Signal] = []
+
+        for signal in signals:
+            pair_id = signal.metadata.get("arb_pair_id")
+            if pair_id:
+                pair_groups.setdefault(pair_id, []).append(signal)
+            else:
+                solo_signals.append(signal)
+
+        approved: list[Signal] = []
+
+        # Check pairs atomically
+        for pair_id, pair_signals in pair_groups.items():
+            checked: list[Signal] = []
+            all_approved = True
+
+            for signal in pair_signals:
+                result = self._risk_manager.check_signal(signal)
+                if result.approved:
+                    checked.append(result.signal)
+                else:
+                    all_approved = False
+                    logger.warning(
+                        "Arb pair %s rejected — %s blocked by %s: %s",
+                        pair_id[:8],
+                        signal.metadata.get("target_exchange", "?"),
+                        result.layer,
+                        result.reason,
+                    )
+                    break  # No point checking the rest
+
+            if all_approved:
+                approved.extend(checked)
+            else:
+                # Abort the pair in the strategy since it won't be submitted
+                self._strategy.abort_pair(pair_id)
+                logger.info(
+                    "Arb pair %s aborted — risk manager blocked a leg",
+                    pair_id[:8],
+                )
+
+        # Check solo signals individually
+        for signal in solo_signals:
+            result = self._risk_manager.check_signal(signal)
+            if result.approved:
+                approved.append(result.signal)
+            else:
+                logger.debug(
+                    "Solo signal blocked by %s: %s",
+                    result.layer, result.reason,
+                )
+
+        return approved
+
+    # ------------------------------------------------------------------
     # Stale pair management
     # ------------------------------------------------------------------
 
     async def _check_stale_pairs(self) -> None:
-        """Abort stale partial pairs and alert if configured."""
+        """Abort stale pairs, cancel unfilled exchange orders, and unwind filled legs."""
         stale = self._strategy.get_stale_pairs()
         for pair in stale:
-            self._strategy.abort_pair(pair.pair_id)
+            aborted = self._strategy.abort_pair(pair.pair_id)
+            if aborted is None:
+                continue
+
+            # Cancel unfilled legs on the exchange
+            for leg in (aborted.kalshi_leg, aborted.polymarket_leg):
+                if leg.status == "cancelled" and leg.order_id:
+                    try:
+                        await self._executor.cancel_all(contract_id=leg.contract_id)
+                        logger.info(
+                            "Cancelled resting order for %s leg %s (pair %s)",
+                            leg.exchange, leg.contract_id, pair.pair_id[:8],
+                        )
+                    except Exception:
+                        logger.exception(
+                            "Failed to cancel %s order for pair %s",
+                            leg.exchange, pair.pair_id[:8],
+                        )
+
+            # Submit unwind signals for filled legs (exit directional exposure)
+            if self._config.enable_unwind:
+                await self._unwind_filled_legs(aborted)
 
             if self._alert_manager is not None:
                 from sibyl.monitoring.alert_manager import AlertLevel
@@ -236,8 +320,59 @@ class ArbOrchestrator:
                     "Arb pair timeout",
                     f"Pair {pair.pair_id[:8]} aborted — "
                     f"{pair.matched.canonical.match_key} "
-                    f"(status={pair.status})",
+                    f"(kalshi={aborted.kalshi_leg.status}, "
+                    f"poly={aborted.polymarket_leg.status})",
                     metadata={"pair_id": pair.pair_id},
+                )
+
+    async def _unwind_filled_legs(self, pair) -> None:
+        """Submit exit signals for filled legs of an aborted arb pair.
+
+        For each filled leg, submits a signal on the opposite side
+        to flatten the directional exposure. Uses the fill price as a
+        reference (the actual exit price depends on the order book).
+        """
+        for leg in (pair.kalshi_leg, pair.polymarket_leg):
+            if leg.status != "filled":
+                continue
+
+            # Opposite side to exit the position
+            exit_side = Side.NO if leg.side == Side.YES else Side.YES
+            # Price the exit at 100 - fill_price (the complement)
+            exit_price = 100 - leg.fill_price_cents
+
+            exit_signal = Signal(
+                contract_id=leg.contract_id,
+                side=exit_side,
+                quantity=leg.quantity,
+                price_cents=exit_price,
+                edge_cents=0,
+                model_prob=0.0,
+                confidence=1.0,
+                strategy="cross_exchange_arb_unwind",
+                domain="crypto",
+                metadata={
+                    "target_exchange": leg.exchange,
+                    "unwind_pair_id": pair.pair_id,
+                    "original_side": leg.side.value,
+                    "original_fill_price": leg.fill_price_cents,
+                },
+            )
+
+            try:
+                await self._executor.submit_signal(exit_signal)
+                logger.warning(
+                    "Unwind submitted: %s %s %s@%d¢ (pair %s)",
+                    leg.exchange,
+                    exit_side.value,
+                    leg.contract_id[:16],
+                    exit_price,
+                    pair.pair_id[:8],
+                )
+            except Exception:
+                logger.exception(
+                    "Failed to unwind %s leg for pair %s",
+                    leg.exchange, pair.pair_id[:8],
                 )
 
     # ------------------------------------------------------------------
@@ -267,6 +402,8 @@ class ArbOrchestrator:
                 polymarket_token_id=poly_info.contract_id,
                 polymarket_yes_cents=poly_info.price_yes_cents,
                 price_diff_cents=kalshi_info.price_yes_cents - poly_info.price_yes_cents,
+                kalshi_settlement_source=kalshi_info.settlement_source,
+                polymarket_settlement_source=poly_info.settlement_source,
             )
             result.append(mc)
 

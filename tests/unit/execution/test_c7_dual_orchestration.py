@@ -473,9 +473,9 @@ class TestArbOrchestrator:
     @pytest.mark.asyncio
     async def test_stale_pair_abort(self):
         """Stale partial pairs are aborted."""
-        from sibyl.trading.cross_exchange_arb import ArbPair
+        from sibyl.trading.cross_exchange_arb import ArbLeg, ArbPair
 
-        orch, strategy, *_ = self._make_orchestrator()
+        orch, strategy, dual, *_ = self._make_orchestrator()
         stale_pair = MagicMock(spec=ArbPair)
         stale_pair.pair_id = "stale-pair-123"
         stale_pair.status = "partial"
@@ -483,12 +483,20 @@ class TestArbOrchestrator:
         stale_pair.matched.canonical.match_key = "BTC:100000:2026-03-01:above"
         strategy.get_stale_pairs.return_value = [stale_pair]
 
+        # abort_pair now returns the pair (or None)
+        aborted = MagicMock(spec=ArbPair)
+        aborted.kalshi_leg = MagicMock(spec=ArbLeg, status="cancelled", order_id="")
+        aborted.polymarket_leg = MagicMock(spec=ArbLeg, status="cancelled", order_id="")
+        strategy.abort_pair.return_value = aborted
+
         await orch._check_stale_pairs()
         strategy.abort_pair.assert_called_once_with("stale-pair-123")
 
     @pytest.mark.asyncio
     async def test_stale_pair_alert(self):
         """Alert manager is notified on stale pair abort."""
+        from sibyl.trading.cross_exchange_arb import ArbLeg
+
         alert_mgr = MagicMock()
         orch, strategy, *_ = self._make_orchestrator(alert_manager=alert_mgr)
 
@@ -498,6 +506,12 @@ class TestArbOrchestrator:
         stale_pair.matched = MagicMock()
         stale_pair.matched.canonical.match_key = "ETH:5000:2026-03-01:above"
         strategy.get_stale_pairs.return_value = [stale_pair]
+
+        # abort_pair now returns a pair-like object
+        aborted = MagicMock()
+        aborted.kalshi_leg = MagicMock(spec=ArbLeg, status="cancelled", order_id="")
+        aborted.polymarket_leg = MagicMock(spec=ArbLeg, status="cancelled", order_id="")
+        strategy.abort_pair.return_value = aborted
 
         await orch._check_stale_pairs()
         alert_mgr.alert.assert_called_once()

@@ -15,11 +15,14 @@ Usage:
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from sibyl.domains.base import ContractMetadata, ContractParser, DomainPlugin, PredictionModel
 from sibyl.domains.mlb.model import MLBPredictionModel
 from sibyl.domains.mlb.parser import MLBContractParser
+
+logger = logging.getLogger(__name__)
 
 
 class MLBDomainPlugin(DomainPlugin):
@@ -87,9 +90,12 @@ class MLBDomainPlugin(DomainPlugin):
 
         db_config = config.get("database")
         if db_config:
-            # MLBDatabase will be wired here in a future task once the
-            # DB schema and fetcher are implemented (Task 3-5).
-            pass
+            try:
+                from sibyl.domains.mlb.db import MLBDatabase
+
+                self._db = MLBDatabase(db_config)
+            except ImportError:
+                logger.warning("psycopg2 not installed — MLB database unavailable")
 
         # Reset model so it is re-created with updated model_dir / db.
         self._model = None

@@ -135,6 +135,30 @@ class LiveTrader:
         self._api_errors = 0
 
     # ------------------------------------------------------------------
+    # Checkpoint helper
+    # ------------------------------------------------------------------
+
+    def _save_full_checkpoint(self) -> None:
+        """Save PnL + kill switch + drawdown state in a single atomic write.
+
+        Called after every fill, settlement, periodic snapshot, and shutdown
+        so all critical trading state survives restarts.
+        """
+        if not self._config.checkpoint_path:
+            return
+        ks_state = self._risk_manager.kill_switch.snapshot_state()
+        dd_state = (
+            self._drawdown_monitor.snapshot_state()
+            if self._drawdown_monitor
+            else None
+        )
+        self._pnl_tracker.save_checkpoint(
+            self._config.checkpoint_path,
+            kill_switch_state=ks_state,
+            drawdown_state=dd_state,
+        )
+
+    # ------------------------------------------------------------------
     # Lifecycle
     # ------------------------------------------------------------------
 
@@ -174,13 +198,13 @@ class LiveTrader:
 
         await self._strategy.on_stop()
 
-        # Save PnL checkpoint
-        if self._config.checkpoint_path:
-            try:
-                self._pnl_tracker.save_checkpoint(self._config.checkpoint_path)
-                logger.info("Saved PnL checkpoint to %s", self._config.checkpoint_path)
-            except Exception:
-                logger.warning("Failed to save checkpoint on shutdown", exc_info=True)
+        # Save full checkpoint (PnL + kill switch + drawdown)
+        try:
+            self._save_full_checkpoint()
+            if self._config.checkpoint_path:
+                logger.info("Saved checkpoint to %s", self._config.checkpoint_path)
+        except Exception:
+            logger.warning("Failed to save checkpoint on shutdown", exc_info=True)
 
         # Save signal registry for settlement pairing across restarts
         if self._config.checkpoint_path and self._signal_registry:
@@ -432,12 +456,11 @@ class LiveTrader:
                 order.filled_quantity,
             )
 
-        # Save checkpoint after fill
-        if self._config.checkpoint_path:
-            try:
-                self._pnl_tracker.save_checkpoint(self._config.checkpoint_path)
-            except Exception:
-                logger.warning("Failed to save checkpoint after fill", exc_info=True)
+        # Save checkpoint after fill (includes kill switch + drawdown state)
+        try:
+            self._save_full_checkpoint()
+        except Exception:
+            logger.warning("Failed to save checkpoint after fill", exc_info=True)
 
         # Notify strategy (fire-and-forget async)
         try:
@@ -495,14 +518,11 @@ class LiveTrader:
                         self._pnl_tracker.unrealized_pnl_cents,
                         self._pnl_tracker.trade_count,
                     )
-                # Periodic checkpoint
-                if self._config.checkpoint_path:
-                    try:
-                        self._pnl_tracker.save_checkpoint(
-                            self._config.checkpoint_path,
-                        )
-                    except Exception:
-                        logger.warning("Periodic checkpoint save failed", exc_info=True)
+                # Periodic checkpoint (PnL + kill switch + drawdown)
+                try:
+                    self._save_full_checkpoint()
+                except Exception:
+                    logger.warning("Periodic checkpoint save failed", exc_info=True)
             except asyncio.CancelledError:
                 break
             except Exception:
@@ -661,17 +681,14 @@ class LiveTrader:
                 if contract_id in self._config.contract_ids:
                     self._config.contract_ids.remove(contract_id)
 
-                # Save checkpoint after settlement
-                if self._config.checkpoint_path:
-                    try:
-                        self._pnl_tracker.save_checkpoint(
-                            self._config.checkpoint_path,
-                        )
-                    except Exception:
-                        logger.warning(
-                            "Failed to save checkpoint after settlement",
-                            exc_info=True,
-                        )
+                # Save checkpoint after settlement (PnL + kill switch + drawdown)
+                try:
+                    self._save_full_checkpoint()
+                except Exception:
+                    logger.warning(
+                        "Failed to save checkpoint after settlement",
+                        exc_info=True,
+                    )
 
     async def _handle_kill_switch(self, event) -> None:
         """Handle kill switch activation: log, alert, cancel orders."""

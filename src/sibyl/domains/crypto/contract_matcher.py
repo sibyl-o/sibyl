@@ -60,6 +60,8 @@ class MatchedContract:
         polymarket_yes_cents: Polymarket YES price in cents.
         price_diff_cents: Kalshi YES - Polymarket YES (positive = Kalshi more expensive).
         inverted: True if Polymarket NO was used (Kalshi below ↔ Poly above-NO).
+        kalshi_settlement_source: Settlement data source for Kalshi side.
+        polymarket_settlement_source: Settlement data source for Polymarket side.
     """
 
     canonical: CanonicalContract
@@ -69,6 +71,17 @@ class MatchedContract:
     polymarket_yes_cents: int
     price_diff_cents: int
     inverted: bool = False
+    kalshi_settlement_source: str = ""
+    polymarket_settlement_source: str = ""
+
+    @property
+    def settlement_sources_differ(self) -> bool:
+        """True if both sides have known but different settlement sources."""
+        return (
+            bool(self.kalshi_settlement_source)
+            and bool(self.polymarket_settlement_source)
+            and self.kalshi_settlement_source != self.polymarket_settlement_source
+        )
 
 
 def kalshi_to_canonical(metadata: ContractMetadata) -> CanonicalContract | None:

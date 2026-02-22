@@ -115,6 +115,7 @@ class CrossExchangeArbConfig(StrategyConfig):
         cooldown_seconds: Minimum seconds between scans.
         max_open_pairs: Maximum concurrent arb pairs.
         unhedged_timeout_seconds: Cancel unfilled leg after this long.
+        basis_risk_haircut_cents: Edge reduction when settlement sources differ.
         kalshi_cost: Cost model for Kalshi side.
         polymarket_cost: Cost model for Polymarket side.
     """
@@ -124,6 +125,7 @@ class CrossExchangeArbConfig(StrategyConfig):
     cooldown_seconds: int = 10
     max_open_pairs: int = 20
     unhedged_timeout_seconds: float = 60.0
+    basis_risk_haircut_cents: int = 2
     kalshi_cost: CostModel = field(default_factory=lambda: KALSHI_COSTS)
     polymarket_cost: CostModel = field(default_factory=lambda: POLYMARKET_COSTS)
 
@@ -288,6 +290,17 @@ class CrossExchangeArbStrategy(TradingStrategy):
         poly_cost = self._config.polymarket_cost.per_side_cost_cents(poly_buy_price)
 
         net_edge = raw_edge - kalshi_cost - poly_cost
+
+        # Apply basis risk haircut when settlement sources differ
+        if matched.settlement_sources_differ:
+            net_edge -= self._config.basis_risk_haircut_cents
+            logger.debug(
+                "Basis risk haircut: -%d¢ for %s (Kalshi=%s, Poly=%s)",
+                self._config.basis_risk_haircut_cents,
+                matched.canonical.match_key,
+                matched.kalshi_settlement_source,
+                matched.polymarket_settlement_source,
+            )
 
         if net_edge < self._config.min_edge_cents:
             return []
@@ -488,37 +501,47 @@ class CrossExchangeArbStrategy(TradingStrategy):
     # Pair management
     # ------------------------------------------------------------------
 
-    def abort_pair(self, pair_id: str) -> bool:
+    def abort_pair(self, pair_id: str) -> ArbPair | None:
         """Abort an arb pair (e.g., timeout on unhedged leg).
 
-        Returns True if the pair was found and aborted.
+        Only cancels unfilled legs — filled legs keep their status so the
+        orchestrator can generate unwind signals.
+
+        Returns the aborted pair (for the orchestrator to act on), or None.
         """
         pair = self._active_pairs.get(pair_id)
         if pair is None or pair.status in ("filled", "aborted"):
-            return False
+            return None
 
         pair.status = "aborted"
-        pair.kalshi_leg.status = "cancelled"
-        pair.polymarket_leg.status = "cancelled"
+        # Only cancel unfilled legs; preserve filled status for unwind
+        if pair.kalshi_leg.status != "filled":
+            pair.kalshi_leg.status = "cancelled"
+        if pair.polymarket_leg.status != "filled":
+            pair.polymarket_leg.status = "cancelled"
+
         logger.warning(
-            "Arb pair ABORTED: %s (%s)",
+            "Arb pair ABORTED: %s (%s) — kalshi=%s polymarket=%s",
             pair_id[:8],
             pair.matched.canonical.match_key,
+            pair.kalshi_leg.status,
+            pair.polymarket_leg.status,
         )
-        return True
+        return pair
 
     def get_stale_pairs(self) -> list[ArbPair]:
-        """Find partial pairs that have exceeded the unhedged timeout.
+        """Find pairs that have exceeded the unhedged timeout.
 
-        These should be unwound: cancel the unfilled leg and exit
-        the filled leg at market.
+        Checks both "partial" (one leg filled) and "pending" (neither leg
+        filled but submission timed out) pairs. These should be unwound:
+        cancel unfilled legs and exit filled legs at market.
         """
         now = datetime.now(UTC)
         timeout = self._config.unhedged_timeout_seconds
         stale: list[ArbPair] = []
 
         for pair in self._active_pairs.values():
-            if pair.status != "partial":
+            if pair.status not in ("partial", "pending"):
                 continue
 
             # Check age of the oldest leg

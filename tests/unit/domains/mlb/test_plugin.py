@@ -8,6 +8,14 @@ from sibyl.domains.base import ContractMetadata
 from sibyl.domains.mlb.plugin import MLBDomainPlugin
 
 
+def _has_psycopg2() -> bool:
+    try:
+        import psycopg2  # noqa: F401
+        return True
+    except ImportError:
+        return False
+
+
 @pytest.fixture
 def plugin() -> MLBDomainPlugin:
     return MLBDomainPlugin()
@@ -103,11 +111,54 @@ class TestConfigure:
         plugin.configure({"season": 2026})
         assert plugin._model_dir == original_dir
 
-    def test_configure_database_key_does_not_crash(self, plugin: MLBDomainPlugin) -> None:
-        """database key in config should be silently accepted (DB wired later)."""
+    @pytest.mark.skipif(
+        not _has_psycopg2(), reason="psycopg2 not installed",
+    )
+    def test_configure_database_creates_db(self, plugin: MLBDomainPlugin) -> None:
+        """database key in config should create an MLBDatabase instance."""
         plugin.configure({"database": {"host": "localhost", "port": 5544}})
-        # Should not raise
-        assert plugin.name == "mlb"
+        assert plugin._db is not None
+        from sibyl.domains.mlb.db import MLBDatabase
+
+        assert isinstance(plugin._db, MLBDatabase)
+
+    @pytest.mark.skipif(
+        not _has_psycopg2(), reason="psycopg2 not installed",
+    )
+    def test_configure_database_passed_to_model(self, plugin: MLBDomainPlugin) -> None:
+        """Model created after configure should receive the DB instance."""
+        plugin.configure({"database": {"host": "localhost", "port": 5544}})
+        model = plugin.get_model()
+        assert model._db is plugin._db
+
+    def test_configure_without_database_no_db(self, plugin: MLBDomainPlugin) -> None:
+        """No database key means _db stays None."""
+        plugin.configure({"season": 2026})
+        assert plugin._db is None
+
+    def test_configure_database_graceful_without_psycopg2(
+        self, plugin: MLBDomainPlugin, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """When psycopg2 is unavailable, configure logs warning and _db stays None."""
+        import builtins
+
+        _real_import = builtins.__import__
+
+        def _block_psycopg2(name, *args, **kwargs):
+            if name == "psycopg2" or name.startswith("psycopg2."):
+                raise ImportError("mocked: no psycopg2")
+            return _real_import(name, *args, **kwargs)
+
+        monkeypatch.setattr(builtins, "__import__", _block_psycopg2)
+        # Clear cached import so lazy import is re-evaluated
+        import sys
+
+        for mod_name in list(sys.modules):
+            if mod_name.startswith("sibyl.domains.mlb.db"):
+                monkeypatch.delitem(sys.modules, mod_name)
+
+        plugin.configure({"database": {"host": "localhost", "port": 5544}})
+        assert plugin._db is None
 
 
 class TestInit:

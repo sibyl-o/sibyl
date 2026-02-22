@@ -238,3 +238,84 @@ class TestSummary:
         assert s["peak_equity_cents"] == 100_000
         assert s["current_drawdown_pct"] == pytest.approx(0.10, abs=0.001)
         assert s["in_drawdown"] is True
+
+
+# ============================================================
+# Crash recovery: snapshot / restore
+# ============================================================
+
+
+class TestDrawdownCrashRecovery:
+    """DrawdownMonitor state must survive process restarts."""
+
+    def test_snapshot_captures_fields(self):
+        """snapshot_state() returns peak, current, max_dd, last_day_equity."""
+        mon = DrawdownMonitor(initial_equity_cents=100_000)
+        mon.record_equity(110_000, timestamp=_ts(1))  # New peak
+        mon.record_equity(95_000, timestamp=_ts(2))    # Drawdown
+        snap = mon.snapshot_state()
+        assert snap["peak_equity_cents"] == 110_000
+        assert snap["current_equity_cents"] == 95_000
+        assert snap["max_drawdown_pct"] == pytest.approx(15000 / 110000, rel=1e-3)
+        assert "last_day_equity" in snap
+
+    def test_restore_peak_equity(self):
+        """Restored peak equity should be used for drawdown calculations."""
+        mon = DrawdownMonitor(initial_equity_cents=100_000)
+        mon.restore_state({
+            "peak_equity_cents": 120_000,
+            "current_equity_cents": 100_000,
+            "max_drawdown_pct": 0.167,
+        })
+        assert mon.peak_equity_cents == 120_000
+        assert mon.max_drawdown_pct == pytest.approx(0.167, rel=1e-3)
+
+    def test_restore_reseeds_deque(self):
+        """After restore, current_equity_cents should reflect restored value."""
+        mon = DrawdownMonitor(initial_equity_cents=100_000)
+        mon.restore_state({"current_equity_cents": 92_000})
+        assert mon.current_equity_cents == 92_000
+
+    def test_round_trip_snapshot_restore(self):
+        """snapshot → restore should preserve drawdown semantics."""
+        mon = DrawdownMonitor(initial_equity_cents=100_000)
+        mon.record_equity(110_000, timestamp=_ts(1))
+        mon.record_equity(95_000, timestamp=_ts(2))
+        snap = mon.snapshot_state()
+
+        mon2 = DrawdownMonitor(initial_equity_cents=100_000)
+        mon2.restore_state(snap)
+
+        assert mon2.peak_equity_cents == 110_000
+        assert mon2.current_equity_cents == 95_000
+        assert mon2.max_drawdown_pct == pytest.approx(snap["max_drawdown_pct"], rel=1e-3)
+
+    def test_restore_empty_dict_is_noop(self):
+        """Restoring from empty dict should not crash."""
+        mon = DrawdownMonitor(initial_equity_cents=100_000)
+        mon.restore_state({})
+        assert mon.peak_equity_cents == 100_000
+
+    def test_restore_none_is_noop(self):
+        """Restoring from None should not crash."""
+        mon = DrawdownMonitor(initial_equity_cents=100_000)
+        mon.restore_state(None)
+        assert mon.peak_equity_cents == 100_000
+
+    def test_subsequent_records_work_after_restore(self):
+        """After restore, new equity records should work correctly."""
+        mon = DrawdownMonitor(initial_equity_cents=100_000)
+        mon.restore_state({
+            "peak_equity_cents": 110_000,
+            "current_equity_cents": 95_000,
+            "max_drawdown_pct": 0.136,
+        })
+
+        # Record new equity above restored current but below peak
+        mon.record_equity(100_000, timestamp=_ts(3))
+        assert mon.peak_equity_cents == 110_000  # Peak unchanged
+        assert mon.current_equity_cents == 100_000
+
+        # Record new all-time high
+        mon.record_equity(115_000, timestamp=_ts(4))
+        assert mon.peak_equity_cents == 115_000  # Updated

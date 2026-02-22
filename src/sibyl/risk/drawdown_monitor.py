@@ -370,3 +370,49 @@ class DrawdownMonitor:
             "snapshots_stored": len(self._snapshots),
             "daily_returns_stored": len(self._daily_returns),
         }
+
+    # ------------------------------------------------------------------
+    # Checkpoint / restore
+    # ------------------------------------------------------------------
+
+    def snapshot_state(self) -> dict:
+        """Serialize critical state for crash recovery.
+
+        Returns a dict suitable for embedding in the PnL checkpoint JSON.
+        On restart the factory seeds a new DrawdownMonitor via
+        :meth:`restore_state` so peak equity and max drawdown survive.
+        """
+        return {
+            "peak_equity_cents": self._peak_equity_cents,
+            "current_equity_cents": self.current_equity_cents,
+            "max_drawdown_pct": self._max_drawdown_pct,
+            "last_day_equity": self._last_day_equity,
+        }
+
+    def restore_state(self, state: dict) -> None:
+        """Restore state from a checkpoint dict.
+
+        Counterpart to :meth:`snapshot_state`. Re-initializes the snapshot
+        deque with the restored equity so subsequent ``record_equity()``
+        calls compute correct drawdowns.
+        """
+        if not state:
+            return
+        if "peak_equity_cents" in state:
+            self._peak_equity_cents = state["peak_equity_cents"]
+        if "current_equity_cents" in state:
+            equity = state["current_equity_cents"]
+            # Re-seed the deque with the restored equity
+            self._snapshots.clear()
+            self._snapshots.append(EquitySnapshot(equity_cents=equity))
+            self._trough_equity_cents = min(self._trough_equity_cents, equity)
+        if "max_drawdown_pct" in state:
+            self._max_drawdown_pct = state["max_drawdown_pct"]
+        if "last_day_equity" in state:
+            self._last_day_equity = state["last_day_equity"]
+
+        logger.info(
+            "DrawdownMonitor restored: peak=$%.2f, max_dd=%.1f%%",
+            self._peak_equity_cents / 100,
+            self._max_drawdown_pct * 100,
+        )

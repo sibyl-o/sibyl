@@ -588,9 +588,10 @@ class TestCheckpointIntegration:
         await trader.start()
         order = _make_order(signal)
         trader._on_fill_callback(order, signal)
-        mocks["pnl_tracker"].save_checkpoint.assert_called_with(
-            str(tmp_path / "state.json")
-        )
+        mocks["pnl_tracker"].save_checkpoint.assert_called_once()
+        args, kwargs = mocks["pnl_tracker"].save_checkpoint.call_args
+        assert args[0] == str(tmp_path / "state.json")
+        assert "kill_switch_state" in kwargs
         await trader.stop()
 
     async def test_checkpoint_saved_on_stop(self, tmp_path):
@@ -599,9 +600,10 @@ class TestCheckpointIntegration:
         trader._config.checkpoint_path = str(tmp_path / "state.json")
         await trader.start()
         await trader.stop()
-        mocks["pnl_tracker"].save_checkpoint.assert_called_with(
-            str(tmp_path / "state.json")
-        )
+        mocks["pnl_tracker"].save_checkpoint.assert_called()
+        args, kwargs = mocks["pnl_tracker"].save_checkpoint.call_args
+        assert args[0] == str(tmp_path / "state.json")
+        assert "kill_switch_state" in kwargs
 
     async def test_no_checkpoint_when_path_empty(self):
         """No checkpoint when checkpoint_path is empty string."""

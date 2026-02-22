@@ -361,11 +361,21 @@ class PnLTracker:
     # Checkpointing
     # ------------------------------------------------------------------
 
-    def save_checkpoint(self, path: str | Path) -> None:
+    def save_checkpoint(
+        self,
+        path: str | Path,
+        *,
+        kill_switch_state: dict | None = None,
+        drawdown_state: dict | None = None,
+    ) -> None:
         """Serialize state to JSON for crash recovery.
 
         Writes atomically (write to temp then rename) to prevent
         corruption from partial writes during a crash.
+
+        Optional ``kill_switch_state`` and ``drawdown_state`` dicts are
+        piggy-backed onto the same checkpoint file so all critical
+        trading state survives restarts in a single atomic write.
         """
         positions = {}
         for cid, pos in self._positions.items():
@@ -376,7 +386,7 @@ class PnLTracker:
                     "fills_fifo": list(pos.fills_fifo),
                 }
 
-        state = {
+        state: dict = {
             "initial_equity_cents": self._initial_equity_cents,
             "cash_cents": self._cash_cents,
             "realized_pnl_cents": self._realized_pnl_cents,
@@ -387,6 +397,11 @@ class PnLTracker:
             "positions": positions,
         }
 
+        if kill_switch_state is not None:
+            state["kill_switch"] = kill_switch_state
+        if drawdown_state is not None:
+            state["drawdown"] = drawdown_state
+
         p = Path(path)
         p.parent.mkdir(parents=True, exist_ok=True)
         tmp = p.with_suffix(".tmp")
@@ -396,6 +411,10 @@ class PnLTracker:
     @classmethod
     def from_checkpoint(cls, path: str | Path) -> PnLTracker:
         """Restore from a checkpoint file.
+
+        Auxiliary state (kill_switch, drawdown) is available via
+        :meth:`auxiliary_state` after loading — the factory reads it
+        to seed KillSwitch and DrawdownMonitor.
 
         Raises:
             FileNotFoundError: If checkpoint file does not exist.
@@ -420,4 +439,20 @@ class PnLTracker:
                 ),
             )
 
+        # Stash auxiliary state for factory to read via auxiliary_state()
+        tracker._auxiliary: dict = {
+            "kill_switch": state.get("kill_switch"),
+            "drawdown": state.get("drawdown"),
+        }
+
         return tracker
+
+    @property
+    def auxiliary_state(self) -> dict:
+        """Auxiliary component state from checkpoint (kill_switch, drawdown).
+
+        Returns a dict with ``"kill_switch"`` and ``"drawdown"`` keys.
+        Values are ``None`` if the checkpoint predates the crash-recovery
+        extension or if the tracker was not loaded from a checkpoint.
+        """
+        return getattr(self, "_auxiliary", {"kill_switch": None, "drawdown": None})

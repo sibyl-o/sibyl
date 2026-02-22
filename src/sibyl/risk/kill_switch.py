@@ -254,6 +254,56 @@ class KillSwitch:
             "total_events": len(self._events),
         }
 
+    # ------------------------------------------------------------------
+    # Checkpoint / restore
+    # ------------------------------------------------------------------
+
+    def snapshot_state(self) -> dict:
+        """Serialize critical state for crash recovery.
+
+        Returns a dict suitable for embedding in the PnL checkpoint JSON.
+        On restart the factory passes this dict to :meth:`restore_state` so
+        peak equity, triggered flag, and day-start equity survive restarts.
+        """
+        return {
+            "triggered": self._triggered,
+            "peak_equity_cents": self._peak_equity_cents,
+            "current_equity_cents": self._current_equity_cents,
+            "day_start_equity_cents": self._day_start_equity_cents,
+            "current_day": self._current_day,
+            "consecutive_errors": self._consecutive_errors,
+        }
+
+    def restore_state(self, state: dict) -> None:
+        """Restore state from a checkpoint dict.
+
+        This is the counterpart to :meth:`snapshot_state`. Silently
+        ignores missing keys for forward compatibility (old checkpoints
+        won't have kill_switch state).
+        """
+        if not state:
+            return
+        if "triggered" in state:
+            self._triggered = state["triggered"]
+        if "peak_equity_cents" in state:
+            self._peak_equity_cents = state["peak_equity_cents"]
+        if "current_equity_cents" in state:
+            self._current_equity_cents = state["current_equity_cents"]
+        if "day_start_equity_cents" in state:
+            self._day_start_equity_cents = state["day_start_equity_cents"]
+        if "current_day" in state:
+            self._current_day = state["current_day"]
+        if "consecutive_errors" in state:
+            self._consecutive_errors = state["consecutive_errors"]
+
+        if self._triggered:
+            logger.warning(
+                "Kill switch restored in TRIGGERED state — trading halted "
+                "until manual reset. Peak=$%.2f, current=$%.2f",
+                self._peak_equity_cents / 100,
+                self._current_equity_cents / 100,
+            )
+
     def _trigger(
         self,
         reason: str,

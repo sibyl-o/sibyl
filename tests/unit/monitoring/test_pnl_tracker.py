@@ -418,6 +418,97 @@ class TestCheckpointing:
 
 
 # ============================================================
+# Crash recovery: auxiliary state in checkpoint
+# ============================================================
+
+
+class TestCrashRecoveryCheckpoint:
+    """PnL checkpoint piggy-backs KillSwitch + DrawdownMonitor state."""
+
+    def test_kill_switch_state_round_trip(self, tmp_path):
+        """KillSwitch state should survive checkpoint save/load."""
+        tracker = PnLTracker(initial_equity_cents=100_000)
+        ks_state = {
+            "triggered": True,
+            "peak_equity_cents": 105_000,
+            "current_equity_cents": 85_000,
+            "day_start_equity_cents": 95_000,
+            "current_day": "2026-02-20",
+            "consecutive_errors": 3,
+        }
+        path = tmp_path / "state.json"
+        tracker.save_checkpoint(path, kill_switch_state=ks_state)
+
+        restored = PnLTracker.from_checkpoint(path)
+        aux = restored.auxiliary_state
+        assert aux["kill_switch"] == ks_state
+        assert aux["drawdown"] is None
+
+    def test_drawdown_state_round_trip(self, tmp_path):
+        """DrawdownMonitor state should survive checkpoint save/load."""
+        tracker = PnLTracker(initial_equity_cents=100_000)
+        dd_state = {
+            "peak_equity_cents": 110_000,
+            "current_equity_cents": 95_000,
+            "max_drawdown_pct": 0.136,
+            "last_day_equity": 98_000,
+        }
+        path = tmp_path / "state.json"
+        tracker.save_checkpoint(path, drawdown_state=dd_state)
+
+        restored = PnLTracker.from_checkpoint(path)
+        aux = restored.auxiliary_state
+        assert aux["drawdown"] == dd_state
+        assert aux["kill_switch"] is None
+
+    def test_both_auxiliary_states(self, tmp_path):
+        """Both auxiliary states can coexist in one checkpoint."""
+        tracker = PnLTracker(initial_equity_cents=100_000)
+        ks_state = {"triggered": False, "peak_equity_cents": 100_000}
+        dd_state = {"peak_equity_cents": 100_000, "max_drawdown_pct": 0.0}
+        path = tmp_path / "state.json"
+        tracker.save_checkpoint(
+            path, kill_switch_state=ks_state, drawdown_state=dd_state,
+        )
+
+        restored = PnLTracker.from_checkpoint(path)
+        assert restored.auxiliary_state["kill_switch"] == ks_state
+        assert restored.auxiliary_state["drawdown"] == dd_state
+
+    def test_legacy_checkpoint_no_auxiliary(self, tmp_path):
+        """Old checkpoints without auxiliary state should load cleanly."""
+        tracker = PnLTracker(initial_equity_cents=100_000)
+        path = tmp_path / "state.json"
+        tracker.save_checkpoint(path)  # No auxiliary state
+
+        restored = PnLTracker.from_checkpoint(path)
+        aux = restored.auxiliary_state
+        assert aux["kill_switch"] is None
+        assert aux["drawdown"] is None
+
+    def test_auxiliary_state_fresh_tracker(self):
+        """Fresh tracker (not from checkpoint) should return None auxiliary."""
+        tracker = PnLTracker(initial_equity_cents=100_000)
+        aux = tracker.auxiliary_state
+        assert aux["kill_switch"] is None
+        assert aux["drawdown"] is None
+
+    def test_pnl_state_unaffected_by_auxiliary(self, tmp_path):
+        """Adding auxiliary state should not alter PnL fields."""
+        tracker = PnLTracker(initial_equity_cents=100_000)
+        tracker.record_fill("KC", Side.YES, 60, 10)
+
+        path = tmp_path / "state.json"
+        ks_state = {"triggered": True, "peak_equity_cents": 105_000}
+        tracker.save_checkpoint(path, kill_switch_state=ks_state)
+
+        restored = PnLTracker.from_checkpoint(path)
+        assert restored._cash_cents == tracker._cash_cents
+        assert restored._realized_pnl_cents == tracker._realized_pnl_cents
+        assert "KC" in restored._positions
+
+
+# ============================================================
 # Position queries
 # ============================================================
 

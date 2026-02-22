@@ -715,6 +715,27 @@ def create_live_trader(
             pnl_tracker = PnLTracker.from_checkpoint(trader_config.checkpoint_path)
             logger.info("Loaded PnL checkpoint from %s", trader_config.checkpoint_path)
 
+            # Restore KillSwitch state from checkpoint (prevents the killer
+            # bug where peak equity resets to bankroll on crash-restart,
+            # effectively doubling permissible daily loss)
+            aux = pnl_tracker.auxiliary_state
+            if aux.get("kill_switch"):
+                risk_mgr.kill_switch.restore_state(aux["kill_switch"])
+                logger.info(
+                    "Restored kill switch state: triggered=%s, peak=$%.2f",
+                    aux["kill_switch"].get("triggered", False),
+                    aux["kill_switch"].get("peak_equity_cents", 0) / 100,
+                )
+
+            # Restore DrawdownMonitor state (peak equity, max drawdown)
+            if aux.get("drawdown"):
+                drawdown_monitor.restore_state(aux["drawdown"])
+                logger.info(
+                    "Restored drawdown monitor: peak=$%.2f, max_dd=%.1f%%",
+                    aux["drawdown"].get("peak_equity_cents", 0) / 100,
+                    aux["drawdown"].get("max_drawdown_pct", 0) * 100,
+                )
+
             # Merge checkpointed position IDs into the active contract list
             # so they continue to receive price updates and exit checks
             position_ids = pnl_tracker.open_position_ids

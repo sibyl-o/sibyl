@@ -43,6 +43,7 @@ class ExchangeContractInfo:
         price_no_cents: NO price in cents.
         volume: Trading volume.
         spread_cents: Bid-ask spread in cents (0 if unavailable).
+        settlement_source: Resolution data source (e.g., "AP", "blockchain", "BLS").
         last_updated: When this data was last refreshed.
     """
 
@@ -52,6 +53,7 @@ class ExchangeContractInfo:
     price_no_cents: int
     volume: int = 0
     spread_cents: int = 0
+    settlement_source: str = ""
     last_updated: datetime = field(default_factory=lambda: datetime.now(UTC))
 
 
@@ -83,6 +85,16 @@ class UnifiedContractEntry:
     def is_matched(self) -> bool:
         """True if this contract has data from at least 2 exchanges."""
         return len(self.exchanges) >= 2
+
+    @property
+    def settlement_sources_differ(self) -> bool:
+        """True if both exchanges have known but different settlement sources."""
+        sources = [
+            info.settlement_source
+            for info in self.exchanges.values()
+            if info.settlement_source
+        ]
+        return len(sources) >= 2 and len(set(sources)) > 1
 
 
 class UnifiedContractRegistry:

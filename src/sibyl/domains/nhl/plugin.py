@@ -12,11 +12,14 @@ Usage:
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from sibyl.domains.base import ContractMetadata, DomainPlugin, PredictionModel
 from sibyl.domains.nhl.model import NHLPredictionModel
 from sibyl.domains.nhl.parser import NHLContractParser
+
+logger = logging.getLogger(__name__)
 
 
 class NHLDomainPlugin(DomainPlugin):
@@ -62,6 +65,16 @@ class NHLDomainPlugin(DomainPlugin):
         self._config = config
         if "model_dir" in config:
             self._model_dir = config["model_dir"]
+
+        db_config = config.get("database")
+        if db_config:
+            try:
+                from sibyl.domains.nhl.db import NHLDatabase
+
+                self._db = NHLDatabase(db_config)
+            except ImportError:
+                logger.warning("psycopg2 not installed — NHL database unavailable")
+
         self._model = None  # Force re-create with new config
 
     def get_feature_groups(self) -> dict[str, dict]:

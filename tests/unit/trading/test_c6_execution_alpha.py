@@ -914,11 +914,12 @@ class TestArbAbortAndStale:
         strategy.scan_opportunities([matched])
 
         pair_id = list(strategy._active_pairs.keys())[0]
-        assert strategy.abort_pair(pair_id) is True
-        assert strategy._active_pairs[pair_id].status == "aborted"
+        result = strategy.abort_pair(pair_id)
+        assert result is not None  # Returns the aborted ArbPair
+        assert result.status == "aborted"
 
-        # Aborting again returns False
-        assert strategy.abort_pair(pair_id) is False
+        # Aborting again returns None (already aborted)
+        assert strategy.abort_pair(pair_id) is None
 
     @pytest.mark.asyncio
     async def test_get_stale_pairs(self):

@@ -247,3 +247,136 @@ class TestEventHistory:
         repr_str = repr(event)
         assert "daily_loss" in repr_str
         assert "equity=$900.00" in repr_str
+
+
+# ============================================================
+# Crash recovery: snapshot / restore
+# ============================================================
+
+
+class TestKillSwitchCrashRecovery:
+    """Kill switch state must survive process restarts."""
+
+    def test_snapshot_captures_all_fields(self):
+        """snapshot_state() returns all critical fields."""
+        ks = KillSwitch(initial_equity_cents=100_000)
+        ks.update_equity(105_000)  # New peak
+        ks.update_equity(98_000)   # Drawdown
+        snap = ks.snapshot_state()
+        assert snap["triggered"] is False
+        assert snap["peak_equity_cents"] == 105_000
+        assert snap["current_equity_cents"] == 98_000
+        assert snap["consecutive_errors"] == 0
+        assert "current_day" in snap
+        assert "day_start_equity_cents" in snap
+
+    def test_snapshot_triggered_state(self):
+        """Triggered flag is captured in snapshot."""
+        ks = KillSwitch(initial_equity_cents=100_000)
+        ks.update_equity(90_000)  # Triggers daily loss
+        snap = ks.snapshot_state()
+        assert snap["triggered"] is True
+
+    def test_restore_peak_equity(self):
+        """Restored peak equity prevents the killer bug (doubled daily loss)."""
+        ks = KillSwitch(initial_equity_cents=100_000)
+        # Simulate pre-crash state: peak was 105k, current is 98k
+        ks.restore_state({
+            "triggered": False,
+            "peak_equity_cents": 105_000,
+            "current_equity_cents": 98_000,
+            "day_start_equity_cents": 100_000,
+            "current_day": "2026-02-20",
+            "consecutive_errors": 0,
+        })
+        assert ks._peak_equity_cents == 105_000
+        assert ks._current_equity_cents == 98_000
+        # Drawdown should be (105000-98000)/105000 ≈ 6.67%
+        assert ks.drawdown_pct == pytest.approx(7000 / 105000, rel=1e-4)
+
+    def test_restore_triggered_stays_halted(self):
+        """If checkpoint says triggered=True, system stays halted."""
+        ks = KillSwitch(initial_equity_cents=100_000)
+        ks.restore_state({"triggered": True, "peak_equity_cents": 85_000})
+        assert ks.is_triggered is True
+        # New equity updates should be no-ops (already triggered)
+        assert ks.update_equity(80_000) is None
+
+    def test_restore_day_start_equity(self):
+        """Restored day_start_equity preserves daily loss tracking."""
+        ks = KillSwitch(initial_equity_cents=100_000)
+        ks.restore_state({
+            "day_start_equity_cents": 95_000,
+            "current_equity_cents": 90_000,
+            "current_day": "2026-02-20",
+        })
+        # Daily loss = (90000-95000)/95000 ≈ -5.26%
+        assert ks.daily_pnl_pct == pytest.approx(-5000 / 95000, rel=1e-4)
+
+    def test_round_trip_snapshot_restore(self):
+        """snapshot → restore should preserve all kill switch semantics."""
+        ks = KillSwitch(initial_equity_cents=100_000)
+        ks.update_equity(110_000)  # New peak
+        ks.update_equity(102_000)  # Below peak
+        ks.record_error()
+        ks.record_error()
+        snap = ks.snapshot_state()
+
+        # Simulate restart with new KillSwitch
+        ks2 = KillSwitch(initial_equity_cents=100_000)
+        ks2.restore_state(snap)
+
+        assert ks2._peak_equity_cents == 110_000
+        assert ks2._current_equity_cents == 102_000
+        assert ks2._consecutive_errors == 2
+        assert ks2.drawdown_pct == pytest.approx(8000 / 110000, rel=1e-4)
+        assert ks2.is_triggered is False
+
+    def test_restore_empty_dict_is_noop(self):
+        """Restoring from empty dict should not crash."""
+        ks = KillSwitch(initial_equity_cents=100_000)
+        ks.restore_state({})
+        assert ks._peak_equity_cents == 100_000  # Unchanged
+
+    def test_restore_none_is_noop(self):
+        """Restoring from None should not crash."""
+        ks = KillSwitch(initial_equity_cents=100_000)
+        ks.restore_state(None)
+        assert ks._peak_equity_cents == 100_000
+
+    def test_restore_partial_state(self):
+        """Old checkpoint with fewer fields should restore what's available."""
+        ks = KillSwitch(initial_equity_cents=100_000)
+        ks.restore_state({"peak_equity_cents": 120_000})
+        assert ks._peak_equity_cents == 120_000
+        assert ks._triggered is False  # Unchanged default
+
+    def test_killer_bug_scenario(self):
+        """The exact scenario from the plan: crash after -8% daily loss.
+
+        Pre-crash: peak was 100k, current is 92k (day-start was 100k).
+        Without restore: KillSwitch thinks peak=100k, day_start=100k → OK.
+        But after crash, bankroll resets to 100k, so KillSwitch._peak=100k
+        and _day_start=100k → system can lose another 10% before kill!
+
+        With restore: peak=100k, day_start=100k, current=92k → daily_loss
+        is correctly -8%, only 2% more before the kill switch fires.
+        """
+        # Build pre-crash state
+        pre_crash = KillSwitch(initial_equity_cents=100_000)
+        pre_crash.update_equity(92_000)
+        snap = pre_crash.snapshot_state()
+
+        # Simulate restart: new KillSwitch with bankroll=100k
+        post_crash = KillSwitch(initial_equity_cents=100_000)
+        # Without restore, daily_pnl_pct would be 0% (dangerous!)
+        assert post_crash.daily_pnl_pct == 0.0
+
+        # With restore, daily loss is correctly -8%
+        post_crash.restore_state(snap)
+        assert post_crash.daily_pnl_pct == pytest.approx(-0.08)
+
+        # Now another 3% loss (to 89k) should trigger the kill switch
+        event = post_crash.update_equity(89_000)
+        assert event is not None
+        assert event.reason == "daily_loss"
