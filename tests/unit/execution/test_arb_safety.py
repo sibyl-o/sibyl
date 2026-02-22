@@ -9,14 +9,11 @@ import pytest
 
 from sibyl.domains.crypto.contract_matcher import CanonicalContract, MatchedContract
 from sibyl.domains.crypto.contract_registry import (
-    ExchangeContractInfo,
-    UnifiedContractEntry,
     UnifiedContractRegistry,
 )
 from sibyl.execution.arb_orchestrator import ArbOrchestrator, ArbOrchestratorConfig
 from sibyl.execution.dual_executor import DualExchangeExecutor
-from sibyl.execution.trade_executor import TradeExecutor
-from sibyl.markets.base import Order, OrderStatus, Side
+from sibyl.markets.base import Order, Side
 from sibyl.trading.cross_exchange_arb import (
     ArbLeg,
     ArbPair,
@@ -24,7 +21,6 @@ from sibyl.trading.cross_exchange_arb import (
     CrossExchangeArbStrategy,
 )
 from sibyl.trading.signal import Signal
-
 
 # ============================================================
 # Helpers

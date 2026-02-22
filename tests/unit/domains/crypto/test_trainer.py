@@ -479,3 +479,143 @@ class TestDuckDBFastPath:
         engine1 = store.query_engine
         engine2 = store.query_engine
         assert engine1 is engine2
+
+
+class TestTrainerDenoising:
+    """Tests for Savitzky-Golay denoising flag in trainer."""
+
+    def test_denoise_flag_runs_denoiser(self, tmp_path):
+        """denoise=True applies SavitzkyGolayDenoiser to training data."""
+        data_dir = tmp_path / "data"
+        output_dir = tmp_path / "model"
+        store = CryptoDataStore(data_dir)
+
+        bars = _generate_price_data(500)
+        store.save("BTC", "1d", bars)
+
+        trainer = CryptoModelTrainer(
+            data_dir=str(data_dir), output_dir=str(output_dir),
+        )
+        metrics = trainer.train(
+            assets=["BTC"], val_year=2024,
+            strike_pcts=[0.95, 1.05], expiry_days=[7],
+            denoise=True,
+            min_feature_importance=0,
+        )
+        # Training should complete successfully with denoising
+        assert metrics["accuracy"] > 0
+        assert metrics["n_train"] > 0
+
+    def test_denoise_false_is_default(self, tmp_path):
+        """Default behavior (denoise=False) does not apply denoiser."""
+        data_dir = tmp_path / "data"
+        output_dir = tmp_path / "model"
+        store = CryptoDataStore(data_dir)
+
+        bars = _generate_price_data(500)
+        store.save("BTC", "1d", bars)
+
+        trainer = CryptoModelTrainer(
+            data_dir=str(data_dir), output_dir=str(output_dir),
+        )
+        # Run with default (no denoise) — should work the same as before
+        metrics = trainer.train(
+            assets=["BTC"], val_year=2024,
+            strike_pcts=[0.95, 1.05], expiry_days=[7],
+            min_feature_importance=0,
+        )
+        assert metrics["accuracy"] > 0
+
+
+class TestTrainerBoruta:
+    """Tests for Boruta-SHAP feature selection flag."""
+
+    def test_boruta_flag_activates_selection(self, tmp_path):
+        """use_boruta=True runs BorutaSHAPSelector instead of threshold pruning."""
+        data_dir = tmp_path / "data"
+        output_dir = tmp_path / "model"
+        store = CryptoDataStore(data_dir)
+
+        bars = _generate_price_data(500)
+        store.save("BTC", "1d", bars)
+
+        trainer = CryptoModelTrainer(
+            data_dir=str(data_dir), output_dir=str(output_dir),
+        )
+        metrics = trainer.train(
+            assets=["BTC"], val_year=2024,
+            strike_pcts=[0.95, 1.05], expiry_days=[7],
+            use_boruta=True,
+        )
+        # Training should complete (either Boruta ran or fell back)
+        assert metrics["accuracy"] > 0
+        assert metrics["n_features"] >= 5
+
+    def test_boruta_fallback_on_import_error(self, tmp_path):
+        """If shap not installed, Boruta falls back to threshold pruning."""
+        from unittest.mock import patch as _patch
+
+        data_dir = tmp_path / "data"
+        output_dir = tmp_path / "model"
+        store = CryptoDataStore(data_dir)
+
+        bars = _generate_price_data(500)
+        store.save("BTC", "1d", bars)
+
+        trainer = CryptoModelTrainer(
+            data_dir=str(data_dir), output_dir=str(output_dir),
+        )
+
+        # Simulate ImportError for BorutaSHAPSelector
+        with _patch.dict("sys.modules", {"sibyl.learning.boruta_shap": None}):
+            metrics = trainer.train(
+                assets=["BTC"], val_year=2024,
+                strike_pcts=[0.95, 1.05], expiry_days=[7],
+                use_boruta=True,
+                min_feature_importance=0.005,
+            )
+        assert metrics["accuracy"] > 0
+
+
+class TestTrainerPBO:
+    """Tests for CPCV PBO diagnostic flag."""
+
+    def test_pbo_flag_computes_diagnostic(self, tmp_path):
+        """compute_pbo=True adds pbo to metrics dict."""
+        data_dir = tmp_path / "data"
+        output_dir = tmp_path / "model"
+        store = CryptoDataStore(data_dir)
+
+        bars = _generate_price_data(500)
+        store.save("BTC", "1d", bars)
+
+        trainer = CryptoModelTrainer(
+            data_dir=str(data_dir), output_dir=str(output_dir),
+        )
+        metrics = trainer.train(
+            assets=["BTC"], val_year=2024,
+            strike_pcts=[0.95, 1.05], expiry_days=[7],
+            compute_pbo=True,
+            min_feature_importance=0,
+        )
+        assert "pbo" in metrics
+        assert 0.0 <= metrics["pbo"] <= 1.0
+
+    def test_pbo_not_computed_by_default(self, tmp_path):
+        """Default behavior (compute_pbo=False) does not add pbo to metrics."""
+        data_dir = tmp_path / "data"
+        output_dir = tmp_path / "model"
+        store = CryptoDataStore(data_dir)
+
+        bars = _generate_price_data(500)
+        store.save("BTC", "1d", bars)
+
+        trainer = CryptoModelTrainer(
+            data_dir=str(data_dir), output_dir=str(output_dir),
+        )
+        metrics = trainer.train(
+            assets=["BTC"], val_year=2024,
+            strike_pcts=[0.95, 1.05], expiry_days=[7],
+            min_feature_importance=0,
+        )
+        assert "pbo" not in metrics

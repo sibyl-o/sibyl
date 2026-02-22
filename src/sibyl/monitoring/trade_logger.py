@@ -61,7 +61,7 @@ class _MonitoredRotatingHandler(logging.handlers.RotatingFileHandler):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.failed_writes = 0
+        self.failed_writes: int = 0
 
     def handleError(self, record: logging.LogRecord) -> None:
         self.failed_writes += 1

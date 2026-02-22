@@ -30,6 +30,7 @@ sibyl model list                                           # Browse trained mode
 sibyl run --strategy directional --domain nfl --paper
 sibyl run --strategy arbitrage --exchange kalshi
 sibyl run --paper --config configs/paper_multi.toml --domain nfl,crypto
+sibyl run --log-level DEBUG --log-format json --paper     # Structured logging options
 sibyl arb --paper --scan-interval 15           # Cross-exchange arbitrage (Kalshi + Polymarket)
 sibyl monitor --dashboard
 sibyl validate '{"contract_id":"KXNFL-26-WIN-KC","price_cents":55}'
@@ -92,6 +93,16 @@ sibyl flow crypto-train --val-year 2025        # Prefect: fetch → train → ev
 sibyl flow crypto-daily                        # Prefect: daily fetch + conditional retrain
 sibyl report --checkpoint data/paper_state.json
 sibyl soak --config configs/paper_crypto.toml --duration-hours 24
+```
+
+### Logs & Observability
+
+```bash
+sibyl logs signals --limit 50                  # Recent signals from JSONL trade logs
+sibyl logs fills --since 2026-02-20            # Fills since date
+sibyl logs trace <trace_id>                    # Full lifecycle for a trace ID
+sibyl logs latency                             # Poll cycle latency percentiles
+sibyl logs query "SELECT * FROM logs WHERE ..."  # Raw DuckDB SQL on JSONL
 ```
 
 ### System

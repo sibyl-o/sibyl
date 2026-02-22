@@ -244,7 +244,7 @@ Dev: pytest, ruff, mypy
 ## Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D4)
 
 - 227 source files (217 Python + 7 R + 3 SQL) + 22 deploy files, ~57.8K LOC src, ~59.0K LOC tests
-- 4003 unit tests + 58 integration tests (4000 passing, 3 skipped)
+- 4017 unit tests + 58 integration tests (all passing, 3 skipped)
 - Integration tests excluded by default (`addopts`), opt-in via `uv run pytest -m integration`
 - ruff src/ tests/: 0 errors
 - 6 domains: NFL (19 DB tables + 1 view, XGBoost + 5-seed ensemble), Crypto (BS baseline + XGBoost + diverse ensemble (XGB+LGB+CB) + beta calibration + DirichletStacker + MetaLabeler + options-implied 3rd expert, parquet store, EWMA correlation tracker), Economics (rule-based, FRED), MLB (6 DB tables, XGBoost win/spread/total + beta calibration, ~80 features), NHL (5 DB tables, XGBoost win/puck_line/total + beta calibration, ~80+ features, 7 sub-extractors), Weather (bias-corrected GFS, normal CDF, Open-Meteo + NWS APIs)
@@ -274,6 +274,7 @@ Dev: pytest, ruff, mypy
 - P2 research registry (D2): CPCVSplitter (CPCV+PBO+Deflated Sharpe), SplitConformalPredictor+AdaptiveConformalPredictor (finite-sample coverage), AutoencoderDriftDetector (pure-numpy OOD), CatBoostMetaStacker (non-linear meta-expert combination), BlackLittermanAllocator (cross-domain capital allocation). Registry 23→28 implemented (+190 tests)
 - Logging infrastructure (D3): structlog centralized config (configure_logging + log_timing), trace ID propagation via contextvars (LiveTrader → TradeLogger), LoggingConfig schema + TOML/env, DuckDB LogQueryEngine (JSONL querying), `sibyl logs` CLI, --log-level/--log-format on `sibyl run` (+31 tests)
 - Domain plugin audit (D4): DomainRegistry routing hardened — try/except per parser in routing loop (one bad parser no longer crashes all routing), parse() fallthrough when can_handle=True but parse=None, model load failure cached as None sentinel (prevents infinite retry), None/empty contract_id guard, exception-safe unload_all/configure_all, status() diagnostics, TTLCache utility (src/sibyl/cache.py) (+38 tests)
+- Wire orphaned research modules (D5): PCA/AE drift detectors loaded from model dirs in factory→RiskManager→FeatureHealthChecker, autoencoder params added to RiskManager.__init__(), crypto trainer gains use_boruta/denoise/compute_pbo flags (BorutaSHAPSelector, SavitzkyGolayDenoiser, CPCVSplitter), ContextualStrategySelector wired into SettlementBus when contextual_bandit.enabled (+17 tests)
 - Integrations: MLflow experiment tracking, DuckDB query engine, Prefect workflow orchestration (all optional)
 - Research registry: 38 ML enhancement items tracked (28 implemented, 10 proposed) across 4 priority phases and 9 categories, `sibyl research` CLI
 

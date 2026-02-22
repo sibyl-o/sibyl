@@ -86,6 +86,9 @@ class PnLTracker:
         self._trade_count = 0
         self._winning_trades = 0
 
+        # Auxiliary state (populated by from_checkpoint for factory handoff)
+        self._auxiliary: dict = {}
+
     # ------------------------------------------------------------------
     # Core API
     # ------------------------------------------------------------------
@@ -459,7 +462,7 @@ class PnLTracker:
             )
 
         # Stash auxiliary state for factory to read via auxiliary_state()
-        tracker._auxiliary: dict = {
+        tracker._auxiliary = {
             "kill_switch": state.get("kill_switch"),
             "drawdown": state.get("drawdown"),
         }

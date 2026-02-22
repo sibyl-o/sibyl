@@ -34,6 +34,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from sibyl.learning.autoencoder_drift import AutoencoderDriftDetector
     from sibyl.learning.feature_drift import PCADriftDetector
     from sibyl.risk.tail_risk import CVaRGate
 
@@ -117,6 +118,8 @@ class RiskManager:
         drift_gate: DriftGate | None = None,
         pca_detector: PCADriftDetector | None = None,
         pca_feature_names: list[str] | None = None,
+        autoencoder_detector: AutoencoderDriftDetector | None = None,
+        autoencoder_feature_names: list[str] | None = None,
         cvar_gate: CVaRGate | None = None,
     ):
         self.config = config or RiskManagerConfig()
@@ -127,6 +130,8 @@ class RiskManager:
             feature_groups=feature_groups,
             pca_detector=pca_detector,
             pca_feature_names=pca_feature_names,
+            autoencoder_detector=autoencoder_detector,
+            autoencoder_feature_names=autoencoder_feature_names,
         )
         self._last_health_result: HealthCheckResult | None = None
         self._last_health_check_time: datetime | None = None

@@ -113,7 +113,7 @@ class OptionsImpliedCalculator:
         spread_usd = spread_price * underlying
         prob = spread_usd / strike_distance
 
-        return max(0.01, min(0.99, prob))
+        return float(max(0.01, min(0.99, prob)))
 
     def zscore_prob(
         self,

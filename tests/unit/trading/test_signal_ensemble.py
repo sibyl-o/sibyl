@@ -8,7 +8,6 @@ from sibyl.markets.base import MarketData, OrderBook, Side
 from sibyl.trading.signal import Signal
 from sibyl.trading.signal_ensemble import EnsembleConfig, SignalEnsembleStrategy
 
-
 # -------------------------------------------------------------------
 # Helpers
 # -------------------------------------------------------------------

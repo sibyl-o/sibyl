@@ -35,12 +35,26 @@ class DriftGate:
         self,
         detector: CalibrationDriftDetector,
         alert_manager: AlertManager | None = None,
+        scale_factor: float | None = None,
     ) -> None:
         self._detector = detector
         self._alert_manager = alert_manager
+        self._scale_factor_override = scale_factor
         self._alerted = False
 
     def check(self, signal: Signal) -> DriftGateResult:
+        try:
+            return self._check_inner(signal)
+        except Exception:
+            logger.error("DriftGate.check() raised, failing open", exc_info=True)
+            return DriftGateResult(
+                approved=True,
+                scale=1.0,
+                is_drifting=False,
+                reason="drift_check_error",
+            )
+
+    def _check_inner(self, signal: Signal) -> DriftGateResult:
         if not self._detector.is_drifting:
             self._alerted = False
             return DriftGateResult(
@@ -50,19 +64,25 @@ class DriftGate:
                 reason="no_drift",
             )
 
+        scale = (
+            self._scale_factor_override
+            if self._scale_factor_override is not None
+            else self._detector.scale_factor
+        )
+
         if not self._alerted and self._alert_manager:
             self._alert_manager.alert(
                 AlertLevel.WARNING,
                 "Calibration Drift",
                 f"ADWIN detected calibration drift after "
                 f"{self._detector._n_updates} settlements — "
-                f"scaling positions to {self._detector.scale_factor:.0%}",
+                f"scaling positions to {scale:.0%}",
             )
             self._alerted = True
 
         return DriftGateResult(
             approved=True,
-            scale=self._detector.scale_factor,
+            scale=scale,
             is_drifting=True,
             reason="drift_detected_scaling_applied",
         )

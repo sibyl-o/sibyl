@@ -103,7 +103,7 @@ class LinUCBArm:
         theta = A_inv @ self.b
         exploit = (x.T @ theta).item()
         explore = alpha * np.sqrt((x.T @ A_inv @ x).item())
-        return exploit + explore
+        return float(exploit + explore)
 
     def update(self, x: np.ndarray, reward: float) -> None:
         """Rank-1 update: ``A += x @ x^T``, ``b += reward * x``."""

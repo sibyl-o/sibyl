@@ -110,6 +110,7 @@ class LiveTrader:
         # Optional (set[str]) -> list[tuple[str, bool]] callback for settling
         # expired contracts.  Returns (contract_id, favorable) pairs.
         self._contract_settler: Any = None
+        self._strategy_selector: Any = None  # Optional strategy selector (bandit)
 
         self._settlement_bus = settlement_bus
 

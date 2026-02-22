@@ -40,7 +40,7 @@ class DomainRegistry:
     def __init__(self) -> None:
         self._plugins: dict[str, DomainPlugin] = {}
         self._parsers: list[tuple[str, ContractParser]] = []
-        self._models: dict[str, PredictionModel] = {}
+        self._models: dict[str, PredictionModel | None] = {}
 
     def register(self, plugin: DomainPlugin) -> None:
         """Register a domain plugin.
