@@ -384,7 +384,7 @@ class CPCVSplitter:
                         exclude.add(boundary + i)
 
         mask = np.array([int(idx) not in exclude for idx in train_idx])
-        return train_idx[mask]
+        return np.asarray(train_idx[mask])
 
     @staticmethod
     def _default_scorer(

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from unittest.mock import MagicMock, patch
 
 import pandas as pd
@@ -15,9 +16,11 @@ from sibyl.cli.factory import (
     create_strategy,
 )
 from sibyl.config.schema import (
+    ContextualBanditStrategyConfig,
     DomainConfig,
     RiskConfig,
     SibylConfig,
+    StrategyConfigs,
     TraderConfig,
 )
 from sibyl.domains.nfl.plugin import NFLDomainPlugin
@@ -311,3 +314,159 @@ class TestCryptoBootstrapRecovery:
         # And calling it returns [] since prices are still empty
         result = trader._contract_refresher()
         assert result == []
+
+
+class TestRiskManagerDriftDetectorWiring:
+    """Tests for PCA/autoencoder drift detector forwarding through RiskManager."""
+
+    def test_risk_manager_forwards_pca_detector(self):
+        """PCA detector is forwarded to FeatureHealthChecker."""
+        mock_pca = MagicMock()
+        cfg = _cfg()
+        rm = create_risk_manager(
+            cfg,
+            pca_detector=mock_pca,
+            pca_feature_names=["feat_a", "feat_b"],
+        )
+        assert rm._health_checker._pca_detector is mock_pca
+        assert rm._health_checker._pca_feature_names == ["feat_a", "feat_b"]
+
+    def test_risk_manager_forwards_autoencoder_detector(self):
+        """Autoencoder detector is forwarded to FeatureHealthChecker."""
+        mock_ae = MagicMock()
+        cfg = _cfg()
+        rm = create_risk_manager(
+            cfg,
+            autoencoder_detector=mock_ae,
+            autoencoder_feature_names=["feat_x", "feat_y"],
+        )
+        assert rm._health_checker._ae_detector is mock_ae
+        assert rm._health_checker._ae_feature_names == ["feat_x", "feat_y"]
+
+    def test_risk_manager_forwards_both_detectors(self):
+        """Both PCA and autoencoder detectors can be provided simultaneously."""
+        mock_pca = MagicMock()
+        mock_ae = MagicMock()
+        cfg = _cfg()
+        rm = create_risk_manager(
+            cfg,
+            pca_detector=mock_pca,
+            pca_feature_names=["a"],
+            autoencoder_detector=mock_ae,
+            autoencoder_feature_names=["b"],
+        )
+        assert rm._health_checker._pca_detector is mock_pca
+        assert rm._health_checker._ae_detector is mock_ae
+
+    def test_risk_manager_none_detectors_by_default(self):
+        """When no detectors provided, FeatureHealthChecker gets None."""
+        cfg = _cfg()
+        rm = create_risk_manager(cfg)
+        assert rm._health_checker._pca_detector is None
+        assert rm._health_checker._ae_detector is None
+
+
+class TestDriftDetectorLoadingFromModelDir:
+    """Tests for factory loading drift detectors from model directory artifacts."""
+
+    def test_pca_detector_loaded_when_artifact_exists(self, tmp_path):
+        """PCA drift detector is loaded from model_dir/pca_drift.json."""
+        model_dir = tmp_path / "model"
+        model_dir.mkdir()
+
+        # Create mock PCA artifact
+        pca_artifact = {"n_components": 0.95, "threshold_k": 3.0, "fitted": True}
+        (model_dir / "pca_drift.json").write_text(json.dumps(pca_artifact))
+
+        # Create feature importance artifact (provides feature names)
+        importance = {"feat_a": 0.5, "feat_b": 0.3, "feat_c": 0.2}
+        (model_dir / "feature_importance.json").write_text(json.dumps(importance))
+
+        cfg = _cfg(domains={"nfl": DomainConfig(enabled=True, model_dir=str(model_dir))})
+
+        with patch("sibyl.learning.feature_drift.PCADriftDetector.load") as mock_load:
+            mock_detector = MagicMock()
+            mock_load.return_value = mock_detector
+
+            trader = create_live_trader(cfg, paper=True)
+
+            mock_load.assert_called_once()
+            assert trader._risk_manager._health_checker._pca_detector is mock_detector
+            assert trader._risk_manager._health_checker._pca_feature_names == [
+                "feat_a", "feat_b", "feat_c",
+            ]
+
+    def test_ae_detector_loaded_when_artifact_exists(self, tmp_path):
+        """Autoencoder drift detector is loaded from model_dir/autoencoder_drift.json."""
+        model_dir = tmp_path / "model"
+        model_dir.mkdir()
+
+        # Create mock AE artifact
+        ae_artifact = {"threshold_k": 3.0, "fitted": True}
+        (model_dir / "autoencoder_drift.json").write_text(json.dumps(ae_artifact))
+
+        # Feature names
+        importance = {"feat_x": 0.6, "feat_y": 0.4}
+        (model_dir / "feature_importance.json").write_text(json.dumps(importance))
+
+        cfg = _cfg(domains={"nfl": DomainConfig(enabled=True, model_dir=str(model_dir))})
+
+        with patch("sibyl.learning.autoencoder_drift.AutoencoderDriftDetector.load") as mock_load:
+            mock_detector = MagicMock()
+            mock_load.return_value = mock_detector
+
+            trader = create_live_trader(cfg, paper=True)
+
+            mock_load.assert_called_once()
+            assert trader._risk_manager._health_checker._ae_detector is mock_detector
+
+    def test_no_artifacts_means_no_detectors(self):
+        """When model dir has no drift artifacts, detectors are None."""
+        cfg = _cfg()
+        trader = create_live_trader(cfg, paper=True)
+        assert trader._risk_manager._health_checker._pca_detector is None
+        assert trader._risk_manager._health_checker._ae_detector is None
+
+    def test_load_failure_is_graceful(self, tmp_path):
+        """Failed artifact loading logs warning but doesn't crash."""
+        model_dir = tmp_path / "model"
+        model_dir.mkdir()
+
+        # Write invalid JSON to trigger load failure
+        (model_dir / "pca_drift.json").write_text("not valid json {{{")
+
+        cfg = _cfg(domains={"nfl": DomainConfig(enabled=True, model_dir=str(model_dir))})
+        # Should not raise
+        trader = create_live_trader(cfg, paper=True)
+        assert isinstance(trader, LiveTrader)
+        assert trader._risk_manager._health_checker._pca_detector is None
+
+
+class TestStrategySelector:
+    """Tests for contextual strategy selector wiring in factory."""
+
+    def test_selector_not_created_when_disabled(self):
+        """Strategy selector is not created when contextual_bandit.enabled=False."""
+        cfg = _cfg()
+        trader = create_live_trader(cfg, paper=True)
+        assert not hasattr(trader, "_strategy_selector")
+
+    def test_selector_created_and_subscribed_when_enabled(self):
+        """When contextual_bandit.enabled=True, selector is created and subscribed."""
+        strategies = StrategyConfigs()
+        strategies.contextual_bandit = ContextualBanditStrategyConfig(enabled=True)
+        cfg = _cfg(strategies=strategies)
+        trader = create_live_trader(cfg, paper=True)
+        assert hasattr(trader, "_strategy_selector")
+        assert trader._strategy_selector is not None
+        # Verify it has the on_settlement protocol (SettlementBus subscriber)
+        assert hasattr(trader._strategy_selector, "on_settlement")
+
+    def test_selector_includes_primary_strategy(self):
+        """Selector's strategy names include the primary strategy."""
+        strategies = StrategyConfigs()
+        strategies.contextual_bandit = ContextualBanditStrategyConfig(enabled=True)
+        cfg = _cfg(strategies=strategies)
+        trader = create_live_trader(cfg, paper=True, strategy="directional")
+        selector = trader._strategy_selector
+        assert "directional" in selector._arms

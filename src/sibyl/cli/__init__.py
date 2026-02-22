@@ -1699,11 +1699,10 @@ def _calibrate_nfl(
     # Extract predictions and outcomes from season reports
     preds: list[float] = []
     outcomes: list[bool] = []
-    for season_report in report.seasons:
-        for pred_entry in season_report.predictions:
-            if "probability" in pred_entry and "outcome" in pred_entry:
-                preds.append(pred_entry["probability"])
-                outcomes.append(bool(pred_entry["outcome"]))
+    for season_report in report.season_reports:
+        for pred in season_report.predictions:
+            preds.append(pred.predicted_win_prob)
+            outcomes.append(pred.home_won)
 
     if not preds:
         console.print(

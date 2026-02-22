@@ -78,7 +78,7 @@ class WeatherPredictionModel(PredictionModel):
     ) -> float:
         """Produce probability estimate for a weather contract."""
         result = self.predict_full(contract_id, metadata, **context)
-        return result["probability"]
+        return float(result["probability"])
 
     def predict_full(
         self,

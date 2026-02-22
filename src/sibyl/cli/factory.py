@@ -426,6 +426,10 @@ def create_risk_manager(
     feature_groups: dict[str, dict] | None = None,
     drift_gate: Any | None = None,
     cvar_gate: Any | None = None,
+    pca_detector: Any | None = None,
+    pca_feature_names: list[str] | None = None,
+    autoencoder_detector: Any | None = None,
+    autoencoder_feature_names: list[str] | None = None,
 ) -> RiskManager:
     """Create a risk manager from config.
 
@@ -434,6 +438,10 @@ def create_risk_manager(
         feature_groups: Domain-specific feature groups for health checking.
         drift_gate: Optional DriftGate for calibration drift scaling.
         cvar_gate: Optional CVaRGate for tail risk scaling/blocking.
+        pca_detector: Optional PCADriftDetector loaded from model artifacts.
+        pca_feature_names: Feature names for PCA drift detection.
+        autoencoder_detector: Optional AutoencoderDriftDetector from model artifacts.
+        autoencoder_feature_names: Feature names for autoencoder drift detection.
 
     Returns:
         A configured RiskManager.
@@ -465,6 +473,10 @@ def create_risk_manager(
         config=rm_config,
         feature_groups=feature_groups,
         drift_gate=drift_gate,
+        pca_detector=pca_detector,
+        pca_feature_names=pca_feature_names,
+        autoencoder_detector=autoencoder_detector,
+        autoencoder_feature_names=autoencoder_feature_names,
         cvar_gate=cvar_gate,
     )
 
@@ -611,6 +623,42 @@ def create_live_trader(
         domain_names, alert_manager=alert_manager,
     )
 
+    # Strategy selector: contextual bandit (learns from settlements)
+    strategy_selector = None
+    bandit_cfg = config.strategies.contextual_bandit
+    if bandit_cfg.enabled:
+        try:
+            from sibyl.trading.contextual_selector import (
+                ContextualBanditConfig,
+                ContextualStrategySelector,
+            )
+
+            strategy_names = [strategy]  # Primary strategy always included
+            # Add other enabled strategies for multi-armed selection
+            for candidate in ("directional", "market_maker", "hybrid", "longshot_fader"):
+                if candidate != strategy and candidate not in strategy_names:
+                    strategy_names.append(candidate)
+
+            cb_config = ContextualBanditConfig(
+                alpha=bandit_cfg.alpha,
+                context_dim=bandit_cfg.context_dim,
+                fallback_to_thompson=bandit_cfg.fallback_to_thompson,
+                min_context_updates=bandit_cfg.min_context_updates,
+            )
+            strategy_selector = ContextualStrategySelector(
+                strategy_names=strategy_names,
+                config=cb_config,
+            )
+            settlement_bus.subscribe(strategy_selector)
+            logger.info(
+                "Contextual strategy selector subscribed to settlement bus "
+                "(strategies: %s)", strategy_names,
+            )
+        except Exception:
+            logger.warning(
+                "Failed to create contextual strategy selector", exc_info=True,
+            )
+
     # Subscribe Dirichlet stacker to settlement bus for online weight updates
     if "crypto" in domain_names:
         crypto_plugin = registry._plugins.get("crypto")
@@ -647,9 +695,58 @@ def create_live_trader(
         )
         cvar_gate = CVaRGate(config=cvar_config)
 
+    # Load drift detectors from model directories (if artifacts exist)
+    pca_detector = None
+    pca_feature_names: list[str] | None = None
+    ae_detector = None
+    ae_feature_names: list[str] | None = None
+    for dname in domain_names:
+        dcfg = config.domains.get(dname)
+        if dcfg is None or not dcfg.model_dir:
+            continue
+        model_dir = Path(dcfg.model_dir)
+        # Load feature names (shared by both detectors)
+        _feat_names: list[str] | None = None
+        feat_path = model_dir / "feature_importance.json"
+        if feat_path.is_file():
+            try:
+                import json as _json
+
+                _feat_names = list(_json.loads(feat_path.read_text()).keys())
+            except Exception:
+                logger.debug("Failed to load feature names from %s", feat_path)
+
+        # PCA drift detector
+        pca_path = model_dir / "pca_drift.json"
+        if pca_path.is_file():
+            try:
+                from sibyl.learning.feature_drift import PCADriftDetector
+
+                pca_detector = PCADriftDetector.load(pca_path)
+                pca_feature_names = _feat_names
+                logger.info("Loaded PCA drift detector from %s", pca_path)
+            except Exception:
+                logger.debug("Failed to load PCA drift detector from %s", pca_path)
+
+        # Autoencoder drift detector
+        ae_path = model_dir / "autoencoder_drift.json"
+        if ae_path.is_file():
+            try:
+                from sibyl.learning.autoencoder_drift import AutoencoderDriftDetector
+
+                ae_detector = AutoencoderDriftDetector.load(ae_path)
+                ae_feature_names = _feat_names
+                logger.info("Loaded autoencoder drift detector from %s", ae_path)
+            except Exception:
+                logger.debug(
+                    "Failed to load autoencoder drift detector from %s", ae_path,
+                )
+
     # Risk
     risk_mgr = create_risk_manager(
         config, feature_groups, drift_gate=drift_gate, cvar_gate=cvar_gate,
+        pca_detector=pca_detector, pca_feature_names=pca_feature_names,
+        autoencoder_detector=ae_detector, autoencoder_feature_names=ae_feature_names,
     )
 
     # Execution — wire appropriate CostModel per exchange
@@ -848,6 +945,9 @@ def create_live_trader(
         signal_registry=signal_registry,
         settlement_bus=settlement_bus,
     )
+
+    if strategy_selector is not None:
+        trader._strategy_selector = strategy_selector
 
     if contract_refresher is not None:
         trader._contract_refresher = contract_refresher

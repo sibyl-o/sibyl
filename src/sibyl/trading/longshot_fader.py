@@ -271,7 +271,7 @@ class LongshotFaderStrategy(TradingStrategy):
 
         if depth is None:
             return True  # No depth info → pass (LiquidityGate will catch later)
-        return depth >= self._config.min_book_depth
+        return bool(depth >= self._config.min_book_depth)
 
     def _compute_fade_quantity(
         self,

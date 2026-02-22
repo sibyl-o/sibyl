@@ -77,16 +77,16 @@ class DualExchangeExecutor:
             else:
                 kalshi_signals.append(sig)
 
-        tasks: list[asyncio.Task] = []
+        coros = []
         if kalshi_signals:
-            tasks.append(self.kalshi.submit_signals(kalshi_signals))
+            coros.append(self.kalshi.submit_signals(kalshi_signals))
         if poly_signals:
-            tasks.append(self.polymarket.submit_signals(poly_signals))
+            coros.append(self.polymarket.submit_signals(poly_signals))
 
-        if not tasks:
+        if not coros:
             return []
 
-        gathered = await asyncio.gather(*tasks)
+        gathered = await asyncio.gather(*coros)
         results: list[Order] = []
         for r in gathered:
             results.extend(r)

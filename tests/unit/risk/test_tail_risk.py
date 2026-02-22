@@ -4,12 +4,10 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
-from unittest.mock import MagicMock
 
 from sibyl.markets.base import Side
 from sibyl.risk.tail_risk import CVaRCheckResult, CVaRGate, TailRiskConfig, TailRiskEstimator
 from sibyl.trading.signal import Signal
-
 
 # ============================================================
 # Helpers
@@ -234,6 +232,7 @@ class TestElevatedExtreme:
     def test_is_extreme_with_extreme_losses(self):
         """Very extreme losses should trigger extreme status."""
         config = TailRiskConfig(
+            elevated_cvar_cents=50,  # Must be < extreme
             extreme_cvar_cents=100,  # Low threshold
             equity_cents=100_000,
         )
@@ -668,6 +667,7 @@ class TestDrawdownMonitorDailyReturns:
 
     def test_daily_returns_property_after_recording(self):
         from datetime import UTC, datetime, timedelta
+
         from sibyl.risk.drawdown_monitor import DrawdownMonitor
 
         monitor = DrawdownMonitor(initial_equity_cents=100_000)

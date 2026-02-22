@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import pytest
-
 from sibyl.domains.crypto.contract_matcher import CanonicalContract, MatchedContract
 from sibyl.domains.crypto.contract_registry import (
     ExchangeContractInfo,
@@ -14,7 +12,6 @@ from sibyl.trading.cross_exchange_arb import (
     CrossExchangeArbConfig,
     CrossExchangeArbStrategy,
 )
-
 
 # ============================================================
 # Helpers

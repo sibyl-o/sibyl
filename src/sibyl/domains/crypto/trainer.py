@@ -84,6 +84,9 @@ class CryptoModelTrainer:
         tune: bool = False,
         tracker: Any = None,
         decay_halflife_days: float | None = None,
+        use_boruta: bool = False,
+        denoise: bool = False,
+        compute_pbo: bool = False,
     ) -> dict[str, Any]:
         """Train a model on historical crypto data.
 
@@ -98,6 +101,13 @@ class CryptoModelTrainer:
             tune: Run hyperparameter grid search with temporal CV.
             tracker: Optional MLflow tracker for experiment logging.
             decay_halflife_days: Override sample weight decay halflife (default: 60d).
+            use_boruta: Use BorutaSHAP feature selection instead of importance
+                threshold pruning. Falls back to threshold pruning if shap
+                is not installed.
+            denoise: Apply Savitzky-Golay denoising to training features before
+                model fitting (training data only, not validation).
+            compute_pbo: Run CPCV post-hoc to compute Probability of Backtest
+                Overfit and deflated Sharpe ratio (diagnostic only).
 
         Returns:
             Dict of evaluation metrics.
@@ -181,6 +191,17 @@ class CryptoModelTrainer:
         halflife = decay_halflife_days or _DECAY_HALFLIFE_DAYS
         weights = self._compute_weights(train_df["as_of"], halflife=halflife)
 
+        # Optional: Savitzky-Golay denoising on training features
+        if denoise:
+            try:
+                from sibyl.domains.crypto.features.denoising import SavitzkyGolayDenoiser
+
+                denoiser = SavitzkyGolayDenoiser()
+                X_train = denoiser.denoise(X_train, feature_cols)
+                logger.info("Applied S-G denoising to %d training features", len(feature_cols))
+            except Exception:
+                logger.warning("Denoising failed, continuing with raw features", exc_info=True)
+
         # Hyperparameter selection
         if tune:
             logger.info("Running hyperparameter grid search...")
@@ -218,6 +239,35 @@ class CryptoModelTrainer:
             f: float(v) for f, v in zip(feature_cols, model.feature_importances_)
         }
         pruned_features = feature_cols  # Default: all features
+
+        # Boruta-SHAP feature selection (replaces threshold pruning when enabled)
+        if use_boruta:
+            try:
+                from sibyl.learning.boruta_shap import BorutaSHAPSelector
+
+                boruta = BorutaSHAPSelector()
+                boruta_result = boruta.run(X_train, y_train, feature_cols, sample_weight=weights)
+                if len(boruta_result.selected) >= 5:
+                    pruned_features = boruta_result.selected
+                    logger.info(
+                        "Boruta selected %d/%d features (rejected %d, tentative %d)",
+                        len(boruta_result.confirmed), len(feature_cols),
+                        len(boruta_result.rejected), len(boruta_result.tentative),
+                    )
+                    # Skip threshold pruning below — Boruta did the selection
+                    min_feature_importance = 0
+                else:
+                    logger.warning(
+                        "Boruta selected only %d features, falling back to threshold pruning",
+                        len(boruta_result.selected),
+                    )
+            except ImportError:
+                logger.info("shap not installed, falling back to threshold pruning")
+            except Exception:
+                logger.warning(
+                    "Boruta selection failed, falling back to threshold pruning",
+                    exc_info=True,
+                )
 
         if min_feature_importance > 0:
             pruned_features = [
@@ -451,6 +501,40 @@ class CryptoModelTrainer:
 
         if tune:
             metrics["tuned_params"] = best_params
+
+        # Optional: CPCV post-hoc diagnostic (PBO + deflated Sharpe)
+        if compute_pbo:
+            try:
+                import xgboost as _xgb
+
+                from sibyl.domains.shared.cpcv import CPCVSplitter
+
+                # Use pruned features on full dataset for PBO estimation
+                _pbo_feature_cols = pruned_features
+                _pbo_X = samples[_pbo_feature_cols].values
+                _pbo_y = samples["label"].values
+                _pbo_ts = samples["as_of"].values
+
+                def _model_factory():
+                    return _xgb.XGBClassifier(
+                        **params, eval_metric="logloss", random_state=42,
+                    )
+
+                splitter = CPCVSplitter(n_groups=6, n_test_groups=2)
+                cpcv_result = splitter.evaluate(
+                    _pbo_ts, _pbo_X, _pbo_y, _model_factory,
+                )
+                metrics["pbo"] = cpcv_result.pbo
+                if cpcv_result.deflated_sharpe is not None:
+                    metrics["deflated_sharpe_ratio"] = cpcv_result.deflated_sharpe
+                logger.info(
+                    "CPCV diagnostic: PBO=%.3f, deflated_sharpe=%s",
+                    cpcv_result.pbo,
+                    f"{cpcv_result.deflated_sharpe:.3f}"
+                    if cpcv_result.deflated_sharpe is not None else "N/A",
+                )
+            except Exception:
+                logger.warning("CPCV/PBO diagnostic failed", exc_info=True)
 
         logger.info(
             "Training complete: accuracy=%.3f, AUC=%.3f, Brier=%.4f",

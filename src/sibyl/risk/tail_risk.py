@@ -47,6 +47,23 @@ class TailRiskConfig:
     equity_cents: int = 100_000  # Portfolio size for CVaR cents conversion
     window_days: int = 60  # Rolling window for GPD fitting
 
+    def __post_init__(self) -> None:
+        if not (0 < self.cvar_confidence < 1):
+            raise ValueError(f"cvar_confidence must be in (0, 1), got {self.cvar_confidence}")
+        if not (0 < self.threshold_quantile < 1):
+            raise ValueError(f"threshold_quantile must be in (0, 1), got {self.threshold_quantile}")
+        if self.min_observations < 1:
+            raise ValueError(f"min_observations must be >= 1, got {self.min_observations}")
+        if self.elevated_cvar_cents >= self.extreme_cvar_cents:
+            raise ValueError(
+                f"elevated_cvar_cents ({self.elevated_cvar_cents}) must be < "
+                f"extreme_cvar_cents ({self.extreme_cvar_cents})"
+            )
+        if self.equity_cents <= 0:
+            raise ValueError(f"equity_cents must be > 0, got {self.equity_cents}")
+        if self.window_days < 1:
+            raise ValueError(f"window_days must be >= 1, got {self.window_days}")
+
 
 @dataclass
 class CVaRCheckResult:
@@ -135,6 +152,14 @@ class TailRiskEstimator:
         self._n_total = len(losses)
         self._fitted = True
 
+        if self._c >= 1.0:
+            logger.warning(
+                "GPD shape parameter >= 1.0 (%.4f): distribution has infinite mean. "
+                "CVaR will be undefined. Consider increasing min_observations or "
+                "checking for data quality issues.",
+                self._c,
+            )
+
         logger.debug(
             "GPD fit: shape=%.4f, scale=%.4f, threshold=%.6f, "
             "exceedances=%d/%d",
@@ -166,9 +191,9 @@ class TailRiskEstimator:
             # Exponential tail (shape ~ 0)
             return self._u + self._sigma * math.log(max(tail_prob, 1e-15))
         else:
-            return self._u + (self._sigma / self._c) * (
+            return float(self._u + (self._sigma / self._c) * (
                 tail_prob ** (-self._c) - 1.0
-            )
+            ))
 
     def cvar(self, confidence: float = 0.95) -> float:
         """Conditional Value at Risk (Expected Shortfall) in return units.

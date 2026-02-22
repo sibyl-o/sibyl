@@ -102,7 +102,7 @@ class SignalEnsembleStrategy(TradingStrategy):
                     "Child strategy %s raised on %s, skipping: %s",
                     strat.name, contract_id, result,
                 )
-            else:
+            elif isinstance(result, list):
                 all_signals.extend(result)
 
         if not all_signals:
