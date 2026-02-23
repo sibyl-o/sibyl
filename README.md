@@ -13,31 +13,31 @@ Sibyl is a domain-agnostic prediction market trading system supporting multiple 
 ### System Overview
 
 ```
-┌──────────────────────────────────────────────────────────────────────┐
-│                           SIBYL TRADING SYSTEM                       │
-│                                                                      │
-│  ┌──────────┐   ┌──────────────┐   ┌──────────┐   ┌──────────────┐   │
-│  │  Market  │──▶│   Domain     │──▶│ Strategy │──▶│    Risk      │   │
-│  │  Scanner │   │  Registry    │   │  Layer   │   │   Manager    │   |
-│  └──────────┘   └──────────────┘   └──────────┘   └──────┬───────┘   │
-│                        │                                  │          │
-│                        ▼                                  ▼          │
-│               ┌──────────────┐                   ┌──────────────┐    │
-│               │  Prediction  │                   │  Trade       │    │
-│               │  Model       │                   │  Executor    │    │
-│               └──────────────┘                   └──────┬───────┘    │
-│                                                         │            │
-│                                                         ▼            │
-│  ┌──────────┐   ┌──────────────┐   ┌──────────┐   ┌──────────────┐   │
-│  │   PnL    │◀──│   Trade      │◀──│ Drawdown │◀──│  Exchange    │   │
-│  │ Tracker  │   │   Logger     │   │ Monitor  │   │  Client      │   │
-│  └──────────┘   └──────────────┘   └──────────┘   └──────────────┘   │
-│                                                                      │
-│  ┌──────────────────────────────────────────────────────────────┐    │
-│  │                    Online Learning (SettlementBus)           │    │
-│  │  CalibrationTracker ← DriftDetector ← PerModelTracker        │    │
-│  └──────────────────────────────────────────────────────────────┘    │
-└──────────────────────────────────────────────────────────────────────┘
+┌─────────────────────────────────────────────────────────────────────┐
+│                           SIBYL TRADING SYSTEM                      │
+│                                                                     │
+│  ┌──────────┐   ┌──────────────┐   ┌──────────┐   ┌──────────────┐  │
+│  │  Market  │──▶│   Domain     │──▶│ Strategy │──▶│    Risk      │  │
+│  │  Scanner │   │  Registry    │   │  Layer   │   │   Manager    │  |
+│  └──────────┘   └──────────────┘   └──────────┘   └──────┬───────┘  │
+│                        │                                  │         │
+│                        ▼                                  ▼         │
+│               ┌──────────────┐                   ┌──────────────┐   │
+│               │  Prediction  │                   │  Trade       │   │
+│               │  Model       │                   │  Executor    │   │
+│               └──────────────┘                   └──────┬───────┘   │
+│                                                         │           │
+│                                                         ▼           │
+│  ┌──────────┐   ┌──────────────┐   ┌──────────┐   ┌──────────────┐  │
+│  │   PnL    │◀──│   Trade      │◀──│ Drawdown │◀──│  Exchange    │  │
+│  │ Tracker  │   │   Logger     │   │ Monitor  │   │  Client      │  │
+│  └──────────┘   └──────────────┘   └──────────┘   └──────────────┘  │
+│                                                                     │
+│  ┌──────────────────────────────────────────────────────────────┐   │
+│  │                    Online Learning (SettlementBus)           │   │
+│  │  CalibrationTracker ← DriftDetector ← PerModelTracker        │   │
+│  └──────────────────────────────────────────────────────────────┘   │
+└─────────────────────────────────────────────────────────────────────┘
 ```
 
 ### Domain Plugin System
@@ -55,11 +55,11 @@ Six domains route through a shared plugin architecture. Each domain implements `
                     │  sequence)      │
                     └────────┬────────┘
                              │
-          ┌──────┬───────┬───┴───┬───────┬────────┐
-          ▼      ▼       ▼       ▼       ▼        ▼
+          ┌──────┬───────┬───┴──┬──────┬─────────┐
+          ▼      ▼       ▼      ▼      ▼         ▼
        ┌─────┐┌──────┐┌─────┐┌─────┐┌─────┐┌─────────┐
        │ NFL ││Crypto││Econ ││ MLB ││ NHL ││ Weather │
-       └──┬──┘└──┬───┘└──┬──┘└──┬──┘└──┬──┘└────┬────┘
+       └──┬──┘└──┬───┘└──┬──┘└──┬──┘└──┬──┘└─────┬───┘
           │      │       │      │      │         │
           ▼      ▼       ▼      ▼      ▼         ▼
        XGBoost  XGB+BS  Rule   XGB    XGB     GFS+Bias
@@ -195,10 +195,10 @@ Every trade signal passes through 6 sequential risk layers. Layers 1-5 fail-clos
         ▼
   ┌───────────────┐
   │ SettlementBus │──── pub/sub for settlement outcomes
-  └──────┬────────┘
-         │
-    ┌────┼─────────────┬──────────────┬─────────────┐
-    ▼    ▼             ▼              ▼             ▼
+  └────────┬──────┘
+           │
+    ┌──────┼────────────┬─────────────┬─────────────┐
+    ▼      ▼            ▼             ▼             ▼
   Bayes  PerModel   Calibration   Thompson    Adaptive
   Calib  Tracker    Drift         Strategy    Conformal
   Track  (per-      Detector      Selector    Predictor
