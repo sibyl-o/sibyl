@@ -9,6 +9,7 @@ Mark: @pytest.mark.integration (opt-in, excluded by default).
 
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC
 from unittest.mock import MagicMock
 
@@ -161,7 +162,7 @@ class TestCryptoPaperLoop:
         await trader.start()
         try:
             for _ in range(3):
-                await trader._poll_cycle()
+                await asyncio.wait_for(trader._poll_cycle(), timeout=5.0)
         finally:
             await trader.stop()
 
@@ -185,7 +186,7 @@ class TestCryptoPaperLoop:
         await trader.start()
         try:
             for _ in range(3):
-                await trader._poll_cycle()
+                await asyncio.wait_for(trader._poll_cycle(), timeout=5.0)
         finally:
             await trader.stop()
 
@@ -245,7 +246,7 @@ class TestMultiDomainPaperLoop:
         await trader.start()
         try:
             for _ in range(2):
-                await trader._poll_cycle()
+                await asyncio.wait_for(trader._poll_cycle(), timeout=5.0)
         finally:
             await trader.stop()
 
@@ -272,7 +273,7 @@ class TestKillSwitchTrigger:
             trader._risk_manager.kill_switch.update_equity(500)
 
             # Now poll — kill switch should block processing
-            await trader._poll_cycle()
+            await asyncio.wait_for(trader._poll_cycle(), timeout=5.0)
         finally:
             await trader.stop()
 

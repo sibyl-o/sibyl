@@ -20,7 +20,7 @@ import pytest
 
 from sibyl.domains.crypto.trainer import CryptoModelTrainer
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, pytest.mark.timeout(120)]
 
 
 class TestCryptoTrainerPipeline:
