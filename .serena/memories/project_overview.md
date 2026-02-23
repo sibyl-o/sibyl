@@ -84,7 +84,7 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 | `src/sibyl/monitoring/report.py` | Performance reporting: checkpoint + trade log → summary stats |
 | `src/sibyl/models/` | Local model registry: JSON-backed catalog, lifecycle management (production/staging/deprecated/experimental) |
 | `src/sibyl/integrations/` | Optional integrations: MLflow tracking, DuckDB analytics, Prefect workflows |
-| `deploy/` | Production deploy: systemd units, post-receive hook, bootstraps (full + crypto-only + Debian), PG tuning (22 files) |
+| `deploy/` | Production deploy: systemd units, post-receive hook, bootstraps (full + crypto-only + Debian), PG tuning (20 files) |
 
 ## Database (NFL Domain)
 - PostgreSQL on localhost:5544, database `devdb01`
@@ -109,10 +109,10 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 - Position retention: checkpoint positions merged into contract list on restore + refresh (prevents orphaned positions)
 - Auto-settlement: `_contract_settler` callback settles expired contracts at intrinsic value (side-aware, FIFO avg entry)
 
-## Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D4)
-- 227 source files (217 Python + 7 R + 3 SQL) + 22 deploy files (in deploy/)
-- ~57.8K LOC src, ~59K LOC tests
-- 4017 unit tests + 58 integration tests (all passing, 3 skipped)
+## Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D7)
+- 227 source files (217 Python + 7 R + 3 SQL) + 20 deploy files (in deploy/)
+- ~61K LOC src, ~59.9K LOC tests
+- 4081 unit tests + 50 integration tests (all passing, 2 pre-existing HMM failures, 3 skipped)
 - ruff: 0 errors
 - 6 domains: NFL (19 tables + 1 view, XGBoost), Crypto (BS + diverse ensemble [XGB+LGB+CB] + Platt + Beta + DirichletStacker + MetaLabeler + HMM regime + options-implied 3rd expert, parquet), Economics (rule-based, FRED), MLB (6 tables, XGBoost, ~80 features), NHL (5 tables, XGBoost, ~80+ features), Weather (bias-corrected GFS, normal CDF, Open-Meteo + NWS)
 - Research registry: 38 ML enhancement items (28 implemented, 10 proposed) across 4 priority phases, `sibyl research` CLI
@@ -157,4 +157,6 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 - **Session D2**: P2 research registry — 5 items: CPCVSplitter (CPCV backtest, PBO, De Prado AFML Ch.12), SplitConformalPredictor+AdaptiveConformalPredictor (finite-sample coverage, online alpha), AutoencoderDriftDetector (pure-numpy autoencoder OOD, FeatureHealth integration), CatBoostMetaStacker (non-linear 8-feature meta-level expert combination, preferred over DirichletStacker), BlackLittermanAllocator (cross-domain capital allocation, domain weight scaling in Kelly). Integrated into crypto model/trainer, DirectionalStrategy, factory. Registry 23→28 implemented. +190 tests.
 - **Session D3**: Logging infrastructure — structlog centralized config (configure_logging + log_timing), trace ID propagation via contextvars (uuid4 hex[:12] in LiveTrader, auto-inject in TradeLogger), LoggingConfig schema + TOML/env parsing, DuckDB LogQueryEngine (JSONL querying: signals/fills/trace/latency/raw SQL), `sibyl logs` CLI command group, --log-level/--log-format on `sibyl run`. structlog>=24.1.0 dep. +31 tests (17 log_config + 14 log_query).
 - **Session D5**: Wire orphaned research modules — PCA/autoencoder drift detectors loaded from model dir artifacts into RiskManager→FeatureHealthChecker, BorutaSHAP/SavitzkyGolay/CPCV-PBO opt-in flags in crypto trainer, ContextualStrategySelector subscribed to SettlementBus when contextual_bandit.enabled. +17 tests.
+- **Session D6**: Risk hierarchy hardening — exception boundaries in RiskManager.check_signal() (fail-closed Layers 1-5, fail-open Layer 6 DriftGate), config validation (__post_init__) for TailRiskConfig/LiquidityConfig/LimitConfig/HealthConfig, single signal copy, sub-results (cvar_result/drift_result) on RiskCheckResult, monotonic clock for health cache TTL, docstring fixes, README architecture diagrams, CI test fixes. +48 tests.
+- **Session D7**: Integration test audit — fix 2 mypy-induced test regressions (PnLTracker._auxiliary init, _strategy_selector hasattr→is None), 5 crypto trainer integration tests (storage-backend-agnostic, real parquet), pytest-timeout + asyncio.wait_for flakiness hardening, MC threshold 15→12, reclassify 13 tests integration→unit (settlement + risk stress), refactor conftest DB skip. +5 integration, +13 reclassified.
 - **Session D4**: Domain plugin audit — DomainRegistry routing hardened: try/except per parser (one bad parser no longer crashes all routing), parse() fallthrough on can_handle=True+parse=None, model load failure cached as None sentinel (prevents infinite retry), None/empty contract_id guard, exception-safe unload_all/configure_all, status() diagnostics. TTLCache utility (src/sibyl/cache.py, ~55 LOC generic monotonic-clock cache). +38 tests (25 registry audit + 13 cache).

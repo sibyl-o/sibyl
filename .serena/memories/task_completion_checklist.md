@@ -6,7 +6,7 @@ When a coding task is completed, run these steps in order:
    ```bash
    uv run pytest tests/ -q
    ```
-   Unit tests only (integration excluded by default via addopts). Current count: 4017 unit + 58 integration tests (all passing, 3 skipped). (as of D5)
+   Unit tests only (integration excluded by default via addopts). Current count: 4081 unit + 50 integration tests (all passing, 2 pre-existing HMM failures, 3 skipped). (as of D7)
    For all tests: `uv run pytest tests/ -o "addopts=" -q`
 
 2. **Check imports**:
