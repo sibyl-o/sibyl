@@ -1395,6 +1395,128 @@ class CryptoModelTrainer:
             )
             return None
 
+    def _compute_regime_labels(self, samples: pd.DataFrame) -> np.ndarray:
+        """Retroactively compute HMM regime labels for training samples.
+
+        Fits a 3-state GaussianHMM on the ret_1d column to cluster samples
+        into bear (0), neutral (1), and bull (2) regimes.  States are sorted
+        by mean return (highest = bull = 2, lowest = bear = 0).
+
+        Returns array of regime IDs aligned with sample indices, or all-NaN
+        if HMM fitting fails or data is insufficient.
+        """
+        try:
+            from hmmlearn.hmm import GaussianHMM
+        except ImportError:
+            logger.debug("hmmlearn not installed, cannot compute regime labels")
+            return np.full(len(samples), float("nan"))
+
+        try:
+            if "ret_1d" not in samples.columns:
+                logger.warning("No ret_1d column, cannot compute regime labels")
+                return np.full(len(samples), float("nan"))
+
+            returns = samples["ret_1d"].values
+            valid_mask = ~np.isnan(returns)
+            if valid_mask.sum() < 30:
+                logger.warning(
+                    "Too few valid returns for HMM (%d), skipping",
+                    valid_mask.sum(),
+                )
+                return np.full(len(samples), float("nan"))
+
+            valid_returns = returns[valid_mask].reshape(-1, 1)
+
+            hmm = GaussianHMM(
+                n_components=3,
+                covariance_type="full",
+                n_iter=100,
+                random_state=42,
+            )
+            hmm.fit(valid_returns)
+
+            # Predict raw states for valid returns
+            raw_states = hmm.predict(valid_returns)
+
+            # Sort states by mean return: bull (highest) = 2, bear (lowest) = 0
+            mean_returns = hmm.means_[:, 0]
+            state_order = np.argsort(mean_returns)  # ascending: [bear, neutral, bull]
+            # Map raw → semantic: state_order[0] (lowest mean) → 0 (bear), etc.
+            state_map = {int(raw): semantic for semantic, raw in enumerate(state_order)}
+
+            regime_labels = np.full(len(samples), float("nan"))
+            mapped = np.array([state_map[int(s)] for s in raw_states], dtype=float)
+            regime_labels[valid_mask] = mapped
+
+            for r in [0, 1, 2]:
+                count = int((regime_labels == r).sum())
+                logger.info(
+                    "Regime %d: %d samples (%.1f%%)",
+                    r, count, 100 * count / len(samples),
+                )
+            return regime_labels
+
+        except Exception:
+            logger.warning("HMM regime labeling failed", exc_info=True)
+            return np.full(len(samples), float("nan"))
+
+    def _fit_regime_moe_stacker(
+        self,
+        ml_probs: np.ndarray,
+        bs_probs: np.ndarray,
+        y_val: np.ndarray,
+        venn_abers: Any | None,
+        val_df: pd.DataFrame,
+        regime_labels: np.ndarray,
+    ) -> Any | None:
+        """Fit Regime-MOE stacker ensemble on per-regime subsets.
+
+        Returns a RegimeMOEStacker, or None if fitting fails.
+        """
+        try:
+            from sibyl.learning.regime_moe_stacker import RegimeMOEStacker
+
+            rows = []
+            for i in range(len(ml_probs)):
+                interval_width = float("nan")
+                if venn_abers is not None:
+                    try:
+                        p_lo, p_hi = venn_abers.predict_interval(float(ml_probs[i]))
+                        interval_width = p_hi - p_lo
+                    except Exception:
+                        pass
+
+                tte_years = float("nan")
+                vol = float("nan")
+                if "expiry_days" in val_df.columns:
+                    tte_years = float(val_df.iloc[i].get("expiry_days", 7)) / 365.25
+
+                rows.append({
+                    "ml_prob": float(ml_probs[i]),
+                    "bs_prob": float(bs_probs[i]),
+                    "options_prob": float("nan"),
+                    "ensemble_std": float("nan"),
+                    "interval_width": interval_width,
+                    "time_to_expiry": tte_years,
+                    "vol": vol,
+                    "hmm_regime": float(regime_labels[i]),
+                })
+
+            meta_df = pd.DataFrame(rows)
+            moe = RegimeMOEStacker()
+            moe.fit(meta_df, [int(v) for v in y_val.tolist()], regime_labels)
+            logger.info(
+                "Regime-MOE stacker fitted: %d regime specialists",
+                len(moe.regime_stackers),
+            )
+            return moe
+        except ImportError:
+            logger.debug("catboost/hmmlearn not installed, skipping regime-MOE")
+            return None
+        except Exception:
+            logger.warning("Regime-MOE stacker fitting failed", exc_info=True)
+            return None
+
     def _save_psi_reference(
         self,
         train_df: pd.DataFrame,
