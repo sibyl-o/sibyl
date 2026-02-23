@@ -1,0 +1,59 @@
+# Sibyl -- Crypto Paper Trading: v7 (A/B experiment)
+# Usage: uv run sibyl run --paper --config configs/paper_crypto_v7.toml --domain crypto
+
+paper_mode = true
+
+[risk]
+bankroll_cents = 1_000_000      # $10,000 paper bankroll
+max_daily_loss_pct = 0.10
+max_drawdown_pct = 0.10
+max_consecutive_errors = 10
+max_total_exposure_pct = 0.50
+max_position_pct = 0.10
+enforce_feature_health = true
+enforce_kill_switch = true
+enforce_position_limits = true
+
+[strategy.directional]
+enabled = true
+min_edge_cents = 8
+max_contracts_per_signal = 100
+kelly_fraction_cap = 0.15
+use_meta_labeling = true
+min_meta_prob = 0.40
+prediction_cache_seconds = 60
+cooldown_seconds = 30
+group_kelly_cap = 0.12
+portfolio_kelly_cap = 0.20
+cross_group_correlation = 0.70
+use_wasserstein_kelly = true
+wasserstein_default_radius = 0.05
+wasserstein_min_radius = 0.01
+
+[monitoring]
+log_trades = true
+log_dir = "logs/trading_v7"
+
+[domains.crypto]
+enabled = true
+model_dir = "models/crypto_v7"
+price_interval = "1h"
+
+[trader]
+mode = "paper"
+poll_interval_seconds = 30.0
+auto_generate_contracts = true
+contract_refresh_interval_seconds = 3600.0
+checkpoint_path = "data/paper_state_v7.json"
+empty_cycle_warn_threshold = 10
+
+[monitor]
+enabled = true
+check_interval_seconds = 1800
+overrides_path = "data/monitor_overrides_v7.json"
+experiment_log_path = "data/monitor_experiment_v7.jsonl"
+min_edge_floor = 3
+min_edge_ceiling = 15
+kelly_cap_floor = 0.02
+kelly_cap_ceiling = 0.25
+cooldown_cycles = 2

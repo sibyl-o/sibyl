@@ -41,7 +41,7 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | `src/sibyl/execution/` | Trade executor (+ CostModel/DynamicCostModel slippage/fees + maker positioning + stale order sweep), live trader, dual exchange executor, arb orchestrator, reconciliation, price feed, microprice estimator |
 | `src/sibyl/cache.py` | TTLCache: generic monotonic-clock in-process TTL cache (lazy eviction, not thread-safe) |
 | `src/sibyl/log_config.py` | Centralized structlog config: configure_logging() wraps 145+ stdlib loggers via ProcessorFormatter, log_timing() context manager |
-| `src/sibyl/monitoring/` | PnL tracker, trade logger (trace_id injection via contextvars), alert manager, calibration, performance report, LogQueryEngine (DuckDB JSONL querying) |
+| `src/sibyl/monitoring/` | PnL tracker, trade logger (trace_id injection via contextvars), alert manager, calibration, performance report, LogQueryEngine (DuckDB JSONL querying), PaperMonitorEngine (collect→evaluate→execute over JSONL), ConfigAdjuster (JSON sidecar parameter tuning) |
 | `src/sibyl/agents/` | Trading validator, portfolio monitor, execution auditor |
 | `src/sibyl/exchanges/kalshi/` | Kalshi auth, client, schemas, websocket |
 | `src/sibyl/exchanges/polymarket/` | Polymarket auth, CLOB client, schemas, websocket |
@@ -70,12 +70,12 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | `src/sibyl/models/` | Local model registry (JSON-backed catalog, lifecycle management, CLI commands) |
 | `src/sibyl/research/` | Research registry (JSON-backed ML enhancement tracker, 60 items across 12 categories, CLI commands) |
 | `research/` | Research artifacts: `registry.json` (catalog), `papers/` (12 topic notes), `benchmarks/` (gitignored) |
-| `src/sibyl/config/` | TOML config loader, schema (incl. TraderConfig) |
-| `src/sibyl/cli/` | Typer CLI entry point, component factory, `sibyl markets` + `sibyl model` + `sibyl research` + `sibyl compare` + `sibyl arb` + `sibyl calibrate` + `sibyl logs` commands |
+| `src/sibyl/config/` | TOML config loader, schema (incl. TraderConfig, MonitorConfig) |
+| `src/sibyl/cli/` | Typer CLI entry point, component factory, `sibyl markets` + `sibyl model` + `sibyl research` + `sibyl compare` + `sibyl arb` + `sibyl calibrate` + `sibyl logs` + `sibyl monitor` commands |
 | `src/sibyl/monitoring/report.py` | Performance reporting: checkpoint + trade log → summary stats |
 | `src/sibyl/monitoring/calibration_audit.py` | Calibration audit: Brier decomposition (Murphy 1973), regime classification (well_calibrated/overconfident/underconfident), ECE, `sibyl calibrate` CLI |
 | `src/sibyl/integrations/` | Optional integrations: MLflow tracking, DuckDB analytics, Prefect workflows |
-| `deploy/` | Production deploy: systemd units, post-receive hook, bootstraps (full + crypto-only + Debian), PG tuning |
+| `deploy/` | Production deploy: systemd units (incl. paper-crypto service, monitor oneshot + 30-min timer), post-receive hook, bootstraps (full + crypto-only + Debian), PG tuning |
 
 ## Key Classes
 
@@ -165,6 +165,9 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 - `CatBoostMetaStacker` — non-linear meta-level expert combination: 8 meta-features (ml_prob, bs_prob, options_prob, ensemble_std, interval_width, time_to_expiry, vol, hmm_regime), ordered boosting prevents target leakage, batch settlement cache for periodic retrain
 - `BlackLittermanAllocator` — cross-domain capital allocation: 6×6 domain covariance, equilibrium from PerModelTracker or equal-weighted, views from signal edges, weights constrained [0.05, 0.60]
 - `PortfolioConfig` — BL allocator config: risk_aversion=2.5, tau=0.05, min_weight=0.05, max_weight=0.60, equilibrium_method="equal"
+- `PaperMonitorEngine` — autonomous paper trading monitor: collect trade logs via DuckDB → evaluate win rate/edge/drawdown → execute parameter adjustments via ConfigAdjuster, 30-min timer cycle
+- `ConfigAdjuster` — JSON sidecar (`config_overrides.json`) for autonomous parameter tuning: bounded min_edge [3,15], kelly_cap [0.02,0.25], load/save/reset, adjustment history log
+- `MonitorConfig` — schema for monitor settings: thresholds (min_trades, win_rate, edge), adjustment step sizes, TOML-loadable
 
 ## Prices
 
@@ -244,15 +247,15 @@ Dev: pytest, ruff, mypy
 - nflfastR writes R `logical` → PostgreSQL `boolean` (not int) — UNION queries must match types
 - All R scripts use delete-season-then-insert pattern for idempotent loads
 
-## Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D8)
+## Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D9)
 
-- 230 source files (220 Python + 7 R + 3 SQL) + 21 deploy files, ~61K LOC src, ~60K LOC tests
-- 4115 unit tests + 50 integration tests (all passing, 50 deselected)
+- 230 source files (220 Python + 7 R + 3 SQL) + 24 deploy files, ~61K LOC src, ~60K LOC tests
+- 4153 unit tests + 50 integration tests (all passing, 50 deselected)
 - Integration tests excluded by default (`addopts`), opt-in via `uv run pytest -m integration`
 - ruff src/ tests/: 0 errors
 - 6 domains: NFL (19 DB tables + 1 view, XGBoost + 5-seed ensemble), Crypto (BS baseline + XGBoost + diverse ensemble (XGB+LGB+CB) + beta calibration + DirichletStacker + MetaLabeler + options-implied 3rd expert, parquet store, EWMA correlation tracker), Economics (rule-based, FRED), MLB (6 DB tables, XGBoost win/spread/total + beta calibration, ~80 features), NHL (5 DB tables, XGBoost win/puck_line/total + beta calibration, ~80+ features, 7 sub-extractors), Weather (bias-corrected GFS, normal CDF, Open-Meteo + NWS APIs)
 - Trained models: NFL v3 (418 features, 61.8% win acc, 0.661 AUC), Crypto v6 (36 features, 80.78% acc, 0.893 AUC) — production
-- Production infra: 9 systemd units, deploy hook, 3 bootstrap scripts (full + crypto-only + Debian), PG tuning
+- Production infra: 12 systemd units, deploy hook, 3 bootstrap scripts (full + crypto-only + Debian), PG tuning
 - Strategy layer: domain-agnostic via DomainRegistry routing + domain context injection
 - Observability: signal metadata (JSONL), settlement-outcome pairing, calibration analysis (ECE), per-asset/daily P&L
 - Online learning wired: SettlementBus → PerModelTracker + refit triggers + CalibrationDriftDetector → DriftGate in RiskManager; PCA drift in FeatureHealthChecker; Venn-ABERS prediction intervals in all 4 XGBoost domain models; DirichletStacker for crypto ML+BS combination
@@ -281,6 +284,7 @@ Dev: pytest, ruff, mypy
 - Risk hierarchy hardening (D6): exception boundaries in RiskManager.check_signal() (fail-closed Layers 1-5, fail-open Layer 6), config validation (__post_init__) for TailRiskConfig/LiquidityConfig/LimitConfig/HealthConfig, single signal copy, sub-results (cvar_result/drift_result) on RiskCheckResult, monotonic clock for health cache TTL, docstring fixes (kill_switch Layer 6→1, feature_health Layer 5→4) (+48 tests)
 - Integration test audit (D7): fix 2 mypy-induced test regressions (PnLTracker._auxiliary init, LiveTrader._strategy_selector hasattr→is None), 5 crypto trainer integration tests (storage-backend-agnostic, real parquet data), pytest-timeout + asyncio.wait_for flakiness fixes, MC threshold relaxation (15→12), reclassify 13 tests from integration→unit (settlement + risk stress) (+5 integration, +13 reclassified)
 - D8 research quick wins: target permutation feature test (p-value per feature via null distribution, wired into crypto trainer), Wasserstein-Kelly DRO sizing (L1 Wasserstein ball worst-case Kelly, replaces ad-hoc kelly_fraction_cap, wired into DirectionalStrategy), SHAP drift monitoring (per-feature KS test on SHAP distributions, save/load reference, from_model classmethod). Registry 28→31 implemented (+34 tests)
+- Paper monitor + cost wiring (D9): CostModel wired into DirectionalStrategy edge calculation (net_edge = gross - round_trip_cost), PaperMonitorEngine (collect→evaluate→execute cycle over JSONL trade logs via DuckDB), ConfigAdjuster (JSON sidecar for autonomous parameter tuning, bounded min_edge/kelly_cap), backtest Kelly ROI fix (BS baseline as market proxy, cost deduction), `sibyl monitor` CLI subgroup (check/status/reset/history), MonitorConfig schema + TOML loader, KALSHI_COSTS wired into factory DirectionalConfig, 3 systemd units (paper-crypto service, monitor oneshot, 30-min timer) (+38 tests)
 - Integrations: MLflow experiment tracking, DuckDB query engine, Prefect workflow orchestration (all optional)
 - Research registry: 60 ML enhancement items tracked (31 implemented, 29 proposed) across 4 priority phases and 12 categories, `sibyl research` CLI
 

@@ -1,0 +1,105 @@
+{
+  "domain": "crypto",
+  "n_total": 26298,
+  "ece": 0.04041006197388642,
+  "brier": {
+    "reliability": 0.001925,
+    "resolution": 0.138837,
+    "uncertainty": 0.249881,
+    "brier_score": 0.111993
+  },
+  "buckets": [
+    {
+      "bin_lo": 0.0,
+      "bin_hi": 0.1,
+      "predicted_mean": 0.030505812449061517,
+      "observed_freq": 0.08965756594169366,
+      "count": 8644,
+      "regime": "underconfident"
+    },
+    {
+      "bin_lo": 0.1,
+      "bin_hi": 0.2,
+      "predicted_mean": 0.14352530573620823,
+      "observed_freq": 0.1986408782017773,
+      "count": 1913,
+      "regime": "underconfident"
+    },
+    {
+      "bin_lo": 0.2,
+      "bin_hi": 0.30000000000000004,
+      "predicted_mean": 0.24552567920064092,
+      "observed_freq": 0.28058877644894203,
+      "count": 1087,
+      "regime": "well_calibrated"
+    },
+    {
+      "bin_lo": 0.30000000000000004,
+      "bin_hi": 0.4,
+      "predicted_mean": 0.34850905641913416,
+      "observed_freq": 0.32875,
+      "count": 800,
+      "regime": "well_calibrated"
+    },
+    {
+      "bin_lo": 0.4,
+      "bin_hi": 0.5,
+      "predicted_mean": 0.44965424737598325,
+      "observed_freq": 0.4129746835443038,
+      "count": 632,
+      "regime": "well_calibrated"
+    },
+    {
+      "bin_lo": 0.5,
+      "bin_hi": 0.6000000000000001,
+      "predicted_mean": 0.5520740543518122,
+      "observed_freq": 0.5301027900146843,
+      "count": 681,
+      "regime": "well_calibrated"
+    },
+    {
+      "bin_lo": 0.6000000000000001,
+      "bin_hi": 0.7000000000000001,
+      "predicted_mean": 0.6514946682264611,
+      "observed_freq": 0.6339285714285714,
+      "count": 784,
+      "regime": "well_calibrated"
+    },
+    {
+      "bin_lo": 0.7000000000000001,
+      "bin_hi": 0.8,
+      "predicted_mean": 0.7533251609065351,
+      "observed_freq": 0.7612428454619787,
+      "count": 1223,
+      "regime": "well_calibrated"
+    },
+    {
+      "bin_lo": 0.8,
+      "bin_hi": 0.9,
+      "predicted_mean": 0.8556728638232353,
+      "observed_freq": 0.8457474907554147,
+      "count": 1893,
+      "regime": "well_calibrated"
+    },
+    {
+      "bin_lo": 0.9,
+      "bin_hi": 1.0,
+      "predicted_mean": 0.9690604485539481,
+      "observed_freq": 0.9329938664506423,
+      "count": 8641,
+      "regime": "well_calibrated"
+    }
+  ],
+  "regimes": {
+    "0.00-0.10": "underconfident",
+    "0.10-0.20": "underconfident",
+    "0.20-0.30": "well_calibrated",
+    "0.30-0.40": "well_calibrated",
+    "0.40-0.50": "well_calibrated",
+    "0.50-0.60": "well_calibrated",
+    "0.60-0.70": "well_calibrated",
+    "0.70-0.80": "well_calibrated",
+    "0.80-0.90": "well_calibrated",
+    "0.90-1.00": "well_calibrated"
+  }
+}

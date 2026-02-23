@@ -956,6 +956,18 @@ def train(
     include_fg: bool = typer.Option(
         False, "--include-fg", help="Include Fear & Greed features (crypto)",
     ),
+    use_boruta: bool = typer.Option(
+        False, "--boruta", help="BorutaSHAP feature selection (crypto)",
+    ),
+    denoise: bool = typer.Option(
+        False, "--denoise", help="Savitzky-Golay feature denoising (crypto)",
+    ),
+    compute_pbo: bool = typer.Option(
+        False, "--pbo", help="Compute CPCV Probability of Backtest Overfit (crypto)",
+    ),
+    use_target_perm: bool = typer.Option(
+        False, "--target-perm", help="Target permutation feature pruning (crypto)",
+    ),
 ) -> None:
     """Train prediction models for a domain."""
     if domain == "crypto":
@@ -963,6 +975,9 @@ def train(
             val_year=val_season, output=output, data_dir=data_dir,
             mlflow=mlflow, experiment=experiment,
             tune=tune, include_fg=include_fg,
+            use_boruta=use_boruta, denoise=denoise,
+            compute_pbo=compute_pbo,
+            use_target_perm=use_target_perm,
         )
         return
 
@@ -1084,6 +1099,10 @@ def _train_crypto(
     experiment: str = "sibyl-training",
     tune: bool = False,
     include_fg: bool = False,
+    use_boruta: bool = False,
+    denoise: bool = False,
+    compute_pbo: bool = False,
+    use_target_perm: bool = False,
 ) -> None:
     """Train crypto XGBoost model."""
     from sibyl.domains.crypto.trainer import CryptoModelTrainer
@@ -1098,6 +1117,14 @@ def _train_crypto(
         console.print("  Tuning:     [cyan]enabled[/]")
     if include_fg:
         console.print("  Fear&Greed: [cyan]included[/]")
+    if use_boruta:
+        console.print("  Boruta:     [cyan]enabled[/]")
+    if denoise:
+        console.print("  Denoise:    [cyan]enabled[/]")
+    if compute_pbo:
+        console.print("  PBO:        [cyan]enabled[/]")
+    if use_target_perm:
+        console.print("  TargetPerm: [cyan]enabled[/]")
     if mlflow:
         console.print(f"  MLflow:     [cyan]{experiment}[/]")
     console.print()
@@ -1129,18 +1156,18 @@ def _train_crypto(
                             description=f"Processing ({current}/{total})")
 
         try:
+            train_kwargs: dict = dict(
+                val_year=val_year, progress_cb=progress_cb,
+                tune=tune, include_fear_greed=include_fg,
+                use_boruta=use_boruta, denoise=denoise,
+                compute_pbo=compute_pbo,
+                use_target_permutation=use_target_perm,
+            )
             if tracker_ctx is not None:
                 with tracker_ctx as tracker:
-                    metrics = trainer.train(
-                        val_year=val_year, progress_cb=progress_cb,
-                        tune=tune, include_fear_greed=include_fg,
-                        tracker=tracker,
-                    )
+                    metrics = trainer.train(**train_kwargs, tracker=tracker)
             else:
-                metrics = trainer.train(
-                    val_year=val_year, progress_cb=progress_cb,
-                    tune=tune, include_fear_greed=include_fg,
-                )
+                metrics = trainer.train(**train_kwargs)
         except Exception as e:
             console.print(f"[red]Training failed: {e}[/]")
             raise typer.Exit(1) from e
@@ -1354,10 +1381,13 @@ def backtest(
     train_start: int = typer.Option(
         2022, help="First training season (NFL/MLB/NHL)",
     ),
+    cost: int = typer.Option(
+        4, "--cost", help="Round-trip cost in cents (Kalshi=4, Polymarket=2)",
+    ),
 ) -> None:
     """Run walk-forward backtests for a domain."""
     if domain == "crypto":
-        _backtest_crypto(start_year, end_year, data_dir)
+        _backtest_crypto(start_year, end_year, data_dir, cost=cost)
     elif domain == "nfl":
         _backtest_nfl(train_start, start_year, end_year)
     elif domain in ("mlb", "nhl"):
@@ -1381,6 +1411,7 @@ def backtest(
 
 def _backtest_crypto(
     start_year: int, end_year: int, data_dir: str,
+    *, cost: int = 4,
 ) -> None:
     """Run crypto walk-forward backtest."""
     from sibyl.domains.crypto.backtest import CryptoBacktester
@@ -1388,12 +1419,16 @@ def _backtest_crypto(
     console.print("[bold green]Sibyl Backtest[/] — CRYPTO domain")
     console.print(f"  Period:   [cyan]{start_year}-{end_year}[/]")
     console.print(f"  Data dir: [cyan]{data_dir}[/]")
+    console.print(f"  Cost:     [cyan]{cost}¢ round-trip[/]")
     console.print()
 
     backtester = CryptoBacktester(data_dir=data_dir)
 
     try:
-        result = backtester.run(start_year=start_year, end_year=end_year)
+        result = backtester.run(
+            start_year=start_year, end_year=end_year,
+            cost_per_round_trip_cents=cost,
+        )
     except Exception as e:
         console.print(f"[red]Backtest failed: {e}[/]")
         raise typer.Exit(1) from e
@@ -2164,9 +2199,15 @@ def fetch_data(
     iv: bool = typer.Option(True, help="Fetch implied volatility from Deribit"),
     macro: bool = typer.Option(True, help="Fetch macro indicators from FRED"),
     fear_greed: bool = typer.Option(True, help="Fetch Fear & Greed Index"),
+    onchain: bool = typer.Option(False, "--onchain", help="Fetch on-chain metrics (Blockchain.com)"),
+    defi: bool = typer.Option(False, "--defi", help="Fetch DeFi metrics (DeFi Llama)"),
+    options: bool = typer.Option(False, "--options", help="Fetch options chains (Deribit)"),
+    all_sources: bool = typer.Option(False, "--all", help="Fetch all sources including on-chain/DeFi/options"),
     data_dir: str = typer.Option("data/crypto", help="Output data directory"),
 ) -> None:
-    """Fetch crypto data: OHLCV, derivatives, IV, macro, and Fear & Greed."""
+    """Fetch crypto data: OHLCV, derivatives, IV, macro, Fear & Greed, on-chain, DeFi, options."""
+    if all_sources:
+        onchain = defi = options = True
     import asyncio
     from datetime import UTC, datetime
 
@@ -2180,7 +2221,10 @@ def fetch_data(
     console.print(f"  Sources:     [cyan]{'OHLCV ' if ohlcv else ''}"
                   f"{'Derivatives ' if derivatives else ''}"
                   f"{'IV ' if iv else ''}{'Macro ' if macro else ''}"
-                  f"{'F&G' if fear_greed else ''}[/]")
+                  f"{'F&G ' if fear_greed else ''}"
+                  f"{'OnChain ' if onchain else ''}"
+                  f"{'DeFi ' if defi else ''}"
+                  f"{'Options' if options else ''}[/]")
     console.print()
 
     from sibyl.domains.crypto.data.store import CryptoDataStore
@@ -2244,6 +2288,46 @@ def fetch_data(
             n = store.save_fear_greed(fg_points)
             console.print(f"    → {n} records")
             await fgf.close()
+
+        if onchain:
+            from sibyl.domains.crypto.data.onchain_fetcher import OnChainFetcher
+
+            ocf = OnChainFetcher()
+            console.print("  Fetching on-chain metrics (Blockchain.com)...")
+            all_onchain = await ocf.fetch_all()
+            for metric_name, points in all_onchain.items():
+                n = store.save_onchain(metric_name, points)
+                console.print(f"    → {metric_name}: {n} records")
+            await ocf.close()
+
+        if defi:
+            from sibyl.domains.crypto.data.defi_fetcher import DeFiFetcher
+
+            dff = DeFiFetcher()
+            console.print("  Fetching stablecoin supply (DeFi Llama)...")
+            supply = await dff.fetch_stablecoin_supply()
+            n = store.save_stablecoin_supply(supply)
+            console.print(f"    → {n} stablecoin supply records")
+
+            console.print("  Fetching TVL (DeFi Llama)...")
+            tvl = await dff.fetch_tvl()
+            n = store.save_tvl(tvl)
+            console.print(f"    → {n} TVL records")
+            await dff.close()
+
+        if options:
+            from sibyl.domains.crypto.data.options_fetcher import OptionsFetcher
+
+            optf = OptionsFetcher()
+            for asset in asset_list:
+                console.print(f"  Fetching options chain for [cyan]{asset}[/] (Deribit)...")
+                chain = await optf.fetch_options_chain(asset)
+                if chain is not None:
+                    n = store.save_options_chain(asset, [chain])
+                    console.print(f"    → {n} options chain records")
+                else:
+                    console.print("    → no data available")
+            await optf.close()
 
     try:
         asyncio.run(_fetch())

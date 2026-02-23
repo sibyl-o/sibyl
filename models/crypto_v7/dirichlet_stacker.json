@@ -1,0 +1,14 @@
+{
+  "expert_names": [
+    "ml",
+    "bs"
+  ],
+  "alphas": {
+    "ml": 1941.08308696112,
+    "bs": 2023.9169130388796
+  },
+  "eta": 1.0,
+  "cache_size": 10000,
+  "n_updates": 3963,
+  "fitted": true
+}
