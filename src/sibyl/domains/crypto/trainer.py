@@ -89,6 +89,8 @@ class CryptoModelTrainer:
         denoise: bool = False,
         compute_pbo: bool = False,
         use_frac_diff: bool = False,
+        use_regime_moe: bool = False,
+        use_regime_conformal: bool = False,
     ) -> dict[str, Any]:
         """Train a model on historical crypto data.
 
@@ -117,6 +119,10 @@ class CryptoModelTrainer:
                 differencing order d per feature that achieves stationarity, then
                 transforms training and validation features. Saves fitted d_values
                 to frac_diff.json in model dir. Training-time only.
+            use_regime_moe: Train per-regime CatBoost meta-stackers (3 specialists
+                + 1 global fallback) using retroactive HMM regime labels.
+            use_regime_conformal: Train per-regime conformal predictors with
+                regime-tuned alpha/gamma (bear=wider, bull=tighter).
 
         Returns:
             Dict of evaluation metrics.
@@ -564,6 +570,24 @@ class CryptoModelTrainer:
             venn_abers, val_cal_calibrate_df,
         )
 
+        # Regime-aware components (opt-in): retroactively compute HMM labels
+        regime_moe_stacker = None
+        regime_conformal = None
+        if use_regime_moe or use_regime_conformal:
+            regime_labels = self._compute_regime_labels(val_cal_calibrate_df)
+            has_valid_regimes = not np.all(np.isnan(regime_labels))
+
+            if use_regime_moe and has_valid_regimes:
+                regime_moe_stacker = self._fit_regime_moe_stacker(
+                    y_pred_proba_cal, bs_val_probs, y_val_cal,
+                    venn_abers, val_cal_calibrate_df, regime_labels,
+                )
+
+            if use_regime_conformal and has_valid_regimes:
+                regime_conformal = self._fit_regime_conformal(
+                    y_pred_proba_cal, y_val_cal, regime_labels,
+                )
+
         # Venn-ABERS interval width monitoring
         va_width_metrics = self._compute_va_width_metrics(venn_abers, y_pred_proba_cal)
 
@@ -646,6 +670,8 @@ class CryptoModelTrainer:
             conformal=conformal,
             catboost_stacker=catboost_stacker,
             frac_diff=frac_diff_model,
+            regime_moe_stacker=regime_moe_stacker,
+            regime_conformal=regime_conformal,
         )
 
         # Save PSI reference distribution from training features (opt-in monitor)
@@ -1517,6 +1543,34 @@ class CryptoModelTrainer:
             logger.warning("Regime-MOE stacker fitting failed", exc_info=True)
             return None
 
+    def _fit_regime_conformal(
+        self,
+        ml_probs: np.ndarray,
+        y_val: np.ndarray,
+        regime_labels: np.ndarray,
+    ) -> Any | None:
+        """Fit regime-aware conformal predictor on per-regime subsets.
+
+        Returns a RegimeConformalPredictor, or None if fitting fails.
+        """
+        try:
+            from sibyl.learning.conformal_prediction import RegimeConformalPredictor
+
+            pred = RegimeConformalPredictor()
+            pred.fit(
+                ml_probs.tolist(),
+                [int(v) for v in y_val.tolist()],
+                regime_labels,
+            )
+            logger.info(
+                "Regime conformal fitted: %d regime predictors",
+                len(pred.regime_predictors),
+            )
+            return pred
+        except Exception:
+            logger.warning("Regime conformal fitting failed", exc_info=True)
+            return None
+
     def _save_psi_reference(
         self,
         train_df: pd.DataFrame,
@@ -1568,6 +1622,8 @@ class CryptoModelTrainer:
         conformal: Any | None = None,
         catboost_stacker: Any | None = None,
         frac_diff: Any | None = None,
+        regime_moe_stacker: Any | None = None,
+        regime_conformal: Any | None = None,
     ) -> None:
         """Save model artifacts to output directory."""
         from sibyl.learning.ensemble_base import BaseLearner
@@ -1659,5 +1715,17 @@ class CryptoModelTrainer:
             frac_diff_path = self._output_dir / "frac_diff.json"
             frac_diff.save(frac_diff_path)
             logger.info("Fractional differencing config saved to %s", frac_diff_path)
+
+        # Save Regime-MOE stacker (per-regime CatBoost specialists)
+        if regime_moe_stacker is not None:
+            regime_moe_path = self._output_dir / "regime_moe"
+            regime_moe_stacker.save(regime_moe_path)
+            logger.info("Regime-MOE stacker saved to %s", regime_moe_path)
+
+        # Save Regime conformal predictor (per-regime adaptive predictors)
+        if regime_conformal is not None:
+            regime_conformal_path = self._output_dir / "regime_conformal.json"
+            regime_conformal.save(regime_conformal_path)
+            logger.info("Regime conformal saved to %s", regime_conformal_path)
 
         logger.info("Model saved to %s", self._output_dir)
