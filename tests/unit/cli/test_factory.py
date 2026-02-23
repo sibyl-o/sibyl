@@ -449,7 +449,7 @@ class TestStrategySelector:
         """Strategy selector is not created when contextual_bandit.enabled=False."""
         cfg = _cfg()
         trader = create_live_trader(cfg, paper=True)
-        assert not hasattr(trader, "_strategy_selector")
+        assert trader._strategy_selector is None
 
     def test_selector_created_and_subscribed_when_enabled(self):
         """When contextual_bandit.enabled=True, selector is created and subscribed."""

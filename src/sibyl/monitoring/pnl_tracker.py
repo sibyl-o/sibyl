@@ -87,7 +87,7 @@ class PnLTracker:
         self._winning_trades = 0
 
         # Auxiliary state (populated by from_checkpoint for factory handoff)
-        self._auxiliary: dict = {}
+        self._auxiliary: dict = {"kill_switch": None, "drawdown": None}
 
     # ------------------------------------------------------------------
     # Core API
