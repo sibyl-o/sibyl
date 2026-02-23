@@ -3016,5 +3016,50 @@
     "implemented_in_session": "F3",
     "benchmark": null,
     "session": "F3 (Per-contract price history with rolling stats, wired into LiveTrader)"
+  },
+  "event-driven-calendar": {
+    "title": "Event-Driven Calendar Engine",
+    "category": "execution",
+    "status": "implemented",
+    "priority": 2,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/shared/event_engine.py",
+        "symbol": "EventCalendar",
+        "action": "new",
+        "notes": "EventType enum (FOMC/CPI/JOBS/GDP/OPTIONS_EXPIRY/CRYPTO_SETTLEMENT), Event dataclass with windows, EventCalendar query API, MacroSurpriseDetector"
+      },
+      {
+        "file": "src/sibyl/domains/shared/calendar.py",
+        "symbol": "JOBS_DATES/GDP_DATES",
+        "action": "extend",
+        "notes": "Added Jobs Report + GDP release dates (2024-2027), public aliases, accessor functions"
+      },
+      {
+        "file": "src/sibyl/trading/directional.py",
+        "symbol": "DirectionalStrategy.on_market_data",
+        "action": "extend",
+        "notes": "Event cooldown (suppress entries after major events) + approach boost (increase edge near events) + per-type multipliers"
+      }
+    ],
+    "depends_on": [
+      "price-history-tracker"
+    ],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "economics"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-23T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": "2026-02-23",
+    "implemented_in_session": "F4",
+    "benchmark": null,
+    "session": "F4 (Event-driven calendar engine: EventCalendar + MacroSurpriseDetector + DirectionalStrategy wiring)"
   }
 }
