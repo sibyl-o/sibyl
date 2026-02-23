@@ -91,6 +91,7 @@ class LiveTrader:
         alert_manager: AlertManager | None = None,
         reconciler: Any | None = None,
         price_feed: Any | None = None,
+        price_history: Any | None = None,
         signal_registry: dict[str, dict] | None = None,
         settlement_bus: SettlementBus | None = None,
     ):
@@ -105,6 +106,7 @@ class LiveTrader:
         self._alert_manager = alert_manager
         self._reconciler = reconciler
         self._price_feed = price_feed
+        self._price_history = price_history
         self._on_cycle: Any = None  # Optional callback(trader) after each cycle
         self._contract_refresher: Any = None  # Optional () -> list[str] callback
         # Optional (set[str]) -> list[tuple[str, bool]] callback for settling
@@ -301,6 +303,11 @@ class LiveTrader:
                 md = await self._client.get_market_data(contract_id)
                 ob = await self._client.get_orderbook(contract_id)
                 self._market_prices[contract_id] = md.last_price_cents
+                # Record price in shared tracker (for VPIN, streaming, etc.)
+                if self._price_history is not None:
+                    self._price_history.record(
+                        contract_id, md.last_price_cents, md.volume_24h,
+                    )
                 self._risk_manager.record_api_success()
                 await self._handle_market_data(contract_id, md, ob)
             except MarketError:
@@ -732,6 +739,11 @@ class LiveTrader:
     # ------------------------------------------------------------------
     # Properties
     # ------------------------------------------------------------------
+
+    @property
+    def price_history(self) -> Any | None:
+        """Shared PriceHistoryTracker (if configured)."""
+        return self._price_history
 
     @property
     def is_running(self) -> bool:
