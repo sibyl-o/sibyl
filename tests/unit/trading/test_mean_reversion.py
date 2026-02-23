@@ -587,3 +587,98 @@ class TestNameProperty:
         assert strategy._config.exit_z_threshold == 0.5
         assert strategy._config.lookback_window == 50
         assert strategy._config.min_observations == 20
+
+
+# -------------------------------------------------------------------
+# TestPriceTrackerIntegration
+# -------------------------------------------------------------------
+
+
+class TestPriceTrackerIntegration:
+    """Shared PriceHistoryTracker integration in MeanReversionStrategy."""
+
+    def test_tracker_none_by_default(self) -> None:
+        """Tracker is None when not explicitly provided."""
+        strategy = _make_strategy()
+        assert strategy._price_tracker is None
+
+    def test_tracker_stored_when_provided(self) -> None:
+        """Tracker is stored when provided at construction."""
+        from sibyl.execution.price_history import PriceHistoryTracker
+
+        tracker = PriceHistoryTracker()
+        strategy = MeanReversionStrategy(
+            config=MeanReversionConfig(min_observations=5, velocity_lookback=3),
+            price_tracker=tracker,
+        )
+        assert strategy._price_tracker is tracker
+
+    @pytest.mark.asyncio
+    async def test_tracker_records_prices(self) -> None:
+        """Tracker receives price observations via _record_price."""
+        from sibyl.execution.price_history import PriceHistoryTracker
+
+        tracker = PriceHistoryTracker(min_observations=2)
+        strategy = MeanReversionStrategy(
+            config=MeanReversionConfig(
+                min_observations=5, velocity_lookback=3, lookback_window=30,
+            ),
+            price_tracker=tracker,
+        )
+        await _feed_prices(strategy, [50, 48, 52, 50, 49])
+        history = tracker.get_history("KXBTC-26JAN15-B60000")
+        assert len(history) == 5
+        assert [obs.price_cents for obs in history] == [50, 48, 52, 50, 49]
+
+    @pytest.mark.asyncio
+    async def test_tracker_none_no_error(self) -> None:
+        """No error when tracker is None (backward compat)."""
+        strategy = _make_strategy()
+        assert strategy._price_tracker is None
+        signals = await _feed_prices(strategy, BUY_PRICES)
+        # Signal generation still works without tracker
+        assert len(signals) == 1
+
+    @pytest.mark.asyncio
+    async def test_internal_deque_still_works_with_tracker(self) -> None:
+        """Internal deque is always updated, even when tracker is provided."""
+        from sibyl.execution.price_history import PriceHistoryTracker
+
+        tracker = PriceHistoryTracker(min_observations=2)
+        strategy = MeanReversionStrategy(
+            config=MeanReversionConfig(
+                min_observations=5, velocity_lookback=3, lookback_window=30,
+            ),
+            price_tracker=tracker,
+        )
+        await _feed_prices(strategy, BUY_PRICES)
+        # Internal deque should have all prices
+        assert len(strategy._price_history["KXBTC-26JAN15-B60000"]) == len(BUY_PRICES)
+
+    @pytest.mark.asyncio
+    async def test_signal_generation_unchanged_with_tracker(self) -> None:
+        """Signal generation is identical whether tracker is provided or not."""
+        from sibyl.execution.price_history import PriceHistoryTracker
+
+        tracker = PriceHistoryTracker(min_observations=2)
+        # Strategy with tracker
+        strategy_with = MeanReversionStrategy(
+            config=MeanReversionConfig(
+                min_observations=5, velocity_lookback=3, lookback_window=30,
+            ),
+            price_tracker=tracker,
+        )
+        # Strategy without tracker
+        strategy_without = MeanReversionStrategy(
+            config=MeanReversionConfig(
+                min_observations=5, velocity_lookback=3, lookback_window=30,
+            ),
+        )
+        signals_with = await _feed_prices(strategy_with, BUY_PRICES)
+        signals_without = await _feed_prices(strategy_without, BUY_PRICES)
+
+        assert len(signals_with) == len(signals_without)
+        if signals_with:
+            assert signals_with[0].side == signals_without[0].side
+            assert signals_with[0].quantity == signals_without[0].quantity
+            assert signals_with[0].price_cents == signals_without[0].price_cents

@@ -33,6 +33,7 @@ import math
 from collections import deque
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import Any
 
 from sibyl.markets.base import MarketData, OrderBook, Position, Side
 from sibyl.trading.signal import Signal
@@ -77,17 +78,27 @@ class MeanReversionStrategy(TradingStrategy):
     Maintains per-contract price history ring buffers and generates
     entry/exit signals based on Z-score deviations from the rolling mean.
     A velocity filter ensures we only enter when price momentum is fading.
+
+    An optional shared ``price_tracker`` can be provided so that price
+    observations are **also** recorded in the shared
+    ``PriceHistoryTracker`` (used by VPIN, streaming, and other
+    components).  The internal deque is always kept as the primary
+    computation source; the tracker is purely an additional recording
+    destination.
     """
 
     def __init__(
         self,
         config: MeanReversionConfig | None = None,
+        price_tracker: Any | None = None,
     ) -> None:
         cfg = config or MeanReversionConfig()
         super().__init__(cfg)
         self._config: MeanReversionConfig = cfg
         # Per-contract price history ring buffers
         self._price_history: dict[str, deque[int]] = {}
+        # Optional shared tracker (PriceHistoryTracker instance)
+        self._price_tracker = price_tracker
         self._stats = {
             "signals_generated": 0,
             "entries_buy_yes": 0,
@@ -235,12 +246,18 @@ class MeanReversionStrategy(TradingStrategy):
     # ------------------------------------------------------------------
 
     def _record_price(self, contract_id: str, price: int) -> None:
-        """Append a price observation to the contract's ring buffer."""
+        """Append a price observation to the contract's ring buffer.
+
+        Also records into the shared PriceHistoryTracker (if provided) so
+        that other components (VPIN, streaming) can consume the data.
+        """
         if contract_id not in self._price_history:
             self._price_history[contract_id] = deque(
                 maxlen=self._config.lookback_window,
             )
         self._price_history[contract_id].append(price)
+        if self._price_tracker is not None:
+            self._price_tracker.record(contract_id, price)
 
     @staticmethod
     def _get_yes_price(
