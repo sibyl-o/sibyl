@@ -173,6 +173,13 @@ class DirectionalConfig(StrategyConfig):
     expiry_ramp_start_hours: float = 24.0  # Start scaling at this TTE
     expiry_min_scale: float = 0.25         # Min scale at min_tte_hours
 
+    # Event-driven calendar integration (F4)
+    use_event_scaling: bool = False
+    event_edge_multipliers: dict[str, float] | None = None  # Maps EventType name → edge multiplier
+    event_cooldown_hours: float = 2.0  # Pause entry signals N hours after major event
+    event_approach_boost: float = 0.2  # Boost edge by this factor when event approaching
+    event_approach_hours: float = 4.0  # Hours before event to start approach boost
+
 
 @dataclass
 class CachedPrediction:
@@ -217,6 +224,7 @@ class DirectionalStrategy(TradingStrategy):
         registry: DomainRegistry | None = None,
         contract_registry: Any | None = None,
         allocator: Any | None = None,
+        event_calendar: Any | None = None,
         # Allow dependency injection for testing (legacy interface)
         model: Any | None = None,
         meta_classifier: Any | None = None,
@@ -233,6 +241,9 @@ class DirectionalStrategy(TradingStrategy):
 
         # Black-Litterman cross-domain capital allocator
         self._allocator = allocator
+
+        # Event calendar for macro-event-aware trading (F4)
+        self._event_calendar = event_calendar
 
         # Legacy: direct model injection (for testing without registry)
         self._model = model
@@ -563,6 +574,64 @@ class DirectionalStrategy(TradingStrategy):
                         hours,
                     )
 
+        # Event calendar scaling (F4)
+        event_meta: dict[str, Any] = {}
+        if self._config.use_event_scaling and self._event_calendar is not None:
+            from datetime import UTC as _UTC
+            from datetime import datetime as _dt
+
+            from sibyl.domains.shared.event_engine import EventCalendar
+
+            now = _dt.now(_UTC)
+            cal: EventCalendar = self._event_calendar
+
+            # 1. Cooldown: skip entry if major event just passed
+            recent = cal.get_recent_events(now, hours_behind=self._config.event_cooldown_hours)
+            if recent:
+                cooldown_event = recent[-1]  # Most recent
+                event_meta["event_cooldown"] = True
+                event_meta["cooldown_event_type"] = cooldown_event.event_type.value
+                event_meta["cooldown_hours_ago"] = round(
+                    -cooldown_event.hours_until(now), 2,
+                )
+                logger.debug(
+                    "%s: event cooldown active (%s %.1fh ago)",
+                    contract_id, cooldown_event.event_type.value,
+                    -cooldown_event.hours_until(now),
+                )
+                return []
+
+            # 2. Approach boost: boost edge when event is approaching
+            upcoming = cal.get_upcoming_events(
+                now, hours_ahead=self._config.event_approach_hours,
+            )
+            if upcoming:
+                next_evt = upcoming[0]
+                hours_until = next_evt.hours_until(now)
+                # Linear boost: max at event time, zero at approach_hours
+                approach_factor = 1.0 - (hours_until / self._config.event_approach_hours)
+                boost = 1.0 + self._config.event_approach_boost * approach_factor
+
+                # Apply per-event-type multiplier if configured
+                if self._config.event_edge_multipliers:
+                    type_mult = self._config.event_edge_multipliers.get(
+                        next_evt.event_type.value, 1.0,
+                    )
+                    boost *= type_mult
+
+                if boost > 1.0:
+                    pre_boost = options_adjusted_edge
+                    options_adjusted_edge = round(options_adjusted_edge * boost)
+                    event_meta["event_type"] = next_evt.event_type.value
+                    event_meta["event_hours_until"] = round(hours_until, 2)
+                    event_meta["event_boost"] = round(boost, 3)
+                    event_meta["pre_event_edge"] = pre_boost
+                    logger.debug(
+                        "%s: event approach boost %.2fx → edge %d¢→%d¢ (%s in %.1fh)",
+                        contract_id, boost, pre_boost, options_adjusted_edge,
+                        next_evt.event_type.value, hours_until,
+                    )
+
         # Build signal
         signal_metadata = self._build_signal_metadata(prediction, contract_id)
         signal_metadata["gross_edge_cents"] = abs(gross_edge_cents)
@@ -572,6 +641,8 @@ class DirectionalStrategy(TradingStrategy):
             signal_metadata.update(options_divergence_meta)
         if settlement_meta:
             signal_metadata.update(settlement_meta)
+        if event_meta:
+            signal_metadata.update(event_meta)
         signal = Signal(
             contract_id=contract_id,
             side=side,

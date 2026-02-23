@@ -342,6 +342,11 @@ def create_strategy(
             settlement_edge_boost=strat_cfg.settlement_edge_boost,
             regime_kelly_caps=regime_kelly_caps,
             regime_radius_multipliers=regime_radius_multipliers,
+            use_event_scaling=strat_cfg.use_event_scaling,
+            event_edge_multipliers=strat_cfg.event_edge_multipliers,
+            event_cooldown_hours=strat_cfg.event_cooldown_hours,
+            event_approach_boost=strat_cfg.event_approach_boost,
+            event_approach_hours=strat_cfg.event_approach_hours,
         )
 
         # Create Black-Litterman allocator if enabled
@@ -364,8 +369,20 @@ def create_strategy(
             )
             logger.info("Black-Litterman allocator created for directional strategy")
 
+        # Event calendar (F4): create when event scaling is enabled
+        event_calendar = None
+        if dc.use_event_scaling:
+            try:
+                from sibyl.domains.shared.event_engine import EventCalendar
+
+                event_calendar = EventCalendar()
+                logger.info("EventCalendar created for directional strategy")
+            except Exception:
+                logger.warning("Failed to create EventCalendar", exc_info=True)
+
         return DirectionalStrategy(
             config=dc, registry=registry, allocator=allocator,
+            event_calendar=event_calendar,
         )
 
     if name == "market_maker":

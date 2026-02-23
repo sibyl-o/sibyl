@@ -100,6 +100,13 @@ class DirectionalStrategyConfig:
     # Wasserstein-Kelly regime radius multipliers: {0: bull_mult, 1: neutral_mult, 2: bear_mult}
     regime_radius_multipliers: dict[int, float] | None = None
 
+    # Event-driven calendar (F4)
+    use_event_scaling: bool = False
+    event_edge_multipliers: dict[str, float] | None = None
+    event_cooldown_hours: float = 2.0
+    event_approach_boost: float = 0.2
+    event_approach_hours: float = 4.0
+
 
 @dataclass
 class ArbitrageStrategyConfig:

@@ -1615,3 +1615,267 @@ class TestExpiryGammaScaling:
 
         signals = await strat.on_market_data("KXBTC-TEST", md, ob)
         assert signals == []
+
+
+# ============================================================
+# Event calendar scaling (F4)
+# ============================================================
+
+
+class TestEventScaling:
+    """Event-driven calendar integration: cooldown and approach boost."""
+
+    def _make_strategy(
+        self,
+        event_calendar=None,
+        **overrides,
+    ):
+        defaults = dict(
+            min_edge_cents=5,
+            bankroll_cents=100_000,
+            use_meta_labeling=False,
+            kelly_fraction_cap=0.25,
+            enable_exits=True,
+            exit_edge_cents=0,
+            use_event_scaling=True,
+            event_cooldown_hours=2.0,
+            event_approach_boost=0.2,
+            event_approach_hours=4.0,
+        )
+        defaults.update(overrides)
+        config = DirectionalConfig(**defaults)
+        reg = MagicMock()
+        from sibyl.domains.base import ContractMetadata
+
+        reg.parse_contract.return_value = ContractMetadata(
+            domain="crypto",
+            contract_type="price_above",
+            raw_id="KXBTC-260220-T95000",
+            extra={"asset": "BTC", "strike": 95000},
+        )
+        model = MagicMock()
+        reg.get_model_for_contract.return_value = model
+        reg.get_plugin.return_value = MagicMock(
+            get_prediction_context=MagicMock(return_value={}),
+        )
+        strat = DirectionalStrategy(
+            config=config,
+            registry=reg,
+            event_calendar=event_calendar,
+        )
+        return strat, model
+
+    def _md_and_ob(self):
+        md = MarketData(
+            contract_id="KXBTC-260220-T95000",
+            last_price_cents=50,
+            yes_bid_cents=49,
+            yes_ask_cents=51,
+            volume_24h=100,
+            open_interest=0,
+        )
+        ob = OrderBook(
+            contract_id="KXBTC-260220-T95000",
+            yes_bids=[OrderBookLevel(price_cents=49, quantity=50)],
+            yes_asks=[OrderBookLevel(price_cents=51, quantity=50)],
+        )
+        return md, ob
+
+    async def test_event_cooldown_blocks_signal(self):
+        """Recent event within cooldown_hours blocks entry signal."""
+        from datetime import UTC, datetime, timedelta
+
+        from sibyl.domains.shared.event_engine import Event, EventCalendar, EventType
+
+        # Event occurred 1 hour ago (within default 2h cooldown)
+        now = datetime.now(UTC)
+        past_event = Event(
+            event_type=EventType.FOMC,
+            scheduled_at=now - timedelta(hours=1),
+        )
+        cal = EventCalendar(events=[past_event])
+
+        strat, model = self._make_strategy(event_calendar=cal)
+        model.predict_full.return_value = {"probability": 0.70, "confidence": 0.7}
+        md, ob = self._md_and_ob()
+
+        signals = await strat.on_market_data("KXBTC-260220-T95000", md, ob)
+        assert len(signals) == 0
+
+    async def test_event_cooldown_expired_allows_signal(self):
+        """Event beyond cooldown_hours allows normal signal."""
+        from datetime import UTC, datetime, timedelta
+
+        from sibyl.domains.shared.event_engine import Event, EventCalendar, EventType
+
+        # Event occurred 3 hours ago (outside 2h cooldown)
+        now = datetime.now(UTC)
+        past_event = Event(
+            event_type=EventType.FOMC,
+            scheduled_at=now - timedelta(hours=3),
+        )
+        cal = EventCalendar(events=[past_event])
+
+        strat, model = self._make_strategy(event_calendar=cal)
+        model.predict_full.return_value = {"probability": 0.70, "confidence": 0.7}
+        md, ob = self._md_and_ob()
+
+        signals = await strat.on_market_data("KXBTC-260220-T95000", md, ob)
+        assert len(signals) == 1
+        assert signals[0].side == Side.YES
+
+    async def test_event_approach_boosts_edge(self):
+        """Upcoming event within approach_hours boosts effective edge."""
+        from datetime import UTC, datetime, timedelta
+
+        from sibyl.domains.shared.event_engine import Event, EventCalendar, EventType
+
+        # Event in 2 hours (within 4h approach window)
+        now = datetime.now(UTC)
+        future_event = Event(
+            event_type=EventType.CPI,
+            scheduled_at=now + timedelta(hours=2),
+        )
+        cal = EventCalendar(events=[future_event])
+
+        strat, model = self._make_strategy(event_calendar=cal)
+        model.predict_full.return_value = {"probability": 0.70, "confidence": 0.7}
+        md, ob = self._md_and_ob()
+
+        signals = await strat.on_market_data("KXBTC-260220-T95000", md, ob)
+        assert len(signals) == 1
+        sig = signals[0]
+        # Edge should be boosted above the raw 20 cents
+        assert sig.edge_cents >= 20
+        assert sig.metadata.get("event_type") == "cpi"
+        assert sig.metadata.get("event_boost") is not None
+        assert sig.metadata["event_boost"] > 1.0
+
+    async def test_event_approach_no_effect_when_disabled(self):
+        """use_event_scaling=False means no event effects even with calendar."""
+        from datetime import UTC, datetime, timedelta
+
+        from sibyl.domains.shared.event_engine import Event, EventCalendar, EventType
+
+        now = datetime.now(UTC)
+        past_event = Event(
+            event_type=EventType.FOMC,
+            scheduled_at=now - timedelta(hours=1),
+        )
+        cal = EventCalendar(events=[past_event])
+
+        strat, model = self._make_strategy(
+            event_calendar=cal,
+            use_event_scaling=False,
+        )
+        model.predict_full.return_value = {"probability": 0.70, "confidence": 0.7}
+        md, ob = self._md_and_ob()
+
+        # With event scaling disabled, the recent event should not block
+        signals = await strat.on_market_data("KXBTC-260220-T95000", md, ob)
+        assert len(signals) == 1
+
+    async def test_event_type_multiplier_applied(self):
+        """Per-type multiplier from event_edge_multipliers is applied."""
+        from datetime import UTC, datetime, timedelta
+
+        from sibyl.domains.shared.event_engine import Event, EventCalendar, EventType
+
+        now = datetime.now(UTC)
+        future_event = Event(
+            event_type=EventType.FOMC,
+            scheduled_at=now + timedelta(hours=2),
+        )
+        cal = EventCalendar(events=[future_event])
+
+        # FOMC gets 1.5x multiplier on top of approach boost
+        strat, model = self._make_strategy(
+            event_calendar=cal,
+            event_edge_multipliers={"fomc": 1.5, "cpi": 1.3},
+        )
+        model.predict_full.return_value = {"probability": 0.70, "confidence": 0.7}
+        md, ob = self._md_and_ob()
+
+        signals = await strat.on_market_data("KXBTC-260220-T95000", md, ob)
+        assert len(signals) == 1
+        sig = signals[0]
+        # The boost should include the FOMC type multiplier
+        assert sig.metadata.get("event_boost") is not None
+        boost = sig.metadata["event_boost"]
+        # Without type multiplier: 1.0 + 0.2 * (1 - 2/4) = 1.10
+        # With FOMC 1.5x: 1.10 * 1.5 = 1.65
+        assert boost > 1.1  # Must be above base approach boost
+
+    async def test_event_metadata_in_signal(self):
+        """Signal metadata contains event-related fields."""
+        from datetime import UTC, datetime, timedelta
+
+        from sibyl.domains.shared.event_engine import Event, EventCalendar, EventType
+
+        now = datetime.now(UTC)
+        future_event = Event(
+            event_type=EventType.GDP,
+            scheduled_at=now + timedelta(hours=1),
+        )
+        cal = EventCalendar(events=[future_event])
+
+        strat, model = self._make_strategy(event_calendar=cal)
+        model.predict_full.return_value = {"probability": 0.70, "confidence": 0.7}
+        md, ob = self._md_and_ob()
+
+        signals = await strat.on_market_data("KXBTC-260220-T95000", md, ob)
+        assert len(signals) == 1
+        meta = signals[0].metadata
+        assert meta["event_type"] == "gdp"
+        assert "event_hours_until" in meta
+        assert "event_boost" in meta
+        assert "pre_event_edge" in meta
+
+    async def test_no_event_calendar_no_effect(self):
+        """event_calendar=None means no event effects even if enabled."""
+        strat, model = self._make_strategy(
+            event_calendar=None,
+            use_event_scaling=True,
+        )
+        model.predict_full.return_value = {"probability": 0.70, "confidence": 0.7}
+        md, ob = self._md_and_ob()
+
+        signals = await strat.on_market_data("KXBTC-260220-T95000", md, ob)
+        assert len(signals) == 1
+        # No event metadata should be present
+        assert "event_type" not in signals[0].metadata
+        assert "event_cooldown" not in signals[0].metadata
+
+    async def test_event_cooldown_does_not_block_exits(self):
+        """Cooldown should NOT block exit signals — exits bypass event cooldown."""
+        from datetime import UTC, datetime, timedelta
+
+        from sibyl.domains.shared.event_engine import Event, EventCalendar, EventType
+
+        # Event occurred 1 hour ago (within 2h cooldown)
+        now = datetime.now(UTC)
+        past_event = Event(
+            event_type=EventType.FOMC,
+            scheduled_at=now - timedelta(hours=1),
+        )
+        cal = EventCalendar(events=[past_event])
+
+        strat, model = self._make_strategy(event_calendar=cal)
+        # Edge reversed: model says 40% vs 50% market → should exit YES position
+        model.predict_full.return_value = {"probability": 0.40, "confidence": 0.7}
+
+        pos = Position(
+            contract_id="KXBTC-260220-T95000",
+            side=Side.YES,
+            quantity=10,
+            avg_entry_cents=50,
+        )
+        md, ob = self._md_and_ob()
+
+        signals = await strat.on_market_data(
+            "KXBTC-260220-T95000", md, ob, positions=[pos],
+        )
+        # Exit should fire despite event cooldown (exits happen before cooldown check)
+        assert len(signals) == 1
+        assert signals[0].side == Side.NO  # Selling YES = buying NO
+        assert signals[0].quantity == 10
