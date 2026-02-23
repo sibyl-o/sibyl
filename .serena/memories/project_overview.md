@@ -84,7 +84,7 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 | `src/sibyl/monitoring/report.py` | Performance reporting: checkpoint + trade log → summary stats |
 | `src/sibyl/models/` | Local model registry: JSON-backed catalog, lifecycle management (production/staging/deprecated/experimental) |
 | `src/sibyl/integrations/` | Optional integrations: MLflow tracking, DuckDB analytics, Prefect workflows |
-| `deploy/` | Production deploy: systemd units, post-receive hook, bootstraps (full + crypto-only + Debian), PG tuning (20 files) |
+| `deploy/` | Production deploy: systemd units, post-receive hook, bootstraps (full + crypto-only + Debian), PG tuning (21 files) |
 
 ## Database (NFL Domain)
 - PostgreSQL on localhost:5544, database `devdb01`
@@ -110,7 +110,7 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 - Auto-settlement: `_contract_settler` callback settles expired contracts at intrinsic value (side-aware, FIFO avg entry)
 
 ## Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D8)
-- 230 source files (220 Python + 7 R + 3 SQL) + 20 deploy files (in deploy/)
+- 230 source files (220 Python + 7 R + 3 SQL) + 21 deploy files (in deploy/)
 - ~61K LOC src, ~59.9K LOC tests
 - 4115 unit tests + 50 integration tests (all passing, 2 pre-existing HMM failures, 3 skipped)
 - ruff: 0 errors

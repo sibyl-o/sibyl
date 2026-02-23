@@ -3,7 +3,7 @@
 ## Last Completed: D8 — Research Quick Wins (2026-02-22)
 
 ### What was built
-Implemented 3 independent research registry items, moving registry from 28/38 → 31/38 implemented.
+Implemented 3 independent research registry items, moving registry from 28→31 implemented (total now 60).
 
 1. **Target Permutation Feature Test** (`domains/shared/feature_testing.py`): Trains XGBoost on permuted targets to build null distribution of feature importances, computes per-feature p-values. `target_permutation_test()` returns `PermutationResult` with `significant`/`insignificant` properties. Wired into crypto trainer as opt-in `use_target_permutation=True`.
 
@@ -33,7 +33,7 @@ Implemented 3 independent research registry items, moving registry from 28/38 �
 
 ### Natural next steps (not committed to)
 - Train crypto v7 with conformal + CatBoost stacker + Wasserstein-Kelly artifacts
-- Remaining P3/P4 research items (7 proposed: stacking-ensemble, tabpfn-ensemble, regime-moe, tail-gan, drawdown-prediction, ppo-strategy-tuning, tft-crypto)
+- Remaining P3/P4 research items (29 proposed across 12 categories — see research/registry.json)
 - Wire SHAPMonitor into FeatureHealthChecker or AlertManager
 - End-to-end paper trading validation with new risk/allocation stack
 - Wire `configure_logging()` into `train`, `backtest`, `calibrate` commands
