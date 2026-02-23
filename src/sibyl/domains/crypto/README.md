@@ -2,18 +2,20 @@
 
 BTC/ETH binary price contracts on Kalshi and Polymarket. The most complex domain: ML ensemble + Black-Scholes fallback + options-implied probability, parquet-based data pipeline, cross-exchange arbitrage matching.
 
-## Model Performance (v6)
+## Model Performance
 
-| Metric | Value |
-|--------|-------|
-| Accuracy | 80.78% |
-| AUC | 0.893 |
-| Total features | 80 (extractor) |
-| Surviving features | 36 (after pruning) |
-| Calibration | Platt + Beta + Venn-ABERS |
-| Ensemble | Diverse: XGBoost x3 + LightGBM + CatBoost |
-| Stacking | DirichletStacker (ML + BS + options-implied) |
-| Meta-labeler | 2nd-level XGBoost (12 meta-features) |
+| Metric | v6 (production) | v7 (experimental) |
+|--------|:---------------:|:-----------------:|
+| Accuracy | **80.78%** | 76.66% |
+| AUC | **0.893** | 0.890 |
+| Total features | 80 | 80 |
+| Surviving features | 36 | 44 |
+| PBO | -- | 0.857 |
+| Calibration | Platt + Beta + Venn-ABERS | Platt + Beta + Venn-ABERS |
+| Ensemble | XGBoost x3 + LightGBM + CatBoost | XGBoost x3 + LightGBM + CatBoost |
+| Stacking | DirichletStacker (ML + BS + options-implied) | DirichletStacker + CatBoostMetaStacker |
+| Meta-labeler | 2nd-level XGBoost (12 meta-features) | 2nd-level XGBoost (12 meta-features) |
+| Status | Production | A/B testing vs v6 |
 
 ### Prediction Pipeline
 

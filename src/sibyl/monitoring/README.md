@@ -182,6 +182,50 @@ monitor = SHAPMonitor.load_reference("models/crypto_v6/shap_reference.npz")
 
 Uses XGBoost native `pred_contribs` API when available (fast, no shap version issues), falls back to `shap.TreeExplainer`.
 
+## Paper Monitor Engine
+
+Autonomous paper trading monitor that runs on a 30-minute timer cycle: **collect** trade metrics via DuckDB → **evaluate** against thresholds → **execute** parameter adjustments.
+
+### Cycle
+
+```
+  collect()                    evaluate()                execute()
+  ─────────                    ──────────                ─────────
+  DuckDB JSONL query     →    Check win rate,     →    Adjust min_edge,
+  (signals, fills,             edge, drawdown,          kelly_cap via
+   settlements)                consecutive losses       ConfigAdjuster
+```
+
+### Thresholds
+
+| Check | Threshold | Action |
+|-------|-----------|--------|
+| Low win rate | < 40% (50+ trades) | Raise min_edge by 1¢ |
+| Negative edge | mean edge < 0 | Raise min_edge by 2¢ |
+| Excessive drawdown | > 8% of bankroll | Lower kelly_cap by 0.02 |
+| Consecutive losses | > 5 | Lower kelly_cap by 0.01 |
+
+### CLI
+
+```bash
+sibyl monitor check --config configs/paper_crypto.toml           # Run one cycle
+sibyl monitor check --dry-run --config configs/paper_crypto.toml # Preview only
+sibyl monitor status --config configs/paper_crypto.toml          # Show current overrides
+sibyl monitor reset --config configs/paper_crypto.toml           # Reset to defaults
+sibyl monitor history --config configs/paper_crypto.toml         # Show adjustment log
+```
+
+## Config Adjuster
+
+JSON sidecar (`config_overrides.json`) for autonomous parameter tuning with bounded ranges:
+
+| Parameter | Floor | Ceiling | Default |
+|-----------|-------|---------|---------|
+| `min_edge` | 3¢ | 15¢ | 8¢ |
+| `kelly_cap` | 0.02 | 0.25 | 0.15 |
+
+Each adjustment is logged with timestamp, direction, old/new value, and reason. The `reset()` method restores defaults.
+
 ## Performance Report
 
 Reads PnL checkpoint (JSON) and trade logs (JSONL) to produce session summaries:

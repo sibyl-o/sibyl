@@ -78,12 +78,16 @@ All bootstraps:
 
 ## Systemd Units
 
-9 units across 3 categories:
+12 units across 4 categories:
 
 | Unit | Type | Schedule | Purpose |
 |------|------|----------|---------|
 | `sibyl-trader.service` | notify | always-on | Main trading loop (Arch, watchdog=60s) |
 | `sibyl-trader-debian.service` | notify | always-on | Main trading loop (Debian variant) |
+| `sibyl-paper-crypto.service` | notify | always-on | Crypto paper trading (v6 default) |
+| `sibyl-paper-crypto-v7.service` | notify | always-on | Crypto paper trading (v7 A/B experiment) |
+| `sibyl-monitor.service` | oneshot | timer-triggered | Paper trading monitor (collect→evaluate→execute) |
+| `sibyl-monitor.timer` | timer | `*:0/30` | Every 30 minutes (autonomous parameter tuning) |
 | `sibyl-train.service` | oneshot | timer-triggered | NFL model retraining |
 | `sibyl-train.timer` | timer | `Tue 04:00` | Weekly Tuesday retrain trigger |
 | `sibyl-ingest-odds.service` | oneshot | timer-triggered | NFL odds ingestion |

@@ -1,53 +1,54 @@
 # Session Handoff
 
-## Last Completed: D9 — Paper Trading Readiness + Autonomous Monitor (2026-02-23)
+## Last Completed: D9p2 — CLI Flag Wiring + Crypto v7 Training + A/B Paper Trading (2026-02-23)
 
 ### What was built
-1. **CostModel wired into edge calculation** — `DirectionalStrategy` now computes `net_edge = gross_edge - round_trip_cost_cents` using `CostModel` (KALSHI_COSTS preset). Signals gated on net edge, not gross. Both logged in signal metadata.
+1. **CLI train flags** — exposed `--boruta`, `--denoise`, `--pbo`, `--target-perm` on `sibyl train` command, wired through `_train_crypto()` → `trainer.train()` via `train_kwargs` dict (eliminated duplicate arg lists for MLflow/non-MLflow paths).
 
-2. **PaperMonitorEngine** — autonomous monitoring system (`src/sibyl/monitoring/paper_monitor.py`, ~500 LOC). Collects readings from JSONL trade logs via LogQueryEngine (DuckDB), evaluates 5 rules (daily_loss_limit, low_accuracy, consecutive_losses, calibration_drift, kill_switch_active), executes parameter adjustments via ConfigAdjuster.
+2. **CLI fetch-data extensions** — exposed `--onchain` (Blockchain.com), `--defi` (DeFi Llama), `--options` (Deribit), `--all` (convenience flag) on `sibyl fetch-data`. Added fetch blocks with proper `await close()` on all three new fetchers.
 
-3. **ConfigAdjuster** — JSON sidecar override system (`src/sibyl/monitoring/config_adjuster.py`, ~110 LOC). Writes `data/monitor_overrides.json` with bounded auto-adjustments: min_edge_cents [3, 15], kelly_fraction_cap [0.02, 0.25]. Factory loads overrides on startup, patching TOML config.
+3. **CLI backtest `--cost`** — exposed `--cost` (round-trip cost in cents) on `sibyl backtest`, wired through `_backtest_crypto()` → `backtester.run(cost_per_round_trip_cents=cost)`.
 
-4. **Backtest cost model fix** — `_kelly_roi()` in `backtest.py` now uses BS baseline probability as market price proxy (not fixed 50¢) and deducts `cost_per_round_trip_cents` (default 4¢) from each bet's P&L.
+4. **Data refresh** — refreshed all 26 parquet files: OHLCV (BTC/ETH 1d+1h), derivatives (funding), IV, 9 FRED macro series, Fear & Greed, 4 on-chain metrics, stablecoin supply, TVL, options chains (BTC/ETH).
 
-5. **Monitor CLI** — `sibyl monitor` Typer subgroup with 4 commands: `check` (run one cycle, supports `--dry-run`), `status` (current overrides + last cycle), `reset` (clear all overrides), `history` (query experiment log).
+5. **Crypto v7 training** — trained with full advanced stack: diverse ensemble (XGB×3 + LightGBM + CatBoost), hyperparameter tuning, beta calibration, Venn-ABERS, DirichletStacker, CatBoostMetaStacker, conformal predictor. 44 features (80→44 pruned). Boruta fell back to threshold pruning (SHAP/XGBoost base_score version mismatch). PBO=0.857 (high overfit risk).
 
-6. **MonitorConfig** — new dataclass in `src/sibyl/config/schema.py` with bounds, paths, cooldown settings. Loaded via TOML `[monitor]` section.
+6. **v7 validation** — backtest with 4¢ cost: Kelly ROI -100% (model doesn't beat market baseline). Calibration audit: ECE=0.040, reliability=0.0019, 8/10 buckets well-calibrated, 2 underconfident. v6 still wins on accuracy (+4.1pp), Brier (-0.026).
 
-7. **Config updates** — `paper_crypto.toml`: model_dir→crypto_v7, min_edge_cents=8, enforce_feature_health=true, use_meta_labeling=true, use_wasserstein_kelly=true, [monitor] section.
+7. **A/B paper trading setup** — created `paper_crypto_v6.toml` (control) and `paper_crypto_v7.toml` (experiment) with fully isolated state: separate checkpoints, log dirs, monitor overrides, experiment logs. Default `paper_crypto.toml` reverted to v6.
 
-8. **3 systemd units** — `deploy/systemd/sibyl-paper-crypto.service` (Type=notify, WatchdogSec=60), `sibyl-monitor.service` (oneshot), `sibyl-monitor.timer` (30-min, persistent).
+8. **Systemd unit** — `sibyl-paper-crypto-v7.service` for v7 A/B experiment alongside existing v6 paper trading service.
 
-### Files created (6)
-- `src/sibyl/monitoring/config_adjuster.py` — ConfigAdjuster
-- `src/sibyl/monitoring/paper_monitor.py` — PaperMonitorEngine, MonitorReading, RuleResult, CycleResult
-- `deploy/systemd/sibyl-paper-crypto.service` — paper trading service
-- `deploy/systemd/sibyl-monitor.service` — monitor oneshot
-- `deploy/systemd/sibyl-monitor.timer` — 30-min timer
-- `tests/unit/test_d9_paper_monitor.py` — 38 tests
+### Files created (4)
+- `configs/paper_crypto_v6.toml` — v6 A/B control config
+- `configs/paper_crypto_v7.toml` — v7 A/B experiment config
+- `deploy/systemd/sibyl-paper-crypto-v7.service` — v7 systemd unit
+- `models/crypto_v7/` — 22 model artifacts (5 ensemble models, calibrators, stackers, conformal)
 
-### Files modified (7)
-- `src/sibyl/trading/directional.py` — CostModel integration, net edge calculation
-- `src/sibyl/domains/crypto/backtest.py` — cost-aware Kelly ROI, BS baseline market proxy
-- `configs/paper_crypto.toml` — v7 model, cost-aware config, monitor section
-- `src/sibyl/config/schema.py` — MonitorConfig dataclass
-- `src/sibyl/config/loader.py` — MonitorConfig loading
-- `src/sibyl/cli/__init__.py` — monitor subgroup (check/status/reset/history)
-- `src/sibyl/cli/factory.py` — KALSHI_COSTS wiring, monitor override loading
+### Files modified (3)
+- `src/sibyl/cli/__init__.py` — 4 train flags, 3 fetch-data sources + --all, --cost backtest param, fetcher close() calls
+- `configs/paper_crypto.toml` — model_dir reverted from crypto_v7 to crypto_v6
+- `models/registry.json` — crypto_v7 entry (experimental status)
 
 ### Current state
 - Branch: `main`, all merged
 - 4153 unit tests (all passing), 50 integration (50 deselected by default)
-- 232 source files (222 Python + 7 R + 3 SQL) + 24 deploy files
-- ~61K LOC src, ~60K LOC tests
+- 232 source files (222 Python + 7 R + 3 SQL) + 27 deploy files
+- ~62K LOC src, ~60K LOC tests
 - Research registry: 31/60 implemented, 29 proposed across 12 categories
+- Trained models: NFL v3 (production), Crypto v6 (production), Crypto v7 (experimental A/B)
 - ruff: 0 errors
 
+### Key findings
+- **v7 doesn't beat v6**: lower accuracy (76.7% vs 80.8%), similar AUC (0.890 vs 0.893), higher PBO (0.857)
+- **Kelly ROI -100%**: model can't beat market baseline with 4¢ round-trip cost
+- **Boruta/SHAP incompatibility**: shap 0.49.1 + xgboost base_score bracket format causes ValueError; falls back to gain-based pruning
+- **OI endpoints down**: OKX 404, Bybit 403 for open interest history
+- **Paper trading works**: generates contracts, produces signals, risk gates function, graceful SIGTERM with checkpoint save. Feature health blocks expected (needs aligned hourly data pipeline)
+
 ### Natural next steps (not committed to)
-- **Step 2**: Retrain crypto model as v7 with full research stack (diverse ensemble, beta cal, Venn-ABERS, DirichletStacker, BorutaSHAP, denoising, CPCV PBO)
-- **Step 3**: Refresh parquet data (OHLCV, derivatives, IV, macro, fear & greed, on-chain, DeFi, options)
-- **Step 6**: Run validation (walk-forward backtest with cost-adjusted Kelly, CPCV PBO < 0.50, calibration audit)
-- **Step 9**: Launch paper trading + enable monitor timer (flywheel: trade → monitor → adjust → trade)
-- Implement P3 Tier 1 research items (10 LOW-effort, highest impact)
+- Run A/B paper trading (tmux on laptop until mini PC arrives, not 24/7)
+- Fix Boruta/SHAP compatibility (pin shap version or use XGBoost native TreeSHAP)
+- Investigate alternative OI data sources (Coinglass, Glassnode)
 - Wire `configure_logging()` into `train`, `backtest`, `calibrate` commands
+- Implement P3 Tier 1 research items (10 LOW-effort, highest impact)

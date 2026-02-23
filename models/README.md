@@ -5,11 +5,11 @@ Local model registry for Sibyl's prediction models. 8 trained models across 2 do
 ## Status at a Glance
 
 ```
-  2 Production    ██████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  25%
-  1 Experimental  ███░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  12%
-  5 Deprecated    ████████████████████░░░░░░░░░░░░░░░░░░░░  63%
+  2 Production    █████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  22%
+  2 Experimental  █████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  22%
+  5 Deprecated    ██████████████████░░░░░░░░░░░░░░░░░░░░░░  56%
   ─────────────────────────────────────────────────────────
-  8 Total Models   2 domains (crypto, NFL), 4 status levels
+  9 Total Models   2 domains (crypto, NFL), 4 status levels
 ```
 
 ## Production Models
@@ -43,8 +43,10 @@ graph LR
     v3 --> v4["v4\n53 features\n79.4% acc\n(regressed)"]:::dead
     v3 --> v5["v5\n33 features\n80.8% acc\n(pruned)"]:::dep
     v5 --> v6["v6\n36 features\n80.8% acc"]:::prod
+    v6 --> v7["v7\n44 features\n76.7% acc\n(A/B testing)"]:::exp
 
     classDef prod fill:#2d6a4f,stroke:#1b4332,color:#d8f3dc
+    classDef exp fill:#92400e,stroke:#78350f,color:#fde68a
     classDef dep fill:#374151,stroke:#4b5563,color:#9ca3af
     classDef dead fill:#7f1d1d,stroke:#991b1b,color:#fca5a5
 ```
@@ -52,8 +54,8 @@ graph LR
 ```
   v1 ──▶ v2 ──▶ v3 ──▶ v4 (dead end: Fear & Greed was noisy)
                   │
-                  └──▶ v5 ──▶ v6 [PRODUCTION]
-                       (pruned)  (+ microstructure)
+                  └──▶ v5 ──▶ v6 [PRODUCTION] ──▶ v7 [EXPERIMENTAL]
+                       (pruned)  (+ microstructure)    (+ on-chain/DeFi/options, A/B test)
 ```
 
 | Version | Features | Accuracy | AUC | Brier | What Changed |
@@ -64,6 +66,7 @@ graph LR
 | v4 | 53 | 79.37% | 0.883 | 0.145 | + Fear & Greed (regressed) |
 | v5 | 33 | 80.78% | 0.892 | 0.134 | Tuned + pruned (depth=5, gamma=0.5) |
 | **v6** | **36** | **80.78%** | **0.893** | **0.133** | + IBS, skewness, SMA cross |
+| v7 | 44 | 76.66% | 0.890 | 0.159 | + on-chain/DeFi/options data, diverse ensemble, PBO=0.857 |
 
 ### NFL Model Lineage
 

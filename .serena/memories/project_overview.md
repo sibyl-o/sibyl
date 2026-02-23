@@ -110,15 +110,15 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 - Auto-settlement: `_contract_settler` callback settles expired contracts at intrinsic value (side-aware, FIFO avg entry)
 
 ## Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D9)
-- 232 source files (222 Python + 7 R + 3 SQL) + 24 deploy files (in deploy/)
-- ~61K LOC src, ~59.9K LOC tests
+- 232 source files (222 Python + 7 R + 3 SQL) + 27 deploy files (in deploy/)
+- ~62K LOC src, ~60K LOC tests
 - 4153 unit tests + 50 integration tests (all passing, 50 deselected)
 - ruff: 0 errors
 - 6 domains: NFL (19 tables + 1 view, XGBoost), Crypto (BS + diverse ensemble [XGB+LGB+CB] + Platt + Beta + DirichletStacker + MetaLabeler + HMM regime + options-implied 3rd expert, parquet), Economics (rule-based, FRED), MLB (6 tables, XGBoost, ~80 features), NHL (5 tables, XGBoost, ~80+ features), Weather (bias-corrected GFS, normal CDF, Open-Meteo + NWS)
 - Research registry: 60 ML enhancement items (31 implemented, 29 proposed) across 4 priority phases and 12 categories, `sibyl research` CLI
-- Trained models: NFL v3 (418 features, 61.8% win acc, 0.661 AUC), Crypto v6 (36 features, 80.78% acc, 0.893 AUC)
+- Trained models: NFL v3 (418 features, 61.8% win acc, 0.661 AUC), Crypto v6 (36 features, 80.78% acc, 0.893 AUC) — production; Crypto v7 (44 features, 76.7% acc, 0.890 AUC) — experimental A/B
 - Correlation-aware Kelly sizing, FIFO mark-to-market P&L, signal immutability
-- Production deploy infra: 12 systemd units, post-receive hook, bootstraps (full + crypto-only + Debian), PG tuning
+- Production deploy infra: 13 systemd units, post-receive hook, bootstraps (full + crypto-only + Debian), PG tuning
 - Crypto deploy: service decoupled from PG, config.paper-crypto.toml, bootstrap-crypto.sh (no PG/R/NFL)
 - Console output: BUY YES/NO labels, fills/positions in header, contextual no-signal messages
 - Production hardening: contract auto-rotation, PnL checkpointing, zero-signal alerts, shutdown order cancel
@@ -160,5 +160,6 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 - **Session D6**: Risk hierarchy hardening — exception boundaries in RiskManager.check_signal() (fail-closed Layers 1-5, fail-open Layer 6 DriftGate), config validation (__post_init__) for TailRiskConfig/LiquidityConfig/LimitConfig/HealthConfig, single signal copy, sub-results (cvar_result/drift_result) on RiskCheckResult, monotonic clock for health cache TTL, docstring fixes, README architecture diagrams, CI test fixes. +48 tests.
 - **Session D8**: Research quick wins — target permutation feature test (domains/shared/feature_testing.py, statistically principled p-value feature pruning via null distribution), Wasserstein-Kelly DRO sizing (trading/wasserstein_kelly.py, L1 Wasserstein worst-case Kelly, radius from Venn-ABERS/ensemble_std), SHAP drift monitoring (monitoring/shap_monitor.py, per-feature KS test on SHAP value distributions). Wired into crypto trainer + DirectionalStrategy. Registry 28→31 implemented. +34 tests.
 - **Session D9**: Paper trading readiness — CostModel wired into DirectionalStrategy edge calculation (net_edge = gross - round_trip_cost), PaperMonitorEngine (autonomous collect→evaluate→execute cycle over JSONL trade logs via DuckDB, 5 rules: daily_loss/accuracy/consecutive_losses/calibration_drift/kill_switch), ConfigAdjuster (JSON override sidecar, bounded auto-adjustments min_edge [3,15] / kelly_cap [0.02,0.25]), backtest Kelly ROI fix (BS baseline market proxy, cost deduction), `sibyl monitor` CLI subgroup (check/status/reset/history), MonitorConfig schema, KALSHI_COSTS wired into factory, 3 systemd units (paper-crypto service, monitor oneshot, 30-min timer). +38 tests.
+- **Session D9p2**: CLI flag wiring + crypto v7 + A/B paper trading — expose --boruta/--denoise/--pbo/--target-perm on `sibyl train`, --onchain/--defi/--options/--all on `sibyl fetch-data`, --cost on `sibyl backtest`; refresh 26 parquet data files; train crypto v7 (44 features, 76.7% acc, 0.890 AUC, PBO=0.857, diverse ensemble XGB×3+LGB+CB); A/B configs (paper_crypto_v6.toml/v7.toml); systemd unit for v7 experiment.
 - **Session D7**: Integration test audit — fix 2 mypy-induced test regressions (PnLTracker._auxiliary init, _strategy_selector hasattr→is None), 5 crypto trainer integration tests (storage-backend-agnostic, real parquet), pytest-timeout + asyncio.wait_for flakiness hardening, MC threshold 15→12, reclassify 13 tests integration→unit (settlement + risk stress), refactor conftest DB skip. +5 integration, +13 reclassified.
 - **Session D4**: Domain plugin audit — DomainRegistry routing hardened: try/except per parser (one bad parser no longer crashes all routing), parse() fallthrough on can_handle=True+parse=None, model load failure cached as None sentinel (prevents infinite retry), None/empty contract_id guard, exception-safe unload_all/configure_all, status() diagnostics. TTLCache utility (src/sibyl/cache.py, ~55 LOC generic monotonic-clock cache). +38 tests (25 registry audit + 13 cache).
