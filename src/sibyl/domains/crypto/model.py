@@ -77,6 +77,8 @@ class CryptoPredictionModel(PredictionModel):
         self._meta_labeler: Any = None
         self._conformal: Any = None
         self._catboost_stacker: Any = None
+        self._regime_moe_stacker: Any = None
+        self._regime_conformal: Any = None
         self.calibration_tracker: BayesianCalibrationTracker | None = None
 
     def load(self) -> None:
@@ -215,6 +217,47 @@ class CryptoPredictionModel(PredictionModel):
                 else:
                     self._catboost_stacker = None
 
+                # Load Regime-MOE stacker if available (preferred over global CatBoost)
+                regime_moe_dir = Path(self._model_dir) / "regime_moe"
+                regime_moe_config_path = regime_moe_dir / "regime_moe_config.json"
+                if regime_moe_config_path.exists():
+                    try:
+                        from sibyl.learning.regime_moe_stacker import (
+                            RegimeMOEStacker,
+                        )
+                        self._regime_moe_stacker = RegimeMOEStacker.load(
+                            Path(self._model_dir) / "regime_moe",
+                        )
+                        logger.info(
+                            "Regime-MOE stacker loaded (%d regime specialists)",
+                            len(self._regime_moe_stacker.regime_stackers),
+                        )
+                    except ImportError:
+                        logger.debug("catboost not installed, skipping regime-MOE stacker")
+                        self._regime_moe_stacker = None
+                else:
+                    self._regime_moe_stacker = None
+
+                # Load Regime conformal predictor if available (preferred over global conformal)
+                regime_conformal_path = Path(self._model_dir) / "regime_conformal.json"
+                if regime_conformal_path.exists():
+                    try:
+                        from sibyl.learning.conformal_prediction import (
+                            RegimeConformalPredictor,
+                        )
+                        self._regime_conformal = RegimeConformalPredictor.load(
+                            regime_conformal_path,
+                        )
+                        logger.info(
+                            "Regime conformal loaded (%d regime predictors)",
+                            len(self._regime_conformal.regime_predictors),
+                        )
+                    except Exception:
+                        logger.debug("Regime conformal load failed", exc_info=True)
+                        self._regime_conformal = None
+                else:
+                    self._regime_conformal = None
+
                 logger.info(
                     "Crypto ML model loaded from %s (%d features)",
                     self._model_dir, len(self._feature_names),
@@ -243,6 +286,8 @@ class CryptoPredictionModel(PredictionModel):
         self._meta_labeler = None
         self._conformal = None
         self._catboost_stacker = None
+        self._regime_moe_stacker = None
+        self._regime_conformal = None
 
     @property
     def meta_labeler(self) -> Any:
@@ -304,10 +349,13 @@ class CryptoPredictionModel(PredictionModel):
                         abs(options_prob - ml_prob) * 100, 2,
                     )
 
-                # Prefer CatBoost meta-stacker over DirichletStacker
+                # Prefer Regime-MOE > global CatBoost > DirichletStacker
                 if (
                     self._catboost_stacker is not None
                     and self._catboost_stacker.fitted
+                ) or (
+                    self._regime_moe_stacker is not None
+                    and self._regime_moe_stacker.fitted
                 ):
                     from sibyl.learning.catboost_stacker import (
                         CatBoostMetaStacker,
@@ -317,14 +365,23 @@ class CryptoPredictionModel(PredictionModel):
                         ml_prob, bs_prob, options_prob, result,
                     )
                     try:
-                        combined = self._catboost_stacker.predict(meta_feats)
-                        result["probability"] = combined
-                        result["model_type"] = "crypto_ml_catboost_stacked"
+                        # Regime-MOE routes to per-regime specialist
+                        if (
+                            self._regime_moe_stacker is not None
+                            and self._regime_moe_stacker.fitted
+                        ):
+                            combined = self._regime_moe_stacker.predict(meta_feats)
+                            result["probability"] = combined
+                            result["model_type"] = "crypto_ml_regime_moe_stacked"
+                        else:
+                            combined = self._catboost_stacker.predict(meta_feats)
+                            result["probability"] = combined
+                            result["model_type"] = "crypto_ml_catboost_stacked"
                         result["ml_prob"] = ml_prob
                         result["bs_prob"] = bs_prob
                     except Exception:
                         logger.debug(
-                            "CatBoost stacker failed, falling back",
+                            "CatBoost/MOE stacker failed, falling back",
                             exc_info=True,
                         )
                         # Fall through to Dirichlet stacker below
@@ -427,10 +484,21 @@ class CryptoPredictionModel(PredictionModel):
             except Exception:
                 logger.debug("Venn-ABERS interval failed", exc_info=True)
 
-        # Split conformal prediction interval (complements Venn-ABERS)
+        # Conformal prediction interval: regime-aware > global > none
         conformal_lower = None
         conformal_upper = None
-        if self._conformal is not None:
+        hmm_regime_val = features.get("hmm_regime")
+        regime_int = None
+        is_nan = isinstance(hmm_regime_val, float) and math.isnan(hmm_regime_val)
+        if hmm_regime_val is not None and not is_nan:
+            regime_int = int(hmm_regime_val)
+        if self._regime_conformal is not None and self._regime_conformal.fitted:
+            try:
+                ci = self._regime_conformal.predict_interval(prob, regime=regime_int)
+                conformal_lower, conformal_upper = ci.lower, ci.upper
+            except Exception:
+                logger.debug("Regime conformal interval failed", exc_info=True)
+        elif self._conformal is not None:
             try:
                 ci = self._conformal.predict_interval(prob)
                 conformal_lower, conformal_upper = ci.lower, ci.upper

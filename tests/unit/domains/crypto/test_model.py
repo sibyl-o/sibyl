@@ -562,3 +562,21 @@ class TestPlattCalibration:
         model = CryptoPredictionModel(model_dir=str(tmp_path))
         model.load()
         assert model._platt is None  # No platt.json → no calibration
+
+
+class TestRegimeMOERouting:
+    """Test regime-MOE and regime-conformal routing in predict_full."""
+
+    def test_regime_moe_stacker_init_none(self, model):
+        """Default model has no regime-MOE stacker."""
+        assert model._regime_moe_stacker is None
+
+    def test_regime_conformal_init_none(self, model):
+        """Default model has no regime conformal predictor."""
+        assert model._regime_conformal is None
+
+    def test_unload_clears_regime_fields(self, model):
+        """Unload should clear regime-MOE and regime-conformal."""
+        model.unload()
+        assert model._regime_moe_stacker is None
+        assert model._regime_conformal is None

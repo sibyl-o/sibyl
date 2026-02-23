@@ -242,3 +242,73 @@ class TestPersistence:
         meta = json.loads(meta_path.read_text())
         assert meta["type"] == "catboost_meta_stacker"
         assert "features" in meta
+
+
+# ── Custom feature_names ─────────────────────────────────────────────
+
+
+class TestCustomFeatureNames:
+    def test_custom_feature_names_fit_predict(self):
+        """CatBoostMetaStacker should accept a custom feature subset."""
+        custom = ["ml_prob", "bs_prob", "vol"]
+        rng = np.random.RandomState(42)
+        n = 100
+        df = pd.DataFrame({
+            "ml_prob": rng.rand(n),
+            "bs_prob": rng.rand(n),
+            "vol": rng.rand(n) * 0.5 + 0.3,
+        })
+        labels = rng.randint(0, 2, n)
+        stacker = CatBoostMetaStacker(n_estimators=50, feature_names=custom)
+        stacker.fit(df, labels)
+        assert stacker.fitted
+
+        prob = stacker.predict({"ml_prob": 0.7, "bs_prob": 0.5, "vol": 0.6})
+        assert 0.01 <= prob <= 0.99
+
+    def test_custom_feature_names_batch(self):
+        """predict_batch should work with custom features."""
+        custom = ["ml_prob", "bs_prob", "vol"]
+        rng = np.random.RandomState(42)
+        n = 100
+        df = pd.DataFrame({
+            "ml_prob": rng.rand(n),
+            "bs_prob": rng.rand(n),
+            "vol": rng.rand(n) * 0.5 + 0.3,
+        })
+        labels = rng.randint(0, 2, n)
+        stacker = CatBoostMetaStacker(n_estimators=50, feature_names=custom)
+        stacker.fit(df, labels)
+
+        probs = stacker.predict_batch(df)
+        assert probs.shape == (n,)
+        assert np.all(probs >= 0.01)
+        assert np.all(probs <= 0.99)
+
+    def test_default_feature_names_unchanged(self):
+        """Default (None) should use standard 8 features."""
+        stacker = CatBoostMetaStacker()
+        assert stacker._feature_names == list(_STACKER_FEATURES)
+
+    def test_save_load_custom_features(self, tmp_path):
+        """Save/load should preserve custom feature_names."""
+        custom = ["ml_prob", "bs_prob", "vol"]
+        rng = np.random.RandomState(42)
+        n = 100
+        df = pd.DataFrame({
+            "ml_prob": rng.rand(n),
+            "bs_prob": rng.rand(n),
+            "vol": rng.rand(n) * 0.5 + 0.3,
+        })
+        labels = rng.randint(0, 2, n)
+        stacker = CatBoostMetaStacker(n_estimators=50, feature_names=custom)
+        stacker.fit(df, labels)
+
+        path = tmp_path / "custom_stacker"
+        stacker.save(path)
+
+        loaded = CatBoostMetaStacker.load(path)
+        assert loaded._feature_names == custom
+        p1 = stacker.predict({"ml_prob": 0.7, "bs_prob": 0.5, "vol": 0.6})
+        p2 = loaded.predict({"ml_prob": 0.7, "bs_prob": 0.5, "vol": 0.6})
+        assert p1 == pytest.approx(p2, abs=0.01)
