@@ -337,6 +337,9 @@ def create_strategy(
             use_options_divergence=strat_cfg.use_options_divergence,
             min_options_divergence_pct=strat_cfg.min_options_divergence_pct,
             options_divergence_weight=strat_cfg.options_divergence_weight,
+            use_settlement_boost=strat_cfg.use_settlement_boost,
+            settlement_zone_hours=strat_cfg.settlement_zone_hours,
+            settlement_edge_boost=strat_cfg.settlement_edge_boost,
             regime_kelly_caps=regime_kelly_caps,
             regime_radius_multipliers=regime_radius_multipliers,
         )

@@ -160,6 +160,12 @@ class DirectionalConfig(StrategyConfig):
     min_options_divergence_pct: float = 8.0   # Min divergence (pp) to act
     options_divergence_weight: float = 0.5    # How much to weight options signal
 
+    # Settlement zone edge boost: increase edge near settlement for
+    # high-confidence crypto predictions (SettlementRuleEngine, F2)
+    use_settlement_boost: bool = False
+    settlement_zone_hours: float = 4.0
+    settlement_edge_boost: float = 0.5  # Max boost multiplier at settlement time
+
     # Expiry gamma scaling: reduce position near expiry to limit gamma risk
     # (binary contracts have extreme delta/gamma as TTE → 0).
     use_expiry_gamma_scaler: bool = False
@@ -530,6 +536,33 @@ class DirectionalStrategy(TradingStrategy):
                             effective_edge, options_adjusted_edge, weight * 50,
                         )
 
+        # Settlement zone edge boost: increase edge near settlement for
+        # high-confidence crypto predictions
+        settlement_meta: dict[str, Any] = {}
+        if self._config.use_settlement_boost:
+            from sibyl.domains.crypto.settlement_rules import SettlementRuleEngine
+
+            engine = SettlementRuleEngine(
+                settlement_zone_hours=self._config.settlement_zone_hours,
+            )
+            hours = engine.hours_to_settlement(contract_id)
+            if hours is not None:
+                settlement_meta["hours_to_settlement"] = round(hours, 2)
+                boost = engine.settlement_edge_boost(
+                    hours, prediction.confidence,
+                    boost_factor=self._config.settlement_edge_boost,
+                )
+                if boost > 1.0:
+                    pre_boost = options_adjusted_edge
+                    options_adjusted_edge = round(options_adjusted_edge * boost)
+                    settlement_meta["settlement_boost"] = round(boost, 3)
+                    settlement_meta["pre_settlement_edge"] = pre_boost
+                    logger.debug(
+                        "%s: settlement boost %.2fx → edge %d¢→%d¢ (%.1fh to settlement)",
+                        contract_id, boost, pre_boost, options_adjusted_edge,
+                        hours,
+                    )
+
         # Build signal
         signal_metadata = self._build_signal_metadata(prediction, contract_id)
         signal_metadata["gross_edge_cents"] = abs(gross_edge_cents)
@@ -537,6 +570,8 @@ class DirectionalStrategy(TradingStrategy):
         signal_metadata["round_trip_cost_cents"] = rt_cost
         if options_divergence_meta:
             signal_metadata.update(options_divergence_meta)
+        if settlement_meta:
+            signal_metadata.update(settlement_meta)
         signal = Signal(
             contract_id=contract_id,
             side=side,

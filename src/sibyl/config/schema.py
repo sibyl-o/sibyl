@@ -89,6 +89,11 @@ class DirectionalStrategyConfig:
     min_options_divergence_pct: float = 8.0
     options_divergence_weight: float = 0.5
 
+    # Settlement zone boost (F2)
+    use_settlement_boost: bool = False
+    settlement_zone_hours: float = 4.0
+    settlement_edge_boost: float = 0.5
+
     # HMM regime-dependent Kelly caps: {0: bull_cap, 1: neutral_cap, 2: bear_cap}
     # None = disabled (uses static kelly_fraction_cap)
     regime_kelly_caps: dict[int, float] | None = None
