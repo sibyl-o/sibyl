@@ -1,9 +1,7 @@
-"""E2E settlement integration tests.
+"""Settlement lifecycle tests.
 
 Validates the full lifecycle: buy → hold → settle → realized P&L.
 Tests position retention across contract refresh and checkpoint restore.
-
-Mark: @pytest.mark.integration (opt-in, excluded by default).
 """
 
 from __future__ import annotations
@@ -11,12 +9,9 @@ from __future__ import annotations
 from datetime import UTC
 
 import pandas as pd
-import pytest
 
 from sibyl.markets.base import Side
 from sibyl.monitoring.pnl_tracker import PnLTracker
-
-pytestmark = [pytest.mark.anyio, pytest.mark.integration]
 
 BANKROLL = 100_000
 

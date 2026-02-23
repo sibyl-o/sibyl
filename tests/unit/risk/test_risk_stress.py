@@ -1,9 +1,7 @@
-"""Risk pipeline stress integration tests.
+"""Risk pipeline stress tests.
 
 Validates kill switch, drawdown monitor, position limits, and
 correlation-aware Kelly sizing under extreme conditions.
-
-Mark: @pytest.mark.integration (opt-in, excluded by default).
 """
 
 from __future__ import annotations
@@ -16,8 +14,6 @@ from sibyl.risk.position_limits import LimitConfig, PositionLimitChecker
 from sibyl.risk.risk_manager import RiskManager, RiskManagerConfig
 from sibyl.trading.directional import DirectionalConfig, DirectionalStrategy
 from sibyl.trading.signal import Signal
-
-pytestmark = pytest.mark.integration
 
 BANKROLL = 100_000
 
