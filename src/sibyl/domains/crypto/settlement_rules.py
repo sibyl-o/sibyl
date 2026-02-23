@@ -17,10 +17,15 @@ Usage:
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
+
+from sibyl.domains.crypto.parser import (
+    _ALPHA_PATTERN,
+    _MONTH_MAP,
+    _NUMERIC_PATTERN,
+)
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -39,25 +44,6 @@ _DEFAULT_ORACLE = "CoinMarketCap"
 
 # Default price precision in cents ($1 = 100 cents)
 _DEFAULT_PRECISION_CENTS = 100
-
-# ---------------------------------------------------------------------------
-# Contract ID patterns (reused from parser.py)
-# ---------------------------------------------------------------------------
-
-_NUMERIC_PATTERN = re.compile(
-    r"KX(BTC|ETH)-(\d{6})-([TB])(\d+(?:\.\d+)?)$", re.IGNORECASE
-)
-
-_ALPHA_PATTERN = re.compile(
-    r"KX(BTC|ETH)-(\d{2})(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)"
-    r"(\d{2})(\d{2})-([TB])(\d+(?:\.\d+)?)$",
-    re.IGNORECASE,
-)
-
-_MONTH_MAP = {
-    "JAN": 1, "FEB": 2, "MAR": 3, "APR": 4, "MAY": 5, "JUN": 6,
-    "JUL": 7, "AUG": 8, "SEP": 9, "OCT": 10, "NOV": 11, "DEC": 12,
-}
 
 # ---------------------------------------------------------------------------
 # Dataclass
@@ -146,7 +132,6 @@ class SettlementRuleEngine:
     def get_settlement_window(
         self,
         contract_id: str,
-        now: datetime | None = None,
     ) -> SettlementWindow | None:
         """Return the settlement window for a contract, or None if unparseable.
 
