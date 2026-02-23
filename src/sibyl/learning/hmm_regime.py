@@ -94,7 +94,7 @@ class HMMRegimeDetector:
 
         # Sort states by mean return (state 0 = highest return = bull)
         mean_returns = self._model.means_[:, 0]  # First feature = returns
-        self._state_order = list(np.argsort(-mean_returns))  # Descending
+        self._state_order = [int(x) for x in np.argsort(-mean_returns)]  # Descending
 
         self._fitted = True
         logger.info(
