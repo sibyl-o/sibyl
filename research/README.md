@@ -5,8 +5,8 @@ High-level overview of Sibyl's ML research registry: 38 tracked enhancement item
 ## Status at a Glance
 
 ```
-  28 Implemented  ████████████████████████████░░░░░░░░░░  74%
-  10 Proposed     ██████████░░░░░░░░░░░░░░░░░░░░░░░░░░░░  26%
+  31 Implemented  ███████████████████████████████░░░░░░░  82%
+   7 Proposed     ███████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  18%
   ─────────────────────────────────────────────────────────
   38 Total Items   across 9 categories, 4 priority phases
 ```
@@ -110,11 +110,11 @@ Items are organized into 4 priority phases. Higher priority = foundational infra
                                     │
                                     ▼
   ┌─────────────────────────────────────────────────────────────────────┐
-  │ P3: EXTENDED CAPABILITIES (9 items)         1 impl / 8 proposed     │
+  │ P3: EXTENDED CAPABILITIES (9 items)         4 impl / 5 proposed     │
   │─────────────────────────────────────────────────────────────────────│
-  │ drift-detection [OK]   wasserstein-kelly        stacking-ensemble   │
+  │ drift-detection [OK]   wasserstein-kelly [OK]   stacking-ensemble   │
   │ regime-moe             tabpfn-ensemble          tail-gan            │
-  │ target-permutation     shap-drift               drawdown-prediction │
+  │ target-permutation [OK] shap-drift [OK]         drawdown-prediction │
   └─────────────────────────────────────────────────────────────────────┘
                                     │
                                     ▼
@@ -156,7 +156,7 @@ All 38 items grouped by category, with dependency edges and status coloring. Gre
 graph TB
     subgraph FS["Feature Selection (2)"]
         boruta["boruta-shap"]:::done
-        targetperm["target-permutation"]:::todo
+        targetperm["target-permutation"]:::done
     end
 
     subgraph CAL["Calibration (6)"]
@@ -188,7 +188,7 @@ graph TB
         bayesk["bayesian-kelly"]:::done
         adaptcor["adaptive-correlation"]:::done
         bl["black-litterman"]:::done
-        wass["wasserstein-kelly"]:::todo
+        wass["wasserstein-kelly"]:::done
     end
 
     subgraph EXE["Execution (6)"]
@@ -211,7 +211,7 @@ graph TB
         adwin["drift-detection"]:::done
         pca["pca-drift"]:::done
         ae["autoencoder-drift"]:::done
-        shapdr["shap-drift"]:::todo
+        shapdr["shap-drift"]:::done
     end
 
     subgraph BT["Backtesting (2)"]
@@ -321,6 +321,13 @@ gantt
     catboost-stacking (D2)         :done, 12, 13
     signal-ensemble (C10)          :done, 10, 11
 
+    section Sizing (cont.)
+    wasserstein-kelly (D8)         :done, 14, 15
+
+    section Feature Selection
+    boruta-shap (C5)               :done, 9, 10
+    target-permutation (D8)        :done, 14, 15
+
     section Risk + Drift
     pca-drift (B3)                 :done, 3, 4
     liquidity-scoring (B7)         :done, 6, 7
@@ -328,11 +335,11 @@ gantt
     evt-cvar (C10)                 :done, 10, 11
     autoencoder-drift (D2)         :done, 12, 13
     cpcv-backtest (D2)             :done, 12, 13
+    shap-drift (D8)                :done, 14, 15
 
     section Execution
     meta-labeling (C3)             :done, 8, 9
     thompson-strategy (C4)         :done, 9, 10
-    boruta-shap (C5)               :done, 9, 10
     cross-exchange-arb (C7)        :done, 10, 11
     contextual-bandits (C10)       :done, 10, 11
 ```
@@ -454,8 +461,10 @@ When each item was implemented, grouped by development session:
   D2         autoencoder-drift, black-litterman,              5
              catboost-stacking, conformal-prediction,
              cpcv-backtest
+  D8         target-permutation, wasserstein-kelly,          3
+             shap-drift
   ───────────────────────────────────────────────────────────────
-  Total                                                      28
+  Total                                                      31
 ```
 
 ## Category Summaries
@@ -529,7 +538,7 @@ Combining multiple model predictions for robust probability estimates.
 | tabpfn-ensemble | **proposed** | Hollmann 2025 | Tabular foundation model member |
 | tft-crypto | **proposed** | Lim et al. 2021 | Temporal Fusion Transformer |
 
-### Sizing (6 items, 5 implemented / 1 proposed)
+### Sizing (6 items, all implemented)
 
 Position sizing: from raw edge to final bet size.
 
@@ -548,6 +557,9 @@ Position sizing: from raw edge to final bet size.
       ├──▶ EWMA Correlation ─ scale down when |BTC↔ETH corr| > 0.85
       │         │
       │         ▼
+      ├──▶ Wasserstein-Kelly ─ DRO worst-case via L1 ball (alt. to Bayesian)
+      │         │
+      │         ▼
       └──▶ Black-Litterman ── cross-domain capital allocation (6x6 cov)
                 │
                 ▼
@@ -561,7 +573,7 @@ Position sizing: from raw edge to final bet size.
 | bayesian-kelly | impl | Meister 2024 | Integrate Kelly over posterior interval |
 | adaptive-correlation | impl | Engle 2002 | EWMA cross-asset correlation (lambda=0.94) |
 | black-litterman | impl | Black & Litterman 1992 | Domain views + equilibrium weights |
-| wasserstein-kelly | **proposed** | Sun & Zou 2025 | Distributionally robust via Wasserstein ball |
+| wasserstein-kelly | impl | Sun & Zou 2025 | Distributionally robust via Wasserstein ball |
 
 ### Execution (6 items, 4 implemented / 2 proposed)
 
@@ -613,7 +625,7 @@ Pre-trade risk gating: the 6-layer hierarchy that every signal must pass through
 | evt-cvar | impl | Various 2024 | GPD tail fit, CVaR-based scaling/blocking |
 | drawdown-prediction | **proposed** | Various 2025 | ML proactive drawdown classifier |
 
-### Drift Detection (4 items, 3 implemented / 1 proposed)
+### Drift Detection (4 items, all implemented)
 
 Detecting when model assumptions have shifted and predictions may be unreliable.
 
@@ -627,6 +639,8 @@ Detecting when model assumptions have shifted and predictions may be unreliable.
   AutoencoderDriftDet─┤                     │
   (d→d/2→d/4→d/2→d)  │                     │
                       │                     │
+  SHAPMonitor ────────┤                     │
+  (per-feature KS)    │                     │
                       ▼                     ▼
                FeatureHealthChecker    DriftGate (scale 0.5x)
                (Layer 4 in risk)       (Layer 6 in risk)
@@ -637,16 +651,16 @@ Detecting when model assumptions have shifted and predictions may be unreliable.
 | drift-detection | impl | Bifet & Gavalda 2007 | ADWIN adaptive windowing |
 | pca-drift-detection | impl | -- | SVD reconstruction error threshold |
 | autoencoder-drift | impl | Various 2025 | Pure-numpy autoencoder OOD |
-| shap-drift | **proposed** | Various 2024 | SHAP value distribution shift |
+| shap-drift | impl | Various 2024 | SHAP value distribution KS test |
 
-### Feature Selection (2 items, 1 implemented / 1 proposed)
+### Feature Selection (2 items, all implemented)
 
 Pruning features to those with genuine predictive signal.
 
 | Item | Status | Paper | Key Idea |
 |------|--------|-------|----------|
 | boruta-shap | impl | Keany 2020 | Shadow features + SHAP/gain importance |
-| target-permutation | **proposed** | Various 2025 | P-value via permuted-target comparison |
+| target-permutation | impl | Various 2025 | P-value via permuted-target null distribution |
 
 ### Backtesting (2 items, 1 implemented / 1 proposed)
 
@@ -667,17 +681,14 @@ Adapting model behavior to market regimes.
 
 ## Proposed Items (Future Work)
 
-10 items remain in the pipeline, organized by priority:
+7 items remain in the pipeline, organized by priority:
 
 | Priority | Item | Category | Effort | Impact | New Deps |
 |:--------:|------|----------|:------:|:------:|----------|
-| P3 | wasserstein-kelly | sizing | medium | significant | cvxpy |
 | P3 | stacking-ensemble | ensemble | medium | moderate | lightgbm, catboost |
 | P3 | tabpfn-ensemble | ensemble | medium | moderate | tabpfn |
 | P3 | regime-moe | regime | medium | significant | hmmlearn |
 | P3 | tail-gan | backtesting | medium | moderate | torch |
-| P3 | target-permutation | feature_sel | low | moderate | -- |
-| P3 | shap-drift | drift | medium | moderate | shap |
 | P3 | drawdown-prediction | risk | medium | moderate | -- |
 | P4 | ppo-strategy-tuning | execution | high | significant | stable-baselines3 |
 | P4 | tft-crypto | ensemble | high | significant | torch, pytorch-lightning |
