@@ -32,6 +32,21 @@ class LiquidityConfig:
     scale_factor: float = 0.5          # Reduce to 50% when scaling
     enforce: bool = True
 
+    def __post_init__(self) -> None:
+        if self.max_spread_pct <= 0:
+            raise ValueError(f"max_spread_pct must be > 0, got {self.max_spread_pct}")
+        if self.scale_threshold_pct < 0:
+            raise ValueError(f"scale_threshold_pct must be >= 0, got {self.scale_threshold_pct}")
+        if self.scale_threshold_pct >= self.max_spread_pct:
+            raise ValueError(
+                f"scale_threshold_pct ({self.scale_threshold_pct}) must be < "
+                f"max_spread_pct ({self.max_spread_pct})"
+            )
+        if not (0 < self.scale_factor <= 1):
+            raise ValueError(f"scale_factor must be in (0, 1], got {self.scale_factor}")
+        if self.min_depth_contracts < 0:
+            raise ValueError(f"min_depth_contracts must be >= 0, got {self.min_depth_contracts}")
+
 
 @dataclass
 class LiquidityCheckResult:

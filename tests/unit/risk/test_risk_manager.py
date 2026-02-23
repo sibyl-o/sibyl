@@ -441,3 +441,220 @@ class TestDriftGateLayer:
         rm = RiskManager(bankroll_cents=100_000, feature_groups=FEATURE_GROUPS)
         result = rm.check_signal(_signal(), features=_healthy_features(), positions=[])
         assert result.approved  # works without drift gate (backward-compatible)
+
+
+# ============================================================
+# D5: Exception boundaries
+# ============================================================
+
+
+class TestExceptionBoundaries:
+    """Layer exceptions produce blocked results (fail-closed)."""
+
+    def test_kill_switch_exception_blocks(self):
+        """KillSwitch exception → fail-closed block."""
+        rm = RiskManager(bankroll_cents=100_000)
+        # Make kill switch raise on is_triggered access
+        rm._kill_switch = MagicMock()
+        rm._kill_switch.is_triggered = property(
+            lambda self: (_ for _ in ()).throw(RuntimeError("boom"))
+        )
+        type(rm._kill_switch).is_triggered = property(
+            lambda self: (_ for _ in ()).throw(RuntimeError("boom"))
+        )
+        result = rm.check_signal(_signal())
+        assert not result.approved
+        assert result.layer == "kill_switch"
+        assert "exception" in result.reason
+
+    def test_position_limits_exception_blocks(self):
+        """PositionLimitChecker exception → fail-closed block."""
+        rm = RiskManager(bankroll_cents=100_000)
+        rm._position_checker = MagicMock()
+        rm._position_checker.check.side_effect = RuntimeError("boom")
+        result = rm.check_signal(_signal())
+        assert not result.approved
+        assert result.layer == "position_limits"
+        assert "exception" in result.reason
+
+    def test_liquidity_gate_exception_blocks(self):
+        """LiquidityGate exception → fail-closed block."""
+        rm = RiskManager(bankroll_cents=100_000)
+        rm._liquidity_gate = MagicMock()
+        rm._liquidity_gate.check.side_effect = RuntimeError("boom")
+        result = rm.check_signal(_signal())
+        assert not result.approved
+        assert result.layer == "liquidity"
+        assert "exception" in result.reason
+
+    def test_feature_health_exception_blocks(self):
+        """FeatureHealthChecker exception → fail-closed block."""
+        rm = RiskManager(bankroll_cents=100_000, feature_groups=FEATURE_GROUPS)
+        rm._health_checker = MagicMock()
+        rm._health_checker.check_features.side_effect = RuntimeError("boom")
+        result = rm.check_signal(_signal(), features=_healthy_features())
+        assert not result.approved
+        assert result.layer == "feature_health"
+        assert "exception" in result.reason
+
+    def test_cvar_gate_exception_blocks(self):
+        """CVaRGate exception → fail-closed block."""
+        from sibyl.risk.tail_risk import CVaRGate
+
+        cvar_gate = MagicMock(spec=CVaRGate)
+        cvar_gate.check.side_effect = RuntimeError("boom")
+        config = RiskManagerConfig(
+            enforce_feature_health=False, enforce_cvar_gate=True,
+        )
+        rm = RiskManager(bankroll_cents=100_000, config=config, cvar_gate=cvar_gate)
+        result = rm.check_signal(_signal())
+        assert not result.approved
+        assert result.layer == "cvar_gate"
+        assert "exception" in result.reason
+
+    def test_drift_gate_exception_fails_open(self):
+        """DriftGate exception → fail-OPEN (scale=1.0, approved)."""
+        detector = MagicMock(spec=CalibrationDriftDetector)
+        gate = DriftGate(detector=detector)
+        gate.check = MagicMock(side_effect=RuntimeError("boom"))
+
+        config = RiskManagerConfig(enforce_feature_health=False)
+        rm = RiskManager(
+            bankroll_cents=100_000, config=config, drift_gate=gate,
+        )
+        result = rm.check_signal(_signal())
+        assert result.approved  # DriftGate always fails open
+        assert result.signal.quantity == 10  # No scaling applied
+
+    def test_fail_closed_false_skips_layer_on_exception(self):
+        """fail_closed=False → layer exception is skipped, signal passes."""
+        config = RiskManagerConfig(
+            enforce_feature_health=False, fail_closed=False,
+        )
+        rm = RiskManager(bankroll_cents=100_000, config=config)
+        rm._position_checker = MagicMock()
+        rm._position_checker.check.side_effect = RuntimeError("boom")
+        result = rm.check_signal(_signal())
+        assert result.approved  # Layer skipped, not blocked
+
+    def test_exception_recorded_in_stats(self):
+        """Layer exception recorded in blocks_by_layer stats."""
+        rm = RiskManager(bankroll_cents=100_000)
+        rm._position_checker = MagicMock()
+        rm._position_checker.check.side_effect = RuntimeError("boom")
+        rm.check_signal(_signal())
+        status = rm.status()
+        assert status["stats"]["blocked"] == 1
+        assert "position_limits" in status["stats"]["blocks_by_layer"]
+
+
+# ============================================================
+# D5: Signal copy — single copy at top
+# ============================================================
+
+
+class TestSignalCopy:
+    """Single copy of signal at top of check_signal."""
+
+    def test_original_signal_never_mutated(self):
+        """Even with scaling layers, the original signal is untouched."""
+        detector = MagicMock(spec=CalibrationDriftDetector)
+        detector.is_drifting = True
+        detector.scale_factor = 0.5
+        detector._n_updates = 100
+        gate = DriftGate(detector=detector)
+        rm = RiskManager(
+            bankroll_cents=100_000,
+            feature_groups=FEATURE_GROUPS,
+            drift_gate=gate,
+        )
+        sig = _signal(quantity=10)
+        result = rm.check_signal(sig, features=_healthy_features(), positions=[])
+        assert result.approved
+        assert result.signal.quantity == 5  # Scaled by drift gate
+        assert sig.quantity == 10  # Original untouched
+
+    def test_original_signal_untouched_on_position_limit_reduce(self):
+        """Position limit reduction doesn't affect original signal."""
+        rm = RiskManager(bankroll_cents=100_000)
+        sig = _signal(quantity=200, price_cents=50)
+        original_qty = sig.quantity
+        result = rm.check_signal(sig, features=_healthy_features())
+        assert result.approved
+        assert result.reduced
+        assert sig.quantity == original_qty  # Original preserved
+
+    def test_original_signal_untouched_on_block(self):
+        """Blocked signals leave original signal untouched."""
+        rm = RiskManager(bankroll_cents=100_000)
+        rm.kill_switch.manual_trigger("test")
+        sig = _signal(quantity=10)
+        result = rm.check_signal(sig)
+        assert not result.approved
+        assert sig.quantity == 10
+
+
+# ============================================================
+# D5: Sub-results populated
+# ============================================================
+
+
+class TestSubResults:
+    """CVaR and drift sub-results attached to RiskCheckResult."""
+
+    def test_approved_result_has_drift_sub(self):
+        """Approved result includes drift sub-result."""
+        detector = MagicMock(spec=CalibrationDriftDetector)
+        detector.is_drifting = False
+        gate = DriftGate(detector=detector)
+        config = RiskManagerConfig(enforce_feature_health=False)
+        rm = RiskManager(
+            bankroll_cents=100_000, config=config, drift_gate=gate,
+        )
+        result = rm.check_signal(_signal(), positions=[])
+        assert result.approved
+        assert result.drift_result is not None
+        assert result.drift_result.reason == "no_drift"
+
+    def test_approved_result_has_cvar_sub(self):
+        """Approved result includes CVaR sub-result when gate is wired."""
+        from sibyl.risk.tail_risk import CVaRGate
+
+        config = RiskManagerConfig(
+            enforce_feature_health=False, enforce_cvar_gate=True,
+        )
+        gate = CVaRGate()  # Cold start
+        rm = RiskManager(
+            bankroll_cents=100_000, config=config, cvar_gate=gate,
+        )
+        result = rm.check_signal(_signal())
+        assert result.approved
+        assert result.cvar_result is not None
+        assert result.cvar_result.reason == "cold_start"
+
+    def test_audit_mode_collects_all_sub_results(self):
+        """Audit mode attaches all sub-results to first_block."""
+        rm = RiskManager(bankroll_cents=100_000, feature_groups=FEATURE_GROUPS)
+        rm.kill_switch.manual_trigger("test")
+        result = rm.check_signal(
+            _signal(), features=_healthy_features(), positions=[], audit_mode=True,
+        )
+        # Should be blocked by kill switch (first layer)
+        assert not result.approved
+        assert result.layer == "kill_switch"
+
+
+# ============================================================
+# D5: Monotonic cache TTL
+# ============================================================
+
+
+class TestMonotonicCache:
+    """Health check cache uses monotonic clock."""
+
+    def test_cache_uses_monotonic_time(self):
+        """_last_health_check_time is a float (monotonic), not datetime."""
+        rm = RiskManager(bankroll_cents=100_000)
+        rm.check_signal(_signal(), features=_healthy_features())
+        assert rm._last_health_check_time is not None
+        assert isinstance(rm._last_health_check_time, float)

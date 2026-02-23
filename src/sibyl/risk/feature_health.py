@@ -1,7 +1,7 @@
 """
 Feature pipeline health monitor — blocks trades when data is stale or degraded.
 
-Layer 5 in the risk hierarchy — arguably the MOST IMPORTANT layer.
+Layer 4 in the risk hierarchy — arguably the MOST IMPORTANT layer.
 
 2025 Lesson Learned: Missing QBR/NextGen/semantic data compressed model
 predictions from [-35, +25] to [-2.6, +8.7]. The model ran, produced
@@ -56,6 +56,14 @@ class HealthConfig:
     block_on_critical: bool = True
     # Block if total features below threshold
     block_on_low_count: bool = True
+
+    def __post_init__(self) -> None:
+        if not (0 <= self.min_nonzero_ratio <= 1):
+            raise ValueError(f"min_nonzero_ratio must be in [0, 1], got {self.min_nonzero_ratio}")
+        if self.min_total_features < 0:
+            raise ValueError(f"min_total_features must be >= 0, got {self.min_total_features}")
+        if not (0 <= self.max_zero_ratio <= 1):
+            raise ValueError(f"max_zero_ratio must be in [0, 1], got {self.max_zero_ratio}")
 
 
 @dataclass

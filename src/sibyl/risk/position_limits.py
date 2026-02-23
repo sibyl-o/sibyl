@@ -41,6 +41,17 @@ class LimitConfig:
     max_correlation_pct: float = 0.10  # Max 10% in correlated group
     min_bankroll_reserve_pct: float = 0.50  # Keep 50% cash
 
+    def __post_init__(self) -> None:
+        for name in ("max_position_pct", "max_exposure_pct", "max_correlation_pct"):
+            val = getattr(self, name)
+            if not (0 < val <= 1):
+                raise ValueError(f"{name} must be in (0, 1], got {val}")
+        # min_bankroll_reserve_pct allows 0.0 (no reserve requirement)
+        if not (0 <= self.min_bankroll_reserve_pct <= 1):
+            raise ValueError(
+                f"min_bankroll_reserve_pct must be in [0, 1], got {self.min_bankroll_reserve_pct}"
+            )
+
 
 @dataclass
 class LimitCheckResult:

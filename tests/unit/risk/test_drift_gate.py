@@ -96,3 +96,65 @@ class TestDriftActive:
         gate = DriftGate(detector=detector, alert_manager=None)
         result = gate.check(_signal())
         assert result.is_drifting is True
+
+
+# ============================================================
+# Exception handling
+# ============================================================
+
+
+class TestExceptionHandling:
+    """DriftGate.check() fails open on exception."""
+
+    def test_detector_exception_returns_no_scale(self):
+        """Exception in detector → approved with scale=1.0 (fail-open)."""
+        from unittest.mock import PropertyMock
+
+        detector = MagicMock(spec=CalibrationDriftDetector)
+        type(detector).is_drifting = PropertyMock(side_effect=RuntimeError("boom"))
+        gate = DriftGate(detector=detector)
+        result = gate.check(_signal())
+        assert result.approved is True
+        assert result.scale == 1.0
+        assert result.reason == "drift_check_error"
+
+    def test_detector_value_error_returns_no_scale(self):
+        """ValueError in detector → approved with scale=1.0."""
+        from unittest.mock import PropertyMock
+
+        detector = MagicMock(spec=CalibrationDriftDetector)
+        type(detector).is_drifting = PropertyMock(side_effect=ValueError("corrupt state"))
+        gate = DriftGate(detector=detector)
+        result = gate.check(_signal())
+        assert result.approved is True
+        assert result.scale == 1.0
+        assert result.is_drifting is False
+
+
+# ============================================================
+# Custom scale_factor override
+# ============================================================
+
+
+class TestCustomScaleFactor:
+    """DriftGate with explicit scale_factor overrides detector."""
+
+    def test_custom_scale_factor_used(self):
+        """When scale_factor provided, it overrides detector.scale_factor."""
+        detector = MagicMock(spec=CalibrationDriftDetector)
+        detector.is_drifting = True
+        detector.scale_factor = 0.5
+        detector._n_updates = 100
+        gate = DriftGate(detector=detector, scale_factor=0.3)
+        result = gate.check(_signal())
+        assert result.scale == 0.3
+
+    def test_none_scale_factor_uses_detector(self):
+        """When scale_factor=None, falls back to detector.scale_factor."""
+        detector = MagicMock(spec=CalibrationDriftDetector)
+        detector.is_drifting = True
+        detector.scale_factor = 0.7
+        detector._n_updates = 100
+        gate = DriftGate(detector=detector, scale_factor=None)
+        result = gate.check(_signal())
+        assert result.scale == 0.7
