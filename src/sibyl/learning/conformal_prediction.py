@@ -31,7 +31,7 @@ from __future__ import annotations
 import json
 import logging
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -390,5 +390,215 @@ class AdaptiveConformalPredictor:
         pred._alpha = data["alpha_current"]
         pred._n_updates = data.get("n_updates", 0)
         pred._n_errors = data.get("n_errors", 0)
+        pred._fitted = True
+        return pred
+
+
+# -- Regime-Routed Conformal ------------------------------------------------
+
+
+@dataclass
+class RegimeConformalConfig:
+    """Config for regime-aware conformal prediction.
+
+    Bear regime (0): wider intervals (alpha=0.15) — high uncertainty.
+    Neutral regime (1): standard intervals (alpha=0.10).
+    Bull regime (2): tighter intervals (alpha=0.05) — low uncertainty.
+    """
+
+    regime_alphas: dict[int, float] = field(
+        default_factory=lambda: {0: 0.15, 1: 0.10, 2: 0.05}
+    )
+    regime_gammas: dict[int, float] = field(
+        default_factory=lambda: {0: 0.015, 1: 0.01, 2: 0.005}
+    )
+    global_alpha: float = 0.10
+    min_samples_per_regime: int = 20
+
+
+class RegimeConformalPredictor:
+    """Regime-routed conformal prediction ensemble.
+
+    Wraps 3 per-regime AdaptiveConformalPredictors with regime-tuned
+    alpha/gamma plus a global SplitConformalPredictor fallback.
+
+    Bull regime (2): tighter intervals (alpha=0.05) — low uncertainty in trends.
+    Neutral regime (1): standard intervals (alpha=0.10).
+    Bear regime (0): wider intervals (alpha=0.15) — high uncertainty in volatility.
+    """
+
+    def __init__(self, config: RegimeConformalConfig | None = None) -> None:
+        self._config = config or RegimeConformalConfig()
+        self._regime_predictors: dict[int, AdaptiveConformalPredictor] = {}
+        self._global_predictor: SplitConformalPredictor | None = None
+        self._fitted = False
+
+    @property
+    def fitted(self) -> bool:
+        return self._fitted
+
+    @property
+    def regime_predictors(self) -> dict[int, AdaptiveConformalPredictor]:
+        return self._regime_predictors
+
+    def fit(
+        self,
+        scores: list[float],
+        labels: list[int],
+        regime_labels: np.ndarray,
+    ) -> None:
+        """Fit per-regime + global predictors.
+
+        Args:
+            scores: Model output probabilities.
+            labels: Binary labels (0 or 1).
+            regime_labels: HMM regime per sample (0=bear, 1=neutral, 2=bull).
+        """
+        scores_arr = np.array(scores)
+        labels_arr = np.array(labels)
+        regime_arr = np.array(regime_labels, dtype=float)
+        cfg = self._config
+
+        # Global fallback (all samples)
+        self._global_predictor = SplitConformalPredictor(alpha=cfg.global_alpha)
+        self._global_predictor.fit(scores, labels)
+
+        # Per-regime predictors
+        self._regime_predictors = {}
+        for regime_id in [0, 1, 2]:
+            mask = regime_arr == regime_id
+            n_regime = int(mask.sum())
+            if n_regime < cfg.min_samples_per_regime:
+                logger.info(
+                    "Regime %d conformal: %d < %d min, skipping",
+                    regime_id,
+                    n_regime,
+                    cfg.min_samples_per_regime,
+                )
+                continue
+            alpha = cfg.regime_alphas.get(regime_id, cfg.global_alpha)
+            gamma = cfg.regime_gammas.get(regime_id, 0.01)
+            pred = AdaptiveConformalPredictor(
+                alpha_target=alpha,
+                gamma=gamma,
+            )
+            pred.fit(
+                scores_arr[mask].tolist(),
+                labels_arr[mask].tolist(),
+            )
+            self._regime_predictors[regime_id] = pred
+
+        self._fitted = True
+
+    def predict_interval(
+        self,
+        score: float,
+        regime: int | None = None,
+    ) -> ConformalInterval:
+        """Predict interval, routing to regime-specific or global predictor."""
+        if not self._fitted:
+            raise RuntimeError("must call fit() before predict_interval()")
+        if regime is not None and regime in self._regime_predictors:
+            return self._regime_predictors[regime].predict_interval(score)
+        assert self._global_predictor is not None
+        return self._global_predictor.predict_interval(score)
+
+    def update(
+        self,
+        score: float,
+        label: int,
+        regime: int | None = None,
+    ) -> None:
+        """Online alpha update for the appropriate regime predictor."""
+        if regime is not None and regime in self._regime_predictors:
+            self._regime_predictors[regime].update(score, label)
+
+    # -- Persistence ----------------------------------------------------------
+
+    def save(self, path: Path) -> None:
+        """Save all predictors to a single JSON file."""
+        if not self._fitted:
+            raise RuntimeError("must call fit() before save()")
+        assert self._global_predictor is not None
+        assert self._global_predictor._residuals is not None
+
+        data: dict[str, Any] = {
+            "type": "regime_conformal",
+            "config": {
+                "regime_alphas": {
+                    str(k): v for k, v in self._config.regime_alphas.items()
+                },
+                "regime_gammas": {
+                    str(k): v for k, v in self._config.regime_gammas.items()
+                },
+                "global_alpha": self._config.global_alpha,
+                "min_samples_per_regime": self._config.min_samples_per_regime,
+            },
+            "global": {
+                "alpha": self._global_predictor._alpha,
+                "residuals": self._global_predictor._residuals.tolist(),
+                "quantile": self._global_predictor._quantile,
+            },
+            "regimes": {},
+        }
+
+        for regime_id, pred in self._regime_predictors.items():
+            assert pred._residuals is not None
+            data["regimes"][str(regime_id)] = {
+                "alpha_target": pred._alpha_target,
+                "gamma": pred._gamma,
+                "alpha_min": pred._alpha_min,
+                "alpha_max": pred._alpha_max,
+                "alpha_current": pred._alpha,
+                "residuals": pred._residuals.tolist(),
+                "n_updates": pred._n_updates,
+                "n_errors": pred._n_errors,
+            }
+
+        path.write_text(json.dumps(data, indent=2))
+
+    @classmethod
+    def load(cls, path: Path) -> RegimeConformalPredictor:
+        """Load from JSON file."""
+        data = json.loads(path.read_text())
+
+        cfg_data = data.get("config", {})
+        config = RegimeConformalConfig(
+            regime_alphas={
+                int(k): v for k, v in cfg_data.get("regime_alphas", {}).items()
+            },
+            regime_gammas={
+                int(k): v for k, v in cfg_data.get("regime_gammas", {}).items()
+            },
+            global_alpha=cfg_data.get("global_alpha", 0.10),
+            min_samples_per_regime=cfg_data.get("min_samples_per_regime", 20),
+        )
+
+        pred = cls(config=config)
+
+        # Restore global predictor
+        g = data["global"]
+        pred._global_predictor = SplitConformalPredictor(alpha=g["alpha"])
+        pred._global_predictor._residuals = np.array(g["residuals"])
+        pred._global_predictor._quantile = g["quantile"]
+        pred._global_predictor._fitted = True
+
+        # Restore per-regime predictors
+        pred._regime_predictors = {}
+        for regime_str, r_data in data.get("regimes", {}).items():
+            regime_id = int(regime_str)
+            r_pred = AdaptiveConformalPredictor(
+                alpha_target=r_data["alpha_target"],
+                gamma=r_data["gamma"],
+                alpha_min=r_data["alpha_min"],
+                alpha_max=r_data["alpha_max"],
+            )
+            r_pred._residuals = np.array(r_data["residuals"])
+            r_pred._alpha = r_data["alpha_current"]
+            r_pred._n_updates = r_data.get("n_updates", 0)
+            r_pred._n_errors = r_data.get("n_errors", 0)
+            r_pred._fitted = True
+            pred._regime_predictors[regime_id] = r_pred
+
         pred._fitted = True
         return pred
