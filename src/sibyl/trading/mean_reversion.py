@@ -327,7 +327,7 @@ class MeanReversionStrategy(TradingStrategy):
         Returns 0.0 if too close to expiry (skip trade).
         Returns 1.0 if no expiration info or far enough from expiry.
         """
-        expiration = getattr(market_data, "expiration", None)
+        expiration = market_data.expiration
         if expiration is None:
             return 1.0
 
