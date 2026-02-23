@@ -132,6 +132,11 @@ class DirectionalConfig(StrategyConfig):
     overconfident_scale: float = 0.5           # Scale quantity for overconfident buckets
     underconfident_scale: float = 0.5          # Scale quantity for underconfident buckets
 
+    # Wasserstein-Kelly: DRO sizing (replaces fixed kelly_fraction_cap when enabled)
+    use_wasserstein_kelly: bool = False
+    wasserstein_default_radius: float = 0.05
+    wasserstein_min_radius: float = 0.01
+
 
 @dataclass
 class CachedPrediction:
@@ -983,6 +988,25 @@ class DirectionalStrategy(TradingStrategy):
 
         if kelly_raw <= 0:
             return 0
+
+        # Wasserstein-Kelly: DRO sizing replaces point Kelly + cap
+        if self._config.use_wasserstein_kelly:
+            from sibyl.trading.wasserstein_kelly import (
+                estimate_radius,
+                wasserstein_kelly,
+            )
+
+            ensemble_std = full_output.get("ensemble_std") if full_output else None
+            radius = estimate_radius(
+                prob_lower=prob_lower,
+                prob_upper=prob_upper,
+                ensemble_std=ensemble_std,
+                default_radius=self._config.wasserstein_default_radius,
+                min_radius=self._config.wasserstein_min_radius,
+            )
+            kelly_raw = wasserstein_kelly(p, c, radius)
+            if kelly_raw <= 0:
+                return 0
 
         # Baker-McHale shrinkage
         edge = abs(p - c)
