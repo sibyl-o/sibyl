@@ -26,7 +26,7 @@ from sibyl.domains.base import DomainPlugin
 from sibyl.domains.registry import DomainRegistry
 from sibyl.execution.live_trader import LiveTrader, LiveTraderConfig
 from sibyl.execution.trade_executor import TradeExecutor
-from sibyl.markets.base import MarketClient
+from sibyl.markets.base import MarketClient, Position
 from sibyl.monitoring.alert_manager import AlertManager
 from sibyl.monitoring.pnl_tracker import PnLTracker
 from sibyl.monitoring.trade_logger import TradeLogger, TradeLoggerConfig
@@ -777,8 +777,14 @@ def create_live_trader(
         ExecutorConfig,
     )
 
-    cost_model = POLYMARKET_COSTS if exchange == "polymarket" else KALSHI_COSTS
-    executor = TradeExecutor(client, config=ExecutorConfig(cost_model=cost_model))
+    # Paper mode: no price adjustment in executor (zero-spread paper client
+    # already represents ideal execution). The strategy's cost_model stays
+    # as KALSHI_COSTS so edge calculation still accounts for real-world fees.
+    if paper:
+        exec_cost_model = None
+    else:
+        exec_cost_model = POLYMARKET_COSTS if exchange == "polymarket" else KALSHI_COSTS
+    executor = TradeExecutor(client, config=ExecutorConfig(cost_model=exec_cost_model))
 
     # Reconciliation
     from sibyl.execution.reconciliation import Reconciler
@@ -934,6 +940,42 @@ def create_live_trader(
                     if isinstance(client, PaperMarketClient):
                         for cid in missing:
                             client.register_contract(cid, mid_price_cents=50)
+
+            # Restore position state into paper client so strategy sees
+            # existing holdings (prevents duplicate signals after restart)
+            if paper:
+                from sibyl.markets.paper_client import PaperMarketClient
+
+                if isinstance(client, PaperMarketClient):
+                    restored_count = 0
+                    for cid, pos_state in pnl_tracker._positions.items():
+                        if pos_state.quantity <= 0:
+                            continue
+                        # Compute weighted average entry price from FIFO
+                        total_cost = sum(
+                            p * q for p, q in pos_state.fills_fifo
+                        )
+                        total_qty = sum(
+                            q for _, q in pos_state.fills_fifo
+                        )
+                        avg_entry = total_cost // total_qty if total_qty > 0 else 0
+                        # Set position in paper client
+                        client._positions[cid] = Position(
+                            contract_id=cid,
+                            side=pos_state.side,
+                            quantity=pos_state.quantity,
+                            avg_entry_cents=avg_entry,
+                        )
+                        restored_count += 1
+                    if restored_count:
+                        # Sync paper balance to PnL tracker's cash (the
+                        # authoritative source after checkpoint restore)
+                        client._balance_cents = pnl_tracker._cash_cents
+                        logger.info(
+                            "Restored %d positions to paper client "
+                            "(balance: %d¢)",
+                            restored_count, client._balance_cents,
+                        )
         except FileNotFoundError:
             logger.info("No checkpoint at %s, starting fresh", trader_config.checkpoint_path)
 

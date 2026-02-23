@@ -2199,10 +2199,18 @@ def fetch_data(
     iv: bool = typer.Option(True, help="Fetch implied volatility from Deribit"),
     macro: bool = typer.Option(True, help="Fetch macro indicators from FRED"),
     fear_greed: bool = typer.Option(True, help="Fetch Fear & Greed Index"),
-    onchain: bool = typer.Option(False, "--onchain", help="Fetch on-chain metrics (Blockchain.com)"),
-    defi: bool = typer.Option(False, "--defi", help="Fetch DeFi metrics (DeFi Llama)"),
-    options: bool = typer.Option(False, "--options", help="Fetch options chains (Deribit)"),
-    all_sources: bool = typer.Option(False, "--all", help="Fetch all sources including on-chain/DeFi/options"),
+    onchain: bool = typer.Option(
+        False, "--onchain", help="Fetch on-chain metrics (Blockchain.com)"
+    ),
+    defi: bool = typer.Option(
+        False, "--defi", help="Fetch DeFi metrics (DeFi Llama)"
+    ),
+    options: bool = typer.Option(
+        False, "--options", help="Fetch options chains (Deribit)"
+    ),
+    all_sources: bool = typer.Option(
+        False, "--all", help="Fetch all sources incl. on-chain/DeFi/options"
+    ),
     data_dir: str = typer.Option("data/crypto", help="Output data directory"),
 ) -> None:
     """Fetch crypto data: OHLCV, derivatives, IV, macro, Fear & Greed, on-chain, DeFi, options."""

@@ -127,11 +127,13 @@ class PaperMarketClient(MarketClient):
         initial_balance_cents: int = 100_000,
         default_spread_cents: int = 4,
         fee_per_contract_cents: int = 0,
+        ioc_mode: bool = True,
     ):
         self._balance_cents = initial_balance_cents
         self._initial_balance_cents = initial_balance_cents
         self._default_half_spread = default_spread_cents // 2
         self._fee_cents = fee_per_contract_cents
+        self._ioc_mode = ioc_mode
 
         # State
         self._orders: dict[str, Order] = {}
@@ -252,16 +254,32 @@ class PaperMarketClient(MarketClient):
         fills = self._try_fill_order(order, market)
 
         if not fills and order.is_active:
-            # Order rests on book
-            self._resting_orders[contract_id].append(order.order_id)
-            logger.debug(
-                "Order %s resting: %s %d@%d¢ on %s",
-                order.order_id[:8],
-                order.side.value,
-                order.quantity,
-                order.price_cents,
-                contract_id,
-            )
+            if self._ioc_mode:
+                # IOC: cancel unfilled orders, return reserved funds
+                refund = order.price_cents * order.remaining_quantity
+                self._balance_cents += refund
+                order.status = OrderStatus.CANCELLED
+                order.updated_at = datetime.now(UTC)
+                logger.debug(
+                    "IOC cancel %s: %s %d@%d¢ on %s (refund %d¢)",
+                    order.order_id[:8],
+                    order.side.value,
+                    order.quantity,
+                    order.price_cents,
+                    contract_id,
+                    refund,
+                )
+            else:
+                # Order rests on book
+                self._resting_orders[contract_id].append(order.order_id)
+                logger.debug(
+                    "Order %s resting: %s %d@%d¢ on %s",
+                    order.order_id[:8],
+                    order.side.value,
+                    order.quantity,
+                    order.price_cents,
+                    contract_id,
+                )
         elif order.status == OrderStatus.FILLED:
             logger.debug(
                 "Order %s filled immediately: %s %d@%d¢",

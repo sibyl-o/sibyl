@@ -10,7 +10,7 @@ max_drawdown_pct = 0.10
 max_consecutive_errors = 10
 max_total_exposure_pct = 0.50
 max_position_pct = 0.10            # 10% per contract ($1,000 max per position)
-enforce_feature_health = true
+enforce_feature_health = false     # Disabled: features don't reach risk manager in paper mode
 enforce_kill_switch = true
 enforce_position_limits = true
 

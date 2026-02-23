@@ -470,3 +470,105 @@ class TestStrategySelector:
         trader = create_live_trader(cfg, paper=True, strategy="directional")
         selector = trader._strategy_selector
         assert "directional" in selector._arms
+
+
+class TestPaperExecutorCostModel:
+    """Tests for zero-slippage executor in paper mode."""
+
+    def test_paper_executor_has_no_cost_model(self):
+        """Paper mode should use None cost model for executor (no price adjustment)."""
+        cfg = _cfg()
+        trader = create_live_trader(cfg, paper=True)
+        assert trader._executor._cost_model is None
+
+    def test_paper_strategy_keeps_cost_model(self):
+        """Strategy should still have KALSHI_COSTS for edge calculation."""
+        cfg = _cfg()
+        trader = create_live_trader(cfg, paper=True)
+        # DirectionalStrategy stores cost_model in config
+        assert trader._strategy._config.cost_model is not None
+
+
+class TestPaperPositionRestore:
+    """Tests for restoring paper client positions from PnL checkpoint."""
+
+    def test_positions_restored_from_checkpoint(self, tmp_path):
+        """Paper client gets positions synced from PnL checkpoint."""
+        from sibyl.markets.base import Side
+        from sibyl.monitoring.pnl_tracker import PnLTracker
+
+        # Create a checkpoint with an open position
+        tracker = PnLTracker(initial_equity_cents=50_000)
+        tracker.record_fill("KXNFL-26-WIN-KC", Side.YES, 55, 10)
+        checkpoint_path = str(tmp_path / "checkpoint.json")
+        tracker.save_checkpoint(checkpoint_path)
+
+        cfg = _cfg(
+            trader=TraderConfig(
+                mode="paper",
+                contract_ids=["KXNFL-26-WIN-KC"],
+                checkpoint_path=checkpoint_path,
+            ),
+        )
+        trader = create_live_trader(cfg, paper=True)
+        client = trader._client
+
+        assert isinstance(client, PaperMarketClient)
+        # Position should be restored
+        assert "KXNFL-26-WIN-KC" in client._positions
+        pos = client._positions["KXNFL-26-WIN-KC"]
+        assert pos.side == Side.YES
+        assert pos.quantity == 10
+        assert pos.avg_entry_cents == 55
+        # Balance should reflect the cost of the position
+        assert client._balance_cents == 50_000 - (55 * 10)
+
+    def test_empty_checkpoint_no_positions(self, tmp_path):
+        """Checkpoint with no positions doesn't add any to paper client."""
+        from sibyl.monitoring.pnl_tracker import PnLTracker
+
+        tracker = PnLTracker(initial_equity_cents=50_000)
+        checkpoint_path = str(tmp_path / "checkpoint.json")
+        tracker.save_checkpoint(checkpoint_path)
+
+        cfg = _cfg(
+            trader=TraderConfig(
+                mode="paper",
+                contract_ids=["KXNFL-26-WIN-KC"],
+                checkpoint_path=checkpoint_path,
+            ),
+        )
+        trader = create_live_trader(cfg, paper=True)
+        client = trader._client
+
+        assert isinstance(client, PaperMarketClient)
+        assert len(client._positions) == 0
+        assert client._balance_cents == 50_000
+
+    def test_multiple_positions_restored(self, tmp_path):
+        """Multiple positions are all restored correctly."""
+        from sibyl.markets.base import Side
+        from sibyl.monitoring.pnl_tracker import PnLTracker
+
+        tracker = PnLTracker(initial_equity_cents=100_000)
+        tracker.record_fill("CONTRACT-A", Side.YES, 40, 20)
+        tracker.record_fill("CONTRACT-B", Side.NO, 30, 15)
+        checkpoint_path = str(tmp_path / "checkpoint.json")
+        tracker.save_checkpoint(checkpoint_path)
+
+        cfg = _cfg(
+            trader=TraderConfig(
+                mode="paper",
+                contract_ids=["CONTRACT-A", "CONTRACT-B"],
+                checkpoint_path=checkpoint_path,
+            ),
+        )
+        trader = create_live_trader(cfg, paper=True)
+        client = trader._client
+
+        assert isinstance(client, PaperMarketClient)
+        assert len(client._positions) == 2
+        assert client._positions["CONTRACT-A"].quantity == 20
+        assert client._positions["CONTRACT-B"].quantity == 15
+        # Balance synced from PnL tracker cash (100K - 40*20 - 30*15)
+        assert client._balance_cents == tracker._cash_cents

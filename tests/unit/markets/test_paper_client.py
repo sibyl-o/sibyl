@@ -27,8 +27,16 @@ from sibyl.markets.paper_client import PaperMarketClient
 
 @pytest.fixture
 def client():
-    """Fresh paper client with $1,000 balance and 4¢ spread."""
-    c = PaperMarketClient(initial_balance_cents=100_000, default_spread_cents=4)
+    """Fresh paper client with $1,000 balance and 4¢ spread.
+
+    Uses ioc_mode=False so resting order tests work correctly.
+    Production uses ioc_mode=True (see TestZeroSpreadNoFills).
+    """
+    c = PaperMarketClient(
+        initial_balance_cents=100_000,
+        default_spread_cents=4,
+        ioc_mode=False,
+    )
     c.register_contract("KC-WIN", mid_price_cents=60, title="Chiefs Win")
     c.register_contract("BUF-WIN", mid_price_cents=45, title="Bills Win")
     return c
@@ -490,3 +498,92 @@ class TestDiagnostics:
         client.set_price("KC-WIN", 50)
         # Cash: 99380, Position value: 50*10=500, PNL: (99380+500)-100000 = -120
         assert client.total_pnl_cents == -120
+
+
+# ---------------------------------------------------------------------------
+# Zero-spread NO-side fills (paper trading bug fix)
+# ---------------------------------------------------------------------------
+
+
+class TestZeroSpreadNoFills:
+    """Tests for NO-side fills with zero spread — the primary paper trading bug.
+
+    With spread=0, mid=ask=bid. NO fill price = 100-bid = 100-mid.
+    A NO order at price >= (100-mid) should fill immediately.
+    """
+
+    @pytest.fixture
+    def zero_spread_client(self):
+        """Paper client with zero spread (production paper config)."""
+        c = PaperMarketClient(
+            initial_balance_cents=100_000,
+            default_spread_cents=0,
+        )
+        c.register_contract("KXBTC-TEST", mid_price_cents=60)
+        return c
+
+    def test_no_order_fills_at_zero_spread(self, zero_spread_client):
+        """NO buy at (100-mid) fills when spread=0."""
+        import asyncio
+
+        # mid=60, spread=0 → bid=60, ask=60
+        # NO fill price = 100-60 = 40
+        order = _make_order(
+            contract_id="KXBTC-TEST",
+            side=Side.NO,
+            price_cents=40,
+            quantity=5,
+        )
+        result = asyncio.run(zero_spread_client.place_order(order))
+        assert result.status == OrderStatus.FILLED
+        assert result.filled_quantity == 5
+        assert result.avg_fill_price_cents == 40
+
+    def test_yes_order_fills_at_zero_spread(self, zero_spread_client):
+        """YES buy at mid fills when spread=0."""
+        import asyncio
+
+        order = _make_order(
+            contract_id="KXBTC-TEST",
+            side=Side.YES,
+            price_cents=60,
+            quantity=5,
+        )
+        result = asyncio.run(zero_spread_client.place_order(order))
+        assert result.status == OrderStatus.FILLED
+        assert result.filled_quantity == 5
+
+    def test_no_order_below_fill_price_rejected_ioc(self, zero_spread_client):
+        """NO buy below (100-mid) doesn't fill → cancelled in IOC mode."""
+        import asyncio
+
+        # NO fill price = 40, but we bid 39 → no fill
+        order = _make_order(
+            contract_id="KXBTC-TEST",
+            side=Side.NO,
+            price_cents=39,
+            quantity=5,
+        )
+        result = asyncio.run(zero_spread_client.place_order(order))
+        assert result.status == OrderStatus.CANCELLED
+
+    def test_no_order_with_adjusted_price_minus_one_cent(self, zero_spread_client):
+        """Simulates the CostModel bug: if price is adjusted down by 1¢, NO can't fill.
+
+        This documents the root cause: CostModel.adjusted_price() subtracts
+        1¢ from NO limit prices. With spread=0, 39 < 40 → no fill.
+        """
+        import asyncio
+
+        # mid=60 → NO fill at 40
+        # CostModel adjusts NO price: 40 - 1 = 39
+        adjusted_price = 40 - 1  # Simulating what CostModel does
+        order = _make_order(
+            contract_id="KXBTC-TEST",
+            side=Side.NO,
+            price_cents=adjusted_price,
+            quantity=5,
+        )
+        result = asyncio.run(zero_spread_client.place_order(order))
+        # This SHOULD NOT fill — demonstrating the bug
+        assert result.status == OrderStatus.CANCELLED
