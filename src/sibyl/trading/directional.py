@@ -160,6 +160,13 @@ class DirectionalConfig(StrategyConfig):
     min_options_divergence_pct: float = 8.0   # Min divergence (pp) to act
     options_divergence_weight: float = 0.5    # How much to weight options signal
 
+    # Expiry gamma scaling: reduce position near expiry to limit gamma risk
+    # (binary contracts have extreme delta/gamma as TTE → 0).
+    use_expiry_gamma_scaler: bool = False
+    expiry_min_tte_hours: float = 1.0      # Hard block below this TTE
+    expiry_ramp_start_hours: float = 24.0  # Start scaling at this TTE
+    expiry_min_scale: float = 0.25         # Min scale at min_tte_hours
+
 
 @dataclass
 class CachedPrediction:
@@ -459,6 +466,25 @@ class DirectionalStrategy(TradingStrategy):
         # Apply calibration regime scaling
         if regime_scale < 1.0:
             quantity = max(1, round(quantity * regime_scale))
+
+        # Expiry gamma scaling: reduce near expiry to limit gamma risk
+        if self._config.use_expiry_gamma_scaler:
+            from sibyl.risk.expiry_scaler import ExpiryGammaScaler, ExpiryScalerConfig
+
+            tte_days = prediction.full_output.get("tte_days")
+            tte_hours = tte_days * 24.0 if tte_days is not None else None
+            scaler = ExpiryGammaScaler(ExpiryScalerConfig(
+                min_tte_hours=self._config.expiry_min_tte_hours,
+                ramp_start_hours=self._config.expiry_ramp_start_hours,
+                min_scale=self._config.expiry_min_scale,
+            ))
+            quantity = scaler.scale_quantity(quantity, tte_hours)
+            if quantity <= 0:
+                logger.info(
+                    "%s: blocked by expiry gamma scaler (TTE=%.1fh)",
+                    contract_id, tte_hours or 0,
+                )
+                return []
 
         if quantity <= 0:
             return []

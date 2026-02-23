@@ -91,6 +91,7 @@ class CryptoModelTrainer:
         use_frac_diff: bool = False,
         use_regime_moe: bool = False,
         use_regime_conformal: bool = False,
+        use_sample_uniqueness: bool = False,
     ) -> dict[str, Any]:
         """Train a model on historical crypto data.
 
@@ -205,6 +206,34 @@ class CryptoModelTrainer:
         # Sample weights: exponential decay
         halflife = decay_halflife_days or _DECAY_HALFLIFE_DAYS
         weights = self._compute_weights(train_df["as_of"], halflife=halflife)
+
+        # Optional: De Prado AFML sample uniqueness weighting (Ch.4)
+        if use_sample_uniqueness:
+            try:
+                from sibyl.learning.sample_weights import compute_uniqueness
+
+                # Label span approximated by expiry_days (label horizons overlap
+                # when multiple contracts share overlapping expiry windows)
+                if "expiry_days" in train_df.columns:
+                    label_start = np.arange(len(train_df))
+                    label_end = label_start + train_df["expiry_days"].values
+                    uniqueness = compute_uniqueness(
+                        label_start.astype(np.int64),
+                        label_end.astype(np.int64),
+                    )
+                    weights = weights * uniqueness
+                    logger.info(
+                        "Sample uniqueness: mean=%.3f, min=%.3f, max=%.3f",
+                        float(uniqueness.mean()),
+                        float(uniqueness.min()),
+                        float(uniqueness.max()),
+                    )
+                else:
+                    logger.warning(
+                        "No expiry_days column, skipping sample uniqueness"
+                    )
+            except ImportError:
+                logger.debug("sample_weights not available, skipping uniqueness")
 
         # Optional: Savitzky-Golay denoising on training features
         if denoise:

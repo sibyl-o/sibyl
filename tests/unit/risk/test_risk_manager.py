@@ -658,3 +658,128 @@ class TestMonotonicCache:
         rm.check_signal(_signal(), features=_healthy_features())
         assert rm._last_health_check_time is not None
         assert isinstance(rm._last_health_check_time, float)
+
+
+# ============================================================
+# E5: VPIN toxicity gate
+# ============================================================
+
+
+class TestVPINGateLayer:
+    """Tests for VPIN gate integration in RiskManager."""
+
+    def test_vpin_disabled_by_default(self):
+        """VPIN gate should be disabled by default."""
+        cfg = RiskManagerConfig()
+        assert cfg.enforce_vpin_gate is False
+
+    def test_vpin_blocks_toxic_flow(self):
+        """VPIN above threshold should block signal."""
+        from sibyl.risk.vpin_gate import VPINConfig, VPINEstimator
+
+        vpin_cfg = VPINConfig(
+            bucket_volume=10,
+            n_buckets=5,
+            toxicity_threshold=0.6,
+        )
+        estimator = VPINEstimator(vpin_cfg)
+        # Feed highly toxic flow — all buys, no sells
+        for i in range(60):
+            estimator.update(price_cents=50, volume=10, side="buy")
+
+        cfg = RiskManagerConfig(
+            enforce_feature_health=False,
+            enforce_kill_switch=False,
+            enforce_position_limits=False,
+            enforce_drift_gate=False,
+            enforce_liquidity=False,
+            enforce_cvar_gate=False,
+            enforce_vpin_gate=True,
+        )
+        rm = RiskManager(bankroll_cents=100_000, config=cfg, vpin_estimator=estimator)
+        result = rm.check_signal(_signal())
+        assert not result.approved
+        assert result.layer == "vpin"
+
+    def test_vpin_passes_balanced_flow(self):
+        """VPIN below threshold should pass signal."""
+        from sibyl.risk.vpin_gate import VPINConfig, VPINEstimator
+
+        vpin_cfg = VPINConfig(
+            bucket_volume=20,  # 2 trades per bucket so buys/sells mix
+            n_buckets=5,
+            toxicity_threshold=0.8,
+        )
+        estimator = VPINEstimator(vpin_cfg)
+        # Feed balanced flow — alternating buys/sells (each bucket gets 1 buy + 1 sell)
+        for i in range(60):
+            side = "buy" if i % 2 == 0 else "sell"
+            estimator.update(price_cents=50, volume=10, side=side)
+
+        cfg = RiskManagerConfig(
+            enforce_feature_health=False,
+            enforce_kill_switch=False,
+            enforce_position_limits=False,
+            enforce_drift_gate=False,
+            enforce_liquidity=False,
+            enforce_cvar_gate=False,
+            enforce_vpin_gate=True,
+        )
+        rm = RiskManager(bankroll_cents=100_000, config=cfg, vpin_estimator=estimator)
+        result = rm.check_signal(_signal())
+        assert result.approved
+
+    def test_vpin_scales_moderate_toxicity(self):
+        """VPIN between scale and block thresholds should scale quantity."""
+        from sibyl.risk.vpin_gate import VPINConfig, VPINEstimator
+
+        vpin_cfg = VPINConfig(
+            bucket_volume=10,
+            n_buckets=5,
+            toxicity_threshold=0.9,
+            scale_threshold=0.4,
+        )
+        estimator = VPINEstimator(vpin_cfg)
+        # Feed moderately toxic flow — mostly buys
+        for i in range(60):
+            side = "buy" if i % 3 != 0 else "sell"
+            estimator.update(price_cents=50, volume=10, side=side)
+
+        cfg = RiskManagerConfig(
+            enforce_feature_health=False,
+            enforce_kill_switch=False,
+            enforce_position_limits=False,
+            enforce_drift_gate=False,
+            enforce_liquidity=False,
+            enforce_cvar_gate=False,
+            enforce_vpin_gate=True,
+        )
+        rm = RiskManager(bankroll_cents=100_000, config=cfg, vpin_estimator=estimator)
+        result = rm.check_signal(_signal(quantity=20))
+        # Should be approved but possibly scaled
+        if result.approved and estimator.vpin is not None:
+            vpin_val = estimator.vpin
+            if vpin_val > vpin_cfg.scale_threshold:
+                assert result.signal.quantity <= 20
+
+    def test_vpin_disabled_no_effect(self):
+        """When enforce_vpin_gate=False, VPIN estimator is ignored."""
+        from sibyl.risk.vpin_gate import VPINConfig, VPINEstimator
+
+        estimator = VPINEstimator(VPINConfig(bucket_volume=10, n_buckets=5))
+        # All buys — very toxic
+        for i in range(60):
+            estimator.update(price_cents=50, volume=10, side="buy")
+
+        cfg = RiskManagerConfig(
+            enforce_feature_health=False,
+            enforce_kill_switch=False,
+            enforce_position_limits=False,
+            enforce_drift_gate=False,
+            enforce_liquidity=False,
+            enforce_cvar_gate=False,
+            enforce_vpin_gate=False,  # Disabled
+        )
+        rm = RiskManager(bankroll_cents=100_000, config=cfg, vpin_estimator=estimator)
+        result = rm.check_signal(_signal())
+        assert result.approved

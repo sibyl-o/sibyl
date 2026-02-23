@@ -194,3 +194,61 @@ class TestRiskManagerLiquidity:
         status = rm.status()
         assert status["stats"]["blocked"] == 1
         assert "liquidity" in status["stats"]["blocks_by_layer"]
+
+
+# ---------------------------------------------------------------------------
+# Polymarket wash trading volume discount
+# ---------------------------------------------------------------------------
+
+
+class TestPolymarketWashDiscount:
+    """Tests for Polymarket volume discount in LiquidityGate."""
+
+    def test_polymarket_discount_config_default(self):
+        """Default discount should be 0.5 (50% haircut)."""
+        cfg = LiquidityConfig()
+        assert cfg.polymarket_volume_discount == 0.5
+
+    def test_polymarket_depth_discounted(self):
+        """Polymarket depth should be reduced by discount factor."""
+        cfg = LiquidityConfig(min_depth_contracts=20)
+        gate = LiquidityGate(cfg)
+        signal = _signal()
+        # Book has 30 contracts -- enough for Kalshi (30 >= 20)
+        # but NOT for Polymarket with 50% discount (30 * 0.5 = 15 < 20)
+        book = _orderbook(bid_price=49, ask_price=51, bid_qty=30, ask_qty=30)
+        # Kalshi: approved
+        result_kalshi = gate.check(signal, book)
+        assert result_kalshi.approved
+
+        # Polymarket: blocked (effective depth 15 < 20)
+        result_poly = gate.check(signal, book, exchange="polymarket")
+        assert not result_poly.approved
+
+    def test_non_polymarket_no_discount(self):
+        """Non-Polymarket exchanges should not be discounted."""
+        cfg = LiquidityConfig(min_depth_contracts=20)
+        gate = LiquidityGate(cfg)
+        book = _orderbook(bid_price=49, ask_price=51, bid_qty=30, ask_qty=30)
+        result = gate.check(_signal(), book, exchange="kalshi")
+        assert result.approved
+
+    def test_custom_discount_factor(self):
+        """Custom discount factor should be applied."""
+        cfg = LiquidityConfig(
+            min_depth_contracts=10,
+            polymarket_volume_discount=0.3,
+        )
+        gate = LiquidityGate(cfg)
+        # 15 * 0.3 = 4.5 -> 4 < 10 -> blocked
+        book = _orderbook(bid_price=49, ask_price=51, bid_qty=15, ask_qty=15)
+        result = gate.check(_signal(), book, exchange="polymarket")
+        assert not result.approved
+
+    def test_none_exchange_no_discount(self):
+        """exchange=None should not apply discount."""
+        cfg = LiquidityConfig(min_depth_contracts=20)
+        gate = LiquidityGate(cfg)
+        book = _orderbook(bid_price=49, ask_price=51, bid_qty=25, ask_qty=25)
+        result = gate.check(_signal(), book, exchange=None)
+        assert result.approved
