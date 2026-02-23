@@ -682,9 +682,9 @@ class TestFeatureCount:
     """Test total feature count after Phase 0+1 changes."""
 
     def test_total_feature_count(self):
-        """Should have 80 total features after C1+C2 additions."""
+        """Should have 83 total features after C1+C2+entropy additions."""
         extractor = CryptoFeatureExtractor()
-        assert len(extractor.feature_names()) == 80
+        assert len(extractor.feature_names()) == 83
 
     def test_new_features_are_supplementary_where_expected(self):
         """New derivatives/liquidation/macro features are supplementary."""

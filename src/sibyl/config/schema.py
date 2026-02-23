@@ -83,6 +83,12 @@ class DirectionalStrategyConfig:
     vol_target: float = 0.0
     # Baker-McHale shrinkage default sample size
     default_n_effective: float = 250.0
+
+    # Options-divergence signal (opt-in, disabled by default)
+    use_options_divergence: bool = False
+    min_options_divergence_pct: float = 8.0
+    options_divergence_weight: float = 0.5
+
     # HMM regime-dependent Kelly caps: {0: bull_cap, 1: neutral_cap, 2: bear_cap}
     # None = disabled (uses static kelly_fraction_cap)
     regime_kelly_caps: dict[int, float] | None = None

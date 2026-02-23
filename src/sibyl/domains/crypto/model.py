@@ -299,6 +299,10 @@ class CryptoPredictionModel(PredictionModel):
                 )
                 if options_prob is not None:
                     result["options_implied_prob"] = options_prob
+                    # Divergence vs ML prob (for signal metadata and standalone signal)
+                    result["options_divergence_pct"] = round(
+                        abs(options_prob - ml_prob) * 100, 2,
+                    )
 
                 # Prefer CatBoost meta-stacker over DirichletStacker
                 if (
@@ -597,6 +601,47 @@ class CryptoPredictionModel(PredictionModel):
         delta = expiry - now
         days = delta.total_seconds() / 86400.0
         return max(0.0, days / 365.25)
+
+    def options_divergence_edge(
+        self,
+        metadata: ContractMetadata,
+        context: dict[str, Any],
+        market_price_cents: int,
+        threshold_pct: float = 8.0,
+    ) -> dict[str, Any] | None:
+        """Compute the standalone options-divergence edge signal.
+
+        Compares options-implied probability against the current Kalshi market
+        price.  When the divergence is large enough it provides an independent
+        alpha source that is separate from the ML/BS model stacker.
+
+        Args:
+            metadata: Parsed contract metadata.
+            context: Prediction context dict (may contain ``options_summaries``
+                and ``implied_vol``).
+            market_price_cents: Current YES market price in cents (1-99).
+            threshold_pct: Minimum divergence (percentage points) required for
+                ``has_signal`` to be True.  Default: 8.0pp.
+
+        Returns:
+            Dict with keys:
+                - ``options_prob`` (float): Options-implied probability [0,1].
+                - ``divergence_pct`` (float): |options_prob - market_price/100| * 100.
+                - ``has_signal`` (bool): Whether divergence >= threshold.
+            Returns ``None`` when no options data is available.
+        """
+        options_prob = self._get_options_implied_prob(metadata, context)
+        if options_prob is None:
+            return None
+
+        market_prob = market_price_cents / 100.0
+        divergence_pct = abs(options_prob - market_prob) * 100.0
+
+        return {
+            "options_prob": options_prob,
+            "divergence_pct": round(divergence_pct, 2),
+            "has_signal": divergence_pct >= threshold_pct,
+        }
 
     def _get_options_implied_prob(
         self,

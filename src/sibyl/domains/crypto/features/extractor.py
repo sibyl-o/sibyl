@@ -1,6 +1,6 @@
 """Crypto feature extractor for ML model training.
 
-Computes ~80 features from OHLCV + supplementary data for a given point in time.
+Computes ~83 features from OHLCV + supplementary data for a given point in time.
 
 Feature groups:
     - Momentum (8): returns at 1h, 4h, 1d, 3d, 7d, 14d, 30d, 90d
@@ -29,6 +29,8 @@ Feature groups:
                        total options OI
     - HMM Regime (3): regime state, bull probability, bear probability
     - Liquidation (2): liquidation risk score, post-liquidation bounce
+    - Entropy (3): Shannon entropy of returns, Shannon entropy of volume,
+                   Renyi entropy (q=2) of returns — all normalized to [0, 1]
 
 Usage:
     extractor = CryptoFeatureExtractor()
@@ -197,6 +199,9 @@ class CryptoFeatureExtractor:
         # Must run last — depends on features from derivatives, volume, and regime
         features.update(self._liquidation_features(features))
 
+        # --- Entropy features (3) ---
+        features.update(self._entropy_features(close, volume))
+
         return features
 
     def feature_names(self) -> list[str]:
@@ -294,6 +299,8 @@ class CryptoFeatureExtractor:
             "max_pain_distance", "total_options_oi",
             # HMM Regime (Phase 2C)
             "hmm_regime", "hmm_bull_prob", "hmm_bear_prob",
+            # Entropy (Phase 3C)
+            "entropy_returns_20d", "entropy_volume_20d", "renyi_entropy_q2",
         ]
         return {n: float("nan") for n in names}
 
@@ -1263,5 +1270,86 @@ class CryptoFeatureExtractor:
             oi_val = float(total_oi)
             if oi_val > 0:
                 features["total_options_oi"] = math.log(oi_val)
+
+        return features
+
+    def _entropy_features(
+        self, close: np.ndarray, volume: np.ndarray,
+    ) -> dict[str, float]:
+        """Shannon and Renyi entropy features over 20-day distributions (Phase 3C).
+
+        Entropy measures the concentration of the return and volume distributions.
+        High entropy indicates uniform / unpredictable behaviour (regime transition);
+        low entropy indicates concentrated / trending behaviour.
+
+        All values are normalized by log(n_bins) to lie in [0, 1].
+
+        Features:
+        - entropy_returns_20d: Normalized Shannon entropy of the 20-day log-return
+          histogram.  High = uniform returns (regime uncertainty).
+          Low = concentrated returns (strong trend or mean-reversion).
+        - entropy_volume_20d: Normalized Shannon entropy of the 20-day volume
+          histogram.  High = evenly-spread volume (normal conditions).
+          Low = volume concentrated in a few bars (event or manipulation risk).
+        - renyi_entropy_q2: Normalized Renyi entropy (q=2, "collision entropy") of
+          the 20-day return histogram.  More sensitive to tail events than Shannon;
+          lower values indicate more concentrated (heavy-tail) distributions.
+          H_2 = -log(sum(p_i^2)) / log(n_bins).
+
+        All three require at least 20 bars of data; otherwise NaN is returned.
+        Guards prevent log(0) errors — only bins with p_i > 0 are summed.
+        """
+        _N_BINS = 10
+        _MIN_BARS = 20
+        _LOG_N_BINS = math.log(_N_BINS)  # normalization denominator
+
+        features: dict[str, float] = {
+            "entropy_returns_20d": float("nan"),
+            "entropy_volume_20d": float("nan"),
+            "renyi_entropy_q2": float("nan"),
+        }
+
+        n = len(close)
+        if n < _MIN_BARS + 1:
+            # Need at least 21 prices to compute 20 log-returns
+            return features
+
+        # --- 20 daily log-returns ---
+        log_returns = np.diff(np.log(close[-(  _MIN_BARS + 1):]))  # shape: (20,)
+        if np.any(~np.isfinite(log_returns)):
+            return features
+
+        # --- entropy_returns_20d (Shannon) ---
+        counts_r, _ = np.histogram(log_returns, bins=_N_BINS)
+        total_r = float(counts_r.sum())
+        if total_r > 0:
+            probs_r = counts_r / total_r
+            # Shannon: H = -sum(p * log(p)) for p > 0
+            nonzero_r = probs_r[probs_r > 0]
+            shannon_r = float(-np.sum(nonzero_r * np.log(nonzero_r)))
+            features["entropy_returns_20d"] = shannon_r / _LOG_N_BINS
+
+            # --- renyi_entropy_q2 (Renyi q=2, collision entropy) ---
+            # H_2 = -log(sum(p_i^2)) / log(n_bins)
+            sum_p2 = float(np.sum(probs_r ** 2))
+            if sum_p2 > 0:
+                features["renyi_entropy_q2"] = -math.log(sum_p2) / _LOG_N_BINS
+
+        # --- entropy_volume_20d (Shannon) ---
+        n_vol = len(volume)
+        if n_vol < _MIN_BARS:
+            return features
+
+        vol_window = volume[-_MIN_BARS:]
+        if np.any(~np.isfinite(vol_window)):
+            return features
+
+        counts_v, _ = np.histogram(vol_window, bins=_N_BINS)
+        total_v = float(counts_v.sum())
+        if total_v > 0:
+            probs_v = counts_v / total_v
+            nonzero_v = probs_v[probs_v > 0]
+            shannon_v = float(-np.sum(nonzero_v * np.log(nonzero_v)))
+            features["entropy_volume_20d"] = shannon_v / _LOG_N_BINS
 
         return features

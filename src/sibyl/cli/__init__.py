@@ -968,6 +968,10 @@ def train(
     use_target_perm: bool = typer.Option(
         False, "--target-perm", help="Target permutation feature pruning (crypto)",
     ),
+    use_frac_diff: bool = typer.Option(
+        False, "--frac-diff",
+        help="Fractional differencing for stationarity (De Prado AFML Ch.5, crypto)",
+    ),
 ) -> None:
     """Train prediction models for a domain."""
     if domain == "crypto":
@@ -978,6 +982,7 @@ def train(
             use_boruta=use_boruta, denoise=denoise,
             compute_pbo=compute_pbo,
             use_target_perm=use_target_perm,
+            use_frac_diff=use_frac_diff,
         )
         return
 
@@ -1103,6 +1108,7 @@ def _train_crypto(
     denoise: bool = False,
     compute_pbo: bool = False,
     use_target_perm: bool = False,
+    use_frac_diff: bool = False,
 ) -> None:
     """Train crypto XGBoost model."""
     from sibyl.domains.crypto.trainer import CryptoModelTrainer
@@ -1125,6 +1131,8 @@ def _train_crypto(
         console.print("  PBO:        [cyan]enabled[/]")
     if use_target_perm:
         console.print("  TargetPerm: [cyan]enabled[/]")
+    if use_frac_diff:
+        console.print("  FracDiff:   [cyan]enabled[/]")
     if mlflow:
         console.print(f"  MLflow:     [cyan]{experiment}[/]")
     console.print()
@@ -1162,6 +1170,7 @@ def _train_crypto(
                 use_boruta=use_boruta, denoise=denoise,
                 compute_pbo=compute_pbo,
                 use_target_permutation=use_target_perm,
+                use_frac_diff=use_frac_diff,
             )
             if tracker_ctx is not None:
                 with tracker_ctx as tracker:

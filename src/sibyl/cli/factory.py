@@ -334,6 +334,9 @@ def create_strategy(
             cross_group_correlation=strat_cfg.cross_group_correlation,
             vol_target=strat_cfg.vol_target,
             cost_model=cost_model,
+            use_options_divergence=strat_cfg.use_options_divergence,
+            min_options_divergence_pct=strat_cfg.min_options_divergence_pct,
+            options_divergence_weight=strat_cfg.options_divergence_weight,
             regime_kelly_caps=regime_kelly_caps,
             regime_radius_multipliers=regime_radius_multipliers,
         )

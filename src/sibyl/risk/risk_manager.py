@@ -36,6 +36,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from sibyl.learning.autoencoder_drift import AutoencoderDriftDetector
     from sibyl.learning.feature_drift import PCADriftDetector
+    from sibyl.monitoring.psi_monitor import FeaturePSIMonitor
     from sibyl.risk.tail_risk import CVaRCheckResult, CVaRGate
 
 from sibyl.markets.base import OrderBook, Position
@@ -127,6 +128,7 @@ class RiskManager:
         autoencoder_detector: AutoencoderDriftDetector | None = None,
         autoencoder_feature_names: list[str] | None = None,
         cvar_gate: CVaRGate | None = None,
+        psi_monitor: FeaturePSIMonitor | None = None,
     ):
         self.config = config or RiskManagerConfig()
 
@@ -138,6 +140,7 @@ class RiskManager:
             pca_feature_names=pca_feature_names,
             autoencoder_detector=autoencoder_detector,
             autoencoder_feature_names=autoencoder_feature_names,
+            psi_monitor=psi_monitor,
         )
         self._last_health_result: HealthCheckResult | None = None
         self._last_health_check_time: float | None = None  # monotonic seconds

@@ -153,6 +153,13 @@ class DirectionalConfig(StrategyConfig):
     # None = no cost deduction (legacy behavior).
     cost_model: CostModel | None = None
 
+    # Options-divergence signal: use options-implied probability as a
+    # secondary alpha source when it diverges significantly from the market
+    # price.  Disabled by default — opt-in to avoid changing v6/v7 behavior.
+    use_options_divergence: bool = False
+    min_options_divergence_pct: float = 8.0   # Min divergence (pp) to act
+    options_divergence_weight: float = 0.5    # How much to weight options signal
+
 
 @dataclass
 class CachedPrediction:
@@ -456,17 +463,60 @@ class DirectionalStrategy(TradingStrategy):
         if quantity <= 0:
             return []
 
+        # Options-divergence boost/reduction (opt-in)
+        options_adjusted_edge = effective_edge
+        options_divergence_meta: dict[str, Any] = {}
+        if self._config.use_options_divergence:
+            options_prob = prediction.full_output.get("options_implied_prob")
+            if options_prob is not None:
+                # Divergence between options-implied prob and current market price
+                options_divergence_pct = abs(options_prob - market_price_cents / 100.0) * 100.0
+                options_divergence_meta["options_divergence_pct"] = round(
+                    options_divergence_pct, 2,
+                )
+                if options_divergence_pct >= self._config.min_options_divergence_pct:
+                    # Determine whether options signal agrees with model direction
+                    options_prob_cents = round(options_prob * 100)
+                    options_edge_direction = options_prob_cents - market_price_cents
+                    if side == Side.NO:
+                        options_edge_direction = -options_edge_direction
+                    signal_agrees = options_edge_direction > 0
+                    options_divergence_meta["options_signal_agrees"] = signal_agrees
+
+                    weight = self._config.options_divergence_weight
+                    if signal_agrees:
+                        # Options confirms model view — boost effective edge
+                        options_adjusted_edge = round(
+                            effective_edge * (1.0 + weight),
+                        )
+                        logger.debug(
+                            "%s: options divergence %.1fpp agrees → edge %d¢→%d¢ (+%.0f%%)",
+                            contract_id, options_divergence_pct,
+                            effective_edge, options_adjusted_edge, weight * 100,
+                        )
+                    else:
+                        # Options contradicts model — reduce effective edge
+                        reduction = 1.0 - weight * 0.5
+                        options_adjusted_edge = round(effective_edge * reduction)
+                        logger.debug(
+                            "%s: options divergence %.1fpp disagrees → edge %d¢→%d¢ (-%.0f%%)",
+                            contract_id, options_divergence_pct,
+                            effective_edge, options_adjusted_edge, weight * 50,
+                        )
+
         # Build signal
         signal_metadata = self._build_signal_metadata(prediction, contract_id)
         signal_metadata["gross_edge_cents"] = abs(gross_edge_cents)
         signal_metadata["net_edge_cents"] = effective_edge
         signal_metadata["round_trip_cost_cents"] = rt_cost
+        if options_divergence_meta:
+            signal_metadata.update(options_divergence_meta)
         signal = Signal(
             contract_id=contract_id,
             side=side,
             quantity=quantity,
             price_cents=price_cents,
-            edge_cents=effective_edge,
+            edge_cents=options_adjusted_edge,
             model_prob=model_prob,
             confidence=prediction.confidence,
             strategy=self.name,
@@ -505,7 +555,7 @@ class DirectionalStrategy(TradingStrategy):
             contract_id,
             quantity,
             price_cents,
-            effective_edge,
+            options_adjusted_edge,
             model_prob * 100,
             meta_prob,
         )

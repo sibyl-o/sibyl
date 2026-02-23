@@ -34,6 +34,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from sibyl.learning.autoencoder_drift import AutoencoderDriftDetector
     from sibyl.learning.feature_drift import PCADriftDetector
+    from sibyl.monitoring.psi_monitor import FeaturePSIMonitor, PSIDriftResult
 
 logger = logging.getLogger(__name__)
 
@@ -97,6 +98,8 @@ class HealthCheckResult:
     checked_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     pca_drift_detected: bool = False
     ae_drift_detected: bool = False
+    psi_drift_detected: bool = False
+    psi_result: PSIDriftResult | None = None
 
     @property
     def nonzero_ratio(self) -> float:
@@ -124,6 +127,13 @@ class HealthCheckResult:
                 f"  {mark} {gs.name}: {gs.actual_count}/{gs.expected_min} "
                 f"({gs.nonzero_count} nonzero){crit}"
             )
+        if self.psi_result is not None:
+            psi_label = "DRIFT" if self.psi_drift_detected else "ok"
+            lines.append(
+                f"  PSI [{psi_label}]: {self.psi_result.n_significant} significant, "
+                f"{self.psi_result.n_moderate} moderate "
+                f"(buffer={self.psi_result.buffer_size})"
+            )
         if self.issues:
             lines.append(f"  Issues: {'; '.join(self.issues)}")
         return "\n".join(lines)
@@ -144,6 +154,7 @@ class FeatureHealthChecker:
         pca_feature_names: list[str] | None = None,
         autoencoder_detector: AutoencoderDriftDetector | None = None,
         autoencoder_feature_names: list[str] | None = None,
+        psi_monitor: FeaturePSIMonitor | None = None,
     ):
         self.config = config or HealthConfig()
         self._feature_groups = feature_groups or DEFAULT_FEATURE_GROUPS
@@ -151,6 +162,7 @@ class FeatureHealthChecker:
         self._pca_feature_names = pca_feature_names or []
         self._ae_detector = autoencoder_detector
         self._ae_feature_names = autoencoder_feature_names or []
+        self._psi_monitor = psi_monitor
         self._last_check: HealthCheckResult | None = None
 
     @property
@@ -217,6 +229,19 @@ class FeatureHealthChecker:
                     f"{ae_result.threshold:.4f}"
                 )
 
+        # PSI feature drift check (informational only — does not block signals)
+        psi_drift = False
+        psi_result = None
+        if self._psi_monitor is not None and self._psi_monitor.has_reference:
+            psi_result = self._check_psi_drift(features)
+            if psi_result is not None and psi_result.is_drifting:
+                psi_drift = True
+                top_feats = psi_result.top_drifting(3)
+                issues.append(
+                    f"PSI drift detected: {psi_result.n_significant} features significant "
+                    f"(top: {', '.join(f'{r.feature_name}={r.psi:.3f}' for r in top_feats)})"
+                )
+
         # Determine overall health
         healthy = True
         if self.config.block_on_critical:
@@ -234,6 +259,8 @@ class FeatureHealthChecker:
             issues=issues,
             pca_drift_detected=pca_drift,
             ae_drift_detected=ae_drift,
+            psi_drift_detected=psi_drift,
+            psi_result=psi_result,
         )
 
         self._last_check = result
@@ -319,4 +346,17 @@ class FeatureHealthChecker:
             return self._ae_detector.check(X)
         except Exception:
             logger.debug("Autoencoder drift check failed", exc_info=True)
+            return None
+
+    def _check_psi_drift(self, features: dict[str, float]):
+        """Check feature distribution drift via per-feature PSI.
+
+        PSI is informational — this method logs but does not set healthy=False.
+        """
+        if self._psi_monitor is None:
+            return None
+        try:
+            return self._psi_monitor.check(features)
+        except Exception:
+            logger.debug("PSI drift check failed", exc_info=True)
             return None

@@ -88,6 +88,7 @@ class CryptoModelTrainer:
         use_target_permutation: bool = False,
         denoise: bool = False,
         compute_pbo: bool = False,
+        use_frac_diff: bool = False,
     ) -> dict[str, Any]:
         """Train a model on historical crypto data.
 
@@ -111,6 +112,11 @@ class CryptoModelTrainer:
                 model fitting (training data only, not validation).
             compute_pbo: Run CPCV post-hoc to compute Probability of Backtest
                 Overfit and deflated Sharpe ratio (diagnostic only).
+            use_frac_diff: Apply fractional differencing (De Prado AFML Ch.5) to
+                level/position features that may have unit roots. Finds the minimum
+                differencing order d per feature that achieves stationarity, then
+                transforms training and validation features. Saves fitted d_values
+                to frac_diff.json in model dir. Training-time only.
 
         Returns:
             Dict of evaluation metrics.
@@ -204,6 +210,64 @@ class CryptoModelTrainer:
                 logger.info("Applied S-G denoising to %d training features", len(feature_cols))
             except Exception:
                 logger.warning("Denoising failed, continuing with raw features", exc_info=True)
+
+        # Optional: Fractional differencing (De Prado AFML Ch.5).
+        # Applied to both train and val sets (same d values fitted on train).
+        # See docstring for design rationale (training-time only).
+        frac_diff_model = None
+        if use_frac_diff:
+            try:
+                from sibyl.domains.crypto.features.frac_diff import FractionalDifferentiator
+
+                # Build a temporary DataFrame to fit on training features
+                train_feature_df = pd.DataFrame(X_train, columns=feature_cols)
+                fd = FractionalDifferentiator()
+                fd.fit(train_feature_df)
+
+                # Transform train and all validation splits
+                X_train = fd.transform(train_feature_df).values
+
+                X_val_es = fd.transform(
+                    pd.DataFrame(X_val_es, columns=feature_cols)
+                ).values
+                X_val_cal_prune = fd.transform(
+                    pd.DataFrame(X_val_cal_prune, columns=feature_cols)
+                ).values
+                X_val_cal = fd.transform(
+                    pd.DataFrame(X_val_cal, columns=feature_cols)
+                ).values
+
+                # Propagate NaN from frac-diff window to labels in training set.
+                # Rows with all-NaN features (first window rows) are dropped.
+                valid_mask = ~np.isnan(X_train).all(axis=1)
+                if not valid_mask.all():
+                    n_dropped = int((~valid_mask).sum())
+                    X_train = X_train[valid_mask]
+                    y_train = y_train[valid_mask]
+                    weights = weights[valid_mask]
+                    logger.info(
+                        "Frac-diff: dropped %d rows from training set (window warmup)",
+                        n_dropped,
+                    )
+
+                # Replace remaining NaN with 0.0 (XGBoost handles NaN natively,
+                # but frac-diff NaN indicates window edge — fill with neutral)
+                X_train = np.nan_to_num(X_train, nan=0.0)
+                X_val_es = np.nan_to_num(X_val_es, nan=0.0)
+                X_val_cal_prune = np.nan_to_num(X_val_cal_prune, nan=0.0)
+                X_val_cal = np.nan_to_num(X_val_cal, nan=0.0)
+
+                frac_diff_model = fd
+                logger.info(
+                    "Applied fractional differencing to %d features (d values: %s)",
+                    len(fd.d_values),
+                    {k: round(v, 2) for k, v in sorted(fd.d_values.items())},
+                )
+            except Exception:
+                logger.warning(
+                    "Fractional differencing failed, continuing with raw features",
+                    exc_info=True,
+                )
 
         # Hyperparameter selection
         if tune:
@@ -581,7 +645,12 @@ class CryptoModelTrainer:
             ensemble_learners,
             conformal=conformal,
             catboost_stacker=catboost_stacker,
+            frac_diff=frac_diff_model,
         )
+
+        # Save PSI reference distribution from training features (opt-in monitor)
+        # Uses the training split only — never validation data.
+        self._save_psi_reference(train_df, pruned_features)
 
         # Log artifacts to MLflow
         if tracker is not None:
@@ -1326,6 +1395,42 @@ class CryptoModelTrainer:
             )
             return None
 
+    def _save_psi_reference(
+        self,
+        train_df: pd.DataFrame,
+        feature_names: list[str],
+    ) -> None:
+        """Save PSI reference distribution from training features.
+
+        Extracts only the named feature columns from train_df and fits a
+        FeaturePSIMonitor. Silently skips on any error so PSI failure never
+        blocks model saving.
+
+        Args:
+            train_df: Training DataFrame (already split — temporal order preserved).
+            feature_names: Pruned feature column names used in the final model.
+        """
+        try:
+            from sibyl.monitoring.psi_monitor import FeaturePSIMonitor
+
+            # Only keep feature columns that exist in the DataFrame
+            available = [f for f in feature_names if f in train_df.columns]
+            if not available:
+                logger.debug("PSI reference: no feature columns found in train_df, skipping")
+                return
+
+            psi_monitor = FeaturePSIMonitor()
+            psi_monitor.set_reference(train_df[available])
+
+            psi_path = self._output_dir / "psi_reference.npz"
+            psi_monitor.save_reference(psi_path)
+            logger.info(
+                "PSI reference distribution saved to %s (%d features)",
+                psi_path, len(available),
+            )
+        except Exception:
+            logger.warning("PSI reference save failed (non-critical), skipping", exc_info=True)
+
     def _save_model(
         self,
         model: Any,
@@ -1340,6 +1445,7 @@ class CryptoModelTrainer:
         meta_labeler: Any | None = None,
         conformal: Any | None = None,
         catboost_stacker: Any | None = None,
+        frac_diff: Any | None = None,
     ) -> None:
         """Save model artifacts to output directory."""
         from sibyl.learning.ensemble_base import BaseLearner
@@ -1425,5 +1531,11 @@ class CryptoModelTrainer:
             catboost_stacker_path = self._output_dir / "catboost_stacker.cbm"
             catboost_stacker.save(catboost_stacker_path)
             logger.info("CatBoost meta-stacker saved to %s", catboost_stacker_path)
+
+        # Save fractional differencing config (d_values per feature)
+        if frac_diff is not None:
+            frac_diff_path = self._output_dir / "frac_diff.json"
+            frac_diff.save(frac_diff_path)
+            logger.info("Fractional differencing config saved to %s", frac_diff_path)
 
         logger.info("Model saved to %s", self._output_dir)

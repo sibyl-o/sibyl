@@ -11,12 +11,9 @@ Covers:
 
 from __future__ import annotations
 
-import math
-
 from sibyl.trading.directional import DirectionalConfig, DirectionalStrategy
 from sibyl.trading.hybrid import HybridConfig, HybridStrategy
 from sibyl.trading.wasserstein_kelly import estimate_radius
-
 
 # ============================================================
 # Regime Kelly caps: DirectionalStrategy
@@ -312,7 +309,7 @@ class TestRegimeRadiusScaling:
 
     def test_venn_abers_with_regime_scaling(self):
         """Regime scaling applies on top of Venn-ABERS-derived radius."""
-        r_base = estimate_radius(prob_lower=0.55, prob_upper=0.65)  # 0.05
+        estimate_radius(prob_lower=0.55, prob_upper=0.65)  # 0.05
         r_bear = estimate_radius(
             prob_lower=0.55, prob_upper=0.65,
             hmm_regime=2, regime_multipliers=self.REGIME_MULTS,
