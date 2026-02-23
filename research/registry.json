@@ -1886,7 +1886,7 @@
   "sequential-bootstrap": {
     "title": "Sequential Bootstrap (uniqueness-weighted sampling)",
     "category": "feature_engineering",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 3,
     "effort": "low",
     "ev_impact": "significant",
@@ -1936,14 +1936,14 @@
     "notes_file": null,
     "proposed_at": "2026-02-22T00:00:00+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-02-23",
+    "implemented_in_session": "E5",
     "benchmark": null
   },
   "sample-uniqueness-weights": {
     "title": "Sample Uniqueness Weights (concurrency-based)",
     "category": "feature_engineering",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 3,
     "effort": "low",
     "ev_impact": "significant",
@@ -1995,8 +1995,8 @@
     "notes_file": null,
     "proposed_at": "2026-02-22T00:00:00+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-02-23",
+    "implemented_in_session": "E5",
     "benchmark": null
   },
   "regime-kelly-fraction": {
@@ -2051,7 +2051,7 @@
   "vpin-toxicity-gate": {
     "title": "VPIN Order Flow Toxicity Gate",
     "category": "risk",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 3,
     "effort": "low",
     "ev_impact": "significant",
@@ -2098,14 +2098,14 @@
     "notes_file": null,
     "proposed_at": "2026-02-22T00:00:00+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-02-23",
+    "implemented_in_session": "E5",
     "benchmark": null
   },
   "alpha-decay-monitor": {
     "title": "Alpha Decay Monitor (signal half-life tracking)",
     "category": "monitoring",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 3,
     "effort": "low",
     "ev_impact": "moderate",
@@ -2144,14 +2144,14 @@
     "notes_file": null,
     "proposed_at": "2026-02-22T00:00:00+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-02-23",
+    "implemented_in_session": "E5",
     "benchmark": null
   },
   "adverse-selection-cost": {
     "title": "Adverse Selection Cost Measurement",
     "category": "execution",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 3,
     "effort": "low",
     "ev_impact": "significant",
@@ -2186,14 +2186,14 @@
     "notes_file": null,
     "proposed_at": "2026-02-22T00:00:00+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-02-23",
+    "implemented_in_session": "E5",
     "benchmark": null
   },
   "expiry-gamma-scaler": {
     "title": "Expiry Gamma Position Scaler",
     "category": "risk",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 3,
     "effort": "low",
     "ev_impact": "significant",
@@ -2228,8 +2228,8 @@
     "notes_file": null,
     "proposed_at": "2026-02-22T00:00:00+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-02-23",
+    "implemented_in_session": "E5",
     "benchmark": null
   },
   "options-divergence-signal": {
@@ -2271,7 +2271,7 @@
   "intra-market-microarb": {
     "title": "Intra-Market Micro-Arbitrage (YES+NO < $1)",
     "category": "execution",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 3,
     "effort": "low",
     "ev_impact": "significant",
@@ -2306,14 +2306,14 @@
     "notes_file": null,
     "proposed_at": "2026-02-22T00:00:00+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-02-23",
+    "implemented_in_session": "E5",
     "benchmark": null
   },
   "polymarket-wash-discount": {
     "title": "Polymarket Wash Trading Volume Discount",
     "category": "execution",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 3,
     "effort": "low",
     "ev_impact": "moderate",
@@ -2348,8 +2348,8 @@
     "notes_file": null,
     "proposed_at": "2026-02-22T00:00:00+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-02-23",
+    "implemented_in_session": "E5",
     "benchmark": null
   },
   "fractional-differentiation": {
@@ -2939,5 +2939,41 @@
     "implemented_in_session": "F1",
     "benchmark": null,
     "session": "F1 (Probability mean-reversion strategy)"
+  },
+  "settlement-rules-engine": {
+    "title": "Settlement Rule Engine (Resolution Microstructure)",
+    "category": "execution",
+    "status": "implemented",
+    "priority": 2,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/crypto/settlement_rules.py",
+        "symbol": "SettlementRuleEngine",
+        "action": "new",
+        "notes": "Timezone-aware settlement zone detection for Kalshi crypto contracts. Edge boost for high-confidence predictions near settlement."
+      },
+      {
+        "file": "src/sibyl/trading/directional.py",
+        "symbol": "DirectionalStrategy.on_market_data",
+        "action": "extend",
+        "notes": "Settlement zone edge boost wired into signal generation pipeline"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-23T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": "2026-02-23",
+    "implemented_in_session": "F2",
+    "benchmark": null,
+    "session": "F2 (Settlement zone detection + edge boost for crypto contracts)"
   }
 }
