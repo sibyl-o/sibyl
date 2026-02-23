@@ -81,12 +81,14 @@ class CatBoostMetaStacker:
         seed: int = 42,
         l2_leaf_reg: float = 3.0,
         retrain_threshold: int = 100,
+        feature_names: list[str] | None = None,
     ) -> None:
         self._n_estimators = n_estimators
         self._max_depth = max_depth
         self._lr = lr
         self._seed = seed
         self._l2_leaf_reg = l2_leaf_reg
+        self._feature_names = feature_names or list(_STACKER_FEATURES)
         self._model: Any = None
         self._fitted = False
         self._settlement_cache = _SettlementCache(
@@ -163,15 +165,15 @@ class CatBoostMetaStacker:
         # Convert to DataFrame if needed
         if not isinstance(meta_features_df, pd.DataFrame):
             meta_features_df = pd.DataFrame(
-                meta_features_df, columns=_STACKER_FEATURES,
+                meta_features_df, columns=self._feature_names,
             )
 
         # Ensure columns match expected features
-        for col in _STACKER_FEATURES:
+        for col in self._feature_names:
             if col not in meta_features_df.columns:
                 meta_features_df[col] = float("nan")
 
-        X = meta_features_df[_STACKER_FEATURES]
+        X = meta_features_df[self._feature_names]
         y = np.array(labels, dtype=int)
 
         self._model = CatBoostClassifier(
@@ -190,18 +192,18 @@ class CatBoostMetaStacker:
         if eval_set is not None:
             X_eval, y_eval = eval_set
             if not isinstance(X_eval, pd.DataFrame):
-                X_eval = pd.DataFrame(X_eval, columns=_STACKER_FEATURES)
-            for col in _STACKER_FEATURES:
+                X_eval = pd.DataFrame(X_eval, columns=self._feature_names)
+            for col in self._feature_names:
                 if col not in X_eval.columns:
                     X_eval[col] = float("nan")
-            eval_pool = Pool(X_eval[_STACKER_FEATURES], label=np.array(y_eval, dtype=int))
+            eval_pool = Pool(X_eval[self._feature_names], label=np.array(y_eval, dtype=int))
 
         self._model.fit(train_pool, eval_set=eval_pool)
         self._fitted = True
 
         logger.info(
             "CatBoostMetaStacker fitted: %d samples, %d features, %d trees",
-            len(y), len(_STACKER_FEATURES),
+            len(y), len(self._feature_names),
             self._model.tree_count_,
         )
 
@@ -225,8 +227,8 @@ class CatBoostMetaStacker:
 
         import pandas as pd
 
-        row = {f: meta_features.get(f, float("nan")) for f in _STACKER_FEATURES}
-        X = pd.DataFrame([row], columns=_STACKER_FEATURES)
+        row = {f: meta_features.get(f, float("nan")) for f in self._feature_names}
+        X = pd.DataFrame([row], columns=self._feature_names)
 
         proba = self._model.predict_proba(X)[0, 1]
         return float(max(0.01, min(0.99, proba)))
@@ -247,14 +249,14 @@ class CatBoostMetaStacker:
 
         if not isinstance(meta_features_df, pd.DataFrame):
             meta_features_df = pd.DataFrame(
-                meta_features_df, columns=_STACKER_FEATURES,
+                meta_features_df, columns=self._feature_names,
             )
 
-        for col in _STACKER_FEATURES:
+        for col in self._feature_names:
             if col not in meta_features_df.columns:
                 meta_features_df[col] = float("nan")
 
-        X = meta_features_df[_STACKER_FEATURES]
+        X = meta_features_df[self._feature_names]
         proba = self._model.predict_proba(X)[:, 1]
         result: np.ndarray = np.clip(proba, 0.01, 0.99)
         return result
@@ -323,7 +325,7 @@ class CatBoostMetaStacker:
             "lr": self._lr,
             "seed": self._seed,
             "l2_leaf_reg": self._l2_leaf_reg,
-            "features": _STACKER_FEATURES,
+            "features": self._feature_names,
             "retrain_threshold": self._settlement_cache.retrain_threshold,
         }
         meta_path = path.with_suffix(".meta.json")
@@ -346,6 +348,11 @@ class CatBoostMetaStacker:
         else:
             meta = {}
 
+        feature_names = meta.get("features")
+        # Backwards compat: old models stored _STACKER_FEATURES as list
+        if feature_names is not None and feature_names == list(_STACKER_FEATURES):
+            feature_names = None  # Use default
+
         stacker = cls(
             n_estimators=meta.get("n_estimators", 200),
             max_depth=meta.get("max_depth", 4),
@@ -353,6 +360,7 @@ class CatBoostMetaStacker:
             seed=meta.get("seed", 42),
             l2_leaf_reg=meta.get("l2_leaf_reg", 3.0),
             retrain_threshold=meta.get("retrain_threshold", 100),
+            feature_names=feature_names,
         )
 
         cbm_path = path.with_suffix(".cbm")
