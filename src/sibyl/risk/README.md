@@ -1,6 +1,6 @@
 # Risk Management
 
-6-layer risk hierarchy that gates every signal before execution. Layers run in priority order and short-circuit on the first hard block. Layers 1-5 fail closed (exceptions block); Layer 6 always fails open (scaling only).
+6-layer risk hierarchy (+ VPIN opt-in Layer 2.5) that gates every signal before execution. Layers run in priority order and short-circuit on the first hard block. Layers 1-5 fail closed (exceptions block); Layer 6 always fails open (scaling only).
 
 ## Risk Hierarchy
 
@@ -18,6 +18,11 @@ Signal
 │   Single position > 5%  |  Total exposure > 25%            │
 │   Correlation group > 10%  |  Cash reserve < 50%           │
 │   ──▶ BLOCK or REDUCE quantity to fit                       │
+├─────────────────────────────────────────────────────────────┤
+│ Layer 2.5: VPIN GATE (opt-in)         Order flow toxicity   │
+│   VPIN > threshold ──▶ BLOCK                                │
+│   VPIN elevated ──▶ SCALE                                   │
+│   Requires VPINEstimator with trade data feed.              │
 ├─────────────────────────────────────────────────────────────┤
 │ Layer 3: LIQUIDITY GATE                       Market data   │
 │   Spread > 15% mid ──▶ HARD BLOCK                          │
@@ -124,8 +129,10 @@ Kill switch and drawdown monitor serialize state to the PnL checkpoint via `snap
 | `risk_manager.py` | Unified orchestrator: runs all 6 layers in sequence, short-circuits, tracks stats |
 | `kill_switch.py` | Layer 1: emergency shutdown (daily loss, drawdown, API errors), checkpoint/restore |
 | `position_limits.py` | Layer 2: single position, total exposure, correlation group, cash reserve checks |
+| `vpin_gate.py` | Layer 2.5 (opt-in): VPIN order flow toxicity gate, block/scale on informed trading |
 | `liquidity_gate.py` | Layer 3: spread/depth pre-trade gate with linear interpolation scaling |
 | `feature_health.py` | Layer 4: feature pipeline quality monitor (group checks, PCA/AE drift) |
 | `tail_risk.py` | Layer 5: EVT-GPD tail risk estimator + CVaR gate (VaR/CVaR from daily returns) |
 | `drift_gate.py` | Layer 6: calibration drift scaling via ADWIN detector (always fails open) |
 | `drawdown_monitor.py` | Equity analytics: peak/trough tracking, rolling Sharpe/Sortino, recovery factor |
+| `expiry_scaler.py` | `ExpiryGammaScaler`: linear ramp scaling position size near contract expiry |

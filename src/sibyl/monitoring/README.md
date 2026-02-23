@@ -260,3 +260,5 @@ sibyl report --checkpoint data/paper_state.json
 | `paper_monitor.py` | `PaperMonitorEngine`: autonomous collect→evaluate→execute cycle over JSONL trade logs |
 | `config_adjuster.py` | `ConfigAdjuster`: JSON sidecar for bounded parameter tuning (min_edge, kelly_cap) |
 | `psi_monitor.py` | `FeaturePSIMonitor`: per-feature Population Stability Index drift, percentile binning, informational |
+| `adverse_selection.py` | `AdverseSelectionAnalyzer`: post-fill mid-price movement analysis, DuckDB-backed |
+| `alpha_decay.py` | `AlphaDecayAnalyzer`: signal edge half-life tracking, DuckDB-backed |

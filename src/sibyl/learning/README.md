@@ -170,3 +170,4 @@ States sorted by mean return for consistency across refits. Requires `hmmlearn` 
 | `boruta_shap.py` | `BorutaSHAPSelector`: shadow feature permutation, confirmed/rejected/tentative |
 | `hmm_regime.py` | `HMMRegimeDetector`: 3-state Gaussian HMM for bull/neutral/bear classification |
 | `regime_moe_stacker.py` | `RegimeMOEStacker`: per-regime CatBoost meta-stacker ensemble (3 specialists + global fallback) |
+| `sample_weights.py` | `compute_uniqueness()`, `sequential_bootstrap()`: De Prado AFML Ch.4 sample uniqueness weights |
