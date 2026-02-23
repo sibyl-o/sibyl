@@ -28,7 +28,7 @@ Implemented 3 independent research registry items, moving registry from 28/38 â†
 - Branch: `main`, all merged
 - 4115 unit tests (all passing, 2 pre-existing HMM failures, 3 skipped), 50 integration
 - 230 source files (220 Python + 7 R + 3 SQL)
-- Research registry: 31/38 implemented, 7 proposed
+- Research registry: 31/60 implemented, 29 proposed (P3 expansion added 22 new items)
 - ruff: 0 errors
 
 ### Natural next steps (not committed to)

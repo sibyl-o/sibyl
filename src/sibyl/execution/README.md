@@ -1,0 +1,191 @@
+# Execution
+
+Async execution layer: order lifecycle management, dual-exchange routing, cross-exchange arbitrage orchestration, paper price feeds, and daily reconciliation.
+
+## Pipeline
+
+```
+                     ┌──────────────┐
+                     │  LiveTrader  │ ◀── systemd watchdog
+                     │  (main loop) │     SIGTERM/SIGUSR1
+                     └──────┬───────┘
+                            │
+              ┌─────────────┼─────────────┐
+              ▼             ▼             ▼
+       ┌────────────┐ ┌──────────┐ ┌──────────────┐
+       │  Strategy   │ │   Risk   │ │   PnL / DD   │
+       │on_market_data│ │ Manager  │ │  Tracking    │
+       └──────┬─────┘ └────┬─────┘ └──────────────┘
+              │             │
+              ▼             ▼
+         list[Signal] ──▶ check_signal()
+                            │
+              ┌─────────────┼──────────────┐
+              ▼             ▼              ▼
+       ┌──────────┐  ┌──────────────┐  ┌──────────────┐
+       │  Trade   │  │    Dual      │  │     Arb      │
+       │ Executor │  │  Exchange    │  │ Orchestrator │
+       │ (single) │  │  Executor    │  │ (scan loop)  │
+       └────┬─────┘  └──────┬───────┘  └──────┬───────┘
+            │               │                  │
+            ▼               ▼                  ▼
+       MarketClient    Kalshi + Poly      CrossExchangeArb
+       (Kalshi/Poly/    TradeExecutors     Strategy + Dual
+        Paper)                             Executor
+```
+
+## LiveTrader
+
+Main async orchestration loop. Connects strategy, risk, execution, and monitoring into a single service.
+
+### Main Loop Cycle
+
+```
+while running:
+    1. Poll contract list (refresh if configured)
+    2. For each contract:
+       a. Fetch market data + order book
+       b. strategy.on_market_data() -> signals
+       c. risk_manager.check_signal() -> approved signals
+       d. executor.submit_signals() -> orders
+    3. Periodic tasks:
+       - Equity snapshot (every 60s)
+       - PnL checkpoint (every 60s)
+       - Reconciliation (every 3600s)
+       - Stale order sweep
+    4. Sleep poll_interval_seconds
+```
+
+### Signal Handlers
+
+| Signal | Action |
+|--------|--------|
+| `SIGTERM` | Graceful shutdown: cancel orders, save checkpoint, stop |
+| `SIGUSR1` | Dump status to logs (positions, equity, risk state) |
+
+### Configuration (`LiveTraderConfig`)
+
+| Parameter | Default | Description |
+|-----------|---------|-------------|
+| `mode` | "paper" | "paper" or "live" |
+| `poll_interval_seconds` | 5.0 | Main loop sleep |
+| `equity_snapshot_interval_seconds` | 60.0 | Risk manager equity update |
+| `max_contracts_per_cycle` | 50 | Contract processing cap |
+| `reconciliation_interval_seconds` | 3600.0 | Daily reconciliation |
+| `checkpoint_path` | "" | PnL state persistence path |
+| `empty_cycle_warn_threshold` | 10 | Warn after N empty cycles |
+
+### Key Behaviors
+
+- **Trace ID injection**: Each poll cycle gets a UUID trace ID via `structlog.contextvars`, propagated to TradeLogger for end-to-end tracing.
+- **Bankroll-on-fill**: Updates risk manager bankroll on every fill callback.
+- **Strategy selector**: If `_strategy_selector` is set, delegates to `ThompsonStrategySelector` / `ContextualStrategySelector` for strategy routing.
+
+## TradeExecutor
+
+Bridges strategy signals to exchange orders. Manages order lifecycle with retry logic, rate-limit awareness, and cost modeling.
+
+### Features
+
+| Feature | Description |
+|---------|-------------|
+| **Retry** | Exponential backoff on RateLimitError and ConnectionError |
+| **Batch** | Groups signals up to `MAX_BATCH_SIZE=20` (Kalshi limit) |
+| **Cost model** | Adjusts fill price by `CostModel.per_side_cost_cents()` |
+| **Maker positioning** | Posts passive BBO limit orders when spread >= threshold |
+| **Stale sweep** | `sweep_stale_orders()`: cancels aging maker orders, progressive requote |
+| **Fill callback** | `on_fill(order, signal)` callback for PnL/risk updates |
+
+### Cost Models
+
+| Model | Slippage | Fees |
+|-------|----------|------|
+| `CostModel` | Fixed cents | Fixed + percentage per side |
+| `DynamicCostModel` | `half_spread + impact_coeff * qty` | Same as CostModel |
+| `KALSHI_COSTS` | 1c | 1c per side |
+| `POLYMARKET_COSTS` | 1c | 2% per side |
+
+## DualExchangeExecutor
+
+Thin routing wrapper holding two `TradeExecutor` instances. Routes signals by `signal.metadata["target_exchange"]` (default: "kalshi").
+
+```python
+dual = DualExchangeExecutor(kalshi_executor, polymarket_executor)
+orders = await dual.submit_signals(signals)  # routes automatically
+await dual.cancel_all()                      # both exchanges concurrently
+await dual.sweep_stale_orders()              # both exchanges concurrently
+```
+
+Submission uses `asyncio.gather()` for concurrent dispatch to both exchanges.
+
+## ArbOrchestrator
+
+Async scan-execute-monitor loop for cross-exchange arbitrage, running alongside LiveTrader.
+
+### Scan Cycle
+
+```
+while running:
+    1. Scan Kalshi contracts (KalshiCryptoScanner)
+    2. Scan Polymarket contracts (PolymarketCryptoScanner)
+    3. Update UnifiedContractRegistry
+    4. Get matched contracts (CanonicalContract keys)
+    5. For each match:
+       a. CrossExchangeArbStrategy.scan_opportunities()
+       b. Risk-gate each signal pair
+       c. DualExchangeExecutor.submit_signals()
+    6. Monitor open arb pairs:
+       - Detect stale/orphaned legs
+       - Abort partial fills (unwind + cancel)
+    7. Sleep scan_interval_seconds
+```
+
+### Exchange-Down Detection
+
+After 3 consecutive scanner failures, the orchestrator pauses scanning for that exchange to avoid hammering a down service.
+
+### Configuration (`ArbOrchestratorConfig`)
+
+| Parameter | Default | Description |
+|-----------|---------|-------------|
+| `scan_interval_seconds` | 15.0 | Time between scans |
+| `enable_unwind` | True | Abort stale partial pairs |
+
+## Price Feed
+
+`PaperPriceFeed` updates `PaperMarketClient` prices from real crypto spot data during paper trading:
+
+1. Fetches OHLCV from `CryptoPriceService` (Binance)
+2. Runs Black-Scholes: `P(price > strike) = N(d2)`
+3. Sets paper contract `price_cents` accordingly
+
+Default BS parameters: BTC vol=0.65, ETH vol=0.75, risk-free=4.5%.
+
+## Microprice Estimator
+
+Stoikov volume-weighted microprice improving on naive mid:
+
+```
+microprice = mid + imbalance * spread
+imbalance = bid_size / (bid_size + ask_size) - 0.5
+```
+
+Used by Kelly sizing for more accurate fair value estimates.
+
+## Reconciliation
+
+`Reconciler` verifies local state matches exchange truth. Compares positions, balance, and fills against the exchange API. Reports discrepancies by severity (info/warning/critical).
+
+Designed as a daily scheduled task (cron 6am ET). Supports alert dispatch and configurable timeout.
+
+## Component Table
+
+| File | Purpose |
+|------|---------|
+| `live_trader.py` | `LiveTrader`: main async loop, systemd watchdog, SIGTERM/SIGUSR1, trace ID |
+| `trade_executor.py` | `TradeExecutor`: order submission, retry, batch, cost model, maker positioning, stale sweep |
+| `dual_executor.py` | `DualExchangeExecutor`: routes signals to Kalshi/Polymarket by metadata |
+| `arb_orchestrator.py` | `ArbOrchestrator`: cross-exchange scan-execute-monitor loop |
+| `price_feed.py` | `PaperPriceFeed`: BS-derived contract prices from real spot data |
+| `microprice.py` | `compute_microprice()`: Stoikov volume-weighted fair value |
+| `reconciliation.py` | `Reconciler`: daily local-vs-exchange state verification |

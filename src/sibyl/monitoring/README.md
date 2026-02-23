@@ -1,0 +1,215 @@
+# Monitoring
+
+Observability layer: P&L tracking, structured trade logging, alerting, calibration diagnostics, SHAP drift monitoring, log querying, and performance reporting.
+
+## Architecture
+
+```
+                         Fills / Settlements
+                              │
+              ┌───────────────┼───────────────┐
+              ▼               ▼               ▼
+       ┌──────────┐   ┌──────────────┐  ┌──────────────┐
+       │   PnL    │   │    Trade     │  │    Alert     │
+       │ Tracker  │   │   Logger     │  │   Manager    │
+       │(FIFO P&L)│   │  (JSONL)     │  │  (webhook)   │
+       └────┬─────┘   └──────┬───────┘  └──────────────┘
+            │                │
+            ▼                ▼
+       Checkpoint        trades.jsonl ──▶ LogQueryEngine
+       (JSON)                              (DuckDB)
+            │
+            ▼
+       DrawdownMonitor ──▶ CVaRGate (tail risk)
+            │
+            ▼
+       PerformanceReport (summary stats)
+
+                    Offline Analysis
+                         │
+              ┌──────────┼──────────┐
+              ▼          ▼          ▼
+       ┌──────────┐ ┌─────────┐ ┌──────────┐
+       │Calibration│ │  SHAP   │ │   Log    │
+       │  Auditor  │ │ Monitor │ │  Query   │
+       │(Brier,ECE)│ │(KS test)│ │ (DuckDB) │
+       └──────────┘ └─────────┘ └──────────┘
+```
+
+## PnL Tracker
+
+Real-time P&L aggregation from fills, positions, and settlements using FIFO matching.
+
+### Key Mechanics
+
+- **Cash tracking**: starts at `initial_equity_cents`, decremented on buys, incremented on sells
+- **FIFO matching**: closing fills match against oldest open fill for realized P&L
+- **Settlement**: `record_settlement(contract_id, payout)` closes entire position at payout price
+- **Flip detection**: FIFO warns if closing side exceeds open quantity (position flip)
+- **Checkpoint**: `save(path)` / `load(path)` for crash recovery, includes KillSwitch + DrawdownMonitor state
+
+### Equity Computation
+
+```
+total_equity = cash_cents + unrealized_pnl_cents
+unrealized_pnl = sum(position_qty * (current_price - avg_entry))
+```
+
+## Trade Logger
+
+Structured JSONL logging with automatic rotation via `RotatingFileHandler`.
+
+### Event Types
+
+| Event | Fields |
+|-------|--------|
+| `signal` | contract_id, side, quantity, price, edge, model_prob, confidence, strategy, risk_result |
+| `fill` | contract_id, side, price, quantity, pnl_cents |
+| `reject` | contract_id, reason, layer |
+| `kill_switch` | reason, value, threshold, equity |
+| `equity_snapshot` | cash, unrealized, total, positions |
+
+### Trace ID Injection
+
+`LiveTrader` sets a UUID trace ID per poll cycle via `structlog.contextvars.bind_contextvars(trace_id=...)`. The `TradeLogger` reads this from the context, enabling end-to-end signal-to-fill tracing across JSONL entries.
+
+### Health Monitoring
+
+`TradeLogger` tracks I/O failures via `_MonitoredRotatingHandler`. The `healthy` property returns False when recent write failures exceed a threshold, signaling the LiveTrader to raise an alert.
+
+### Configuration (`TradeLoggerConfig`)
+
+| Parameter | Default | Description |
+|-----------|---------|-------------|
+| `log_dir` | "logs/trading" | JSONL output directory |
+| `max_file_size_mb` | 50 | Rotate after 50MB |
+| `rotate_count` | 10 | Keep 10 rotated files |
+
+## Alert Manager
+
+Dispatches alerts with per-title cooldown. Always logs locally; optionally POSTs to a webhook (Slack, Discord, PagerDuty).
+
+| Feature | Description |
+|---------|-------------|
+| **Cooldown** | Per-title, default 300s (prevents alert fatigue) |
+| **Retry** | 3-attempt webhook POST with backoff |
+| **Levels** | `INFO`, `WARNING`, `CRITICAL` |
+| **Payload** | JSON with level, title, message, timestamp, hostname |
+
+### Configuration (`AlertConfig`)
+
+| Parameter | Default | Description |
+|-----------|---------|-------------|
+| `webhook_url` | None | Slack/Discord/PagerDuty URL |
+| `alert_cooldown_seconds` | 300 | Per-title cooldown |
+| `enabled` | True | Master enable switch |
+
+## Calibration Auditor
+
+Unified calibration diagnostics for all domains. Powers the `sibyl calibrate` CLI.
+
+### Brier Decomposition (Murphy 1973)
+
+```
+Brier Score = Reliability - Resolution + Uncertainty
+```
+
+| Component | Meaning |
+|-----------|---------|
+| **Reliability** | How close predicted probs are to observed frequencies (lower = better) |
+| **Resolution** | How much predictions deviate from base rate (higher = better) |
+| **Uncertainty** | Inherent uncertainty of the problem (base_rate * (1 - base_rate)) |
+
+### Regime Classification
+
+Each probability bucket is classified:
+
+| Regime | Condition |
+|--------|-----------|
+| `well_calibrated` | `|predicted - observed| / predicted <= tolerance` |
+| `overconfident` | `predicted > observed` beyond tolerance |
+| `underconfident` | `predicted < observed` beyond tolerance |
+
+### CLI
+
+```bash
+sibyl calibrate --domain crypto --bins 10 --output calibration_report.json
+```
+
+## LogQueryEngine
+
+DuckDB-based querying of JSONL trade logs. Uses `read_json_auto()` with predicate pushdown for efficient filtering. No ETL needed -- reads JSONL directly.
+
+### API
+
+```python
+engine = LogQueryEngine(log_dir="logs/trading")
+df = engine.signals(last_n=20)                    # Recent signals
+df = engine.fills(contract_id="KXBTC-*")          # Fills for contract
+df = engine.trace("abc123def456")                  # Full trace by ID
+df = engine.query("SELECT * FROM logs WHERE ...")  # Raw SQL
+```
+
+### CLI
+
+```bash
+sibyl logs signals --last 20
+sibyl logs fills --contract "KXBTC*"
+sibyl logs trace abc123def456
+sibyl logs query "SELECT event, count(*) FROM logs GROUP BY event"
+```
+
+## SHAP Drift Monitor
+
+Tracks SHAP value distributions over time and detects when a feature's contribution to predictions has shifted. Unlike raw feature monitoring (PCA/AE), SHAP drift detects changes in how the MODEL USES features.
+
+### Method
+
+Per-feature KS test comparing reference SHAP distribution (from training) against current SHAP values:
+
+```python
+monitor = SHAPMonitor.from_model(model, X_reference, feature_names)
+result = monitor.check_drift(current_shap, alpha=0.01)
+# result.drifted_features, result.n_drifted, result.has_drift
+```
+
+### Persistence
+
+```python
+monitor.save_reference("models/crypto_v6/shap_reference.npz")
+monitor = SHAPMonitor.load_reference("models/crypto_v6/shap_reference.npz")
+```
+
+Uses XGBoost native `pred_contribs` API when available (fast, no shap version issues), falls back to `shap.TreeExplainer`.
+
+## Performance Report
+
+Reads PnL checkpoint (JSON) and trade logs (JSONL) to produce session summaries:
+
+```python
+cp = load_checkpoint("data/paper_state.json")
+events = load_trade_log("logs/trades.jsonl")
+summary = summarize(cp, events)
+```
+
+Output includes: equity, return %, win rate, number of trades, per-contract breakdown.
+
+### CLI
+
+```bash
+sibyl report --checkpoint data/paper_state.json
+```
+
+## Component Table
+
+| File | Purpose |
+|------|---------|
+| `pnl_tracker.py` | `PnLTracker`: FIFO P&L, cash tracking, checkpoint save/load |
+| `trade_logger.py` | `TradeLogger`: JSONL structured logging, rotation, trace ID, health monitoring |
+| `alert_manager.py` | `AlertManager`: webhook dispatch with per-title cooldown and retry |
+| `calibration_audit.py` | `CalibrationAuditor`: Brier decomposition, regime classification, ECE, `sibyl calibrate` CLI |
+| `calibration_tracker.py` | `CalibrationTracker`: historical calibration data collection (feeds auditor) |
+| `log_query.py` | `LogQueryEngine`: DuckDB JSONL querying, `sibyl logs` CLI |
+| `shap_monitor.py` | `SHAPMonitor`: per-feature KS test on SHAP distributions, save/load .npz |
+| `report.py` | `load_checkpoint()`, `load_trade_log()`, `summarize()`: session performance report |
+| `performance_dashboard.py` | Rich console dashboard for live monitoring |

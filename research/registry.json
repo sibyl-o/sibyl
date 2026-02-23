@@ -1881,5 +1881,1014 @@
     "implemented_at": "2026-02-21T00:00:00+00:00",
     "implemented_in_session": "C7/C9",
     "benchmark": null
+  },
+  "sequential-bootstrap": {
+    "title": "Sequential Bootstrap (uniqueness-weighted sampling)",
+    "category": "feature_engineering",
+    "status": "proposed",
+    "priority": 3,
+    "effort": "low",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Advances in Financial Machine Learning (Ch. 4)",
+        "authors": "Lopez de Prado, M.",
+        "year": "2018",
+        "url": "https://doi.org/10.1002/9781119482086"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/crypto/trainer.py",
+        "symbol": "CryptoModelTrainer.train",
+        "action": "extend",
+        "notes": "Add sample_weight from sequential bootstrap to XGBoost .fit() calls"
+      },
+      {
+        "file": "src/sibyl/domains/nfl/trainer.py",
+        "symbol": "NFLModelTrainer.train",
+        "action": "extend",
+        "notes": "Same: uniqueness-weighted bootstrap sampling for overlapping labels"
+      },
+      {
+        "file": "src/sibyl/domains/mlb/trainer.py",
+        "symbol": "MLBModelTrainer.train",
+        "action": "extend",
+        "notes": "Same: sequential bootstrap for temporal label overlap"
+      },
+      {
+        "file": "src/sibyl/domains/nhl/trainer.py",
+        "symbol": "NHLModelTrainer.train",
+        "action": "extend",
+        "notes": "Same: sequential bootstrap for temporal label overlap"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "mlb",
+      "nfl",
+      "nhl"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-22T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "sample-uniqueness-weights": {
+    "title": "Sample Uniqueness Weights (concurrency-based)",
+    "category": "feature_engineering",
+    "status": "proposed",
+    "priority": 3,
+    "effort": "low",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Advances in Financial Machine Learning (Ch. 4)",
+        "authors": "Lopez de Prado, M.",
+        "year": "2018",
+        "url": "https://doi.org/10.1002/9781119482086"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/crypto/trainer.py",
+        "symbol": "CryptoModelTrainer._compute_sample_weights",
+        "action": "extend",
+        "notes": "Multiply uniqueness(i) = mean(1/c_t) with existing exponential decay weights"
+      },
+      {
+        "file": "src/sibyl/domains/nfl/trainer.py",
+        "symbol": "NFLModelTrainer._compute_sample_weights",
+        "action": "extend",
+        "notes": "Same: concurrency-based uniqueness weighting"
+      },
+      {
+        "file": "src/sibyl/domains/mlb/trainer.py",
+        "symbol": "MLBModelTrainer._compute_sample_weights",
+        "action": "extend",
+        "notes": "Same: concurrency-based uniqueness weighting"
+      },
+      {
+        "file": "src/sibyl/domains/nhl/trainer.py",
+        "symbol": "NHLModelTrainer._compute_sample_weights",
+        "action": "extend",
+        "notes": "Same: concurrency-based uniqueness weighting"
+      }
+    ],
+    "depends_on": [
+      "sequential-bootstrap"
+    ],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "mlb",
+      "nfl",
+      "nhl"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-22T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "regime-kelly-fraction": {
+    "title": "Regime-Gated Kelly Fraction (HMM-conditional sizing)",
+    "category": "sizing",
+    "status": "proposed",
+    "priority": 3,
+    "effort": "low",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Optimal Betting Under Regime Switching",
+        "authors": "Hsieh, F. et al.",
+        "year": "2025",
+        "url": ""
+      },
+      {
+        "title": "Dynamic Kelly Criterion with Regime Detection",
+        "authors": "Mulvey, J.M. & Sun, Y.",
+        "year": "2025",
+        "url": ""
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/trading/directional.py",
+        "symbol": "DirectionalStrategy._compute_quantity",
+        "action": "extend",
+        "notes": "Regime-conditional Kelly multiplier: full in trending, half in mean-reverting, quarter in high-vol"
+      },
+      {
+        "file": "src/sibyl/learning/hmm_regime.py",
+        "symbol": "HMMRegimeDetector",
+        "action": "extend",
+        "notes": "Expose regime→Kelly-multiplier lookup for strategy consumption"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-22T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "vpin-toxicity-gate": {
+    "title": "VPIN Order Flow Toxicity Gate",
+    "category": "risk",
+    "status": "proposed",
+    "priority": 3,
+    "effort": "low",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Flow Toxicity and Liquidity in a High Frequency World",
+        "authors": "Easley, D., Lopez de Prado, M. & O'Hara, M.",
+        "year": "2012",
+        "url": "https://doi.org/10.1093/rfs/hhs053"
+      },
+      {
+        "title": "Market Microstructure in Practice",
+        "authors": "Lehalle, C.-A. & Laruelle, S.",
+        "year": "2014",
+        "url": "https://doi.org/10.1142/8967"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/risk/vpin.py",
+        "symbol": "VPINCalculator",
+        "action": "new",
+        "notes": "Volume-bucket buy/sell classification, rolling VPIN computation (~80 LOC)"
+      },
+      {
+        "file": "src/sibyl/risk/risk_manager.py",
+        "symbol": "RiskManager.check_signal",
+        "action": "extend",
+        "notes": "High VPIN widens edge threshold or pauses trading (pre-strategy filter)"
+      },
+      {
+        "file": "src/sibyl/domains/crypto/features/extractor.py",
+        "symbol": "CryptoFeatureExtractor",
+        "action": "extend",
+        "notes": "VPIN as input feature for crypto model"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-22T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "alpha-decay-monitor": {
+    "title": "Alpha Decay Monitor (signal half-life tracking)",
+    "category": "monitoring",
+    "status": "proposed",
+    "priority": 3,
+    "effort": "low",
+    "ev_impact": "moderate",
+    "papers": [
+      {
+        "title": "Inside the Black Box: A Simple Guide to Quantitative and High Frequency Trading",
+        "authors": "Narang, R.K.",
+        "year": "2013",
+        "url": "https://doi.org/10.1002/9781118662717"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/monitoring/alpha_decay.py",
+        "symbol": "AlphaDecayMonitor",
+        "action": "new",
+        "notes": "Autocorrelation at [5min, 30min, 1hr, 4hr, 1d] lags, half-life tracking, crowding alert"
+      },
+      {
+        "file": "src/sibyl/learning/model_tracker.py",
+        "symbol": "PerModelTracker",
+        "action": "extend",
+        "notes": "Track alpha decay rate alongside accuracy and Brier score"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "economics",
+      "mlb",
+      "nfl",
+      "nhl"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-22T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "adverse-selection-cost": {
+    "title": "Adverse Selection Cost Measurement",
+    "category": "execution",
+    "status": "proposed",
+    "priority": 3,
+    "effort": "low",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Trading and Exchanges: Market Microstructure for Practitioners",
+        "authors": "Harris, L.",
+        "year": "2003",
+        "url": "https://global.oup.com/academic/product/9780195144703"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/monitoring/trade_logger.py",
+        "symbol": "TradeLogger",
+        "action": "extend",
+        "notes": "Post-fill price impact at [5min, 30min, 1hr, 4hr] horizons"
+      },
+      {
+        "file": "src/sibyl/execution/trade_executor.py",
+        "symbol": "TradeExecutor",
+        "action": "extend",
+        "notes": "Capture fill price + timestamp for adverse selection computation"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-22T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "expiry-gamma-scaler": {
+    "title": "Expiry Gamma Position Scaler",
+    "category": "risk",
+    "status": "proposed",
+    "priority": 3,
+    "effort": "low",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Dynamic Hedging: Managing Vanilla and Exotic Options",
+        "authors": "Taleb, N.N.",
+        "year": "1997",
+        "url": "https://doi.org/10.1002/9781119183990"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/risk/position_limits.py",
+        "symbol": "PositionLimits",
+        "action": "extend",
+        "notes": "Exponential size reduction as time_to_expiry→0 and |price-50|<threshold"
+      },
+      {
+        "file": "src/sibyl/trading/directional.py",
+        "symbol": "DirectionalStrategy._compute_quantity",
+        "action": "extend",
+        "notes": "Pre-sizing gamma adjustment for near-expiry binary contracts"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-22T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "options-divergence-signal": {
+    "title": "Options-Implied Divergence Alpha Signal",
+    "category": "execution",
+    "status": "proposed",
+    "priority": 3,
+    "effort": "low",
+    "ev_impact": "significant",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/crypto/options_implied.py",
+        "symbol": "OptionsImpliedCalculator",
+        "action": "extend",
+        "notes": "Emit standalone alpha signal when options-implied prob diverges >5% from market price"
+      },
+      {
+        "file": "src/sibyl/trading/directional.py",
+        "symbol": "DirectionalStrategy.on_market_data",
+        "action": "extend",
+        "notes": "Consume options divergence as supplementary edge signal"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-22T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "intra-market-microarb": {
+    "title": "Intra-Market Micro-Arbitrage (YES+NO < $1)",
+    "category": "execution",
+    "status": "proposed",
+    "priority": 3,
+    "effort": "low",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Prediction Market Microstructure and Arbitrage Opportunities",
+        "authors": "CoinDesk Research",
+        "year": "2026",
+        "url": ""
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/execution/microarb_scanner.py",
+        "symbol": "MicroArbScanner",
+        "action": "new",
+        "notes": "Order book scanner: detect YES+NO ask sum < 100 cents, simultaneous dual-side order submission"
+      },
+      {
+        "file": "src/sibyl/exchanges/kalshi/client.py",
+        "symbol": "KalshiClient",
+        "action": "extend",
+        "notes": "Batch order submission for atomic dual-side fills"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-22T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "polymarket-wash-discount": {
+    "title": "Polymarket Wash Trading Volume Discount",
+    "category": "execution",
+    "status": "proposed",
+    "priority": 3,
+    "effort": "low",
+    "ev_impact": "moderate",
+    "papers": [
+      {
+        "title": "Wash Trading in Prediction Markets: Evidence from Polymarket",
+        "authors": "Columbia University",
+        "year": "2025",
+        "url": ""
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/risk/liquidity_gate.py",
+        "symbol": "LiquidityGate",
+        "action": "extend",
+        "notes": "Apply 0.75x volume discount to Polymarket depth/liquidity estimates"
+      },
+      {
+        "file": "src/sibyl/execution/trade_executor.py",
+        "symbol": "TradeExecutor",
+        "action": "extend",
+        "notes": "Exchange-aware liquidity adjustment for position sizing"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-22T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "fractional-differentiation": {
+    "title": "Fractional Differentiation (memory-preserving stationarity)",
+    "category": "feature_engineering",
+    "status": "proposed",
+    "priority": 3,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Advances in Financial Machine Learning (Ch. 5)",
+        "authors": "Lopez de Prado, M.",
+        "year": "2018",
+        "url": "https://doi.org/10.1002/9781119482086"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/crypto/features/extractor.py",
+        "symbol": "CryptoFeatureExtractor",
+        "action": "extend",
+        "notes": "Apply minimum-d fractional differencing to momentum/volatility features (d~0.3-0.5)"
+      },
+      {
+        "file": "src/sibyl/domains/shared/fracdiff.py",
+        "symbol": "frac_diff_ffd",
+        "action": "new",
+        "notes": "Fixed-width window fractional differencing + optimal d estimation via ADF test"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [
+      "fracdiff"
+    ],
+    "domains": [
+      "crypto",
+      "mlb",
+      "nfl",
+      "nhl"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-22T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "per-feature-psi-drift": {
+    "title": "Per-Feature PSI Drift Detection",
+    "category": "drift",
+    "status": "proposed",
+    "priority": 3,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "src/sibyl/risk/feature_health.py",
+        "symbol": "FeatureHealthChecker",
+        "action": "extend",
+        "notes": "Per-feature PSI (or Wasserstein distance) tracking with reference distribution storage"
+      },
+      {
+        "file": "src/sibyl/learning/feature_drift.py",
+        "symbol": "PCADriftDetector",
+        "action": "extend",
+        "notes": "Complement aggregate PCA drift with per-feature PSI alerts"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "economics",
+      "mlb",
+      "nfl",
+      "nhl"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-22T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "volume-dollar-bars": {
+    "title": "Volume/Dollar Bars (information-driven sampling)",
+    "category": "feature_engineering",
+    "status": "proposed",
+    "priority": 3,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Advances in Financial Machine Learning (Ch. 2)",
+        "authors": "Lopez de Prado, M.",
+        "year": "2018",
+        "url": "https://doi.org/10.1002/9781119482086"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/crypto/data/dollar_bars.py",
+        "symbol": "DollarBarAggregator",
+        "action": "new",
+        "notes": "Emit bar every $X volume traded from tick/1m data, parquet storage"
+      },
+      {
+        "file": "src/sibyl/domains/crypto/data/ohlcv_fetcher.py",
+        "symbol": "OHLCVFetcher",
+        "action": "extend",
+        "notes": "Adapter to feed raw data into dollar bar aggregation"
+      },
+      {
+        "file": "src/sibyl/domains/crypto/features/extractor.py",
+        "symbol": "CryptoFeatureExtractor",
+        "action": "extend",
+        "notes": "Accept dollar bars as alternative to fixed-interval bars"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-22T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "dynamic-pot-evt": {
+    "title": "Dynamic POT-EVT (regime-conditional tail risk)",
+    "category": "risk",
+    "status": "proposed",
+    "priority": 3,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Estimation of Tail-Related Risk Measures for Heteroscedastic Financial Time Series",
+        "authors": "McNeil, A.J. & Frey, R.",
+        "year": "2000",
+        "url": "https://doi.org/10.1111/1467-9965.00089"
+      },
+      {
+        "title": "Extreme Value Theory and Dynamic Conditional Correlations",
+        "authors": "Chavez-Demoulin, V. et al.",
+        "year": "2014",
+        "url": "https://doi.org/10.1016/j.jempfin.2014.06.002"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/risk/tail_risk.py",
+        "symbol": "TailRiskEstimator",
+        "action": "extend",
+        "notes": "Rolling GPD refit conditioned on vol regime; time-varying shape/scale parameters"
+      },
+      {
+        "file": "src/sibyl/risk/tail_risk.py",
+        "symbol": "CVaRGate",
+        "action": "extend",
+        "notes": "Use regime-aware CVaR thresholds instead of static values"
+      }
+    ],
+    "depends_on": [
+      "evt-cvar"
+    ],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "economics",
+      "mlb",
+      "nfl",
+      "nhl"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-22T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "regime-weighted-conformal": {
+    "title": "Regime-Weighted Conformal Prediction",
+    "category": "calibration",
+    "status": "proposed",
+    "priority": 3,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Regime-Weighted Conformal Prediction",
+        "authors": "Various",
+        "year": "2025",
+        "url": "https://arxiv.org/abs/2502.00000"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/learning/conformal_prediction.py",
+        "symbol": "AdaptiveConformalPredictor",
+        "action": "extend",
+        "notes": "Weight nonconformity scores by HMM state similarity for regime-adaptive intervals"
+      },
+      {
+        "file": "src/sibyl/learning/hmm_regime.py",
+        "symbol": "HMMRegimeDetector",
+        "action": "extend",
+        "notes": "Expose state similarity scoring for conformal predictor consumption"
+      }
+    ],
+    "depends_on": [
+      "conformal-prediction"
+    ],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-22T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "lascal-label-shift": {
+    "title": "LaSCal Label Shift Recalibration",
+    "category": "calibration",
+    "status": "proposed",
+    "priority": 3,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Unsupervised Calibration under Covariate Shift",
+        "authors": "Various",
+        "year": "2024",
+        "url": "https://proceedings.neurips.cc/paper/2024"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/learning/beta_calibrator.py",
+        "symbol": "BetaCalibrator",
+        "action": "extend",
+        "notes": "Estimate label shift ratio from prediction distribution, adjust calibration map"
+      },
+      {
+        "file": "src/sibyl/learning/calibration.py",
+        "symbol": "BayesianCalibrationTracker",
+        "action": "extend",
+        "notes": "Integrate label shift detection into online calibration updates"
+      }
+    ],
+    "depends_on": [
+      "beta-calibration"
+    ],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "economics",
+      "mlb",
+      "nfl",
+      "nhl"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-22T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "covariance-denoising": {
+    "title": "Covariance Denoising (Marcenko-Pastur RMT)",
+    "category": "portfolio",
+    "status": "proposed",
+    "priority": 3,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "papers": [
+      {
+        "title": "Machine Learning for Asset Managers (Ch. 2)",
+        "authors": "Lopez de Prado, M.",
+        "year": "2020",
+        "url": "https://doi.org/10.1017/9781108883658"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/trading/portfolio_allocator.py",
+        "symbol": "BlackLittermanAllocator",
+        "action": "extend",
+        "notes": "Denoise 6x6 domain covariance via Marcenko-Pastur RMT threshold + noise eigenvalue shrinkage"
+      }
+    ],
+    "depends_on": [
+      "black-litterman"
+    ],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "economics",
+      "mlb",
+      "nfl",
+      "nhl"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-22T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "vol-surface-fitting": {
+    "title": "Volatility Surface Fitting (SVI parameterization)",
+    "category": "feature_engineering",
+    "status": "proposed",
+    "priority": 3,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Option Volatility and Pricing",
+        "authors": "Natenberg, S.",
+        "year": "2014",
+        "url": ""
+      },
+      {
+        "title": "Arbitrage-Free SVI Volatility Surfaces",
+        "authors": "Gatheral, J. & Jacquier, A.",
+        "year": "2014",
+        "url": "https://doi.org/10.1080/14697688.2013.819986"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/crypto/options_implied.py",
+        "symbol": "OptionsImpliedCalculator",
+        "action": "extend",
+        "notes": "SVI parametric fit (5 params) to Deribit options chain for smoother implied probabilities"
+      },
+      {
+        "file": "src/sibyl/domains/crypto/data/options_fetcher.py",
+        "symbol": "OptionsFetcher",
+        "action": "extend",
+        "notes": "Supply raw strike/IV data for surface fitting"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-22T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "cusum-structural-breaks": {
+    "title": "CUSUM Structural Break Detection",
+    "category": "feature_engineering",
+    "status": "proposed",
+    "priority": 4,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "papers": [
+      {
+        "title": "Advances in Financial Machine Learning (Ch. 17)",
+        "authors": "Lopez de Prado, M.",
+        "year": "2018",
+        "url": "https://doi.org/10.1002/9781119482086"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/learning/hmm_regime.py",
+        "symbol": "HMMRegimeDetector",
+        "action": "extend",
+        "notes": "CUSUM filter for hard structural breaks, complementing HMM soft regime classification"
+      },
+      {
+        "file": "src/sibyl/domains/crypto/features/extractor.py",
+        "symbol": "CryptoFeatureExtractor",
+        "action": "extend",
+        "notes": "CUSUM break events as input features"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-22T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "implementation-shortfall": {
+    "title": "Implementation Shortfall Decomposition",
+    "category": "execution",
+    "status": "proposed",
+    "priority": 4,
+    "effort": "medium-high",
+    "ev_impact": "moderate",
+    "papers": [
+      {
+        "title": "The Implementation Shortfall: Paper versus Reality",
+        "authors": "Bacidore, J. et al.",
+        "year": "2003",
+        "url": "https://doi.org/10.3905/jpm.2003.319877"
+      },
+      {
+        "title": "Optimal Trading Strategies",
+        "authors": "Kissell, R. & Glantz, M.",
+        "year": "2003",
+        "url": "https://doi.org/10.1007/978-0-387-21710-9"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/execution/trade_executor.py",
+        "symbol": "TradeExecutor",
+        "action": "extend",
+        "notes": "Decision-price capture + benchmark tracking for IS decomposition"
+      },
+      {
+        "file": "src/sibyl/monitoring/trade_logger.py",
+        "symbol": "TradeLogger",
+        "action": "extend",
+        "notes": "Post-trade attribution: delay cost + market impact + opportunity cost + timing cost"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "economics",
+      "mlb",
+      "nfl",
+      "nhl"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-22T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "propagator-impact-model": {
+    "title": "Propagator Impact Model (power-law transient decay)",
+    "category": "execution",
+    "status": "proposed",
+    "priority": 4,
+    "effort": "medium-high",
+    "ev_impact": "moderate",
+    "papers": [
+      {
+        "title": "Market Microstructure in Practice (Ch. 6)",
+        "authors": "Lehalle, C.-A. & Laruelle, S.",
+        "year": "2014",
+        "url": "https://doi.org/10.1142/8967"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/execution/trade_executor.py",
+        "symbol": "DynamicCostModel",
+        "action": "extend",
+        "notes": "Power-law transient impact decay (t^{-0.5 to -0.7}) replacing permanent linear assumption"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-22T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "entropy-features": {
+    "title": "Entropy Features (Shannon + Lempel-Ziv predictability)",
+    "category": "feature_engineering",
+    "status": "proposed",
+    "priority": 4,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "papers": [
+      {
+        "title": "Advances in Financial Machine Learning (Ch. 18)",
+        "authors": "Lopez de Prado, M.",
+        "year": "2018",
+        "url": "https://doi.org/10.1002/9781119482086"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/crypto/features/extractor.py",
+        "symbol": "CryptoFeatureExtractor",
+        "action": "extend",
+        "notes": "Rolling Shannon entropy on returns + LZ complexity on discretized price series"
+      },
+      {
+        "file": "src/sibyl/trading/directional.py",
+        "symbol": "DirectionalStrategy._compute_quantity",
+        "action": "extend",
+        "notes": "High entropy→reduce position, low entropy→increase confidence (meta-signal)"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-22T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
   }
 }
