@@ -2897,5 +2897,47 @@
     "implemented_in_session": null,
     "benchmark": null,
     "session": "E2 (Shannon+Renyi entropy in crypto feature extractor)"
+  },
+  "mean-reversion-strategy": {
+    "title": "Probability Mean-Reversion Strategy",
+    "category": "strategy",
+    "status": "implemented",
+    "priority": 2,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "papers": [
+      {
+        "title": "Bollinger on Bollinger Bands",
+        "authors": "Bollinger, J.",
+        "year": "2002",
+        "url": null
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/trading/mean_reversion.py",
+        "symbol": "MeanReversionStrategy",
+        "action": "new",
+        "notes": "Bollinger-band Z-score mean-reversion strategy that fades probability overshoots. Uses velocity filter, time decay, cold-start protection."
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "economics",
+      "mlb",
+      "nfl",
+      "nhl",
+      "weather"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-23T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": "2026-02-23",
+    "implemented_in_session": "F1",
+    "benchmark": null,
+    "session": "F1 (Probability mean-reversion strategy)"
   }
 }

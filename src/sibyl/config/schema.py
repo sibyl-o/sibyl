@@ -176,6 +176,23 @@ class ContextualBanditStrategyConfig:
 
 
 @dataclass
+class MeanReversionStrategyConfig:
+    """Mean-reversion strategy parameters."""
+
+    enabled: bool = False  # Off by default — opt-in strategy
+    entry_z_threshold: float = 2.0
+    exit_z_threshold: float = 0.5
+    lookback_window: int = 50
+    velocity_lookback: int = 5
+    min_observations: int = 20
+    min_days_to_expiry: float = 1.0
+    reversion_confidence: float = 0.6
+    kelly_fraction_cap: float = 0.10
+    max_contracts_per_signal: int = 50
+    cooldown_seconds: int = 120
+
+
+@dataclass
 class StrategyConfigs:
     """All strategy configurations."""
 
@@ -192,6 +209,9 @@ class StrategyConfigs:
     )
     portfolio: PortfolioAllocatorConfig = field(
         default_factory=PortfolioAllocatorConfig,
+    )
+    mean_reversion: MeanReversionStrategyConfig = field(
+        default_factory=MeanReversionStrategyConfig,
     )
 
 
