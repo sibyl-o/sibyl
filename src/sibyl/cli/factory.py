@@ -435,6 +435,25 @@ def create_strategy(
         )
         return LongshotFaderStrategy(config=lf_cfg)
 
+    if name == "mean_reversion":
+        from sibyl.trading.mean_reversion import MeanReversionConfig, MeanReversionStrategy
+
+        mr_cfg = config.strategies.mean_reversion
+        mc = MeanReversionConfig(
+            entry_z_threshold=mr_cfg.entry_z_threshold,
+            exit_z_threshold=mr_cfg.exit_z_threshold,
+            lookback_window=mr_cfg.lookback_window,
+            velocity_lookback=mr_cfg.velocity_lookback,
+            min_observations=mr_cfg.min_observations,
+            min_days_to_expiry=mr_cfg.min_days_to_expiry,
+            reversion_confidence=mr_cfg.reversion_confidence,
+            kelly_fraction_cap=mr_cfg.kelly_fraction_cap,
+            max_contracts_per_signal=mr_cfg.max_contracts_per_signal,
+            cooldown_seconds=mr_cfg.cooldown_seconds,
+            bankroll_cents=config.risk.bankroll_cents,
+        )
+        return MeanReversionStrategy(config=mc)
+
     if name == "ensemble":
         from sibyl.trading.signal_ensemble import EnsembleConfig, SignalEnsembleStrategy
 
@@ -455,7 +474,7 @@ def create_strategy(
     raise ValueError(
         f"Unknown strategy: {name!r}. "
         "Valid: directional, market_maker, arbitrage, stat_arb, hybrid, "
-        "longshot_fader, ensemble"
+        "longshot_fader, mean_reversion, ensemble"
     )
 
 
@@ -673,7 +692,10 @@ def create_live_trader(
 
             strategy_names = [strategy]  # Primary strategy always included
             # Add other enabled strategies for multi-armed selection
-            for candidate in ("directional", "market_maker", "hybrid", "longshot_fader"):
+            for candidate in (
+                "directional", "market_maker", "hybrid",
+                "longshot_fader", "mean_reversion",
+            ):
                 if candidate != strategy and candidate not in strategy_names:
                     strategy_names.append(candidate)
 

@@ -6,6 +6,8 @@ __all__ = [
     "CrossExchangeArbConfig",
     "CrossExchangeArbStrategy",
     "EnsembleConfig",
+    "MeanReversionConfig",
+    "MeanReversionStrategy",
     "SignalEnsembleStrategy",
     "ThompsonStrategySelector",
 ]
@@ -48,6 +50,17 @@ def __getattr__(name: str):
         _map = {
             "ContextualStrategySelector": ContextualStrategySelector,
             "ContextualBanditConfig": ContextualBanditConfig,
+        }
+        return _map[name]
+
+    if name in ("MeanReversionConfig", "MeanReversionStrategy"):
+        from sibyl.trading.mean_reversion import (
+            MeanReversionConfig,
+            MeanReversionStrategy,
+        )
+        _map = {
+            "MeanReversionConfig": MeanReversionConfig,
+            "MeanReversionStrategy": MeanReversionStrategy,
         }
         return _map[name]
 
