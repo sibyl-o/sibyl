@@ -53,7 +53,7 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | `src/sibyl/domains/crypto/` | Crypto domain: plugin, parser, BS+ML models, features, trainer, backtest, contract generator, cross-exchange matching (contract_matcher, contract_registry), Polymarket scanner (Gamma API), Polymarket parser (registry-backed token ID parser) |
 | `src/sibyl/domains/crypto/data/` | Crypto data pipeline: OHLCV fetcher, derivatives/IV/macro/fear-greed/on-chain/DeFi fetchers, parquet store, price service |
 | `src/sibyl/domains/crypto/features/` | 80-feature extractor: momentum, volatility, volume, regime, calendar, microstructure (IBS, skew, SMA cross), derivatives (funding term structure), IV, macro (9 FRED series), VRP, event calendar (FOMC), cross-asset, S/R, contrarian, fear & greed, liquidation, options expiry, IV skew, GEX (gamma exposure), HMM regime |
-| `src/sibyl/domains/shared/` | Shared utilities: FOMC/CPI calendar (used by crypto + economics), Glicko-2 rating system (sport-agnostic), Becker dataset loader (optional 33GB parquet), CPCVSplitter (Combinatorial Purged Cross-Validation, PBO, Deflated Sharpe) |
+| `src/sibyl/domains/shared/` | Shared utilities: FOMC/CPI calendar (used by crypto + economics), Glicko-2 rating system (sport-agnostic), Becker dataset loader (optional 33GB parquet), CPCVSplitter (Combinatorial Purged Cross-Validation, PBO, Deflated Sharpe), target permutation feature test (p-value per feature via null distribution) |
 | `src/sibyl/domains/economics/` | Economics domain: plugin, parser, rule-based model, 17-feature extractor, contract generator |
 | `src/sibyl/domains/mlb/` | MLB domain: plugin, parser, XGBoost model (win/spread/total, context-driven features), trainer, 6 sub-extractors (~80 features), DB (6 tables), API fetcher, Statcast, ingestion |
 | `src/sibyl/domains/mlb/features/` | 80-feature extractor: pitching (20), batting (20), situational (15), momentum (12), injuries (5), market (8) |
@@ -123,6 +123,9 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 - `BaseLearner` — unified wrapper for diverse ensemble members (XGBoost/LightGBM/CatBoost), consistent predict_proba/save/load interface with .meta.json sidecar for type detection
 - `BorutaSHAPSelector` — Boruta feature selection using SHAP values (or XGBoost gain fallback): shadow feature permutation, hit counting, binomial classification (confirmed/rejected/tentative)
 - `SavitzkyGolayDenoiser` — S-G polynomial smoothing for noisy time-series features during training (momentum, volatility, volume); handles NaN via interpolation, auto-adjusts window
+- `PermutationResult` / `target_permutation_test()` — null-distribution feature importance test: trains XGBoost on permuted targets, computes per-feature p-values, filters noise features with statistical significance
+- `WassersteinKellyConfig` / `wasserstein_kelly()` / `estimate_radius()` — DRO Kelly sizing via L1 Wasserstein ball: worst-case p = max(0, p-radius), radius from Venn-ABERS/ensemble_std/default, replaces ad-hoc kelly_fraction_cap
+- `SHAPMonitor` / `SHAPDriftResult` / `SHAPFeatureDrift` — SHAP-based feature drift monitoring: per-feature KS test on SHAP value distributions, save/load reference, from_model classmethod (XGBoost native pred_contribs + shap fallback)
 - `DomainPlugin.get_feature_groups()` — feature group definitions for FeatureHealthChecker (all 5 domains implement)
 - `CanonicalContract` — frozen dataclass: asset, strike, expiry_date, direction, match_key (cross-exchange contract normalization)
 - `ContractMatcher` — matches Kalshi ↔ Polymarket contracts via canonical keys, handles direction inversion (Kalshi below ↔ Poly above-NO)
@@ -241,10 +244,10 @@ Dev: pytest, ruff, mypy
 - nflfastR writes R `logical` → PostgreSQL `boolean` (not int) — UNION queries must match types
 - All R scripts use delete-season-then-insert pattern for idempotent loads
 
-## Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D6)
+## Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D8)
 
-- 227 source files (217 Python + 7 R + 3 SQL) + 20 deploy files, ~61K LOC src, ~59.7K LOC tests
-- 4010 unit tests + 58 integration tests (4065 passing, 3 skipped)
+- 230 source files (220 Python + 7 R + 3 SQL) + 20 deploy files, ~59K LOC src, ~60K LOC tests
+- 4081 unit tests + 50 integration tests (4115 passing after D8, 50 deselected)
 - Integration tests excluded by default (`addopts`), opt-in via `uv run pytest -m integration`
 - ruff src/ tests/: 0 errors
 - 6 domains: NFL (19 DB tables + 1 view, XGBoost + 5-seed ensemble), Crypto (BS baseline + XGBoost + diverse ensemble (XGB+LGB+CB) + beta calibration + DirichletStacker + MetaLabeler + options-implied 3rd expert, parquet store, EWMA correlation tracker), Economics (rule-based, FRED), MLB (6 DB tables, XGBoost win/spread/total + beta calibration, ~80 features), NHL (5 DB tables, XGBoost win/puck_line/total + beta calibration, ~80+ features, 7 sub-extractors), Weather (bias-corrected GFS, normal CDF, Open-Meteo + NWS APIs)
@@ -277,8 +280,9 @@ Dev: pytest, ruff, mypy
 - Wire orphaned research modules (D5): PCA/AE drift detectors loaded from model dirs in factory→RiskManager→FeatureHealthChecker, autoencoder params added to RiskManager.__init__(), crypto trainer gains use_boruta/denoise/compute_pbo flags (BorutaSHAPSelector, SavitzkyGolayDenoiser, CPCVSplitter), ContextualStrategySelector wired into SettlementBus when contextual_bandit.enabled (+17 tests)
 - D5 wire orphaned modules: PCA/AE drift detectors loaded from model dirs, BorutaSHAP/SG-denoiser/CPCV-PBO opt-in flags in crypto trainer, ContextualStrategySelector wired into SettlementBus (+17 tests)
 - D6 risk hierarchy hardening: exception boundaries in RiskManager.check_signal() (fail-closed Layers 1-5, fail-open Layer 6), config validation (__post_init__) for TailRiskConfig/LiquidityConfig/LimitConfig/HealthConfig, single signal copy, sub-results (cvar_result/drift_result) on RiskCheckResult, monotonic clock for health cache TTL, docstring fixes (kill_switch Layer 6→1, feature_health Layer 5→4) (+48 tests)
+- D8 research quick wins: target permutation feature test (p-value per feature via null distribution, wired into crypto trainer), Wasserstein-Kelly DRO sizing (L1 Wasserstein ball worst-case Kelly, replaces ad-hoc kelly_fraction_cap, wired into DirectionalStrategy), SHAP drift monitoring (per-feature KS test on SHAP distributions, save/load reference, from_model classmethod). Registry 28→31 implemented (+34 tests)
 - Integrations: MLflow experiment tracking, DuckDB query engine, Prefect workflow orchestration (all optional)
-- Research registry: 38 ML enhancement items tracked (28 implemented, 10 proposed) across 4 priority phases and 9 categories, `sibyl research` CLI
+- Research registry: 38 ML enhancement items tracked (31 implemented, 7 proposed) across 4 priority phases and 9 categories, `sibyl research` CLI
 
 ## Documentation Sync
 
