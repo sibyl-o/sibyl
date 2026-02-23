@@ -27,7 +27,7 @@ Quick-reference for navigating the Sibyl codebase. All paths relative to `src/si
 | `CryptoDomainPlugin` | `domains/crypto/plugin.py` | Spot price context, price service |
 | `CryptoContractParser` | `domains/crypto/parser.py` | KXBTC/KXETH patterns (numeric + alpha formats) |
 | `CryptoPredictionModel` | `domains/crypto/model.py` | XGBoost ML + BS fallback + Platt calibration + DirichletStacker (ML+BS combination) |
-| `CryptoFeatureExtractor` | `domains/crypto/features/extractor.py` | 56 features: momentum, vol, volume, regime, calendar, microstructure, derivatives, IV, macro, VRP, event calendar, cross-asset, S/R, contrarian, fear & greed |
+| `CryptoFeatureExtractor` | `domains/crypto/features/extractor.py` | ~80 features: momentum, vol, volume, regime, calendar, microstructure, derivatives, IV, macro, VRP, event calendar, cross-asset, S/R, contrarian, fear & greed, on-chain, DeFi, funding, liquidation, FOMC, GEX, IV skew, options expiry, HMM regime |
 | `CryptoModelTrainer` | `domains/crypto/trainer.py` | Early stopping, pruning, tuning, DuckDB fast path, 3-way val split, DirichletStacker fitting |
 | `CryptoBacktester` | `domains/crypto/backtest.py` | Walk-forward backtesting |
 | `generate_paper_contracts()` | `domains/crypto/contract_generator.py` | Pure function for contract auto-rotation |
@@ -90,6 +90,8 @@ Quick-reference for navigating the Sibyl codebase. All paths relative to `src/si
 | `days_to_next_fomc()`, `days_to_next_cpi()`, etc. | `domains/shared/calendar.py` | FOMC (8/yr) + CPI (12/yr), 2024-2027 |
 | `Glicko2System` | `domains/shared/glicko2.py` | Sport-agnostic Glicko-2 ratings (mu/phi/sigma, volatility, Glickman Algo 5.1) |
 | `Glicko2Rating` | `domains/shared/glicko2.py` | Dataclass: mu, phi, sigma; elo/rd properties for Elo-scale conversion |
+| `target_permutation_test` | `domains/shared/feature_testing.py` | Null-distribution feature importance p-values via permuted targets |
+| `PermutationResult` | `domains/shared/feature_testing.py` | Dataclass: p_values, real_importances, significant/insignificant properties |
 
 ## Domain ABCs & Registry (`domains/`)
 
@@ -112,6 +114,22 @@ Quick-reference for navigating the Sibyl codebase. All paths relative to `src/si
 | `VennAbersCalibrator` | `learning/venn_abers.py` | Conformal prediction intervals [p_lower, p_upper] via PAVA |
 | `PCADriftDetector` | `learning/feature_drift.py` | Feature distribution shift via SVD reconstruction error |
 | `DirichletStacker` | `learning/dirichlet_stacker.py` | Responsibility-weighted ML+BS combination, online weight updates via settlement bus |
+
+## Trading (`trading/`) — Additional
+
+| Symbol | File | Notes |
+|--------|------|-------|
+| `wasserstein_kelly()` | `trading/wasserstein_kelly.py` | DRO-Kelly fraction: L1 Wasserstein worst-case probability |
+| `estimate_radius()` | `trading/wasserstein_kelly.py` | Radius from Venn-ABERS interval, ensemble_std, or domain default |
+| `WassersteinKellyConfig` | `trading/wasserstein_kelly.py` | Config: enabled, default_radius, min_radius, std_multiplier |
+
+## Monitoring (`monitoring/`) — Additional
+
+| Symbol | File | Notes |
+|--------|------|-------|
+| `SHAPMonitor` | `monitoring/shap_monitor.py` | Per-feature KS test on SHAP value distributions for drift detection |
+| `SHAPDriftResult` | `monitoring/shap_monitor.py` | Dataclass: drifted_features, feature_details, has_drift property |
+| `SHAPFeatureDrift` | `monitoring/shap_monitor.py` | Per-feature drift details: ks_statistic, p_value, mean_shift |
 
 ## Trading Strategies (`trading/`)
 

@@ -71,7 +71,7 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 | `src/sibyl/domains/crypto/data/` | Crypto data pipeline: OHLCV fetcher, derivatives/IV/macro fetchers, parquet store, price service |
 | `src/sibyl/domains/crypto/features/` | ~80-feature extractor: core 31 (momentum, volatility, volume, regime, calendar, microstructure) + 13 Tier 1 (VRP, event calendar, cross-asset, S/R, contrarian) + 12 supplementary (derivatives, IV, macro, Fear & Greed opt-in) + C1 alpha (on-chain MVRV, stablecoin supply, expanded FRED, funding term structure, liquidation cascade, FOMC) + C2 alpha (GEX/gamma, IV skew, options expiry, HMM regime) |
 | `src/sibyl/domains/economics/` | Economics domain: plugin, parser, rule-based model, 17-feature extractor, contract generator |
-| `src/sibyl/domains/shared/` | Shared utilities: FOMC/CPI calendar (used by crypto + economics), Glicko-2 rating system (sport-agnostic) |
+| `src/sibyl/domains/shared/` | Shared utilities: FOMC/CPI calendar (used by crypto + economics), Glicko-2 rating system (sport-agnostic), target permutation feature test |
 | `src/sibyl/config/` | TOML config loader, schema (incl. TraderConfig) |
 | `src/sibyl/domains/mlb/` | MLB domain: plugin, parser, XGBoost model (win/spread/total), trainer, 6 sub-extractors (~80 features), DB (6 tables), API fetcher, Statcast, ingestion |
 | `src/sibyl/domains/nhl/` | NHL domain: plugin, parser, XGBoost model (win/puck_line/total), trainer, 7 sub-extractors (~80+ features), DB (5 tables), NHL Stats API fetcher, ingestion |
@@ -109,13 +109,13 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 - Position retention: checkpoint positions merged into contract list on restore + refresh (prevents orphaned positions)
 - Auto-settlement: `_contract_settler` callback settles expired contracts at intrinsic value (side-aware, FIFO avg entry)
 
-## Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D7)
-- 227 source files (217 Python + 7 R + 3 SQL) + 20 deploy files (in deploy/)
+## Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D8)
+- 230 source files (220 Python + 7 R + 3 SQL) + 20 deploy files (in deploy/)
 - ~61K LOC src, ~59.9K LOC tests
-- 4081 unit tests + 50 integration tests (all passing, 2 pre-existing HMM failures, 3 skipped)
+- 4115 unit tests + 50 integration tests (all passing, 2 pre-existing HMM failures, 3 skipped)
 - ruff: 0 errors
 - 6 domains: NFL (19 tables + 1 view, XGBoost), Crypto (BS + diverse ensemble [XGB+LGB+CB] + Platt + Beta + DirichletStacker + MetaLabeler + HMM regime + options-implied 3rd expert, parquet), Economics (rule-based, FRED), MLB (6 tables, XGBoost, ~80 features), NHL (5 tables, XGBoost, ~80+ features), Weather (bias-corrected GFS, normal CDF, Open-Meteo + NWS)
-- Research registry: 38 ML enhancement items (28 implemented, 10 proposed) across 4 priority phases, `sibyl research` CLI
+- Research registry: 38 ML enhancement items (31 implemented, 7 proposed) across 4 priority phases, `sibyl research` CLI
 - Trained models: NFL v3 (418 features, 61.8% win acc, 0.661 AUC), Crypto v6 (36 features, 80.78% acc, 0.893 AUC)
 - Correlation-aware Kelly sizing, FIFO mark-to-market P&L, signal immutability
 - Production deploy infra: 9 systemd units, post-receive hook, bootstraps (full + crypto-only + Debian), PG tuning
@@ -158,5 +158,6 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 - **Session D3**: Logging infrastructure — structlog centralized config (configure_logging + log_timing), trace ID propagation via contextvars (uuid4 hex[:12] in LiveTrader, auto-inject in TradeLogger), LoggingConfig schema + TOML/env parsing, DuckDB LogQueryEngine (JSONL querying: signals/fills/trace/latency/raw SQL), `sibyl logs` CLI command group, --log-level/--log-format on `sibyl run`. structlog>=24.1.0 dep. +31 tests (17 log_config + 14 log_query).
 - **Session D5**: Wire orphaned research modules — PCA/autoencoder drift detectors loaded from model dir artifacts into RiskManager→FeatureHealthChecker, BorutaSHAP/SavitzkyGolay/CPCV-PBO opt-in flags in crypto trainer, ContextualStrategySelector subscribed to SettlementBus when contextual_bandit.enabled. +17 tests.
 - **Session D6**: Risk hierarchy hardening — exception boundaries in RiskManager.check_signal() (fail-closed Layers 1-5, fail-open Layer 6 DriftGate), config validation (__post_init__) for TailRiskConfig/LiquidityConfig/LimitConfig/HealthConfig, single signal copy, sub-results (cvar_result/drift_result) on RiskCheckResult, monotonic clock for health cache TTL, docstring fixes, README architecture diagrams, CI test fixes. +48 tests.
+- **Session D8**: Research quick wins — target permutation feature test (domains/shared/feature_testing.py, statistically principled p-value feature pruning via null distribution), Wasserstein-Kelly DRO sizing (trading/wasserstein_kelly.py, L1 Wasserstein worst-case Kelly, radius from Venn-ABERS/ensemble_std), SHAP drift monitoring (monitoring/shap_monitor.py, per-feature KS test on SHAP value distributions). Wired into crypto trainer + DirectionalStrategy. Registry 28→31 implemented. +34 tests.
 - **Session D7**: Integration test audit — fix 2 mypy-induced test regressions (PnLTracker._auxiliary init, _strategy_selector hasattr→is None), 5 crypto trainer integration tests (storage-backend-agnostic, real parquet), pytest-timeout + asyncio.wait_for flakiness hardening, MC threshold 15→12, reclassify 13 tests integration→unit (settlement + risk stress), refactor conftest DB skip. +5 integration, +13 reclassified.
 - **Session D4**: Domain plugin audit — DomainRegistry routing hardened: try/except per parser (one bad parser no longer crashes all routing), parse() fallthrough on can_handle=True+parse=None, model load failure cached as None sentinel (prevents infinite retry), None/empty contract_id guard, exception-safe unload_all/configure_all, status() diagnostics. TTLCache utility (src/sibyl/cache.py, ~55 LOC generic monotonic-clock cache). +38 tests (25 registry audit + 13 cache).
