@@ -80,6 +80,11 @@ class HybridConfig(StrategyConfig):
     # 2000 avoids zeroing out typical 5-10¢ prediction market edges.
     default_n_effective: float = 2000.0
 
+    # HMM regime-dependent Kelly caps (mirrors DirectionalConfig).
+    # Maps regime index (0=bull, 1=neutral, 2=bear) to max Kelly fraction.
+    # None = disabled (uses static kelly_fraction_cap).
+    regime_kelly_caps: dict[int, float] | None = None
+
 
 class HybridStrategy(TradingStrategy):
     """Combined market making and directional trading strategy.
@@ -475,7 +480,18 @@ class HybridStrategy(TradingStrategy):
         if kelly_raw <= 0:
             return 0
 
-        kelly_capped = min(kelly_raw, self._config.kelly_fraction_cap)
+        # Regime-dependent Kelly cap (mirrors DirectionalStrategy)
+        kelly_cap = self._config.kelly_fraction_cap
+        if self._config.regime_kelly_caps is not None and full_output is not None:
+            hmm_regime = full_output.get("hmm_regime")
+            if hmm_regime is not None and not (
+                isinstance(hmm_regime, float) and hmm_regime != hmm_regime
+            ):
+                regime_int = int(hmm_regime)
+                if regime_int in self._config.regime_kelly_caps:
+                    kelly_cap = self._config.regime_kelly_caps[regime_int]
+
+        kelly_capped = min(kelly_raw, kelly_cap)
 
         # Scale by meta-labeling quality
         if self._config.use_meta_labeling and meta_prob < 1.0:

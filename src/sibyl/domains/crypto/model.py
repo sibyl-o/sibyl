@@ -470,6 +470,14 @@ class CryptoPredictionModel(PredictionModel):
         if ensemble_std is not None:
             result["ensemble_std"] = round(ensemble_std, 6)
             result["ensemble_uncertainty"] = round(ensemble_std, 6)
+
+        # Propagate HMM regime state for regime-dependent Kelly sizing
+        hmm_regime_val = features.get("hmm_regime")
+        if hmm_regime_val is not None:
+            result["hmm_regime"] = hmm_regime_val
+            result["hmm_bull_prob"] = features.get("hmm_bull_prob", float("nan"))
+            result["hmm_bear_prob"] = features.get("hmm_bear_prob", float("nan"))
+
         return result
 
     def _predict_baseline(

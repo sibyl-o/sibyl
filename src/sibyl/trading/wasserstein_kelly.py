@@ -71,10 +71,17 @@ def estimate_radius(
     default_radius: float = 0.05,
     min_radius: float = 0.01,
     std_multiplier: float = 2.0,
+    hmm_regime: float | int | None = None,
+    regime_multipliers: dict[int, float] | None = None,
 ) -> float:
     """Estimate Wasserstein radius from available uncertainty signals.
 
     Priority: Venn-ABERS interval > ensemble std > default.
+
+    When *regime_multipliers* is provided, the radius is scaled by the
+    multiplier for the current HMM regime (0=bull, 1=neutral, 2=bear).
+    Typical usage: ``{0: 0.7, 1: 1.0, 2: 1.5}`` — tighter in bull
+    (more aggressive), wider in bear (more conservative).
     """
     radius: float | None = None
 
@@ -85,5 +92,15 @@ def estimate_radius(
 
     if radius is None:
         radius = default_radius
+
+    # Apply regime-dependent scaling
+    if (
+        regime_multipliers is not None
+        and hmm_regime is not None
+        and not (isinstance(hmm_regime, float) and hmm_regime != hmm_regime)
+    ):
+        regime_int = int(hmm_regime)
+        if regime_int in regime_multipliers:
+            radius *= regime_multipliers[regime_int]
 
     return max(radius, min_radius)

@@ -138,6 +138,17 @@ class DirectionalConfig(StrategyConfig):
     wasserstein_default_radius: float = 0.05
     wasserstein_min_radius: float = 0.01
 
+    # HMM regime-dependent Kelly caps: maps regime index (0=bull, 1=neutral,
+    # 2=bear) to max Kelly fraction.  None = disabled (uses static
+    # kelly_fraction_cap).  Enables sizing smaller in bear regimes and
+    # larger in bull regimes for ~5-10% Sharpe improvement.
+    regime_kelly_caps: dict[int, float] | None = None
+
+    # Wasserstein-Kelly radius scaling per regime: maps regime index to
+    # multiplier applied to the DRO radius.  Bear = larger radius (more
+    # conservative), bull = smaller (more aggressive).  None = no scaling.
+    regime_radius_multipliers: dict[int, float] | None = None
+
     # Cost model: deduct transaction costs from edge before gating.
     # None = no cost deduction (legacy behavior).
     cost_model: CostModel | None = None
@@ -1016,12 +1027,16 @@ class DirectionalStrategy(TradingStrategy):
             )
 
             ensemble_std = full_output.get("ensemble_std") if full_output else None
+            # Regime-aware radius scaling: widen in bear, tighten in bull
+            hmm_regime_val = full_output.get("hmm_regime") if full_output else None
             radius = estimate_radius(
                 prob_lower=prob_lower,
                 prob_upper=prob_upper,
                 ensemble_std=ensemble_std,
                 default_radius=self._config.wasserstein_default_radius,
                 min_radius=self._config.wasserstein_min_radius,
+                hmm_regime=hmm_regime_val,
+                regime_multipliers=self._config.regime_radius_multipliers,
             )
             kelly_raw = wasserstein_kelly(p, c, radius)
         elif prob_lower is not None and prob_upper is not None:
@@ -1054,7 +1069,18 @@ class DirectionalStrategy(TradingStrategy):
         if kelly_raw <= 0:
             return 0
 
-        kelly_capped = min(kelly_raw, self._config.kelly_fraction_cap)
+        # Regime-dependent Kelly cap: use HMM regime state when available
+        kelly_cap = self._config.kelly_fraction_cap
+        if self._config.regime_kelly_caps is not None and full_output is not None:
+            hmm_regime = full_output.get("hmm_regime")
+            if hmm_regime is not None and not (
+                isinstance(hmm_regime, float) and hmm_regime != hmm_regime
+            ):
+                regime_int = int(hmm_regime)
+                if regime_int in self._config.regime_kelly_caps:
+                    kelly_cap = self._config.regime_kelly_caps[regime_int]
+
+        kelly_capped = min(kelly_raw, kelly_cap)
 
         # Scale by meta-labeling quality
         if self._config.use_meta_labeling:

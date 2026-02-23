@@ -83,6 +83,11 @@ class DirectionalStrategyConfig:
     vol_target: float = 0.0
     # Baker-McHale shrinkage default sample size
     default_n_effective: float = 250.0
+    # HMM regime-dependent Kelly caps: {0: bull_cap, 1: neutral_cap, 2: bear_cap}
+    # None = disabled (uses static kelly_fraction_cap)
+    regime_kelly_caps: dict[int, float] | None = None
+    # Wasserstein-Kelly regime radius multipliers: {0: bull_mult, 1: neutral_mult, 2: bear_mult}
+    regime_radius_multipliers: dict[int, float] | None = None
 
 
 @dataclass

@@ -39,6 +39,13 @@ from sibyl.trading.strategy import TradingStrategy
 logger = logging.getLogger(__name__)
 
 
+def _int_key_dict(d: dict[Any, float] | None) -> dict[int, float] | None:
+    """Convert TOML string keys to int keys (e.g. ``{"0": 0.1}`` → ``{0: 0.1}``)."""
+    if d is None:
+        return None
+    return {int(k): float(v) for k, v in d.items()}
+
+
 def create_settlement_subscribers(
     domain_names: list[str],
     alert_manager: AlertManager | None = None,
@@ -308,6 +315,10 @@ def create_strategy(
         # Default to Kalshi cost model (paper or live)
         cost_model: CostModel | None = KALSHI_COSTS
 
+        # Regime Kelly caps: convert TOML string keys to int keys
+        regime_kelly_caps = _int_key_dict(strat_cfg.regime_kelly_caps)
+        regime_radius_multipliers = _int_key_dict(strat_cfg.regime_radius_multipliers)
+
         dc = DirectionalConfig(
             min_edge_cents=effective_min_edge,
             max_contracts_per_signal=strat_cfg.max_contracts_per_signal,
@@ -323,6 +334,8 @@ def create_strategy(
             cross_group_correlation=strat_cfg.cross_group_correlation,
             vol_target=strat_cfg.vol_target,
             cost_model=cost_model,
+            regime_kelly_caps=regime_kelly_caps,
+            regime_radius_multipliers=regime_radius_multipliers,
         )
 
         # Create Black-Litterman allocator if enabled
@@ -407,6 +420,7 @@ def create_strategy(
             model_dir=model_dir,
             prediction_cache_seconds=strat_cfg.prediction_cache_seconds,
             bankroll_cents=config.risk.bankroll_cents,
+            regime_kelly_caps=_int_key_dict(strat_cfg.regime_kelly_caps),
         )
         return HybridStrategy(config=hc, registry=registry)
 
