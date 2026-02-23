@@ -68,7 +68,7 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | `src/sibyl/domains/crypto/features/denoising.py` | Savitzky-Golay feature denoising: S-G polynomial smoothing on momentum/volatility/volume features during training (23 target features, window=7, poly=2) |
 | `src/sibyl/trading/_legacy_parsing.py` | Extracted NFL regex parsing for backwards compat |
 | `src/sibyl/models/` | Local model registry (JSON-backed catalog, lifecycle management, CLI commands) |
-| `src/sibyl/research/` | Research registry (JSON-backed ML enhancement tracker, 38 items across 9 categories, CLI commands) |
+| `src/sibyl/research/` | Research registry (JSON-backed ML enhancement tracker, 60 items across 12 categories, CLI commands) |
 | `research/` | Research artifacts: `registry.json` (catalog), `papers/` (12 topic notes), `benchmarks/` (gitignored) |
 | `src/sibyl/config/` | TOML config loader, schema (incl. TraderConfig) |
 | `src/sibyl/cli/` | Typer CLI entry point, component factory, `sibyl markets` + `sibyl model` + `sibyl research` + `sibyl compare` + `sibyl arb` + `sibyl calibrate` + `sibyl logs` commands |
@@ -106,7 +106,7 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 - `NFLBacktester` — walk-forward train/predict/evaluate with Kelly ROI and calibration
 - `CryptoPriceService` — rolling OHLCV cache for crypto spot data (parquet-backed)
 - `PaperPriceFeed` — BS-derived contract price updates for paper trading
-- `ResearchRegistry` — JSON-backed ML research tracker (38 items across 9 categories, dependency graph, benchmarks)
+- `ResearchRegistry` — JSON-backed ML research tracker (60 items across 12 categories, dependency graph, benchmarks)
 - `ResearchEntry` — dataclass: item_id, status lifecycle, code_targets, papers, benchmark results
 - `SettlementBus` — pub/sub for settlement events, subscribers implement `on_settlement(event)` protocol
 - `BayesianCalibrationTracker` — per-bucket Beta posteriors, adjusts model probabilities online after settlements
@@ -282,7 +282,7 @@ Dev: pytest, ruff, mypy
 - Integration test audit (D7): fix 2 mypy-induced test regressions (PnLTracker._auxiliary init, LiveTrader._strategy_selector hasattr→is None), 5 crypto trainer integration tests (storage-backend-agnostic, real parquet data), pytest-timeout + asyncio.wait_for flakiness fixes, MC threshold relaxation (15→12), reclassify 13 tests from integration→unit (settlement + risk stress) (+5 integration, +13 reclassified)
 - D8 research quick wins: target permutation feature test (p-value per feature via null distribution, wired into crypto trainer), Wasserstein-Kelly DRO sizing (L1 Wasserstein ball worst-case Kelly, replaces ad-hoc kelly_fraction_cap, wired into DirectionalStrategy), SHAP drift monitoring (per-feature KS test on SHAP distributions, save/load reference, from_model classmethod). Registry 28→31 implemented (+34 tests)
 - Integrations: MLflow experiment tracking, DuckDB query engine, Prefect workflow orchestration (all optional)
-- Research registry: 38 ML enhancement items tracked (31 implemented, 7 proposed) across 4 priority phases and 9 categories, `sibyl research` CLI
+- Research registry: 60 ML enhancement items tracked (31 implemented, 29 proposed) across 4 priority phases and 12 categories, `sibyl research` CLI
 
 ## Documentation Sync
 
@@ -293,5 +293,10 @@ When making code changes, keep these in sync:
 - `README.md` — CLI commands, architecture description, usage examples
 - `research/README.md` — research registry summary (item counts, category/status/dependency graphs, domain coverage, Mermaid knowledge graph) — sync against `research/registry.json`
 - `models/README.md` — model registry summary (version lineage, metrics, feature importance, Mermaid charts) — sync against `models/registry.json`
+- Directory READMEs (20 files) — component tables, architecture diagrams, thresholds:
+  - Infrastructure: `deploy/`, `configs/`, `tests/`, `scripts/`, `docs/`
+  - Core systems: `src/sibyl/risk/`, `learning/`, `trading/`, `execution/`, `monitoring/`
+  - Domains: `src/sibyl/domains/` (base), `nfl/`, `crypto/`, `mlb/`, `nhl/`, `weather/`, `economics/`, `shared/`
+  - Exchange: `src/sibyl/markets/`, `src/sibyl/exchanges/`
 
 A `Stop` hook automatically reminds you to check at session end. Run `/sync` for a thorough manual audit.

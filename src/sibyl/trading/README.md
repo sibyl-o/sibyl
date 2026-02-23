@@ -1,0 +1,187 @@
+# Trading Strategies
+
+Domain-agnostic strategy layer: signal generation, position sizing, cost modeling, and adaptive strategy selection. All strategies implement the `TradingStrategy` ABC and produce `Signal` objects for the risk layer.
+
+## Signal Flow
+
+```
+MarketData update
+  │
+  ▼
+┌──────────────────────────────────────────────────────┐
+│  Strategy Selection                                   │
+│  (Thompson / Contextual Bandit / Ensemble / Direct)   │
+└──────────┬───────────────────────────────────────────┘
+           │
+           ▼
+┌──────────────────────────────────────────────────────┐
+│  Strategy.on_market_data(contract_id, data, book)     │
+│                                                       │
+│  1. Parse contract via DomainRegistry                 │
+│  2. Check cooldown                                    │
+│  3. Get model prediction (cached with TTL)            │
+│  4. Calculate edge = model_prob - market_price        │
+│  5. Meta-labeling quality filter                      │
+│  6. Kelly sizing (Wasserstein DRO or standard)        │
+│  7. Emit Signal                                       │
+└──────────┬───────────────────────────────────────────┘
+           │
+           ▼
+      list[Signal] ──▶ RiskManager ──▶ TradeExecutor
+```
+
+## Strategy Taxonomy
+
+| Strategy | Type | Description |
+|----------|------|-------------|
+| `DirectionalStrategy` | Edge-based | Model probability vs market price. Domain-agnostic via DomainRegistry routing. |
+| `MarketMaker` | Two-sided | Posts bid/ask around fair value, earns spread. Inventory-aware. |
+| `HybridStrategy` | Directional + MM | Directional on strong signals, market-making on weak. Bounded Kelly + shrinkage. |
+| `ArbitrageStrategy` | Cross-contract | Exploits mispricing between related contracts on the same exchange. |
+| `StatArbStrategy` | Statistical | Mean-reversion on contract pairs using z-score signals. |
+| `CrossExchangeArbStrategy` | Cross-exchange | Kalshi vs Polymarket price divergences. Paired signals with `arb_pair_id`. |
+| `LongshotFaderStrategy` | Structural bias | Fades favorite-longshot bias (Becker 2025). NO signals on <15c contracts, half-Kelly. |
+
+### LongshotFaderStrategy Details
+
+Exploits the well-documented bias where contracts priced under a threshold are systematically overpriced:
+
+| Parameter | Default | Description |
+|-----------|---------|-------------|
+| `threshold_cents` | 15 | Fade contracts below this price |
+| `skip_zone` | [40, 60] | Skip the weakest-bias zone |
+| `category_multipliers` | sports=1.0, finance=0.3 | Bias strength by category |
+| `kelly_fraction_cap` | 0.125 | Half-Kelly (conservative) |
+
+## Signal Ensemble
+
+`SignalEnsembleStrategy` wraps N child strategies and combines via confidence-weighted majority voting:
+
+```
+MarketData ──▶ [Strategy_1, Strategy_2, ..., Strategy_N]  (parallel)
+                          │
+                          ▼
+              Group by (contract_id, side)
+                          │
+                          ▼
+              Majority vote filter (>50% agree)
+                          │
+                          ▼
+              Confidence-weighted combination
+                          │
+                          ▼
+                     list[Signal]
+```
+
+| Config | Default | Description |
+|--------|---------|-------------|
+| `min_agreement` | 0.5 | Strict majority required |
+| `combination_method` | confidence_weighted | How to merge quantities/prices |
+| `require_unanimous_edge` | True | All agreeing strategies must see positive edge |
+
+## Bandit Strategy Selection
+
+### Thompson Selector
+
+`ThompsonStrategySelector` uses Beta posteriors per strategy, updated on trade outcomes via SettlementBus:
+
+```
+For each signal opportunity:
+  1. Sample from Beta(alpha, beta) for each strategy
+  2. Pick strategy with highest sample
+  3. Route to that strategy's on_market_data()
+  4. On settlement: update winner's alpha (win) or beta (loss)
+```
+
+### Contextual Selector
+
+`ContextualStrategySelector` extends Thompson with LinUCB (Li et al. 2010):
+
+| Context Feature | Description |
+|----------------|-------------|
+| `spread_pct` | Order book spread |
+| `vol` | Realized volatility |
+| `time_to_expiry_hours` | Contract TTE |
+| `depth_ratio` | Bid/ask depth ratio |
+| `regime_state` | HMM regime (0/1/2) |
+| `domain_id` | Numeric domain ID |
+| `recent_win_rate` | Rolling win rate |
+
+UCB score: `theta^T @ x + alpha * sqrt(x^T @ A_inv @ x)`. Falls back to Thompson when context unavailable or `min_context_updates` not reached.
+
+## Kelly Sizing Pipeline
+
+```
+Model probability (p)
+  │
+  ├──▶ Standard Kelly: f* = (p - c) / (1 - c), capped at kelly_fraction_cap
+  │
+  └──▶ Wasserstein DRO Kelly (if enabled):
+         p_worst = max(0, p - radius)
+         radius from: Venn-ABERS interval > ensemble_std > default
+         f* = KL(p_worst || c) / -log(c)
+  │
+  ▼
+Baker-McHale shrinkage: f_shrunk = f* * n / (n + n_effective)
+  │
+  ▼
+Bayesian Kelly: integrate over Venn-ABERS [p_lower, p_upper]
+  │
+  ▼
+EWMA correlation scaling: reduce if |corr(BTC,ETH)| > 0.85
+  │
+  ▼
+Black-Litterman domain weight: scale by allocator.get_domain_weight()
+  │
+  ▼
+quantity = max(1, bankroll * f_final / price_cents)
+```
+
+### Wasserstein-Kelly (`WassersteinKellyConfig`)
+
+| Parameter | Default | Description |
+|-----------|---------|-------------|
+| `enabled` | False | Must be explicitly enabled |
+| `default_radius` | 0.05 | Fallback uncertainty radius |
+| `min_radius` | 0.01 | Floor on radius |
+| `std_multiplier` | 2.0 | `radius = 2 * ensemble_std` |
+
+### Black-Litterman (`PortfolioConfig`)
+
+| Parameter | Default | Description |
+|-----------|---------|-------------|
+| `risk_aversion` | 2.5 | Risk aversion coefficient (delta) |
+| `tau` | 0.05 | Prior uncertainty scaling |
+| `min_weight` | 0.05 | 5% minimum per domain |
+| `max_weight` | 0.60 | 60% maximum per domain |
+| `equilibrium_method` | equal | "equal" or "tracker" (from PerModelTracker) |
+
+## Cost Models
+
+| Model | Description |
+|-------|-------------|
+| `CostModel` | Fixed slippage + exchange fees. Presets: `KALSHI_COSTS` (1c slip, 1c fee), `POLYMARKET_COSTS` (1c slip, 0c fee, 2% pct) |
+| `DynamicCostModel` | Order-book-aware: `slippage = half_spread + impact_coeff * quantity`. Presets: `KALSHI_DYNAMIC_COSTS`, `POLYMARKET_DYNAMIC_COSTS` |
+
+Cost is deducted from edge before sizing: `effective_edge = edge - cost_model.per_side_cost_cents(price)`.
+
+## Component Table
+
+| File | Purpose |
+|------|---------|
+| `strategy.py` | `TradingStrategy` ABC, `StrategyConfig`, lifecycle hooks |
+| `signal.py` | `Signal` dataclass: contract_id, side, quantity, price, edge, model_prob, metadata |
+| `directional.py` | `DirectionalStrategy`: domain-agnostic edge trading via DomainRegistry |
+| `market_maker.py` | `MarketMaker`: two-sided quoting with inventory management |
+| `hybrid.py` | `HybridStrategy`: directional + MM with bounded Kelly and shrinkage |
+| `arbitrage.py` | `ArbitrageStrategy`: cross-contract mispricing on same exchange |
+| `stat_arb.py` | `StatArbStrategy`: statistical mean-reversion on contract pairs |
+| `cross_exchange_arb.py` | `CrossExchangeArbStrategy`: Kalshi vs Polymarket divergences, paired signals |
+| `longshot_fader.py` | `LongshotFaderStrategy`: structural favorite-longshot bias fading |
+| `signal_ensemble.py` | `SignalEnsembleStrategy`: multi-strategy voting with confidence weighting |
+| `thompson_selector.py` | `ThompsonStrategySelector`: Beta posterior bandit for strategy switching |
+| `contextual_selector.py` | `ContextualStrategySelector`: LinUCB bandit with 7-dim market context |
+| `portfolio_allocator.py` | `BlackLittermanAllocator`: cross-domain capital allocation (6x6 covariance) |
+| `wasserstein_kelly.py` | `wasserstein_kelly()`, `estimate_radius()`: DRO Kelly sizing |
+| `claude_signal_validator.py` | Claude-powered signal validation (optional, uses anthropic API) |
+| `_legacy_parsing.py` | Extracted NFL regex parsing for backwards compatibility |

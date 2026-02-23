@@ -1,0 +1,169 @@
+# Online Learning
+
+Settlement-driven online learning system: calibration tracking, drift detection, ensemble combination, refit triggers, conformal prediction, and feature selection. All online components subscribe to the `SettlementBus` for real-time model updates.
+
+## Architecture
+
+```
+                          SettlementBus
+                         (pub/sub hub)
+                              │
+          ┌──────────┬────────┼────────┬──────────┬──────────┐
+          ▼          ▼        ▼        ▼          ▼          ▼
+  ┌──────────┐ ┌──────────┐ ┌────┐ ┌──────┐ ┌─────────┐ ┌────────┐
+  │Bayesian  │ │Calibration│ │Per │ │Refit │ │Thompson │ │Adaptive│
+  │Calib.    │ │Drift     │ │Model│ │Trig. │ │Strategy │ │Conformal│
+  │Tracker   │ │Detector  │ │Track│ │(3x)  │ │Selector │ │Predictor│
+  └────┬─────┘ └────┬─────┘ └──┬─┘ └──┬───┘ └────┬────┘ └────┬───┘
+       │             │          │      │          │           │
+       ▼             ▼          ▼      ▼          ▼           ▼
+  adjusted_prob  DriftGate  per-domain  RefitRec  strategy    online
+  (posterior     (Layer 6   Brier/acc   ommendation selection  alpha
+   mean)         scaling)   P&L stats              per arm   adjustment
+```
+
+```
+                    OFFLINE / TRAINING PIPELINE
+  ┌───────────────────────────────────────────────────────┐
+  │                                                       │
+  │  Training Data ──▶ BorutaSHAPSelector ──▶ pruned features
+  │       │                                               │
+  │       ▼                                               │
+  │  XGBoost/LGB/CB ──▶ BaseLearner (unified wrapper)    │
+  │       │                                               │
+  │       ▼                                               │
+  │  Val predictions ──▶ BetaCalibrator (3-param fit)     │
+  │       │            ──▶ VennAbersCalibrator (PAVA)     │
+  │       │            ──▶ SplitConformalPredictor         │
+  │       │            ──▶ PCADriftDetector.fit()          │
+  │       │            ──▶ AutoencoderDriftDetector.fit()  │
+  │       │            ──▶ HMMRegimeDetector.fit()         │
+  │       ▼                                               │
+  │  Expert probs ──▶ DirichletStacker.fit() / CatBoostMetaStacker.fit()
+  │       │                                               │
+  │       ▼                                               │
+  │  Meta-features ──▶ MetaLabeler.fit()                  │
+  │                                                       │
+  └───────────────────────────────────────────────────────┘
+```
+
+## Settlement Bus
+
+Lightweight pub/sub for settlement outcomes. Subscribers implement the `SettlementSubscriber` protocol (`on_settlement(event)` method). The bus isolates exceptions so one subscriber crashing does not block others.
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `contract_id` | str | Settled contract |
+| `predicted_prob` | float | Model's probability |
+| `outcome` | bool | True/False result |
+| `realized_pnl_cents` | int | P&L from this contract |
+| `domain` | str | Domain (nfl, crypto, ...) |
+
+## Calibration Pipeline
+
+| Component | Method | Description |
+|-----------|--------|-------------|
+| `BayesianCalibrationTracker` | Beta posteriors per decile bucket | Online probability adjustment after settlements |
+| `BetaCalibrator` | 3-param beta calibration (Kull 2017) | `cal(p) = 1/(1 + 1/(exp(c)*p^a*(1-p)^b))`, Nelder-Mead fit |
+| `VennAbersCalibrator` | Isotonic regression (PAVA) | `[p_lower, p_upper]` intervals with coverage guarantees |
+| `CalibrationDriftDetector` | ADWIN (River) on `|pred - outcome|` | Latches `is_drifting` when error distribution shifts |
+
+## Drift Detection
+
+| Detector | Method | Integration |
+|----------|--------|-------------|
+| `PCADriftDetector` | SVD reconstruction error, Z-score threshold | FeatureHealthChecker (Layer 4) |
+| `AutoencoderDriftDetector` | d->d/2->d/4->d/2->d autoencoder, MSE Z-score | FeatureHealthChecker (Layer 4) |
+| `CalibrationDriftDetector` | ADWIN on prediction errors | DriftGate (Layer 6) |
+
+Both PCA and autoencoder detectors share the same interface: `fit(X_train)`, `check(X_test) -> DriftResult`.
+
+## Ensemble Methods
+
+| Component | Description |
+|-----------|-------------|
+| `DirichletStacker` | Responsibility-weighted expert combination (ML + BS + Options). Online weight updates via settlements. |
+| `CatBoostMetaStacker` | Non-linear 8-feature meta-stacker. Learns context-dependent expert weighting. Periodic retrain from settlement cache. |
+| `BaseLearner` | Unified wrapper for XGBoost/LightGBM/CatBoost with consistent `predict_proba`/`save`/`load` + `.meta.json` sidecar. |
+| `MetaLabeler` | 2nd-level XGBoost: predicts P(trade profitable) from 12 domain-agnostic meta-features (De Prado AFML Ch.3). |
+
+### CatBoostMetaStacker Features
+
+```
+ml_prob, bs_prob, options_prob, ensemble_std,
+interval_width, time_to_expiry, vol, hmm_regime
+```
+
+### MetaLabeler Features
+
+```
+model_confidence, edge_magnitude, prob_lower, prob_upper,
+interval_width, ensemble_std, vol, hmm_regime,
+funding_rate, tte_days, market_price_cents, spot_strike_ratio
+```
+
+## Refit Triggers
+
+| Trigger | Domain | Threshold | Description |
+|---------|--------|-----------|-------------|
+| `BayesianRefitTrigger` | Any | 0.52 accuracy | Beta posterior on model accuracy, recommends refit when degraded |
+| `EloRefitTrigger` | NFL/NHL/MLB | NFL 0.55, NHL 0.53, MLB 0.52 | Sport-specific accuracy bars (subclass of Bayesian) |
+| `EconomicsRefitTrigger` | Economics | 0.48 per indicator | Per-indicator (CPI/GDP/PAYROLLS/RATE_CUTS) Beta posteriors |
+
+All triggers implement the `RefitTrigger` protocol: `on_settlement()`, `should_refit()`, `get_recommendation()`, `reset()`.
+
+## Conformal Prediction
+
+| Predictor | Coverage | Alpha Adjustment |
+|-----------|----------|-----------------|
+| `SplitConformalPredictor` | Fixed alpha (default 0.1) | Static: `quantile = ceil((n+1)(1-alpha))/n` |
+| `AdaptiveConformalPredictor` | Online ACI (Gibbs & Candes 2021) | `alpha_{t+1} = alpha_t + gamma * (err_t - alpha_target)` |
+
+Both produce `ConformalInterval(lower, upper, alpha, quantile)` from nonconformity scores `|p - y|`.
+
+## Feature Selection
+
+| Component | Method | Description |
+|-----------|--------|-------------|
+| `BorutaSHAPSelector` | Shadow features + SHAP importance | Trains on [real|shadow], counts hits, binomial classification |
+| `run()` | SHAP TreeExplainer | Confirmed/rejected/tentative at confirmation_threshold=0.6 |
+| `run_without_shap()` | XGBoost gain fallback | No shap dependency needed |
+
+## Regime Detection
+
+`HMMRegimeDetector` -- 3-state Gaussian HMM on log returns + rolling volatility:
+
+| State | Meaning | Characteristics |
+|-------|---------|----------------|
+| 0 | Bull | Positive mean return, low vol |
+| 1 | Neutral | Near-zero return, moderate vol |
+| 2 | Bear | Negative mean return, high vol |
+
+States sorted by mean return for consistency across refits. Requires `hmmlearn` (optional dep).
+
+## Per-Model Tracker
+
+`PerModelTracker` tracks per-domain: accuracy, Brier score, realized P&L, and Beta posteriors. Used by `BlackLittermanAllocator` for equilibrium weights and by alert manager for poor accuracy warnings.
+
+## Component Table
+
+| File | Purpose |
+|------|---------|
+| `settlement_bus.py` | Pub/sub hub: `SettlementEvent`, `SettlementSubscriber` protocol, `SettlementBus` |
+| `calibration.py` | `BayesianCalibrationTracker`: per-bucket Beta posteriors, ECE, adjusted_prob |
+| `beta_calibration.py` | `BetaCalibrator`: 3-param beta calibration (Kull 2017), Nelder-Mead fit |
+| `venn_abers.py` | `VennAbersCalibrator`: PAVA isotonic regression, [p_lower, p_upper] intervals |
+| `drift_detector.py` | `CalibrationDriftDetector`: ADWIN on prediction errors, feeds DriftGate |
+| `feature_drift.py` | `PCADriftDetector`: SVD reconstruction error, Z-score threshold |
+| `autoencoder_drift.py` | `AutoencoderDriftDetector`: pure-numpy d->d/2->d/4->d/2->d autoencoder |
+| `dirichlet_stacker.py` | `DirichletStacker`: responsibility-weighted ML+BS+Options combination |
+| `catboost_stacker.py` | `CatBoostMetaStacker`: non-linear 8-feature meta-level expert combination |
+| `ensemble_base.py` | `BaseLearner`: unified XGBoost/LightGBM/CatBoost wrapper with .meta.json |
+| `meta_labeler.py` | `MetaLabeler`: 2nd-level XGBoost on 12 domain-agnostic meta-features |
+| `refit_trigger.py` | `BayesianRefitTrigger`: Beta posterior accuracy monitoring + `RefitTrigger` protocol |
+| `elo_refit_trigger.py` | `EloRefitTrigger`: per-sport thresholds (NFL 0.55, NHL 0.53, MLB 0.52) |
+| `economics_refit_trigger.py` | `EconomicsRefitTrigger`: per-indicator Beta posteriors (CPI/GDP/PAYROLLS/RATE_CUTS) |
+| `model_tracker.py` | `PerModelTracker`: per-domain accuracy, Brier, P&L with Beta posteriors |
+| `conformal_prediction.py` | `SplitConformalPredictor` + `AdaptiveConformalPredictor` (ACI) |
+| `boruta_shap.py` | `BorutaSHAPSelector`: shadow feature permutation, confirmed/rejected/tentative |
+| `hmm_regime.py` | `HMMRegimeDetector`: 3-state Gaussian HMM for bull/neutral/bear classification |

@@ -1,0 +1,115 @@
+# Shared Domain Utilities
+
+Cross-domain utilities used by multiple domain plugins. No domain-specific logic -- these are general-purpose tools for event calendars, rating systems, cross-validation, and feature testing.
+
+## Components
+
+```
+shared/
+├── calendar.py        ◀── crypto, economics (event proximity features)
+├── glicko2.py         ◀── any sport domain (dynamic ratings with uncertainty)
+├── cpcv.py            ◀── crypto trainer (backtest overfit detection)
+├── becker_loader.py   ◀── longshot fader (historical trade analysis)
+└── feature_testing.py ◀── crypto trainer (feature significance testing)
+```
+
+## FOMC/CPI Calendar (calendar.py)
+
+Static FOMC and CPI release dates for 2024-2027, sourced from the Federal Reserve and BLS.
+
+| Function | Returns |
+|----------|---------|
+| `days_until_next_fomc(dt)` | Days to next FOMC announcement |
+| `hours_since_last_fomc(dt)` | Hours since last FOMC (for post-event drift) |
+| `days_until_next_cpi(dt)` | Days to next CPI release |
+| `is_fomc_week(dt)` | Boolean: is this FOMC week? |
+
+Used by:
+- `CryptoFeatureExtractor` -- 6 event calendar features
+- `EconomicsFeatureExtractor` -- 4 calendar features
+
+FOMC times are in UTC (announcement ~2:00 PM ET = 18:00-19:00 UTC).
+
+## Glicko-2 Rating System (glicko2.py)
+
+Sport-agnostic implementation of Glickman's Glicko-2 algorithm (2013). Extends Elo with:
+
+| Property | Description |
+|----------|-------------|
+| `mu` (rating) | Team strength on internal scale (0.0 = 1500 Elo) |
+| `phi` (deviation) | Uncertainty in rating -- increases when team is inactive |
+| `sigma` (volatility) | Consistency of performance -- detects regime changes |
+
+Key classes:
+
+| Class | Purpose |
+|-------|---------|
+| `Glicko2Rating` | Dataclass: mu, phi, sigma, with `elo` and `rd` properties |
+| `Glicko2System` | `update_ratings(team, opponents, scores)` using Algorithm 5.1 |
+
+Constants: scale factor = 173.7178, default phi = 350/scale, default sigma = 0.06.
+
+No external dependencies -- uses only `math` stdlib.
+
+## CPCVSplitter (cpcv.py)
+
+Combinatorial Purged Cross-Validation from De Prado's AFML Ch. 12. Detects backtest overfitting.
+
+| Method | Purpose |
+|--------|---------|
+| `split(timestamps, n_groups, n_test_groups)` | Generate C(N,k) combinatorial splits with temporal purge |
+| `evaluate(timestamps, X, y, model_factory)` | Run all splits, compute in-sample and OOS scores |
+| `probability_of_backtest_overfit()` | PBO: fraction of splits where IS-best underperforms OOS |
+| `deflated_sharpe_ratio()` | Haircut Sharpe for multiple testing (Bailey & de Prado) |
+
+Key dataclasses:
+
+| Class | Fields |
+|-------|--------|
+| `CPCVSplit` | train_indices, test_indices, train_groups, test_groups |
+| `CPCVResult` | pbo, n_splits, is_scores, oos_scores, deflated_sharpe |
+
+PBO < 0.5 is acceptable. Pure numpy/scipy, no ML dependencies.
+
+## Becker Dataset Loader (becker_loader.py)
+
+Optional module for loading the 33GB+ Kalshi historical trades parquet from Becker (2025). The dataset is NOT included in the repo.
+
+| Function | Purpose |
+|----------|---------|
+| `load_becker_trades(path)` | Read parquet with essential columns |
+| `bucket_analysis(df)` | Reproduce Becker's price-bucket win rates |
+| `simulate_fading(df, threshold)` | Walk-forward longshot fading simulation |
+
+Key dataclasses:
+
+| Class | Fields |
+|-------|--------|
+| `BucketResult` | bucket_lo, bucket_hi, n_trades, yes_win_rate, roi_yes, roi_no |
+| `FadingResult` | n_trades, total_profit_cents, roi, max_drawdown_cents, sharpe_ratio |
+
+Used by `LongshotFaderStrategy` calibration.
+
+## Target Permutation Test (feature_testing.py)
+
+Null-distribution feature importance test. Trains XGBoost on permuted targets to build a null distribution of "random" importances. Features whose real importance does not significantly exceed the null are noise.
+
+| Function/Class | Purpose |
+|----------------|---------|
+| `target_permutation_test(X, y, names)` | Run test with N permutations, return p-values per feature |
+| `PermutationResult` | p_values, real_importances, `.significant` / `.insignificant` properties |
+
+Parameters: `n_permutations=20`, `significance_level=0.05`
+
+Simpler and faster than BorutaSHAPSelector. No SHAP dependency. Wired into crypto trainer as `use_target_permutation` flag.
+
+## Component Table
+
+| File | Purpose |
+|------|---------|
+| `calendar.py` | FOMC/CPI release dates (2024-2027), proximity functions |
+| `glicko2.py` | `Glicko2System`, `Glicko2Rating` -- sport-agnostic dynamic ratings |
+| `cpcv.py` | `CPCVSplitter` -- CPCV, PBO, Deflated Sharpe (De Prado AFML Ch. 12) |
+| `becker_loader.py` | Kalshi historical trades parquet loader (optional 33GB dataset) |
+| `feature_testing.py` | `target_permutation_test()` -- p-value per feature via null distribution |
+| `__init__.py` | Package init |

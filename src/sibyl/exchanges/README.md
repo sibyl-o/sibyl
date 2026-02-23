@@ -1,0 +1,174 @@
+# Exchanges
+
+Live exchange implementations for the `MarketClient` ABC. Two exchanges supported: **Kalshi** (US-regulated, RSA-PSS auth) and **Polymarket** (CLOB, HMAC-SHA256 auth). Each provides a REST client, WebSocket client, auth module, and schema converters.
+
+## Architecture
+
+```
+  MarketClient ABC (markets/base.py)
+  │
+  ├── exchanges/kalshi/
+  │   ├── KalshiAuth         RSA-PSS signing (3 headers)
+  │   ├── KalshiClient       REST client → MarketClient
+  │   ├── KalshiWebSocket    Streaming (ticker, orderbook, fills)
+  │   └── schemas            Kalshi JSON ↔ internal dataclasses
+  │
+  └── exchanges/polymarket/
+      ├── PolymarketAuth     HMAC-SHA256 signing (5 headers)
+      ├── PolymarketClient   REST client → MarketClient (3 API endpoints)
+      ├── PolymarketWebSocket Streaming (market, book, trades)
+      └── schemas            Polymarket JSON ↔ internal dataclasses
+```
+
+Schemas are the **only** modules that understand exchange-specific JSON. All other code works with generic dataclasses from `markets/base.py`.
+
+## Component Table
+
+### kalshi/
+
+| File | Key Classes | Purpose |
+|------|-------------|---------|
+| `auth.py` | `KalshiAuth` | RSA-PSS signing (SHA-256, salt=DIGEST_LENGTH); `from_env()`, `from_key_file()`, `sign()`, `sign_websocket()` |
+| `client.py` | `KalshiClient`, `KalshiClientConfig` | REST client: rate-limited (token bucket), retried (exp backoff), paginated; batch orders (20/req), batch cancel, market discovery (`get_events`, `get_markets`) |
+| `schemas.py` | `parse_order`, `parse_fill`, `parse_position`, `parse_orderbook`, `parse_market_data`, `parse_contract`, `build_create_order_body` | Bidirectional Kalshi JSON conversion: status mapping (resting/executed/canceled), price extraction (cents + dollar strings), orderbook inversion (NO bids -> YES asks) |
+| `websocket.py` | `KalshiWebSocket`, `LocalOrderBook` | Real-time streaming: ticker, orderbook (snapshot + seq-numbered deltas with gap detection), fill notifications; auto-reconnect (configurable attempts) |
+| `__init__.py` | -- | Exports `KalshiAuth`, `KalshiClient`, `KalshiWebSocket` |
+
+### polymarket/
+
+| File | Key Classes | Purpose |
+|------|-------------|---------|
+| `auth.py` | `PolymarketAuth` | HMAC-SHA256 signing (base64url secret); `from_env()`, `sign(method, path, body)` |
+| `client.py` | `PolymarketClient`, `PolymarketClientConfig` | REST client: 3 API endpoints (CLOB, Gamma, Data), rate-limited, retried; batch orders (15/req), cancel-all, USDC balance (6-decimal atomic units -> cents) |
+| `schemas.py` | `parse_order`, `parse_fill`, `parse_position`, `parse_orderbook`, `parse_market_data`, `parse_contract`, `build_create_order_body` | Bidirectional Polymarket JSON conversion: dollar-to-cents price conversion, BUY/SELL -> YES/NO side mapping, multi-field lookups for camelCase/snake_case variants |
+| `websocket.py` | `PolymarketWebSocket`, `LocalOrderBook` | Real-time streaming: price_change, book (snapshot + delta), trade notifications; auto-reconnect; no auth required for public channels |
+| `__init__.py` | -- | Exports `PolymarketAuth`, `PolymarketClient`, `PolymarketWebSocket` |
+
+## Auth Comparison
+
+| | Kalshi | Polymarket |
+|---|---|---|
+| **Scheme** | RSA-PSS (SHA-256) | HMAC-SHA256 |
+| **Key type** | PEM RSA private key | Base64url-encoded secret |
+| **Signature message** | `{timestamp_ms}{METHOD}{path}` | `{timestamp_s}{METHOD}{path}[{body}]` |
+| **Timestamp unit** | Milliseconds | Seconds |
+| **Includes body** | No | Yes (if present) |
+| **Headers** | 3: `KALSHI-ACCESS-KEY`, `KALSHI-ACCESS-TIMESTAMP`, `KALSHI-ACCESS-SIGNATURE` | 5: `POLY_ADDRESS`, `POLY_SIGNATURE`, `POLY_TIMESTAMP`, `POLY_API_KEY`, `POLY_PASSPHRASE` |
+| **WebSocket auth** | RSA-PSS signed upgrade headers | Not required (public channels) |
+| **Library** | `cryptography` (hazmat RSA) | `hmac` + `hashlib` (stdlib) |
+
+## Environment Variables
+
+### Kalshi
+
+```bash
+KALSHI_KEY_ID=your-api-key-id          # From Kalshi dashboard
+KALSHI_PRIVATE_KEY=-----BEGIN RSA...   # PEM inline, or path to .pem file
+```
+
+### Polymarket
+
+```bash
+POLYMARKET_API_KEY=uuid-api-key        # From Polymarket dashboard
+POLYMARKET_API_SECRET=base64url...     # Base64url-encoded HMAC secret
+POLYMARKET_PASSPHRASE=your-passphrase  # Sent with every request
+POLYMARKET_ADDRESS=0x...               # Polygon wallet address (checksummed)
+```
+
+## Exchange Feature Comparison
+
+| Feature | Kalshi | Polymarket |
+|---------|--------|------------|
+| **Base URL** | `api.elections.kalshi.com/trade-api/v2` | 3 endpoints: CLOB, Gamma, Data |
+| **Demo mode** | Yes (`demo-api.kalshi.co`) | No |
+| **Contract IDs** | Tickers (`KXNFL-26-SPREAD-KC-BUF-3.5`) | Token IDs (ERC-1155 conditional tokens) |
+| **Price format** | Cents (int, 1-99) | Dollars (float/string, 0.01-0.99) |
+| **Order types** | Limit only | GTC, GTD, FOK |
+| **Batch orders** | 20 per request | 15 per request |
+| **Rate limits** | 10 writes/s, 20 reads/s (Basic) | ~10 writes/s, ~20 reads/s (conservative) |
+| **Collateral** | USD (cents) | USDC on Polygon (6 decimal atomic units) |
+| **Orderbook format** | `[[price, qty], ...]` arrays (YES/NO sides) | `[{price, size}, ...]` objects (bids/asks) |
+| **Order statuses** | resting, executed, canceled | live, matched, delayed, unmatched |
+| **WebSocket URL** | `wss://api.elections.kalshi.com/.../ws/v2` | `wss://ws-subscriptions-clob.polymarket.com/ws/market` |
+| **WS channels** | ticker, orderbook_delta, fill | market, book, book_delta, trade |
+| **WS seq tracking** | Yes (gap detection -> resubscribe) | No (monotonic time-based) |
+| **HTTP library** | httpx (HTTP/2) | httpx (HTTP/2 if h2 installed) |
+| **Connection pool** | 20 max, 10 keepalive | 20 max, 10 keepalive (x3 clients) |
+| **US access** | Regulated (available) | Global only (US waitlist for polymarket.us) |
+
+## API Endpoint Map
+
+### Kalshi (single base URL)
+
+| Operation | Method | Path |
+|-----------|--------|------|
+| Place order | POST | `/portfolio/orders` |
+| Cancel order | DELETE | `/portfolio/orders/{id}` |
+| Get order | GET | `/portfolio/orders/{id}` |
+| Get positions | GET | `/portfolio/positions` |
+| Get balance | GET | `/portfolio/balance` |
+| Get fills | GET | `/portfolio/fills` |
+| Get orderbook | GET | `/markets/{id}/orderbook` |
+| Get market data | GET | `/markets/{id}` |
+| Batch place | POST | `/portfolio/orders/batched` |
+| Batch cancel | DELETE | `/portfolio/orders/batched` |
+| List events | GET | `/events` |
+| List markets | GET | `/markets` |
+| Exchange status | GET | `/exchange/status` |
+
+### Polymarket (three base URLs)
+
+| Operation | Method | Path | API |
+|-----------|--------|------|-----|
+| Place order | POST | `/order` | CLOB |
+| Cancel order | DELETE | `/order` | CLOB |
+| Get order | GET | `/data/order/{id}` | CLOB |
+| Cancel all | DELETE | `/cancel-all` | CLOB |
+| Batch place | POST | `/orders` | CLOB |
+| Get balance | GET | `/balance-allowance` | CLOB |
+| Get orderbook | GET | `/book` | CLOB |
+| Get price | GET | `/price` | CLOB |
+| Get positions | GET | `/positions` | Data |
+| Get fills | GET | `/activity` | Data |
+| Get contract | GET | `/markets/{id}` | Gamma |
+
+## WebSocket Channels
+
+### Kalshi
+
+```
+  subscribe ──▶ ticker            → on_ticker(MarketData)
+  subscribe ──▶ orderbook_delta   → on_orderbook(OrderBook)  [snapshot + seq deltas]
+  subscribe ──▶ fill              → on_fill(Fill)             [authenticated]
+```
+
+### Polymarket
+
+```
+  subscribe ──▶ market            → on_ticker(MarketData)     [price_change events]
+  subscribe ──▶ book              → on_orderbook(OrderBook)   [snapshot + delta]
+  subscribe ──▶ (trade events)    → on_fill(Fill)
+```
+
+Both clients maintain `LocalOrderBook` state from snapshots + incremental deltas, auto-reconnect with configurable max attempts, and expose `get_orderbook(id)` for the locally-maintained book.
+
+## Retry and Rate Limiting
+
+Both clients share the same resilience pattern:
+
+```
+  Request ──▶ TokenBucket (read/write) ──▶ Auth headers ──▶ HTTP
+                                                             │
+                                                     ┌──────┴──────┐
+                                                     │  Response   │
+                                                     ├─────────────┤
+                                                     │ 200/201     │ → return
+                                                     │ 429         │ → backoff + retry
+                                                     │ 5xx         │ → backoff + retry
+                                                     │ 404         │ → ContractNotFoundError
+                                                     │ 400/403     │ → OrderRejectedError
+                                                     │ ConnectErr  │ → backoff + retry
+                                                     │ Timeout     │ → backoff + retry
+                                                     └─────────────┘
+  Backoff: exponential with jitter, base 100ms (429: 500ms), max 3 retries
+```

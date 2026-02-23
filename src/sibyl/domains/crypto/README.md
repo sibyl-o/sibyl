@@ -1,0 +1,169 @@
+# Crypto Domain
+
+BTC/ETH binary price contracts on Kalshi and Polymarket. The most complex domain: ML ensemble + Black-Scholes fallback + options-implied probability, parquet-based data pipeline, cross-exchange arbitrage matching.
+
+## Model Performance (v6)
+
+| Metric | Value |
+|--------|-------|
+| Accuracy | 80.78% |
+| AUC | 0.893 |
+| Total features | 80 (extractor) |
+| Surviving features | 36 (after pruning) |
+| Calibration | Platt + Beta + Venn-ABERS |
+| Ensemble | Diverse: XGBoost x3 + LightGBM + CatBoost |
+| Stacking | DirichletStacker (ML + BS + options-implied) |
+| Meta-labeler | 2nd-level XGBoost (12 meta-features) |
+
+### Prediction Pipeline
+
+```
+Contract ──▶ CryptoFeatureExtractor (80 features)
+                    │
+         ┌──────────┼──────────────────┐
+         ▼          ▼                  ▼
+     ML Ensemble   Black-Scholes   OptionsImplied
+     (5 models)    (N(d2) fallback) (3 methods)
+         │          │                  │
+         └──────────┼──────────────────┘
+                    ▼
+            DirichletStacker
+            (responsibility-weighted combination)
+                    │
+                    ▼
+            CatBoostMetaStacker
+            (8 meta-features, non-linear)
+                    │
+                    ▼
+             BetaCalibrator
+                    │
+                    ▼
+             MetaLabeler
+             (P(trade profitable))
+```
+
+## Feature Extractor (80 features, 15 groups)
+
+| Group | Count | Features |
+|-------|-------|----------|
+| Momentum | 8 | Returns at 1h, 4h, 1d, 3d, 7d, 14d, 30d, 90d |
+| Volatility | 6 | Realized vol (multi-timeframe), vol-of-vol, Parkinson |
+| Volume | 4 | Volume ratios, trend, relative volume |
+| Contract-specific | 4 | Moneyness, TTE, normalized distance, IV-RV gap |
+| Regime | 3 | RSI, trend strength, drawdown from ATH |
+| Calendar | 3 | Hour-of-day, day-of-week, month |
+| Microstructure | 3 | IBS, return skewness, SMA cross |
+| Derivatives | 7 | Funding rate, 7d avg, OI change, term premium, annualized basis |
+| Implied vol | 1 | Live Deribit IV |
+| Macro | 9 | VIX, DXY, 10Y yield, yield curve, Fed balance, M2, HY spread |
+| VRP | 3 | Regime, z-score, momentum |
+| Event calendar | 6 | Days to FOMC/CPI, FOMC week/day/hours flags |
+| Cross-asset | 2 | BTC/ETH spread, z-score |
+| Support/Resistance | 2 | Pivot distance, Donchian position |
+| Fear & Greed | 2 | Index level, 7-day change |
+| Options expiry | 3 | Days to expiry, expiry week flag, IV term structure |
+| IV skew | 3 | 25-delta skew proxy, BTC/ETH IV divergence, IV term |
+| Options/GEX | 4 | Dealer gamma, gamma flip distance, max pain, total OI |
+| HMM Regime | 3 | Regime state, bull prob, bear prob |
+| Liquidation | 2 | Liquidation risk score, post-liquidation bounce |
+| Contrarian | 2 | Contrarian signal, smart money indicator |
+
+## Data Pipeline (13+ fetchers)
+
+| Fetcher | Source | Data |
+|---------|--------|------|
+| `fetcher.py` | Binance (US) | OHLCV candles |
+| `derivatives_fetcher.py` | Binance Futures | Funding rates, open interest |
+| `iv_fetcher.py` | Deribit | Implied volatility |
+| `options_fetcher.py` | Deribit | Options chains (GEX, expiry, skew) |
+| `macro_fetcher.py` | FRED API | VIX, DXY, yields, M2, HY spread (9 series) |
+| `fear_greed_fetcher.py` | Alternative.me | Crypto Fear & Greed Index |
+| `onchain_fetcher.py` | Blockchain.com | Hash rate, mempool, active addresses |
+| `defi_fetcher.py` | DeFi Llama | TVL, stablecoin supply |
+| `calendar.py` | Static | FOMC/CPI event dates |
+| `price_service.py` | `CryptoPriceService` | Rolling OHLCV cache (parquet-backed) |
+| `store.py` | `CryptoDataStore` | Parquet read/write for all data types |
+| `schema.py` | -- | Dataclasses: PriceBar, FundingRate, OptionsChain, etc. |
+
+Storage: parquet files in `data/crypto/` (no PostgreSQL for crypto).
+
+## Cross-Exchange Matching
+
+```
+Kalshi Contract                    Polymarket Contract
+KXBTC-260215-T95000  ────▶  CanonicalContract  ◀────  token_id (opaque hex)
+                            BTC:95000:2026-02-15:above
+                                     │
+                              ContractMatcher
+                            (direction inversion:
+                             Kalshi B = Poly NO)
+                                     │
+                          UnifiedContractRegistry
+                           (keyed by match_key)
+```
+
+| Component | Purpose |
+|-----------|---------|
+| `CanonicalContract` | Frozen dataclass: asset, strike, expiry_date, direction, match_key |
+| `ContractMatcher` | Match Kalshi <-> Polymarket via canonical keys |
+| `UnifiedContractRegistry` | In-memory registry, `update_from_kalshi()`/`update_from_polymarket()` |
+| `PolymarketCryptoScanner` | Discover contracts via Gamma API (regex on question text) |
+| `PolymarketCryptoParser` | Registry-backed parser for opaque Polymarket token IDs |
+
+## Contract Parser Patterns
+
+### Kalshi (CryptoContractParser)
+
+| Format | Example |
+|--------|---------|
+| `KXBTC-{YYMMDD}-{T\|B}{STRIKE}` | `KXBTC-260215-T95000` (BTC > $95K) |
+| `KXETH-{YY}{MON}{DD}{HH}-{T\|B}{STRIKE}` | `KXETH-26FEB2017-B2700` (ETH < $2700) |
+| Generic fallback | `KXBTC-*` / `KXETH-*` |
+
+Direction: `T` = above (price_above), `B` = below (price_below)
+
+### Polymarket (PolymarketCryptoParser)
+
+Opaque token IDs resolved via `UnifiedContractRegistry` lookup (populated by scanner).
+
+## Options-Implied Probability
+
+| Method | Formula | Weight |
+|--------|---------|--------|
+| Vertical Spread (Moontower) | `P = spread_price / strike_distance` | 0.4 |
+| Z-Score | `Z = ln(strike/spot) / (IV * sqrt(T))`, `P = Phi(Z)` | 0.35 |
+| Touch Probability | `P(touch) = 2 * abs(delta)` | 0.25 |
+
+Integrated as 3rd expert in DirichletStacker alongside ML and BS.
+
+## Component Table
+
+| File | Purpose |
+|------|---------|
+| `plugin.py` | `CryptoDomainPlugin` -- EWMA correlation tracker, 7 feature health groups |
+| `parser.py` | `CryptoContractParser` -- Kalshi KXBTC/KXETH regex (numeric + alpha date) |
+| `model.py` | `CryptoPredictionModel` -- XGBoost ML + BS fallback + ensemble + stacking |
+| `trainer.py` | `CryptoModelTrainer` -- 4-way val split, decay 60d, diverse ensemble training |
+| `backtest.py` | Walk-forward backtesting for crypto models |
+| `correlation.py` | `EWMACorrelationTracker` -- RiskMetrics lambda=0.94 BTC/ETH correlation |
+| `contract_generator.py` | Generate paper trading contract IDs |
+| `contract_matcher.py` | `CanonicalContract`, `ContractMatcher`, `MatchedContract` |
+| `contract_registry.py` | `UnifiedContractRegistry` -- cross-exchange matching store |
+| `market_scanner.py` | Kalshi crypto market scanner |
+| `polymarket_scanner.py` | `PolymarketCryptoScanner` -- Gamma API discovery |
+| `polymarket_parser.py` | `PolymarketCryptoParser` -- registry-backed token lookup |
+| `options_implied.py` | `OptionsImpliedCalculator` -- 3-method probability extraction |
+| `features/extractor.py` | `CryptoFeatureExtractor` -- 80 features across 15 groups |
+| `features/denoising.py` | `SavitzkyGolayDenoiser` -- S-G smoothing on training features |
+| `data/fetcher.py` | Binance OHLCV fetcher |
+| `data/derivatives_fetcher.py` | Funding rates, open interest |
+| `data/iv_fetcher.py` | Deribit implied volatility |
+| `data/options_fetcher.py` | Deribit options chains |
+| `data/macro_fetcher.py` | FRED API (9 series) |
+| `data/fear_greed_fetcher.py` | Crypto Fear & Greed Index |
+| `data/onchain_fetcher.py` | Blockchain.com on-chain data |
+| `data/defi_fetcher.py` | DeFi Llama TVL + stablecoin supply |
+| `data/calendar.py` | FOMC/CPI event date lookups |
+| `data/price_service.py` | `CryptoPriceService` -- rolling OHLCV cache |
+| `data/store.py` | `CryptoDataStore` -- parquet read/write |
+| `data/schema.py` | Dataclasses for all data types |
