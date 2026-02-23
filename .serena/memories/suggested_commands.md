@@ -62,6 +62,9 @@ uv run sibyl train crypto                 # Train crypto model (v6: 36 features 
 uv run sibyl train crypto --tune          # Train with hyperparameter grid search
 uv run sibyl train crypto --mlflow --experiment my-exp  # Train with MLflow tracking
 uv run sibyl train crypto --include-fg    # Include Fear & Greed features (opt-in)
+uv run sibyl train crypto --regime-moe   # Train per-regime CatBoost meta-stackers
+uv run sibyl train crypto --regime-conformal  # Train per-regime conformal predictors
+uv run sibyl train crypto --regime-moe --regime-conformal  # Both regime components
 uv run sibyl backtest crypto              # Walk-forward backtest (includes Dirichlet combined)
 uv run sibyl backtest nfl --train-start 2022 --start-year 2024  # NFL walk-forward backtest
 uv run sibyl compare                      # Cross-exchange price comparison (Kalshi vs Polymarket)

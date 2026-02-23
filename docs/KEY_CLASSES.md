@@ -98,7 +98,11 @@
 - `SplitConformalPredictor` — finite-sample coverage prediction intervals: nonconformity scores |p-y|, quantile at ceil((n+1)(1-alpha))/n
 - `AdaptiveConformalPredictor` — online alpha adjustment: alpha_{t+1} = alpha_t + gamma * (err_t - alpha_target), SettlementBus subscriber
 - `AutoencoderDriftDetector` — non-linear OOD detection: d→d//2→d//4→d//2→d autoencoder, Z-score threshold on reconstruction error, mirrors PCADriftDetector interface
-- `CatBoostMetaStacker` — non-linear meta-level expert combination: 8 meta-features (ml_prob, bs_prob, options_prob, ensemble_std, interval_width, time_to_expiry, vol, hmm_regime), ordered boosting prevents target leakage, batch settlement cache for periodic retrain
+- `CatBoostMetaStacker` — non-linear meta-level expert combination: configurable feature_names (default 8: ml_prob, bs_prob, options_prob, ensemble_std, interval_width, time_to_expiry, vol, hmm_regime), ordered boosting prevents target leakage, batch settlement cache for periodic retrain
+- `RegimeMOEStacker` — regime-routed CatBoost meta-stacker ensemble: 3 per-regime specialists (7 features, hmm_regime excluded) + 1 global fallback (8 features). Routes by hmm_regime; NaN/unknown→global. Min 20 samples per regime.
+- `RegimeMOEConfig` — min_samples_per_regime=20, n_estimators=200, max_depth=4, lr=0.03, regime_alphas
+- `RegimeConformalPredictor` — regime-routed conformal prediction ensemble: per-regime AdaptiveConformalPredictors with regime-tuned alpha/gamma (bear=0.15 wider, bull=0.05 tighter) + global SplitConformalPredictor fallback
+- `RegimeConformalConfig` — regime_alphas={0: 0.15, 1: 0.10, 2: 0.05}, regime_gammas, global_alpha=0.10, min_samples_per_regime=20
 - `HMMRegimeDetector` — 3-state Gaussian HMM for market regime detection
 
 ## ML Pipeline

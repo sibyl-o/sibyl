@@ -83,7 +83,9 @@ Both PCA and autoencoder detectors share the same interface: `fit(X_train)`, `ch
 | Component | Description |
 |-----------|-------------|
 | `DirichletStacker` | Responsibility-weighted expert combination (ML + BS + Options). Online weight updates via settlements. |
-| `CatBoostMetaStacker` | Non-linear 8-feature meta-stacker. Learns context-dependent expert weighting. Periodic retrain from settlement cache. |
+| `CatBoostMetaStacker` | Non-linear meta-stacker with configurable feature_names (default 8). Learns context-dependent expert weighting. Periodic retrain from settlement cache. |
+| `RegimeMOEStacker` | Regime-routed CatBoost ensemble: 3 per-regime specialists (7 features, no hmm_regime) + global fallback (8 features). Routes by HMM regime; NaN/unknown→global. |
+| `RegimeConformalPredictor` | Regime-routed conformal prediction: per-regime AdaptiveConformalPredictors (bear=0.15, neutral=0.10, bull=0.05 alpha) + global SplitConformalPredictor fallback. |
 | `BaseLearner` | Unified wrapper for XGBoost/LightGBM/CatBoost with consistent `predict_proba`/`save`/`load` + `.meta.json` sidecar. |
 | `MetaLabeler` | 2nd-level XGBoost: predicts P(trade profitable) from 12 domain-agnostic meta-features (De Prado AFML Ch.3). |
 
@@ -164,6 +166,7 @@ States sorted by mean return for consistency across refits. Requires `hmmlearn` 
 | `elo_refit_trigger.py` | `EloRefitTrigger`: per-sport thresholds (NFL 0.55, NHL 0.53, MLB 0.52) |
 | `economics_refit_trigger.py` | `EconomicsRefitTrigger`: per-indicator Beta posteriors (CPI/GDP/PAYROLLS/RATE_CUTS) |
 | `model_tracker.py` | `PerModelTracker`: per-domain accuracy, Brier, P&L with Beta posteriors |
-| `conformal_prediction.py` | `SplitConformalPredictor` + `AdaptiveConformalPredictor` (ACI) |
+| `conformal_prediction.py` | `SplitConformalPredictor` + `AdaptiveConformalPredictor` (ACI) + `RegimeConformalPredictor` (per-regime routing) |
 | `boruta_shap.py` | `BorutaSHAPSelector`: shadow feature permutation, confirmed/rejected/tentative |
 | `hmm_regime.py` | `HMMRegimeDetector`: 3-state Gaussian HMM for bull/neutral/bear classification |
+| `regime_moe_stacker.py` | `RegimeMOEStacker`: per-regime CatBoost meta-stacker ensemble (3 specialists + global fallback) |

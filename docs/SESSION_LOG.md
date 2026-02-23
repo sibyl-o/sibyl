@@ -2,10 +2,10 @@
 
 > Extracted from CLAUDE.md. Full implementation history by session.
 
-## Summary Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D9 + E1-E2)
+## Summary Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D9 + E1-E4)
 
-- 234 source files (224 Python + 7 R + 3 SQL) + 27 deploy files, ~61K LOC src, ~64K LOC tests
-- 4320 unit tests + 50 integration tests (all passing, 50 deselected)
+- 235 source files (225 Python + 7 R + 3 SQL) + 27 deploy files, ~62K LOC src, ~64K LOC tests
+- 4354 unit tests + 50 integration tests (all passing, 50 deselected)
 - Integration tests excluded by default (`addopts`), opt-in via `uv run pytest -m integration`
 - ruff src/ tests/: 0 errors
 - 6 domains: NFL (19 DB tables + 1 view, XGBoost + 5-seed ensemble), Crypto (BS baseline + XGBoost + diverse ensemble (XGB+LGB+CB) + beta calibration + DirichletStacker + MetaLabeler + options-implied 3rd expert, parquet store, EWMA correlation tracker), Economics (rule-based, FRED), MLB (6 DB tables, XGBoost win/spread/total + beta calibration, ~80 features), NHL (5 DB tables, XGBoost win/puck_line/total + beta calibration, ~80+ features, 7 sub-extractors), Weather (bias-corrected GFS, normal CDF, Open-Meteo + NWS APIs)
@@ -67,6 +67,8 @@
 ### E-Series: Advanced Alpha
 - E1: Regime-dependent Kelly — HMM regime-aware dynamic Kelly caps (bull→aggressive, bear→conservative), Wasserstein-Kelly DRO radius scaling by regime, hmm_regime propagation (+26 tests)
 - E2: Phase 3+4c — Options-divergence signal, FractionalDifferentiator (De Prado AFML Ch.5), Shannon/Renyi entropy features (80→83), FeaturePSIMonitor (informational drift), PSI reference in trainer (+132 tests)
+- E3: CLAUDE.md condensation (41K→10K chars) — extracted docs/KEY_CLASSES.md + docs/SESSION_LOG.md, fixed 10 mypy CI errors
+- E4: Phase 4a+4b Regime-MOE — RegimeMOEStacker (per-regime CatBoost meta-stackers, 7 features each + global 8-feature fallback), RegimeConformalPredictor (per-regime adaptive conformal intervals: bear=0.15 wider, bull=0.05 tighter), configurable CatBoostMetaStacker feature_names, retroactive HMM regime labeling in trainer (_compute_regime_labels via GaussianHMM on ret_1d), --regime-moe/--regime-conformal CLI flags (+34 tests)
 
 ## Implementation Detail Notes
 

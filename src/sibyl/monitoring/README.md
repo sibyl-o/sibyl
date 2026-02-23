@@ -257,3 +257,6 @@ sibyl report --checkpoint data/paper_state.json
 | `shap_monitor.py` | `SHAPMonitor`: per-feature KS test on SHAP distributions, save/load .npz |
 | `report.py` | `load_checkpoint()`, `load_trade_log()`, `summarize()`: session performance report |
 | `performance_dashboard.py` | Rich console dashboard for live monitoring |
+| `paper_monitor.py` | `PaperMonitorEngine`: autonomous collect→evaluate→execute cycle over JSONL trade logs |
+| `config_adjuster.py` | `ConfigAdjuster`: JSON sidecar for bounded parameter tuning (min_edge, kelly_cap) |
+| `psi_monitor.py` | `FeaturePSIMonitor`: per-feature Population Stability Index drift, percentile binning, informational |
