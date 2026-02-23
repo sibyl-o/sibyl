@@ -159,6 +159,7 @@ class CryptoBacktester:
         strike_pcts: list[float] | None = None,
         expiry_days: list[int] | None = None,
         kelly_fractions: list[float] | None = None,
+        cost_per_round_trip_cents: int = 4,
     ) -> BacktestResult:
         """Run walk-forward backtest.
 
@@ -170,6 +171,8 @@ class CryptoBacktester:
             strike_pcts: Strike grid as fractions of spot.
             expiry_days: Expiry horizons in days.
             kelly_fractions: Kelly fractions for ROI calculation.
+            cost_per_round_trip_cents: Round-trip transaction cost in cents
+                (entry + exit). Default 4 = Kalshi 2×(1¢ slippage + 1¢ fee).
 
         Returns:
             BacktestResult with per-period and aggregate metrics.
@@ -298,9 +301,13 @@ class CryptoBacktester:
                 log_loss_val=float(log_loss(y_test, ml_probs)),
             )
 
-            # Kelly ROI for this period
+            # Kelly ROI for this period (cost-aware: use BS as market price proxy)
             for frac in kelly_fractions:
-                roi = self._kelly_roi(ml_probs, y_test, frac)
+                roi = self._kelly_roi(
+                    ml_probs, y_test, frac,
+                    market_probs=baseline_probs,
+                    cost_per_round_trip_cents=cost_per_round_trip_cents,
+                )
                 period.kelly_roi[frac] = roi
 
             result.periods.append(period)
@@ -346,8 +353,16 @@ class CryptoBacktester:
             result.combined_auc = float(roc_auc_score(y_all, cb_all))
 
             for frac in kelly_fractions:
-                result.kelly_roi[frac] = self._kelly_roi(ml_all, y_all, frac)
-                result.combined_kelly_roi[frac] = self._kelly_roi(cb_all, y_all, frac)
+                result.kelly_roi[frac] = self._kelly_roi(
+                    ml_all, y_all, frac,
+                    market_probs=bl_all,
+                    cost_per_round_trip_cents=cost_per_round_trip_cents,
+                )
+                result.combined_kelly_roi[frac] = self._kelly_roi(
+                    cb_all, y_all, frac,
+                    market_probs=bl_all,
+                    cost_per_round_trip_cents=cost_per_round_trip_cents,
+                )
 
         logger.info(
             "Backtest complete: %d periods, %d samples, "
@@ -482,37 +497,59 @@ class CryptoBacktester:
         return max(0.01, min(0.99, _normal_cdf(d2)))
 
     def _kelly_roi(
-        self, probs: np.ndarray, labels: np.ndarray, fraction: float,
+        self,
+        probs: np.ndarray,
+        labels: np.ndarray,
+        fraction: float,
+        *,
+        market_probs: np.ndarray | None = None,
+        cost_per_round_trip_cents: int = 4,
     ) -> float:
         """Compute Kelly ROI over a set of bets.
 
-        Assumes binary contracts at 50c (even odds).
-        Positive edge = bet yes, negative edge = bet no.
+        Uses market_probs (BS baseline) as the implied market price instead
+        of a fixed 50¢ assumption. Deducts round-trip transaction costs from
+        each bet's P&L.
+
+        Args:
+            probs: Model predicted probabilities.
+            labels: Actual outcomes (0 or 1).
+            fraction: Kelly fraction to bet.
+            market_probs: Market-implied probabilities (BS baseline).
+                Falls back to 0.50 if not provided (legacy behavior).
+            cost_per_round_trip_cents: Round-trip cost in cents (default 4).
         """
         bankroll = 1.0  # Normalized
+        cost_frac = cost_per_round_trip_cents / 100.0  # Cost as fraction of $1
 
-        for prob, label in zip(probs, labels):
-            # Edge vs even odds (50c)
-            edge = prob - 0.5
+        for i, (prob, label) in enumerate(zip(probs, labels)):
+            market_p = float(market_probs[i]) if market_probs is not None else 0.5
+            # Clamp market price to tradeable range
+            market_p = max(0.01, min(0.99, market_p))
+
+            # Edge vs market price (not vs 50¢)
+            edge = prob - market_p
             if abs(edge) < 0.02:
                 continue  # Skip low-edge bets
 
-            # Bet size as fraction of bankroll
-            bet = bankroll * fraction * abs(edge) * 2  # Scale by edge magnitude
+            # Bet size as fraction of bankroll, scaled by edge magnitude
+            bet = bankroll * fraction * abs(edge) * 2
             bet = min(bet, bankroll * 0.10)  # Cap at 10% per bet
 
+            # P&L calculation with costs
             if edge > 0:
-                # Bet yes
+                # Bet YES at market_p: win pays (1 - market_p), lose costs market_p
                 if label == 1:
-                    bankroll += bet
+                    bankroll += bet * (1.0 - market_p) / market_p - bet * cost_frac
                 else:
-                    bankroll -= bet
+                    bankroll -= bet + bet * cost_frac
             else:
-                # Bet no
+                # Bet NO at (1 - market_p): win pays market_p, lose costs (1 - market_p)
+                no_price = 1.0 - market_p
                 if label == 0:
-                    bankroll += bet
+                    bankroll += bet * market_p / no_price - bet * cost_frac
                 else:
-                    bankroll -= bet
+                    bankroll -= bet + bet * cost_frac
 
             if bankroll <= 0:
                 return -1.0

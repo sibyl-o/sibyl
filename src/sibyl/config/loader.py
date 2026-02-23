@@ -37,6 +37,7 @@ from sibyl.config.schema import (
     KalshiExchangeConfig,
     LoggingConfig,
     MarketMakerStrategyConfig,
+    MonitorConfig,
     MonitoringConfig,
     PolymarketExchangeConfig,
     RiskConfig,
@@ -202,6 +203,7 @@ def _build_config(raw: dict[str, Any]) -> SibylConfig:
     logging_cfg = _build_dataclass(LoggingConfig, raw.get("logging", {}))
     claude = _build_dataclass(ClaudeValidatorConfig, raw.get("claude_validator", {}))
     trader = _build_dataclass(TraderConfig, raw.get("trader", {}))
+    monitor = _build_dataclass(MonitorConfig, raw.get("monitor", {}))
 
     # Strategies
     strat_raw = raw.get("strategy", {})
@@ -228,6 +230,7 @@ def _build_config(raw: dict[str, Any]) -> SibylConfig:
         domains=domains,
         claude_validator=claude,
         trader=trader,
+        monitor=monitor,
         paper_mode=raw.get("paper_mode", True),
     )
 

@@ -241,6 +241,22 @@ class IntegrationsConfig:
 
 
 @dataclass
+class MonitorConfig:
+    """Autonomous paper trading monitor configuration (maps to [monitor] in TOML)."""
+
+    enabled: bool = False
+    check_interval_seconds: float = 1800.0  # 30 minutes
+    overrides_path: str = "data/monitor_overrides.json"
+    experiment_log_path: str = "data/monitor_experiment.jsonl"
+    # Safety bounds for auto-adjustments
+    min_edge_floor: int = 3       # Never set min_edge_cents below this
+    min_edge_ceiling: int = 15    # Never set min_edge_cents above this
+    kelly_cap_floor: float = 0.02
+    kelly_cap_ceiling: float = 0.25
+    cooldown_cycles: int = 2      # Min cycles between adjustments
+
+
+@dataclass
 class TraderConfig:
     """Live trader runtime configuration (maps to [trader] in TOML)."""
 
@@ -274,4 +290,5 @@ class SibylConfig:
     claude_validator: ClaudeValidatorConfig = field(default_factory=ClaudeValidatorConfig)
     integrations: IntegrationsConfig = field(default_factory=IntegrationsConfig)
     trader: TraderConfig = field(default_factory=TraderConfig)
+    monitor: MonitorConfig = field(default_factory=MonitorConfig)
     paper_mode: bool = True  # Default to paper trading (safe)

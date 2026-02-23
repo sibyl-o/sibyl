@@ -285,17 +285,143 @@ def run(
         console.print("\n[yellow]Interrupted.[/]")
 
 
-@app.command()
-def monitor(
-    dashboard: bool = typer.Option(False, help="Show live dashboard"),
+# ── Monitor subcommands ──────────────────────────────────────────────
+monitor_app = typer.Typer(help="Autonomous paper trading monitor.")
+app.add_typer(monitor_app, name="monitor")
+
+
+def _create_monitor_engine(
+    config: str | None,
+) -> Any:
+    """Build a PaperMonitorEngine from config."""
+    from sibyl.config.loader import load_config
+    from sibyl.monitoring.paper_monitor import PaperMonitorEngine
+
+    cfg = load_config(config)
+    return PaperMonitorEngine(
+        log_dir=cfg.monitoring.log_dir or "logs/trading",
+        checkpoint_path=cfg.trader.checkpoint_path or "data/paper_state.json",
+        monitor_config=cfg.monitor,
+    )
+
+
+@monitor_app.command()
+def check(
+    config: str | None = typer.Option(None, help="Path to config file"),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Evaluate only, don't act"),
+) -> None:
+    """Run one monitor cycle (collect → evaluate → execute)."""
+    engine = _create_monitor_engine(config)
+    result = engine.run_cycle(dry_run=dry_run)
+
+    if dry_run:
+        console.print("[yellow]DRY RUN — no actions taken[/]")
+
+    # Display readings
+    r = result.reading
+    console.print(f"\n[bold]Monitor Check[/] @ {r.timestamp:%Y-%m-%d %H:%M:%S}")
+    table = Table(title="Readings")
+    table.add_column("Metric", style="cyan")
+    table.add_column("Value")
+    table.add_row("Signals", str(r.total_signals))
+    table.add_row("Fills", str(r.total_fills))
+    table.add_row("Settlements", str(r.total_settlements))
+    table.add_row("Win Rate", f"{r.win_rate:.1%}" if r.total_settlements > 0 else "N/A")
+    table.add_row("Daily P&L", f"{r.daily_pnl_cents / 100:+.2f}")
+    table.add_row("Equity", f"${r.equity_cents / 100:.2f}")
+    table.add_row("Drawdown", f"{r.drawdown_pct:.1%}")
+    table.add_row("Kill Switch", "[red]ACTIVE[/]" if r.kill_switch_active else "[green]OK[/]")
+    table.add_row("Consecutive Losses", str(r.consecutive_losses))
+    console.print(table)
+
+    # Display rules
+    for rule in result.rules:
+        if rule.triggered:
+            console.print(
+                f"  [red]✗[/] {rule.rule_name}: {rule.action} — {rule.detail}"
+            )
+        else:
+            console.print(f"  [green]✓[/] {rule.rule_name}")
+
+    if result.actions_taken:
+        console.print(f"\n[bold]Actions:[/] {', '.join(result.actions_taken)}")
+    else:
+        console.print("\n[dim]No actions taken.[/]")
+
+
+@monitor_app.command()
+def status(
     config: str | None = typer.Option(None, help="Path to config file"),
 ) -> None:
-    """Monitor trading activity and P&L."""
-    console.print("[bold green]Sibyl Monitor[/]")
-    if dashboard:
-        console.print("[yellow]Dashboard mode coming soon[/]")
+    """Show current overrides and last cycle info."""
+    engine = _create_monitor_engine(config)
+    state = engine.get_status()
+
+    console.print("[bold]Monitor Status[/]")
+
+    overrides = state.get("overrides", {})
+    if overrides:
+        table = Table(title="Active Overrides")
+        table.add_column("Key", style="cyan")
+        table.add_column("Value")
+        table.add_column("Reason", style="dim")
+        reasons = state.get("reasons", {})
+        for k, v in overrides.items():
+            table.add_row(k, str(v), reasons.get(k, ""))
+        console.print(table)
+        console.print(f"  Updated: {state.get('updated_at', 'never')}")
+        console.print(f"  Cycle count: {state.get('cycle_count', 0)}")
     else:
-        console.print("Use --dashboard for live monitoring")
+        console.print("[dim]No active overrides.[/]")
+
+    last = state.get("last_cycle")
+    if last:
+        console.print(f"\n[bold]Last Cycle:[/] {last.get('timestamp', '?')}")
+        triggered = [r for r in last.get("rules", []) if r.get("triggered")]
+        if triggered:
+            for r in triggered:
+                console.print(f"  {r['rule']}: {r.get('action', '')} — {r.get('detail', '')}")
+        else:
+            console.print("  [green]All rules passed[/]")
+
+
+@monitor_app.command()
+def reset(
+    config: str | None = typer.Option(None, help="Path to config file"),
+) -> None:
+    """Clear all monitor overrides."""
+    engine = _create_monitor_engine(config)
+    engine.reset()
+    console.print("[green]All overrides cleared.[/]")
+
+
+@monitor_app.command()
+def history(
+    config: str | None = typer.Option(None, help="Path to config file"),
+    last: int = typer.Option(10, "--last", help="Number of recent entries"),
+) -> None:
+    """Show recent monitor experiment log entries."""
+    engine = _create_monitor_engine(config)
+    entries = engine.get_history(last_n=last)
+
+    if not entries:
+        console.print("[dim]No experiment log entries found.[/]")
+        return
+
+    console.print(f"[bold]Last {len(entries)} Monitor Cycles[/]\n")
+    for entry in entries:
+        ts = entry.get("timestamp", "?")
+        reading = entry.get("reading", {})
+        actions = entry.get("actions_taken", [])
+        dry = entry.get("dry_run", False)
+        prefix = "[yellow]DRY[/] " if dry else ""
+
+        console.print(
+            f"  {prefix}{ts}  "
+            f"wins={reading.get('wins', 0)} losses={reading.get('losses', 0)} "
+            f"pnl={reading.get('daily_pnl_cents', 0) / 100:+.2f}  "
+            f"{'→ ' + ', '.join(actions) if actions else '[dim]no action[/]'}"
+        )
 
 
 @app.command()

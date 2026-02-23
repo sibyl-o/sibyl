@@ -1,0 +1,23 @@
+[Unit]
+Description=Sibyl paper trading monitor (oneshot)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=sibyl
+Group=sibyl
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/opt/sibyl/current
+ExecStart=/opt/sibyl/current/.venv/bin/sibyl monitor check \
+    --config /etc/sibyl/paper-crypto.toml
+TimeoutStartSec=120
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/opt/sibyl/shared/logs /opt/sibyl/shared/data
+ReadOnlyPaths=/etc/sibyl /opt/sibyl/current
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-monitor

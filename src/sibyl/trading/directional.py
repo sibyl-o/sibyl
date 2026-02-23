@@ -44,6 +44,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
+from sibyl.execution.trade_executor import CostModel
 from sibyl.markets.base import MarketData, OrderBook, Position, Side
 from sibyl.trading.signal import Signal
 from sibyl.trading.strategy import StrategyConfig, TradingStrategy
@@ -136,6 +137,10 @@ class DirectionalConfig(StrategyConfig):
     use_wasserstein_kelly: bool = False
     wasserstein_default_radius: float = 0.05
     wasserstein_min_radius: float = 0.01
+
+    # Cost model: deduct transaction costs from edge before gating.
+    # None = no cost deduction (legacy behavior).
+    cost_model: CostModel | None = None
 
 
 @dataclass
@@ -301,10 +306,29 @@ class DirectionalStrategy(TradingStrategy):
         # Calculate edge
         model_prob = prediction.probability
         model_prob_cents = round(model_prob * 100)
-        edge_cents = model_prob_cents - market_price_cents
+        gross_edge_cents = model_prob_cents - market_price_cents
+
+        # Deduct transaction costs from edge when cost model is configured.
+        # This gates signals on *net* edge — a 5¢ gross edge with 4¢ round-trip
+        # cost is only 1¢ net, which may not justify the trade.
+        cost_model = self._config.cost_model
+        if cost_model is not None:
+            rt_cost = cost_model.round_trip_cost_cents(market_price_cents)
+            # Preserve sign: net edge has same direction as gross but reduced magnitude
+            if gross_edge_cents > 0:
+                edge_cents = max(0, gross_edge_cents - rt_cost)
+            elif gross_edge_cents < 0:
+                edge_cents = min(0, gross_edge_cents + rt_cost)
+            else:
+                edge_cents = 0
+        else:
+            rt_cost = 0
+            edge_cents = gross_edge_cents
+
         logger.debug(
-            "%s: model=%d¢ market=%d¢ edge=%+d¢ type=%s conf=%.2f",
-            contract_id, model_prob_cents, market_price_cents, edge_cents,
+            "%s: model=%d¢ market=%d¢ gross_edge=%+d¢ net_edge=%+d¢ cost=%d¢ type=%s conf=%.2f",
+            contract_id, model_prob_cents, market_price_cents,
+            gross_edge_cents, edge_cents, rt_cost,
             prediction.full_output.get("model_type", "?"), prediction.confidence,
         )
 
@@ -422,6 +446,10 @@ class DirectionalStrategy(TradingStrategy):
             return []
 
         # Build signal
+        signal_metadata = self._build_signal_metadata(prediction, contract_id)
+        signal_metadata["gross_edge_cents"] = abs(gross_edge_cents)
+        signal_metadata["net_edge_cents"] = effective_edge
+        signal_metadata["round_trip_cost_cents"] = rt_cost
         signal = Signal(
             contract_id=contract_id,
             side=side,
@@ -432,7 +460,7 @@ class DirectionalStrategy(TradingStrategy):
             confidence=prediction.confidence,
             strategy=self.name,
             meta_prob=meta_prob,
-            metadata=self._build_signal_metadata(prediction, contract_id),
+            metadata=signal_metadata,
         )
 
         # Maker positioning: post passively when spread is wide enough

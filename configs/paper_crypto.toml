@@ -10,23 +10,27 @@ max_drawdown_pct = 0.10
 max_consecutive_errors = 10
 max_total_exposure_pct = 0.50
 max_position_pct = 0.10            # 10% per contract ($1,000 max per position)
-enforce_feature_health = false
+enforce_feature_health = true
 enforce_kill_switch = true
 enforce_position_limits = true
 
 [strategy.directional]
 enabled = true
-min_edge_cents = 5
+min_edge_cents = 8                 # Survive 4¢ round-trip + margin
 max_contracts_per_signal = 100
 kelly_fraction_cap = 0.15
-use_meta_labeling = false
+use_meta_labeling = true
 min_meta_prob = 0.40
-prediction_cache_seconds = 60  # 1 min cache (was 10 min = 20 stale cycles at 30s poll)
-cooldown_seconds = 30          # Paper mode: 1 cycle cooldown (matches poll interval)
-# Correlation-aware Kelly: budget per underlying asset and portfolio-wide
-group_kelly_cap = 0.12           # Max 12% of bankroll per asset (BTC or ETH)
-portfolio_kelly_cap = 0.20       # Max 20% effective risk across all assets
-cross_group_correlation = 0.70   # BTC/ETH correlation (~0.6-0.8 historically)
+prediction_cache_seconds = 60      # 1 min cache
+cooldown_seconds = 30              # Paper mode: 1 cycle cooldown
+# Correlation-aware Kelly
+group_kelly_cap = 0.12             # Max 12% per underlying
+portfolio_kelly_cap = 0.20         # Max 20% across all
+cross_group_correlation = 0.70     # BTC/ETH ~0.6-0.8
+# Wasserstein-Kelly DRO sizing
+use_wasserstein_kelly = true
+wasserstein_default_radius = 0.05
+wasserstein_min_radius = 0.01
 
 [monitoring]
 log_trades = true
@@ -34,13 +38,24 @@ log_dir = "logs/trading"
 
 [domains.crypto]
 enabled = true
-model_dir = "models/crypto_v6"
-price_interval = "1h"  # Hourly bars for live P&L movement (default: "1d")
+model_dir = "models/crypto_v7"
+price_interval = "1h"
 
 [trader]
 mode = "paper"
 poll_interval_seconds = 30.0
-auto_generate_contracts = true          # Generate tickers from spot prices
-contract_refresh_interval_seconds = 3600.0  # Refresh contracts hourly
+auto_generate_contracts = true
+contract_refresh_interval_seconds = 3600.0
 checkpoint_path = "data/paper_state.json"
-empty_cycle_warn_threshold = 10         # Warn after 10 empty cycles (~5 min)
+empty_cycle_warn_threshold = 10
+
+[monitor]
+enabled = true
+check_interval_seconds = 1800      # 30 minutes
+overrides_path = "data/monitor_overrides.json"
+experiment_log_path = "data/monitor_experiment.jsonl"
+min_edge_floor = 3
+min_edge_ceiling = 15
+kelly_cap_floor = 0.02
+kelly_cap_ceiling = 0.25
+cooldown_cycles = 2                # Min 2 cycles between adjustments

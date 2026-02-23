@@ -283,15 +283,35 @@ def create_strategy(
         ValueError: Unknown strategy name.
     """
     if name == "directional":
+        from sibyl.execution.trade_executor import KALSHI_COSTS, CostModel
         from sibyl.trading.directional import DirectionalConfig, DirectionalStrategy
 
         strat_cfg = config.strategies.directional
+
+        # Apply monitor overrides (JSON sidecar patches TOML config)
+        effective_min_edge = strat_cfg.min_edge_cents
+        effective_kelly_cap = strat_cfg.kelly_fraction_cap
+        if config.monitor.enabled:
+            from sibyl.monitoring.config_adjuster import ConfigAdjuster
+
+            overrides = ConfigAdjuster(config.monitor.overrides_path).load()
+            if "min_edge_cents" in overrides:
+                effective_min_edge = int(overrides["min_edge_cents"])
+                logger.info("Monitor override: min_edge_cents=%d", effective_min_edge)
+            if "kelly_fraction_cap" in overrides:
+                effective_kelly_cap = float(overrides["kelly_fraction_cap"])
+                logger.info("Monitor override: kelly_fraction_cap=%.3f", effective_kelly_cap)
+
         domain_cfg = config.domains.get("nfl")
         model_dir = domain_cfg.model_dir if domain_cfg else ""
+
+        # Default to Kalshi cost model (paper or live)
+        cost_model: CostModel | None = KALSHI_COSTS
+
         dc = DirectionalConfig(
-            min_edge_cents=strat_cfg.min_edge_cents,
+            min_edge_cents=effective_min_edge,
             max_contracts_per_signal=strat_cfg.max_contracts_per_signal,
-            kelly_fraction_cap=strat_cfg.kelly_fraction_cap,
+            kelly_fraction_cap=effective_kelly_cap,
             use_meta_labeling=strat_cfg.use_meta_labeling,
             min_meta_prob=strat_cfg.min_meta_prob,
             prediction_cache_seconds=strat_cfg.prediction_cache_seconds,
@@ -302,6 +322,7 @@ def create_strategy(
             portfolio_kelly_cap=strat_cfg.portfolio_kelly_cap,
             cross_group_correlation=strat_cfg.cross_group_correlation,
             vol_target=strat_cfg.vol_target,
+            cost_model=cost_model,
         )
 
         # Create Black-Litterman allocator if enabled
