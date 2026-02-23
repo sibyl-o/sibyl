@@ -8,7 +8,7 @@ BTC/ETH binary price contracts on Kalshi and Polymarket. The most complex domain
 |--------|:---------------:|:-----------------:|
 | Accuracy | **80.78%** | 76.66% |
 | AUC | **0.893** | 0.890 |
-| Total features | 80 | 80 |
+| Total features | 83 | 83 |
 | Surviving features | 36 | 44 |
 | PBO | -- | 0.857 |
 | Calibration | Platt + Beta + Venn-ABERS | Platt + Beta + Venn-ABERS |
@@ -33,8 +33,8 @@ Contract ──▶ CryptoFeatureExtractor (80 features)
             (responsibility-weighted combination)
                     │
                     ▼
-            CatBoostMetaStacker
-            (8 meta-features, non-linear)
+            CatBoostMetaStacker / RegimeMOEStacker
+            (8 meta-features / 3 per-regime + global)
                     │
                     ▼
              BetaCalibrator
@@ -44,7 +44,7 @@ Contract ──▶ CryptoFeatureExtractor (80 features)
              (P(trade profitable))
 ```
 
-## Feature Extractor (80 features, 15 groups)
+## Feature Extractor (83 features, 15+ groups)
 
 | Group | Count | Features |
 |-------|-------|----------|
@@ -69,6 +69,7 @@ Contract ──▶ CryptoFeatureExtractor (80 features)
 | HMM Regime | 3 | Regime state, bull prob, bear prob |
 | Liquidation | 2 | Liquidation risk score, post-liquidation bounce |
 | Contrarian | 2 | Contrarian signal, smart money indicator |
+| Entropy | 3 | Shannon entropy (returns/volume), Renyi entropy q=2 |
 
 ## Data Pipeline (13+ fetchers)
 
@@ -157,6 +158,7 @@ Integrated as 3rd expert in DirichletStacker alongside ML and BS.
 | `options_implied.py` | `OptionsImpliedCalculator` -- 3-method probability extraction |
 | `features/extractor.py` | `CryptoFeatureExtractor` -- 80 features across 15 groups |
 | `features/denoising.py` | `SavitzkyGolayDenoiser` -- S-G smoothing on training features |
+| `features/frac_diff.py` | `FractionalDifferentiator` -- De Prado AFML Ch.5, training-time only |
 | `data/fetcher.py` | Binance OHLCV fetcher |
 | `data/derivatives_fetcher.py` | Funding rates, open interest |
 | `data/iv_fetcher.py` | Deribit implied volatility |
