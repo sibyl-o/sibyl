@@ -876,3 +876,100 @@ class TestSettlementBusIntegration:
         mocks["pnl_tracker"].open_position_ids = {"TEST-01"}
         mocks["pnl_tracker"].settle_contract.return_value = 500
         trader._settle_expired()  # should not raise
+
+
+# ============================================================
+# Price history tracker integration
+# ============================================================
+
+
+class TestPriceHistoryIntegration:
+    """PriceHistoryTracker records prices during the poll cycle."""
+
+    async def test_price_history_none_by_default(self):
+        """Tracker is None when not explicitly provided."""
+        trader, _ = _make_trader()
+        assert trader._price_history is None
+        assert trader.price_history is None
+
+    async def test_price_history_stored(self):
+        """Tracker is stored when provided."""
+        from sibyl.execution.price_history import PriceHistoryTracker
+
+        tracker = PriceHistoryTracker()
+        trader, _ = _make_trader()
+        trader._price_history = tracker
+        assert trader.price_history is tracker
+
+    async def test_records_prices_during_poll(self):
+        """Tracker records contract prices during the poll cycle."""
+        from sibyl.execution.price_history import PriceHistoryTracker
+
+        tracker = PriceHistoryTracker(min_observations=2)
+        trader, mocks = _make_trader(contract_ids=["KXNFL-KC", "KXNFL-BUF"])
+        trader._price_history = tracker
+        await trader.start()
+        await trader._poll_cycle()
+        # _make_market_data returns last_price_cents=60, volume_24h=1000
+        assert "KXNFL-KC" in tracker.contract_ids
+        assert "KXNFL-BUF" in tracker.contract_ids
+        history_kc = tracker.get_history("KXNFL-KC")
+        assert len(history_kc) == 1
+        assert history_kc[0].price_cents == 60
+        assert history_kc[0].volume == 1000
+        await trader.stop()
+
+    async def test_no_record_when_tracker_none(self):
+        """No error when tracker is None (backward compat)."""
+        trader, _ = _make_trader()
+        assert trader._price_history is None
+        await trader.start()
+        await trader._poll_cycle()  # should not raise
+        await trader.stop()
+
+    async def test_multiple_cycles_accumulate(self):
+        """Multiple poll cycles accumulate observations in the tracker."""
+        from sibyl.execution.price_history import PriceHistoryTracker
+
+        tracker = PriceHistoryTracker(min_observations=2)
+        trader, mocks = _make_trader(contract_ids=["KXNFL-KC"])
+        trader._price_history = tracker
+        await trader.start()
+        await trader._poll_cycle()
+        await trader._poll_cycle()
+        await trader._poll_cycle()
+        history = tracker.get_history("KXNFL-KC")
+        assert len(history) == 3
+        await trader.stop()
+
+    async def test_stats_available_after_min_observations(self):
+        """Stats become available after min_observations cycles."""
+        from sibyl.execution.price_history import PriceHistoryTracker
+
+        tracker = PriceHistoryTracker(min_observations=2)
+        trader, mocks = _make_trader(contract_ids=["KXNFL-KC"])
+        trader._price_history = tracker
+        await trader.start()
+        # First cycle: not enough observations
+        await trader._poll_cycle()
+        assert tracker.get_stats("KXNFL-KC") is None
+        # Second cycle: now we have min_observations
+        await trader._poll_cycle()
+        stats = tracker.get_stats("KXNFL-KC")
+        assert stats is not None
+        assert stats.observation_count == 2
+        assert stats.mean == 60.0  # constant price
+        await trader.stop()
+
+    async def test_api_error_skips_record(self):
+        """When API errors, price is not recorded (no market data)."""
+        from sibyl.execution.price_history import PriceHistoryTracker
+
+        tracker = PriceHistoryTracker(min_observations=2)
+        trader, mocks = _make_trader(contract_ids=["KXNFL-KC"])
+        trader._price_history = tracker
+        mocks["client"].get_market_data = AsyncMock(side_effect=MarketError("timeout"))
+        await trader.start()
+        await trader._poll_cycle()
+        assert "KXNFL-KC" not in tracker.contract_ids
+        await trader.stop()

@@ -1035,6 +1035,11 @@ def create_live_trader(
             except Exception:
                 logger.warning("Failed to load signal registry", exc_info=True)
 
+    # Price history tracker (shared infrastructure for mean-reversion, VPIN, etc.)
+    from sibyl.execution.price_history import PriceHistoryTracker
+
+    price_tracker = PriceHistoryTracker()
+
     trader = LiveTrader(
         config=trader_config,
         client=client,
@@ -1047,6 +1052,7 @@ def create_live_trader(
         alert_manager=alert_manager,
         reconciler=reconciler,
         price_feed=price_feed,
+        price_history=price_tracker,
         signal_registry=signal_registry,
         settlement_bus=settlement_bus,
     )
