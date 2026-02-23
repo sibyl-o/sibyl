@@ -422,7 +422,7 @@ class PaperMonitorEngine:
         self, reading: MonitorReading, *, direction: str,
     ) -> int:
         """Compute new min_edge_cents value with bounds."""
-        current = self._adjuster.load().get("min_edge_cents", 8)
+        current: int = self._adjuster.load().get("min_edge_cents", 8)
         if direction == "up":
             new_value = current + 2
         else:
@@ -434,7 +434,7 @@ class PaperMonitorEngine:
 
     def _compute_new_kelly(self, *, direction: str) -> float:
         """Compute new kelly_fraction_cap value with bounds."""
-        current = self._adjuster.load().get("kelly_fraction_cap", 0.15)
+        current: float = self._adjuster.load().get("kelly_fraction_cap", 0.15)
         if direction == "down":
             new_value = current * 0.5  # Halve it
         else:
@@ -464,6 +464,7 @@ class PaperMonitorEngine:
 
             if rule.adjustment_key and rule.adjustment_value is not None:
                 # Determine bounds
+                bounds: tuple[int | float, int | float] | None
                 if rule.adjustment_key == "min_edge_cents":
                     bounds = (self._config.min_edge_floor, self._config.min_edge_ceiling)
                 elif rule.adjustment_key == "kelly_fraction_cap":
@@ -498,6 +499,7 @@ class PaperMonitorEngine:
         if not lines:
             return None
         try:
-            return json.loads(lines[-1])
+            result: dict[str, Any] = json.loads(lines[-1])
+            return result
         except json.JSONDecodeError:
             return None

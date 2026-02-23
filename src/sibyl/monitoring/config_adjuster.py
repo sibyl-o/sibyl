@@ -48,7 +48,8 @@ class ConfigAdjuster:
         try:
             text = self._path.read_text()
             data = json.loads(text)
-            return data.get("overrides", {})
+            result: dict[str, Any] = data.get("overrides", {})
+            return result
         except (json.JSONDecodeError, OSError):
             logger.warning("Failed to load overrides from %s", self._path)
             return {}
@@ -58,7 +59,8 @@ class ConfigAdjuster:
         if not self._path.exists():
             return {"overrides": {}, "reasons": {}, "updated_at": None, "cycle_count": 0}
         try:
-            return json.loads(self._path.read_text())
+            result: dict[str, Any] = json.loads(self._path.read_text())
+            return result
         except (json.JSONDecodeError, OSError):
             return {"overrides": {}, "reasons": {}, "updated_at": None, "cycle_count": 0}
 

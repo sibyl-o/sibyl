@@ -2312,8 +2312,8 @@ def fetch_data(
             ocf = OnChainFetcher()
             console.print("  Fetching on-chain metrics (Blockchain.com)...")
             all_onchain = await ocf.fetch_all()
-            for metric_name, points in all_onchain.items():
-                n = store.save_onchain(metric_name, points)
+            for metric_name, oc_points in all_onchain.items():
+                n = store.save_onchain(metric_name, oc_points)
                 console.print(f"    → {metric_name}: {n} records")
             await ocf.close()
 

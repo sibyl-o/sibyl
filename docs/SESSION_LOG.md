@@ -1,0 +1,83 @@
+# Session Log & Stats
+
+> Extracted from CLAUDE.md. Full implementation history by session.
+
+## Summary Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D9 + E1-E2)
+
+- 234 source files (224 Python + 7 R + 3 SQL) + 27 deploy files, ~61K LOC src, ~64K LOC tests
+- 4320 unit tests + 50 integration tests (all passing, 50 deselected)
+- Integration tests excluded by default (`addopts`), opt-in via `uv run pytest -m integration`
+- ruff src/ tests/: 0 errors
+- 6 domains: NFL (19 DB tables + 1 view, XGBoost + 5-seed ensemble), Crypto (BS baseline + XGBoost + diverse ensemble (XGB+LGB+CB) + beta calibration + DirichletStacker + MetaLabeler + options-implied 3rd expert, parquet store, EWMA correlation tracker), Economics (rule-based, FRED), MLB (6 DB tables, XGBoost win/spread/total + beta calibration, ~80 features), NHL (5 DB tables, XGBoost win/puck_line/total + beta calibration, ~80+ features, 7 sub-extractors), Weather (bias-corrected GFS, normal CDF, Open-Meteo + NWS APIs)
+- Trained models: NFL v3 (418 features, 61.8% win acc, 0.661 AUC), Crypto v6 (36 features, 80.78% acc, 0.893 AUC) — production; Crypto v7 (44 features, 76.7% acc, 0.890 AUC) — experimental A/B
+- Production infra: 13 systemd units, deploy hook, 3 bootstrap scripts (full + crypto-only + Debian), PG tuning
+- Strategy layer: domain-agnostic via DomainRegistry routing + domain context injection
+- Observability: signal metadata (JSONL), settlement-outcome pairing, calibration analysis (ECE), per-asset/daily P&L
+- Online learning wired: SettlementBus → PerModelTracker + refit triggers + CalibrationDriftDetector → DriftGate in RiskManager; PCA drift in FeatureHealthChecker; Venn-ABERS prediction intervals in all 4 XGBoost domain models; DirichletStacker for crypto ML+BS combination
+- Integrations: MLflow experiment tracking, DuckDB query engine, Prefect workflow orchestration (all optional)
+- Research registry: 60 ML enhancement items tracked (31 implemented, 29 proposed) across 4 priority phases and 12 categories, `sibyl research` CLI
+
+## Per-Session Changelog
+
+### Foundation (S1-S35)
+- S1-30: NFL + crypto + economics domains, paper trading, alpha data, observability, training pipeline
+- S31: Crypto v6 training (36 features, 80.78% acc, 0.893 AUC)
+- S32: ML research registry (12 items, CLI, 50 tests)
+- S33: MLB domain — parser, XGBoost model, 6 DB tables, 6 sub-extractors, trainer (+327 tests)
+- S34: Zero-trade bug fix — crypto paper trading bootstrap deadlock
+- S35: NHL domain — parser, XGBoost model, 5 DB tables, 7 sub-extractors, trainer (+490 tests); research registry expansion (12→33 items)
+
+### B-Series: Online Learning & Risk
+- B1: Online learning — SettlementBus, BayesianCalibrationTracker, CalibrationDriftDetector, DriftGate (+92 tests)
+- B2: Refit triggers, PCA drift, Venn-ABERS, per-model tracker (+150 tests)
+- B3: Wiring + Glicko-2 — PCA→FeatureHealth, SettlementBus→factory, Venn-ABERS intervals, Glicko-2 ratings (+85 tests)
+- B4: Kelly sizing — Brier-optimized selection, Stoikov microprice, KL-bounded Kelly, Baker-McHale shrinkage, Bayesian Kelly (+32 tests)
+- B5: Dirichlet stacking — ML+BS combination in crypto, backtest/trainer/model integration (+51 tests)
+- B6: Data leakage fixes — 3-way val split (crypto/MLB/NHL), NFL nested CV + ES carve-out (+4 tests)
+- B7: Calibration+ensemble+risk — BetaCalibrator (5 domains), 5-seed ensemble, LiquidityGate, EWMA correlation (+105 tests)
+- B8: CTO audit — HybridStrategy Kelly, PositionLimits net, FeatureHealth wired, NaN→native XGBoost, risk reorder, CostModel (+70 tests)
+- B9: Registry audit — 4 status corrections, 4 new entries, MLB/NHL→feature extractors, backtest CLI→NFL (+1 test)
+- B10: Polymarket — cross-exchange matching, Gamma API scanner, token parser, `sibyl compare`, deploy configs (+105 tests)
+
+### C-Series: Alpha & Strategy
+- C1: Crypto pipeline — 4-way val split, decay 60d, n_effective 2000, dynamic BS vol, on-chain/DeFi fetchers, FRED 5→9, features 56→67 (+46 tests)
+- C2: Options/derivatives — Deribit GEX/gamma, IV skew, options expiry, HMM regime, features 67→80 (+46 tests)
+- C3: Meta-labeling + ensemble — MetaLabeler (12 meta-features), BaseLearner (XGB/LGB/CB), diverse ensemble (+54 tests)
+- C4: Strategy — favorite-longshot bias, YES/NO asymmetry, DynamicCostModel, ThompsonStrategySelector (+69 tests)
+- C5: Feature selection — BorutaSHAPSelector, SavitzkyGolayDenoiser (+42 tests)
+- C6: Execution alpha — maker positioning, stale order sweep, CrossExchangeArbStrategy (+50 tests)
+- C7: Dual-client orchestration — DualExchangeExecutor, ArbOrchestrator, `sibyl arb` CLI (+39 tests)
+- C8: Strategy research — CalibrationAuditor, LongshotFaderStrategy, Weather domain (6th), OptionsImpliedCalculator, Becker loader (+134 tests)
+- C9: Crash recovery + arb safety — KillSwitch/DrawdownMonitor snapshot/restore, abort_pair, atomic pair risk-check, MLB/NHL DB plugin wiring (+77 tests)
+- C10: Registry fix + research — SignalEnsembleStrategy, TailRiskEstimator+CVaRGate, ContextualStrategySelector (+102 tests)
+
+### D-Series: Production Hardening
+- D1: Production readiness audit — 9-component pipeline hardening: PnL cash arithmetic fix, asyncio.gather concurrency, checkpoint validation, webhook retry, health monitoring, UTC normalization, bankroll-on-fill, exchange-down detection (+38 tests)
+- D2: P2 research — CPCVSplitter, conformal predictors, AutoencoderDriftDetector, CatBoostMetaStacker, BlackLittermanAllocator. Registry 23→28 (+190 tests)
+- D3: Logging — structlog centralized config, trace ID propagation, DuckDB LogQueryEngine, `sibyl logs` CLI (+31 tests)
+- D4: Domain plugin audit — DomainRegistry routing hardened, model load failure caching, TTLCache utility (+38 tests)
+- D5: Wire orphaned modules — PCA/AE drift→factory, crypto trainer boruta/denoise/pbo flags, ContextualStrategySelector→SettlementBus (+17 tests)
+- D6: Risk hierarchy hardening — exception boundaries (fail-closed L1-5, fail-open L6), config validation, sub-results on RiskCheckResult (+48 tests)
+- D7: Integration test audit — fix mypy regressions, crypto trainer integration tests, pytest-timeout hardening, reclassify 13 tests (+5 integration)
+- D8: Research quick wins — target permutation test, Wasserstein-Kelly DRO sizing, SHAP drift monitoring. Registry 28→31 (+34 tests)
+- D9: Paper monitor + cost wiring — CostModel in DirectionalStrategy edge calc, PaperMonitorEngine, ConfigAdjuster, `sibyl monitor` CLI, 3 systemd units (+38 tests)
+- D9p2: CLI flag wiring + crypto v7 (44 features, 76.7% acc, 0.890 AUC) + A/B paper trading configs
+- D9p2-hotfix: Fix 3 paper trading bugs — CostModel.adjusted_price() NO fill fix, IOC mode default, paper client position restore (+9 tests)
+
+### E-Series: Advanced Alpha
+- E1: Regime-dependent Kelly — HMM regime-aware dynamic Kelly caps (bull→aggressive, bear→conservative), Wasserstein-Kelly DRO radius scaling by regime, hmm_regime propagation (+26 tests)
+- E2: Phase 3+4c — Options-divergence signal, FractionalDifferentiator (De Prado AFML Ch.5), Shannon/Renyi entropy features (80→83), FeaturePSIMonitor (informational drift), PSI reference in trainer (+132 tests)
+
+## Implementation Detail Notes
+
+### Kelly Pipeline (B4)
+Brier-optimized model selection, Stoikov microprice, KL-divergence bounded Kelly, Baker-McHale shrinkage, Bayesian Kelly integration over Venn-ABERS intervals
+
+### Dirichlet Stacking (B5)
+Responsibility-weighted ML+BS combination in crypto, backtest validation, trainer integration, online weight updates via settlement bus
+
+### Data Leakage Fixes (B6)
+3-way val split (val_es/val_cal) in crypto/MLB/NHL trainers, nested CV feature pruning + ES carve-out in NFL trainer; crypto upgraded to 4-way split in C1 (val_es/val_cal_prune/val_cal_calibrate)
+
+### Calibration+Ensemble+Risk (B7)
+3-param beta calibration (Kull et al. 2017) in all 5 domains, 5-seed XGBoost ensemble (crypto+NFL) with epistemic uncertainty, pre-trade liquidity gate (spread/depth checks + soft scaling), EWMA cross-asset correlation scaling (λ=0.94) in Kelly sizing

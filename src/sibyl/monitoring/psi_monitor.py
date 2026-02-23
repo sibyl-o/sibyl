@@ -266,7 +266,9 @@ class FeaturePSIMonitor:
             return self._empty_result(buffer_size=min_buf)
 
         # Build a DataFrame from the buffer and delegate to batch logic
-        buf_data = {f: list(self._buffer[f]) for f in self._feature_names}
+        buf_data: dict[str, list[float] | np.ndarray] = {
+            f: list(self._buffer[f]) for f in self._feature_names
+        }
         return self._compute_psi_from_arrays(buf_data, buffer_size=min_buf)
 
     # ------------------------------------------------------------------

@@ -92,7 +92,8 @@ class SHAPMonitor:
             dm = xgb.DMatrix(X)
             contribs = booster().predict(dm, pred_contribs=True)
             # Last column is the bias term — strip it
-            return contribs[:, :-1]
+            result: np.ndarray = contribs[:, :-1]
+            return result
 
         # Fallback: shap library for other tree models (LightGBM, CatBoost, etc.)
         import shap

@@ -1,0 +1,129 @@
+# Key Classes — Full Catalog
+
+> Extracted from CLAUDE.md for on-demand reference. Import with `@docs/KEY_CLASSES.md` when working on specific components.
+
+## Strategy Hierarchy
+
+- `TradingStrategy` (ABC) → `DirectionalStrategy`, `MarketMaker`, `HybridStrategy`, `ArbitrageStrategy`, `StatArbStrategy`, `CrossExchangeArbStrategy`, `LongshotFaderStrategy`
+- `SignalEnsembleStrategy` — multi-strategy voting wrapper: wraps N child strategies, runs in parallel, combines via confidence-weighted majority vote, agreement filtering as alpha source
+- `EnsembleConfig` — min_agreement (strict majority), combination_method (confidence/equal weighted), require_unanimous_edge
+- `ThompsonStrategySelector` — multi-armed bandit strategy switching via Beta posteriors, SettlementBus subscriber, save/load JSON state
+- `ContextualStrategySelector(ThompsonStrategySelector)` — LinUCB contextual bandit for strategy selection: 7-dim context (spread_pct, vol, time_to_expiry, depth_ratio, regime, domain, win_rate), falls back to Thompson when context unavailable
+- `LinUCBArm` — per-arm d×d matrix A + d×1 vector b, UCB score = θᵀx + α√(xᵀA⁻¹x), rank-1 Sherman-Morrison update
+- `ContextualBanditConfig` — alpha=1.0, context_dim=7, fallback_to_thompson=True, min_context_updates=10
+- `LongshotFaderStrategy` — standalone strategy exploiting favorite-longshot bias: NO signals on contracts below threshold_cents (default 15¢), category multipliers (sports 1.0x, finance 0.3x), skip zone [40-60], half-Kelly sizing (0.125)
+- `LongshotFaderConfig` — threshold_cents, skip_zone, category_multipliers, half-Kelly config
+- `BlackLittermanAllocator` — cross-domain capital allocation: 6×6 domain covariance, equilibrium from PerModelTracker or equal-weighted, views from signal edges, weights constrained [0.05, 0.60]
+- `PortfolioConfig` — BL allocator config: risk_aversion=2.5, tau=0.05, min_weight=0.05, max_weight=0.60, equilibrium_method="equal"
+
+## Exchange & Execution
+
+- `MarketClient` (ABC) → `KalshiClient`, `PolymarketClient` (live), `PaperMarketClient` (sim)
+- `LiveTrader.run()` — main async orchestration loop (systemd watchdog, SIGTERM/SIGUSR1 handlers)
+- `CostModel` — configurable slippage + exchange fees (per-side cost, round-trip cost, price adjustment), preset `KALSHI_COSTS` and `POLYMARKET_COSTS`
+- `DynamicCostModel(CostModel)` — order-book-aware slippage: half_spread + linear market impact, preset `KALSHI_DYNAMIC_COSTS` and `POLYMARKET_DYNAMIC_COSTS`
+- `DualExchangeExecutor` — thin wrapper routing signals to Kalshi or Polymarket TradeExecutor by `metadata["target_exchange"]`, shared fill callback
+- `ArbOrchestrator` — async scan→execute→monitor loop: parallel scanner, registry update, strategy evaluation, risk-gated submission
+- `ArbOrchestratorConfig` — scan_interval_seconds, enable_unwind
+- `PaperPriceFeed` — BS-derived contract price updates for paper trading
+
+## Cross-Exchange Arbitrage
+
+- `CanonicalContract` — frozen dataclass: asset, strike, expiry_date, direction, match_key (cross-exchange contract normalization)
+- `ContractMatcher` — matches Kalshi ↔ Polymarket contracts via canonical keys, handles direction inversion (Kalshi below ↔ Poly above-NO)
+- `UnifiedContractRegistry` — in-memory registry keyed by canonical match_key, `update_from_kalshi()`/`update_from_polymarket()`, `get_matched()` for side-by-side pricing
+- `PolymarketCryptoScanner` — discovers BTC/ETH contracts on Polymarket via Gamma API (public, no auth), regex parsing of question text
+- `PolymarketCryptoParser` — registry-backed ContractParser for opaque Polymarket token IDs, internal cache for O(1) lookups
+- `CrossExchangeArbStrategy` — Kalshi↔Polymarket cross-exchange arbitrage: `scan_opportunities()` detects price divergences, emits paired signals with `arb_pair_id`, `on_fill()` tracks leg completion and profit
+- `CrossExchangeArbConfig` — arb config: min_edge_cents=5, max_contracts_per_leg=50, cooldown_seconds=10, per-exchange CostModel
+- `CrossExchangeArbStrategyConfig` — config schema: enabled, min_edge_cents, max_contracts_per_leg, cooldown_seconds, max_open_pairs, scan_interval_seconds
+- `ArbLeg` / `ArbPair` — dataclasses for tracking individual legs and paired arb positions
+
+## Domain Plugins
+
+- `DomainPlugin` (ABC) → `NFLDomainPlugin`, `CryptoDomainPlugin`, `EconomicsDomainPlugin`, `MLBDomainPlugin`, `NHLDomainPlugin`, `WeatherDomainPlugin`
+- `PredictionModel` (ABC) → `NFLPredictionModel` (XGBoost game-level), `NFLFuturesModel` (Elo+MC), `CryptoPredictionModel` (XGBoost ML + BS fallback, Platt calibration, Dirichlet stacking, options-implied 3rd expert), `EconomicsPredictionModel` (rule-based, FRED data), `MLBPredictionModel` (XGBoost win/spread/total), `NHLPredictionModel` (XGBoost win/puck_line/total), `WeatherPredictionModel` (bias-corrected GFS normal CDF)
+- `ContractParser` (ABC) — maps contract IDs to domains (10 NFL patterns + crypto KXBTC/KXETH + Polymarket token IDs + economics KXCPI/KXGDP/KXRATECUTCOUNT/KXPAYROLLS + MLB KXMLB-* + NHL KXNHLGAME-*/KXNHL-* + weather KXHIGH-*/KXLOW-*/KXSNOW-*)
+- `DomainPlugin.get_feature_groups()` — feature group definitions for FeatureHealthChecker (all 5 domains implement)
+
+## Sport-Specific
+
+- `MLBModelTrainer` — query games → extract features (parallel, shared DataFrames) → temporal CV → 3 XGBoost models → pruning → Platt calibration
+- `MLBFeatureExtractor` — orchestrates 6 sub-extractors with _safe_merge (~80 features)
+- `NHLModelTrainer` — mirrors MLB: query games → 7 sub-extractors (parallel) → temporal CV → 3 XGBoost models → pruning → Platt calibration
+- `NHLFeatureExtractor` — orchestrates 7 sub-extractors with _safe_merge (~80+ features): goaltending, offense, defense, situational, momentum, matchup, market
+- `EloRatings` — NFL power ratings with HFA, regression, offseason adjustments
+- `NHLEloRatings` — NHL Elo (K=8, HFA=30, OT/SO partial credit 0.4)
+- `MLBEloRatings` — MLB Elo (K=4, HFA=24, no ties)
+- `Glicko2System` — sport-agnostic Glicko-2 ratings (mu/phi/sigma, volatility via Glickman Algorithm 5.1)
+- `Glicko2Rating` — dataclass: mu (rating), phi (deviation), sigma (volatility), elo/rd properties
+- `SeasonSimulator` — Monte Carlo season simulation (playoffs, win totals, SB probabilities)
+- `NFLMarketScanner` — discovers live NFL markets on Kalshi across 7 series tickers
+- `NFLBacktester` — walk-forward train/predict/evaluate with Kelly ROI and calibration
+- `CryptoPriceService` — rolling OHLCV cache for crypto spot data (parquet-backed)
+
+## Weather Domain
+
+- `WeatherDomainPlugin` — 6th domain plugin: bias-corrected GFS forecasts for Kalshi weather contracts (KXHIGH/KXLOW/KXSNOW)
+- `WeatherPredictionModel` — GFS-based probability: fetch forecast → apply per-city bias correction → P(temp > threshold) via normal CDF, confidence from forecast horizon
+- `WeatherContractParser` — regex parser for KXHIGH-{YY}{MON}{DD}-{CITY}-T{TEMP}, KXLOW, KXSNOW tickers
+- `OpenMeteoFetcher` — GFS forecast via Open-Meteo API (free, no key), file-based cache per city-date
+- `NWSFetcher` — NWS observations API (settlement source), C-to-F conversion
+- `BiasCorrector` — per-city per-season GFS bias model: train from (forecast, observed) pairs, save/load JSON, conservative defaults
+
+## Risk Hierarchy
+
+- `RiskManager.check_signal()` — gates ALL signals through 6-layer risk hierarchy: KillSwitch → PositionLimits → LiquidityGate → FeatureHealth → CVaRGate → DriftGate
+- `LiquidityGate` — pre-trade risk layer: hard-block on wide spreads (>15%) or thin books (<10 contracts), soft-scale (0.5x) on moderate spreads (8-15%)
+- `TailRiskEstimator` — EVT-based tail risk: fits GPD to daily P&L losses via POT method (scipy.stats.genpareto MLE), computes VaR/CVaR at configurable confidence levels
+- `CVaRGate` — risk Layer 5: scales 0.5x when CVaR elevated (>$50), blocks when extreme (>$100), cold start pass-through
+- `TailRiskConfig` — cvar_confidence=0.95, threshold_quantile=0.90, min_observations=30, window_days=60, elevated/extreme thresholds
+
+## Online Learning
+
+- `SettlementBus` — pub/sub for settlement events, subscribers implement `on_settlement(event)` protocol
+- `BayesianCalibrationTracker` — per-bucket Beta posteriors, adjusts model probabilities online after settlements
+- `CalibrationDriftDetector` — ADWIN-based drift monitor, latches `is_drifting` when error distribution shifts
+- `DriftGate` — risk layer that scales position sizes to 0.5x when calibration drift is detected
+- `PerModelTracker` — per-domain accuracy, Brier score, P&L with Beta posteriors
+- `BayesianRefitTrigger` — Beta posterior on model accuracy, recommends refit when degraded
+- `EloRefitTrigger` — sport-specific refit thresholds (NFL 0.55, NHL 0.53, MLB 0.52)
+- `EconomicsRefitTrigger` — per-indicator (CPI/GDP/PAYROLLS/RATE_CUTS) Beta posteriors
+- `VennAbersCalibrator` — conformal prediction intervals [p_lower, p_upper] via PAVA isotonic regression
+- `PCADriftDetector` — feature distribution shift detection via SVD reconstruction error
+- `DirichletStacker` — responsibility-weighted combination of ML + BS expert predictions, online weight updates via settlement bus
+- `BetaCalibrator` — 3-parameter beta calibration (Kull et al. 2017): `calibrated(p) = 1/(1 + 1/(exp(c)·p^a·(1-p)^b))`, fit via Nelder-Mead, all 5 domains
+- `EWMACorrelationTracker` — RiskMetrics EWMA cross-asset correlation (BTC↔ETH), λ=0.94, feeds into Kelly sizing scaling when |corr| > 0.85
+- `CPCVSplitter` — Combinatorial Purged Cross-Validation (De Prado AFML Ch.12): `split()`, `evaluate()`, `probability_of_backtest_overfit()`, `deflated_sharpe_ratio()`
+- `SplitConformalPredictor` — finite-sample coverage prediction intervals: nonconformity scores |p-y|, quantile at ceil((n+1)(1-alpha))/n
+- `AdaptiveConformalPredictor` — online alpha adjustment: alpha_{t+1} = alpha_t + gamma * (err_t - alpha_target), SettlementBus subscriber
+- `AutoencoderDriftDetector` — non-linear OOD detection: d→d//2→d//4→d//2→d autoencoder, Z-score threshold on reconstruction error, mirrors PCADriftDetector interface
+- `CatBoostMetaStacker` — non-linear meta-level expert combination: 8 meta-features (ml_prob, bs_prob, options_prob, ensemble_std, interval_width, time_to_expiry, vol, hmm_regime), ordered boosting prevents target leakage, batch settlement cache for periodic retrain
+- `HMMRegimeDetector` — 3-state Gaussian HMM for market regime detection
+
+## ML Pipeline
+
+- `MetaLabeler` — 2nd-level XGBoost classifier: predicts P(trade profitable) from 12 domain-agnostic meta-features (model_confidence, edge_magnitude, interval_width, ensemble_std, vol, hmm_regime, etc.), De Prado AFML Ch.3
+- `BaseLearner` — unified wrapper for diverse ensemble members (XGBoost/LightGBM/CatBoost), consistent predict_proba/save/load interface with .meta.json sidecar for type detection
+- `BorutaSHAPSelector` — Boruta feature selection using SHAP values (or XGBoost gain fallback): shadow feature permutation, hit counting, binomial classification (confirmed/rejected/tentative)
+- `SavitzkyGolayDenoiser` — S-G polynomial smoothing for noisy time-series features during training (momentum, volatility, volume); handles NaN via interpolation, auto-adjusts window
+- `PermutationResult` / `target_permutation_test()` — null-distribution feature importance test: trains XGBoost on permuted targets, computes per-feature p-values, filters noise features with statistical significance
+- `FractionalDifferentiator` — De Prado AFML Ch.5: ADF grid search for min d per feature achieving stationarity, fit/transform/save/load, training-time only application (tree splits generalize to raw features)
+- `OptionsImpliedCalculator` — 3-method probability extraction from Deribit options chains: vertical spread (Moontower), Z-score (BS normal CDF), touch probability (2×|delta|), weighted consensus
+
+## Kelly Sizing
+
+- `WassersteinKellyConfig` / `wasserstein_kelly()` / `estimate_radius()` — DRO Kelly sizing via L1 Wasserstein ball: worst-case p = max(0, p-radius), radius from Venn-ABERS/ensemble_std/default (regime-scaled via `regime_multipliers`), replaces ad-hoc kelly_fraction_cap
+
+## Monitoring
+
+- `ResearchRegistry` — JSON-backed ML research tracker (60 items across 12 categories, dependency graph, benchmarks)
+- `ResearchEntry` — dataclass: item_id, status lifecycle, code_targets, papers, benchmark results
+- `CalibrationAuditor` — unified calibration diagnostics: Brier decomposition (Murphy 1973: reliability + resolution + uncertainty), per-bucket regime classification, ECE, rich console report, JSON export for regime gate
+- `CalibrationAuditResult` — dataclass: per-bucket BucketStats, BrierDecomposition, regime_map, ECE, Brier score
+- `SHAPMonitor` / `SHAPDriftResult` / `SHAPFeatureDrift` — SHAP-based feature drift monitoring: per-feature KS test on SHAP value distributions, save/load reference, from_model classmethod (XGBoost native pred_contribs + shap fallback)
+- `PaperMonitorEngine` — autonomous paper trading monitor: collect trade logs via DuckDB → evaluate win rate/edge/drawdown → execute parameter adjustments via ConfigAdjuster, 30-min timer cycle
+- `ConfigAdjuster` — JSON sidecar (`config_overrides.json`) for autonomous parameter tuning: bounded min_edge [3,15], kelly_cap [0.02,0.25], load/save/reset, adjustment history log
+- `MonitorConfig` — schema for monitor settings: thresholds (min_trades, win_rate, edge), adjustment step sizes, TOML-loadable
+- `FeaturePSIMonitor` — per-feature Population Stability Index drift monitoring: percentile-based binning (10 bins), streaming (rolling deque) and batch check modes, save/load .npz reference distributions, informational only (no signal blocking)
+- `FeaturePSI` / `PSIDriftResult` — per-feature PSI result (psi, status, bin_details) and aggregate result (is_drifting, feature_results, top_drifting())
