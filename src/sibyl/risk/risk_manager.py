@@ -38,6 +38,7 @@ if TYPE_CHECKING:
     from sibyl.learning.feature_drift import PCADriftDetector
     from sibyl.monitoring.psi_monitor import FeaturePSIMonitor
     from sibyl.risk.tail_risk import CVaRCheckResult, CVaRGate
+    from sibyl.risk.vpin_gate import VPINEstimator
 
 from sibyl.markets.base import OrderBook, Position
 from sibyl.risk.drift_gate import DriftGate, DriftGateResult
@@ -74,6 +75,7 @@ class RiskManagerConfig:
     enforce_drift_gate: bool = True
     enforce_liquidity: bool = True
     enforce_cvar_gate: bool = True
+    enforce_vpin_gate: bool = False  # Opt-in VPIN toxicity gate
 
     # If True, layer exceptions block the signal (fail-closed).
     # DriftGate always fails open regardless of this setting.
@@ -129,6 +131,7 @@ class RiskManager:
         autoencoder_feature_names: list[str] | None = None,
         cvar_gate: CVaRGate | None = None,
         psi_monitor: FeaturePSIMonitor | None = None,
+        vpin_estimator: VPINEstimator | None = None,
     ):
         self.config = config or RiskManagerConfig()
 
@@ -166,6 +169,9 @@ class RiskManager:
 
         # Liquidity gate
         self._liquidity_gate = LiquidityGate(self.config.liquidity_config)
+
+        # VPIN gate (optional)
+        self._vpin_estimator = vpin_estimator
 
         # Stats
         self._total_checks = 0
@@ -296,6 +302,46 @@ class RiskManager:
                     audit_blocks.append(limit_sub.layer)
                 elif limit_sub.reduced:
                     self._total_reduced += 1
+
+        # Layer 2.5: VPIN toxicity gate — order flow imbalance check
+        if self.config.enforce_vpin_gate and self._vpin_estimator is not None:
+            try:
+                vpin_result = self._vpin_estimator.check()
+            except Exception:
+                logger.error("Layer 2.5 (vpin) raised", exc_info=True)
+                if self.config.fail_closed:
+                    block_result = self._fail_closed_result(
+                        working, original_qty, "vpin",
+                    )
+                    if not audit_mode:
+                        return block_result
+                    if first_block is None:
+                        first_block = block_result
+                    audit_blocks.append("vpin")
+                vpin_result = None
+            else:
+                if vpin_result is not None and not vpin_result.approved:
+                    self._record_block("vpin")
+                    block_result = RiskCheckResult(
+                        approved=False,
+                        signal=working,
+                        reason=f"VPIN block: {vpin_result.reason}",
+                        layer="vpin",
+                        original_quantity=original_qty,
+                    )
+                    if not audit_mode:
+                        return block_result
+                    if first_block is None:
+                        first_block = block_result
+                    audit_blocks.append("vpin")
+                elif vpin_result is not None and vpin_result.scaled:
+                    new_qty = max(1, int(working.quantity * vpin_result.scale))
+                    logger.info(
+                        "VPIN scale: %s qty %d→%d (%.0f%%, vpin=%.3f)",
+                        working.contract_id, working.quantity, new_qty,
+                        vpin_result.scale * 100, vpin_result.vpin,
+                    )
+                    working.quantity = new_qty
 
         # Layer 3: Liquidity gate — market data check, block or scale
         if self.config.enforce_liquidity:

@@ -980,6 +980,10 @@ def train(
         False, "--regime-conformal",
         help="Train per-regime conformal predictors (crypto)",
     ),
+    sample_uniqueness: bool = typer.Option(
+        False, "--sample-uniqueness",
+        help="De Prado AFML sample uniqueness weights (crypto)",
+    ),
 ) -> None:
     """Train prediction models for a domain."""
     if domain == "crypto":
@@ -993,6 +997,7 @@ def train(
             use_frac_diff=use_frac_diff,
             use_regime_moe=regime_moe,
             use_regime_conformal=regime_conformal,
+            use_sample_uniqueness=sample_uniqueness,
         )
         return
 
@@ -1121,6 +1126,7 @@ def _train_crypto(
     use_frac_diff: bool = False,
     use_regime_moe: bool = False,
     use_regime_conformal: bool = False,
+    use_sample_uniqueness: bool = False,
 ) -> None:
     """Train crypto XGBoost model."""
     from sibyl.domains.crypto.trainer import CryptoModelTrainer
@@ -1149,6 +1155,8 @@ def _train_crypto(
         console.print("  RegimeMOE:  [cyan]enabled[/]")
     if use_regime_conformal:
         console.print("  RegimeConf: [cyan]enabled[/]")
+    if use_sample_uniqueness:
+        console.print("  Uniqueness: [cyan]enabled[/]")
     if mlflow:
         console.print(f"  MLflow:     [cyan]{experiment}[/]")
     console.print()
@@ -1189,6 +1197,7 @@ def _train_crypto(
                 use_frac_diff=use_frac_diff,
                 use_regime_moe=use_regime_moe,
                 use_regime_conformal=use_regime_conformal,
+                use_sample_uniqueness=use_sample_uniqueness,
             )
             if tracker_ctx is not None:
                 with tracker_ctx as tracker:

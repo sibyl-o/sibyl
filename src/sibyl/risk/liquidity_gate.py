@@ -30,6 +30,7 @@ class LiquidityConfig:
     min_depth_contracts: int = 10      # Block if best level < 10 contracts
     scale_threshold_pct: float = 0.08  # Scale down if spread > 8% of mid
     scale_factor: float = 0.5          # Reduce to 50% when scaling
+    polymarket_volume_discount: float = 0.5  # Treat Polymarket volume as 50% real
     enforce: bool = True
 
     def __post_init__(self) -> None:
@@ -68,7 +69,10 @@ class LiquidityGate:
         self.config = config or LiquidityConfig()
 
     def check(
-        self, signal: Signal, orderbook: OrderBook | None = None
+        self,
+        signal: Signal,
+        orderbook: OrderBook | None = None,
+        exchange: str | None = None,
     ) -> LiquidityCheckResult:
         """Evaluate order book liquidity for a trade signal.
 
@@ -107,6 +111,12 @@ class LiquidityGate:
         ask_depth = orderbook.yes_asks[0].quantity if orderbook.yes_asks else 0
         best_depth = min(bid_depth, ask_depth)
 
+        # Apply Polymarket wash trading volume discount
+        if exchange == "polymarket":
+            effective_depth = int(best_depth * self.config.polymarket_volume_discount)
+        else:
+            effective_depth = best_depth
+
         base = LiquidityCheckResult(
             approved=True,
             spread_pct=round(spread_pct, 4),
@@ -127,7 +137,7 @@ class LiquidityGate:
             return base
 
         # Hard block: book too thin
-        if best_depth < self.config.min_depth_contracts:
+        if effective_depth < self.config.min_depth_contracts:
             base.approved = False
             base.reason = (
                 f"thin_book (depth={best_depth} < {self.config.min_depth_contracts})"

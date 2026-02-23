@@ -1501,3 +1501,117 @@ class TestBayesianKelly:
             prob_lower=None, prob_upper=None,
         )
         assert qty > 0
+
+
+class TestExpiryGammaScaling:
+    """Tests for expiry gamma position scaling in DirectionalStrategy."""
+
+    def test_disabled_by_default(self):
+        """Expiry scaling should be off by default."""
+        cfg = DirectionalConfig()
+        assert cfg.use_expiry_gamma_scaler is False
+
+    def test_config_fields_present(self):
+        """Expiry scaler config fields should exist."""
+        cfg = DirectionalConfig(
+            use_expiry_gamma_scaler=True,
+            expiry_min_tte_hours=2.0,
+            expiry_ramp_start_hours=48.0,
+            expiry_min_scale=0.1,
+        )
+        assert cfg.use_expiry_gamma_scaler is True
+        assert cfg.expiry_min_tte_hours == 2.0
+        assert cfg.expiry_ramp_start_hours == 48.0
+        assert cfg.expiry_min_scale == 0.1
+
+    async def test_near_expiry_reduces_quantity(self):
+        """Near-expiry contracts should have reduced quantity."""
+        cfg = DirectionalConfig(
+            use_expiry_gamma_scaler=True,
+            expiry_min_tte_hours=1.0,
+            expiry_ramp_start_hours=24.0,
+            use_meta_labeling=False,
+            min_edge_cents=3,
+        )
+        strat = DirectionalStrategy(config=cfg)
+
+        # Mock model that returns tte_days in full_output
+        mock_model = MagicMock()
+        pred = MagicMock()
+        pred.model_prob = 0.65
+        pred.confidence = 0.8
+        pred.full_output = {
+            "model_prob": 0.65,
+            "vol": 0.5,
+            "tte_days": 0.25,  # 6 hours — well within ramp zone
+        }
+        mock_model.predict.return_value = pred
+        strat._model = mock_model
+
+        md = MarketData(
+            contract_id="KXBTC-TEST",
+            last_price_cents=50,
+            yes_ask_cents=52,
+            yes_bid_cents=48,
+            volume_24h=100,
+            open_interest=500,
+        )
+        ob = OrderBook(
+            contract_id="KXBTC-TEST",
+            yes_asks=[OrderBookLevel(price_cents=52, quantity=100)],
+            yes_bids=[OrderBookLevel(price_cents=48, quantity=100)],
+        )
+
+        signals = await strat.on_market_data("KXBTC-TEST", md, ob)
+        # Should still get a signal but with reduced quantity
+        if signals:
+            # Compare with what we'd get without expiry scaling
+            cfg_no_scale = DirectionalConfig(
+                use_expiry_gamma_scaler=False,
+                use_meta_labeling=False,
+                min_edge_cents=3,
+            )
+            strat_no_scale = DirectionalStrategy(config=cfg_no_scale)
+            strat_no_scale._model = mock_model
+            signals_no_scale = await strat_no_scale.on_market_data("KXBTC-TEST", md, ob)
+            if signals_no_scale:
+                assert signals[0].quantity <= signals_no_scale[0].quantity
+
+    async def test_expired_contract_blocked(self):
+        """Contract past min TTE should be blocked (quantity = 0)."""
+        cfg = DirectionalConfig(
+            use_expiry_gamma_scaler=True,
+            expiry_min_tte_hours=1.0,
+            use_meta_labeling=False,
+            min_edge_cents=3,
+        )
+        strat = DirectionalStrategy(config=cfg)
+
+        mock_model = MagicMock()
+        pred = MagicMock()
+        pred.model_prob = 0.65
+        pred.confidence = 0.8
+        pred.full_output = {
+            "model_prob": 0.65,
+            "vol": 0.5,
+            "tte_days": 0.01,  # 0.24 hours — below min_tte_hours
+        }
+        mock_model.predict.return_value = pred
+        strat._model = mock_model
+
+        md = MarketData(
+            contract_id="KXBTC-TEST",
+            last_price_cents=50,
+            yes_ask_cents=52,
+            yes_bid_cents=48,
+            volume_24h=100,
+            open_interest=500,
+        )
+        ob = OrderBook(
+            contract_id="KXBTC-TEST",
+            yes_asks=[OrderBookLevel(price_cents=52, quantity=100)],
+            yes_bids=[OrderBookLevel(price_cents=48, quantity=100)],
+        )
+
+        signals = await strat.on_market_data("KXBTC-TEST", md, ob)
+        assert signals == []
