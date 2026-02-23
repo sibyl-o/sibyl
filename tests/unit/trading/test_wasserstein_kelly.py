@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import math
 
-import pytest
-
 from sibyl.trading.wasserstein_kelly import (
     WassersteinKellyConfig,
     estimate_radius,

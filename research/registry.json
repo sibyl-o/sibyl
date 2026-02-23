@@ -37,7 +37,9 @@
     "depends_on": [],
     "blocks": [],
     "new_deps": [],
-    "domains": ["crypto"],
+    "domains": [
+      "crypto"
+    ],
     "notes_file": "research/papers/adaptive-correlation.md",
     "proposed_at": "2026-02-20T00:00:00+00:00",
     "evaluated_at": "2026-02-20T00:00:00+00:00",
@@ -77,7 +79,13 @@
     "depends_on": [],
     "blocks": [],
     "new_deps": [],
-    "domains": ["crypto", "economics", "mlb", "nfl", "nhl"],
+    "domains": [
+      "crypto",
+      "economics",
+      "mlb",
+      "nfl",
+      "nhl"
+    ],
     "notes_file": "research/papers/autoencoder-drift.md",
     "proposed_at": "2026-02-20T00:00:00+00:00",
     "evaluated_at": null,
@@ -109,9 +117,14 @@
       }
     ],
     "depends_on": [],
-    "blocks": ["bayesian-kelly"],
+    "blocks": [
+      "bayesian-kelly"
+    ],
     "new_deps": [],
-    "domains": ["crypto", "nfl"],
+    "domains": [
+      "crypto",
+      "nfl"
+    ],
     "notes_file": "research/papers/baker-mchale-kelly.md",
     "proposed_at": "2026-02-20T00:00:00+00:00",
     "evaluated_at": "2026-02-20T00:00:00+00:00",
@@ -142,10 +155,16 @@
         "notes": "Replace point-estimate Kelly with integral over posterior from Venn-ABERS/conformal interval"
       }
     ],
-    "depends_on": ["venn-abers", "conformal-prediction"],
+    "depends_on": [
+      "venn-abers",
+      "conformal-prediction"
+    ],
     "blocks": [],
     "new_deps": [],
-    "domains": ["crypto", "nfl"],
+    "domains": [
+      "crypto",
+      "nfl"
+    ],
     "notes_file": "research/papers/bayesian-kelly.md",
     "proposed_at": "2026-02-20T00:00:00+00:00",
     "evaluated_at": "2026-02-20T00:00:00+00:00",
@@ -197,7 +216,12 @@
     "depends_on": [],
     "blocks": [],
     "new_deps": [],
-    "domains": ["crypto", "mlb", "nfl", "nhl"],
+    "domains": [
+      "crypto",
+      "mlb",
+      "nfl",
+      "nhl"
+    ],
     "notes_file": "research/papers/beta-calibration.md",
     "proposed_at": "2026-02-20T00:00:00+00:00",
     "evaluated_at": null,
@@ -243,7 +267,13 @@
     "depends_on": [],
     "blocks": [],
     "new_deps": [],
-    "domains": ["crypto", "economics", "mlb", "nfl", "nhl"],
+    "domains": [
+      "crypto",
+      "economics",
+      "mlb",
+      "nfl",
+      "nhl"
+    ],
     "notes_file": "research/papers/black-litterman.md",
     "proposed_at": "2026-02-20T00:00:00+00:00",
     "evaluated_at": null,
@@ -276,8 +306,15 @@
     ],
     "depends_on": [],
     "blocks": [],
-    "new_deps": ["shap>=0.43"],
-    "domains": ["crypto", "mlb", "nfl", "nhl"],
+    "new_deps": [
+      "shap>=0.43"
+    ],
+    "domains": [
+      "crypto",
+      "mlb",
+      "nfl",
+      "nhl"
+    ],
     "notes_file": "research/papers/boruta-shap.md",
     "proposed_at": "2026-02-20T00:00:00+00:00",
     "evaluated_at": null,
@@ -311,7 +348,13 @@
     "depends_on": [],
     "blocks": [],
     "new_deps": [],
-    "domains": ["crypto", "economics", "mlb", "nfl", "nhl"],
+    "domains": [
+      "crypto",
+      "economics",
+      "mlb",
+      "nfl",
+      "nhl"
+    ],
     "notes_file": "research/papers/bounded-kelly.md",
     "proposed_at": "2026-02-20T00:00:00+00:00",
     "evaluated_at": "2026-02-20T00:00:00+00:00",
@@ -357,7 +400,12 @@
     "depends_on": [],
     "blocks": [],
     "new_deps": [],
-    "domains": ["crypto", "mlb", "nfl", "nhl"],
+    "domains": [
+      "crypto",
+      "mlb",
+      "nfl",
+      "nhl"
+    ],
     "notes_file": "research/papers/calibration-model-selection.md",
     "proposed_at": "2026-02-20T00:00:00+00:00",
     "evaluated_at": "2026-02-20T00:00:00+00:00",
@@ -395,9 +443,18 @@
       }
     ],
     "depends_on": [],
-    "blocks": ["stacking-ensemble"],
-    "new_deps": ["catboost"],
-    "domains": ["crypto", "mlb", "nfl", "nhl"],
+    "blocks": [
+      "stacking-ensemble"
+    ],
+    "new_deps": [
+      "catboost"
+    ],
+    "domains": [
+      "crypto",
+      "mlb",
+      "nfl",
+      "nhl"
+    ],
     "notes_file": "research/papers/catboost-stacking.md",
     "proposed_at": "2026-02-20T00:00:00+00:00",
     "evaluated_at": null,
@@ -446,10 +503,19 @@
         "notes": "Use interval width to scale Kelly"
       }
     ],
-    "depends_on": ["venn-abers"],
-    "blocks": ["bayesian-kelly"],
-    "new_deps": ["mapie"],
-    "domains": ["crypto", "nfl"],
+    "depends_on": [
+      "venn-abers"
+    ],
+    "blocks": [
+      "bayesian-kelly"
+    ],
+    "new_deps": [
+      "mapie"
+    ],
+    "domains": [
+      "crypto",
+      "nfl"
+    ],
     "notes_file": "research/papers/conformal-prediction.md",
     "proposed_at": "2026-02-20T00:00:00+00:00",
     "evaluated_at": null,
@@ -492,10 +558,15 @@
         "notes": "Config: alpha, context_dim, fallback_to_thompson, min_context_updates (C10)"
       }
     ],
-    "depends_on": ["thompson-strategy"],
+    "depends_on": [
+      "thompson-strategy"
+    ],
     "blocks": [],
     "new_deps": [],
-    "domains": ["crypto", "nfl"],
+    "domains": [
+      "crypto",
+      "nfl"
+    ],
     "notes_file": "research/papers/contextual-bandits.md",
     "proposed_at": "2026-02-20T00:00:00+00:00",
     "evaluated_at": null,
@@ -547,7 +618,12 @@
     "depends_on": [],
     "blocks": [],
     "new_deps": [],
-    "domains": ["crypto", "mlb", "nfl", "nhl"],
+    "domains": [
+      "crypto",
+      "mlb",
+      "nfl",
+      "nhl"
+    ],
     "notes_file": "research/papers/cpcv-backtest.md",
     "proposed_at": "2026-02-20T00:00:00+00:00",
     "evaluated_at": null,
@@ -599,7 +675,10 @@
     "depends_on": [],
     "blocks": [],
     "new_deps": [],
-    "domains": ["crypto", "nfl"],
+    "domains": [
+      "crypto",
+      "nfl"
+    ],
     "notes_file": "research/papers/deep-ensemble.md",
     "proposed_at": "2026-02-20T00:00:00+00:00",
     "evaluated_at": "2026-02-20T00:00:00+00:00",
@@ -651,7 +730,9 @@
     "depends_on": [],
     "blocks": [],
     "new_deps": [],
-    "domains": ["crypto"],
+    "domains": [
+      "crypto"
+    ],
     "notes_file": null,
     "proposed_at": "2026-02-20T00:00:00+00:00",
     "evaluated_at": "2026-02-20T00:00:00+00:00",
@@ -691,7 +772,13 @@
     "depends_on": [],
     "blocks": [],
     "new_deps": [],
-    "domains": ["crypto", "economics", "mlb", "nfl", "nhl"],
+    "domains": [
+      "crypto",
+      "economics",
+      "mlb",
+      "nfl",
+      "nhl"
+    ],
     "notes_file": "research/papers/drawdown-prediction.md",
     "proposed_at": "2026-02-20T00:00:00+00:00",
     "evaluated_at": null,
@@ -748,8 +835,12 @@
     ],
     "depends_on": [],
     "blocks": [],
-    "new_deps": ["river"],
-    "domains": ["crypto"],
+    "new_deps": [
+      "river"
+    ],
+    "domains": [
+      "crypto"
+    ],
     "notes_file": "research/papers/drift-detection.md",
     "proposed_at": "2026-02-20T00:00:00+00:00",
     "evaluated_at": "2026-02-20T00:00:00+00:00",
@@ -801,7 +892,13 @@
     "depends_on": [],
     "blocks": [],
     "new_deps": [],
-    "domains": ["crypto", "economics", "mlb", "nfl", "nhl"],
+    "domains": [
+      "crypto",
+      "economics",
+      "mlb",
+      "nfl",
+      "nhl"
+    ],
     "notes_file": "research/papers/evt-cvar.md",
     "proposed_at": "2026-02-20T00:00:00+00:00",
     "evaluated_at": null,
@@ -834,13 +931,19 @@
         "file": "src/sibyl/risk/risk_manager.py",
         "symbol": "RiskManager.check_signal",
         "action": "extend",
-        "notes": "Wired as Layer 4 in risk hierarchy (KillSwitch→PositionLimits→Liquidity→FeatureHealth→DriftGate)"
+        "notes": "Wired as Layer 4 in risk hierarchy (KillSwitch\u2192PositionLimits\u2192Liquidity\u2192FeatureHealth\u2192DriftGate)"
       }
     ],
     "depends_on": [],
     "blocks": [],
     "new_deps": [],
-    "domains": ["crypto", "economics", "mlb", "nfl", "nhl"],
+    "domains": [
+      "crypto",
+      "economics",
+      "mlb",
+      "nfl",
+      "nhl"
+    ],
     "notes_file": null,
     "proposed_at": "2026-02-20T00:00:00+00:00",
     "evaluated_at": "2026-02-20T00:00:00+00:00",
@@ -880,7 +983,11 @@
     "depends_on": [],
     "blocks": [],
     "new_deps": [],
-    "domains": ["mlb", "nfl", "nhl"],
+    "domains": [
+      "mlb",
+      "nfl",
+      "nhl"
+    ],
     "notes_file": "research/papers/glicko2-ratings.md",
     "proposed_at": "2026-02-20T00:00:00+00:00",
     "evaluated_at": null,
@@ -920,13 +1027,19 @@
         "file": "src/sibyl/risk/risk_manager.py",
         "symbol": "RiskManager.check_signal",
         "action": "extend",
-        "notes": "LiquidityGate wired as Layer 3 in risk hierarchy (KillSwitch→PositionLimits→Liquidity→FeatureHealth→DriftGate)"
+        "notes": "LiquidityGate wired as Layer 3 in risk hierarchy (KillSwitch\u2192PositionLimits\u2192Liquidity\u2192FeatureHealth\u2192DriftGate)"
       }
     ],
     "depends_on": [],
     "blocks": [],
     "new_deps": [],
-    "domains": ["crypto", "economics", "mlb", "nfl", "nhl"],
+    "domains": [
+      "crypto",
+      "economics",
+      "mlb",
+      "nfl",
+      "nhl"
+    ],
     "notes_file": "research/papers/liquidity-scoring.md",
     "proposed_at": "2026-02-20T00:00:00+00:00",
     "evaluated_at": "2026-02-20T00:00:00+00:00",
@@ -972,7 +1085,10 @@
     "depends_on": [],
     "blocks": [],
     "new_deps": [],
-    "domains": ["crypto", "nfl"],
+    "domains": [
+      "crypto",
+      "nfl"
+    ],
     "notes_file": "research/papers/meta-labeling.md",
     "proposed_at": "2026-02-20T00:00:00+00:00",
     "evaluated_at": null,
@@ -1012,7 +1128,13 @@
     "depends_on": [],
     "blocks": [],
     "new_deps": [],
-    "domains": ["crypto", "economics", "mlb", "nfl", "nhl"],
+    "domains": [
+      "crypto",
+      "economics",
+      "mlb",
+      "nfl",
+      "nhl"
+    ],
     "notes_file": "research/papers/microprice.md",
     "proposed_at": "2026-02-20T00:00:00+00:00",
     "evaluated_at": "2026-02-20T00:00:00+00:00",
@@ -1045,7 +1167,13 @@
     "depends_on": [],
     "blocks": [],
     "new_deps": [],
-    "domains": ["crypto", "economics", "mlb", "nfl", "nhl"],
+    "domains": [
+      "crypto",
+      "economics",
+      "mlb",
+      "nfl",
+      "nhl"
+    ],
     "notes_file": null,
     "proposed_at": "2026-02-20T00:00:00+00:00",
     "evaluated_at": "2026-02-20T00:00:00+00:00",
@@ -1096,7 +1224,13 @@
     "depends_on": [],
     "blocks": [],
     "new_deps": [],
-    "domains": ["crypto", "economics", "mlb", "nfl", "nhl"],
+    "domains": [
+      "crypto",
+      "economics",
+      "mlb",
+      "nfl",
+      "nhl"
+    ],
     "notes_file": null,
     "proposed_at": "2026-02-20T00:00:00+00:00",
     "evaluated_at": "2026-02-20T00:00:00+00:00",
@@ -1133,10 +1267,20 @@
         "notes": "Feed reward signal (P&L) to PPO agent, apply suggested config changes"
       }
     ],
-    "depends_on": ["thompson-strategy"],
+    "depends_on": [
+      "thompson-strategy"
+    ],
     "blocks": [],
-    "new_deps": ["stable-baselines3"],
-    "domains": ["crypto", "economics", "mlb", "nfl", "nhl"],
+    "new_deps": [
+      "stable-baselines3"
+    ],
+    "domains": [
+      "crypto",
+      "economics",
+      "mlb",
+      "nfl",
+      "nhl"
+    ],
     "notes_file": "research/papers/ppo-strategy-tuning.md",
     "proposed_at": "2026-02-20T00:00:00+00:00",
     "evaluated_at": null,
@@ -1187,8 +1331,12 @@
     ],
     "depends_on": [],
     "blocks": [],
-    "new_deps": ["hmmlearn"],
-    "domains": ["crypto"],
+    "new_deps": [
+      "hmmlearn"
+    ],
+    "domains": [
+      "crypto"
+    ],
     "notes_file": "research/papers/regime-moe.md",
     "proposed_at": "2026-02-20T00:00:00+00:00",
     "evaluated_at": null,
@@ -1199,7 +1347,7 @@
   "shap-drift": {
     "title": "SHAP-Based Feature Drift Monitoring",
     "category": "drift",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 3,
     "effort": "medium",
     "ev_impact": "moderate",
@@ -1227,13 +1375,21 @@
     ],
     "depends_on": [],
     "blocks": [],
-    "new_deps": ["shap"],
-    "domains": ["crypto", "economics", "mlb", "nfl", "nhl"],
+    "new_deps": [
+      "shap"
+    ],
+    "domains": [
+      "crypto",
+      "economics",
+      "mlb",
+      "nfl",
+      "nhl"
+    ],
     "notes_file": "research/papers/shap-drift.md",
     "proposed_at": "2026-02-20T00:00:00+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-02-22",
+    "implemented_in_session": "D8",
     "benchmark": null
   },
   "signal-ensemble": {
@@ -1274,7 +1430,13 @@
     "depends_on": [],
     "blocks": [],
     "new_deps": [],
-    "domains": ["crypto", "economics", "mlb", "nfl", "nhl"],
+    "domains": [
+      "crypto",
+      "economics",
+      "mlb",
+      "nfl",
+      "nhl"
+    ],
     "notes_file": "research/papers/signal-ensemble.md",
     "proposed_at": "2026-02-20T00:00:00+00:00",
     "evaluated_at": null,
@@ -1311,10 +1473,17 @@
         "notes": "Load and run stacking ensemble at inference"
       }
     ],
-    "depends_on": ["catboost-stacking"],
+    "depends_on": [
+      "catboost-stacking"
+    ],
     "blocks": [],
-    "new_deps": ["lightgbm", "catboost"],
-    "domains": ["crypto"],
+    "new_deps": [
+      "lightgbm",
+      "catboost"
+    ],
+    "domains": [
+      "crypto"
+    ],
     "notes_file": "research/papers/stacking-ensemble.md",
     "proposed_at": "2026-02-20T00:00:00+00:00",
     "evaluated_at": null,
@@ -1353,8 +1522,14 @@
     ],
     "depends_on": [],
     "blocks": [],
-    "new_deps": ["tabpfn"],
-    "domains": ["crypto", "mlb", "nfl"],
+    "new_deps": [
+      "tabpfn"
+    ],
+    "domains": [
+      "crypto",
+      "mlb",
+      "nfl"
+    ],
     "notes_file": "research/papers/tabpfn-ensemble.md",
     "proposed_at": "2026-02-20T00:00:00+00:00",
     "evaluated_at": null,
@@ -1399,8 +1574,13 @@
     ],
     "depends_on": [],
     "blocks": [],
-    "new_deps": ["torch"],
-    "domains": ["crypto", "economics"],
+    "new_deps": [
+      "torch"
+    ],
+    "domains": [
+      "crypto",
+      "economics"
+    ],
     "notes_file": "research/papers/tail-gan.md",
     "proposed_at": "2026-02-20T00:00:00+00:00",
     "evaluated_at": null,
@@ -1411,7 +1591,7 @@
   "target-permutation": {
     "title": "Target Permutation Feature Test",
     "category": "feature_selection",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 3,
     "effort": "low",
     "ev_impact": "moderate",
@@ -1440,12 +1620,17 @@
     "depends_on": [],
     "blocks": [],
     "new_deps": [],
-    "domains": ["crypto", "mlb", "nfl", "nhl"],
+    "domains": [
+      "crypto",
+      "mlb",
+      "nfl",
+      "nhl"
+    ],
     "notes_file": "research/papers/target-permutation.md",
     "proposed_at": "2026-02-20T00:00:00+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-02-22",
+    "implemented_in_session": "D8",
     "benchmark": null
   },
   "tft-crypto": {
@@ -1485,8 +1670,13 @@
     ],
     "depends_on": [],
     "blocks": [],
-    "new_deps": ["torch", "pytorch-lightning"],
-    "domains": ["crypto"],
+    "new_deps": [
+      "torch",
+      "pytorch-lightning"
+    ],
+    "domains": [
+      "crypto"
+    ],
     "notes_file": "research/papers/tft-crypto.md",
     "proposed_at": "2026-02-20T00:00:00+00:00",
     "evaluated_at": null,
@@ -1518,9 +1708,18 @@
       }
     ],
     "depends_on": [],
-    "blocks": ["contextual-bandits", "ppo-strategy-tuning"],
+    "blocks": [
+      "contextual-bandits",
+      "ppo-strategy-tuning"
+    ],
     "new_deps": [],
-    "domains": ["crypto", "economics", "mlb", "nfl", "nhl"],
+    "domains": [
+      "crypto",
+      "economics",
+      "mlb",
+      "nfl",
+      "nhl"
+    ],
     "notes_file": "research/papers/thompson-strategy.md",
     "proposed_at": "2026-02-20T00:00:00+00:00",
     "evaluated_at": null,
@@ -1570,9 +1769,16 @@
       }
     ],
     "depends_on": [],
-    "blocks": ["conformal-prediction"],
-    "new_deps": ["venn-abers"],
-    "domains": ["crypto", "nfl"],
+    "blocks": [
+      "conformal-prediction"
+    ],
+    "new_deps": [
+      "venn-abers"
+    ],
+    "domains": [
+      "crypto",
+      "nfl"
+    ],
     "notes_file": "research/papers/venn-abers.md",
     "proposed_at": "2026-02-20T00:00:00+00:00",
     "evaluated_at": null,
@@ -1583,7 +1789,7 @@
   "wasserstein-kelly": {
     "title": "Distributionally Robust Kelly (Wasserstein)",
     "category": "sizing",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 3,
     "effort": "medium",
     "ev_impact": "significant",
@@ -1605,17 +1811,25 @@
     ],
     "depends_on": [],
     "blocks": [],
-    "new_deps": ["cvxpy"],
-    "domains": ["crypto", "economics", "mlb", "nfl", "nhl"],
+    "new_deps": [
+      "cvxpy"
+    ],
+    "domains": [
+      "crypto",
+      "economics",
+      "mlb",
+      "nfl",
+      "nhl"
+    ],
     "notes_file": "research/papers/wasserstein-kelly.md",
     "proposed_at": "2026-02-20T00:00:00+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-02-22",
+    "implemented_in_session": "D8",
     "benchmark": null
   },
   "cross-exchange-arb": {
-    "title": "Cross-Exchange Arbitrage (Kalshi ↔ Polymarket)",
+    "title": "Cross-Exchange Arbitrage (Kalshi \u2194 Polymarket)",
     "category": "execution",
     "status": "implemented",
     "priority": 1,
@@ -1658,7 +1872,9 @@
     "depends_on": [],
     "blocks": [],
     "new_deps": [],
-    "domains": ["crypto"],
+    "domains": [
+      "crypto"
+    ],
     "notes_file": "research/papers/cross-exchange-arb.md",
     "proposed_at": "2026-02-21T00:00:00+00:00",
     "evaluated_at": null,

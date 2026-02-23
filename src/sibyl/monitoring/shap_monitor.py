@@ -110,9 +110,13 @@ class SHAPMonitor:
     ) -> SHAPDriftResult:
         """Compare current SHAP distributions against reference.
 
+        No multiple testing correction is applied. With many features,
+        consider using a lower alpha (e.g., alpha/n_features for Bonferroni)
+        or treating n_drifted/n_features > threshold as the drift signal.
+
         Args:
             current_shap: SHAP values for recent predictions (n_samples, n_features).
-            alpha: Significance level for KS test.
+            alpha: Significance level for per-feature KS test.
 
         Returns:
             SHAPDriftResult with drifted features and per-feature details.
