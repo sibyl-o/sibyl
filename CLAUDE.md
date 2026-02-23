@@ -36,11 +36,11 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | Module | Purpose |
 |--------|---------|
 | `src/sibyl/markets/` | MarketClient ABC, Order, Position, OrderBook, paper client |
-| `src/sibyl/trading/` | Strategies (directional, market maker, hybrid, arb, stat arb, cross-exchange arb, longshot fader), SignalEnsemble, Thompson/Contextual strategy selectors, BlackLitterman allocator |
-| `src/sibyl/risk/` | 6-layer risk hierarchy: KillSwitch → PositionLimits → LiquidityGate → FeatureHealth → CVaRGate → DriftGate |
+| `src/sibyl/trading/` | Strategies (directional, market maker, hybrid, arb, stat arb, cross-exchange arb, longshot fader, microarb, mean reversion), SignalEnsemble, Thompson/Contextual strategy selectors, BlackLitterman allocator |
+| `src/sibyl/risk/` | 6-layer risk hierarchy: KillSwitch → PositionLimits → (VPIN) → LiquidityGate → FeatureHealth → CVaRGate → DriftGate, ExpiryGammaScaler |
 | `src/sibyl/execution/` | TradeExecutor (CostModel/DynamicCostModel, maker positioning, stale sweep), LiveTrader, DualExchangeExecutor, ArbOrchestrator, reconciliation, price feed, microprice |
-| `src/sibyl/monitoring/` | PnL tracker, trade logger, alert manager, calibration audit, performance report, LogQueryEngine (DuckDB), PaperMonitorEngine, ConfigAdjuster, FeaturePSIMonitor, SHAPMonitor |
-| `src/sibyl/learning/` | SettlementBus, BayesianCalibrationTracker, CalibrationDriftDetector, PerModelTracker, refit triggers, VennAbers, conformal predictors (Split/Adaptive/RegimeConformal), PCA/AE drift, DirichletStacker, CatBoostMetaStacker, RegimeMOEStacker, BetaCalibrator, MetaLabeler, BaseLearner, HMMRegimeDetector, BorutaSHAPSelector |
+| `src/sibyl/monitoring/` | PnL tracker, trade logger, alert manager, calibration audit, performance report, LogQueryEngine (DuckDB), PaperMonitorEngine, ConfigAdjuster, FeaturePSIMonitor, SHAPMonitor, AdverseSelectionAnalyzer, AlphaDecayAnalyzer |
+| `src/sibyl/learning/` | SettlementBus, BayesianCalibrationTracker, CalibrationDriftDetector, PerModelTracker, refit triggers, VennAbers, conformal predictors (Split/Adaptive/RegimeConformal), PCA/AE drift, DirichletStacker, CatBoostMetaStacker, RegimeMOEStacker, BetaCalibrator, MetaLabeler, BaseLearner, HMMRegimeDetector, BorutaSHAPSelector, sample uniqueness weights |
 | `src/sibyl/domains/nfl/` | NFL plugin, XGBoost model, Elo, futures (MC simulator), market scanner, backtest, R ingestion |
 | `src/sibyl/domains/crypto/` | Crypto plugin, BS+ML models, 83-feature extractor, trainer, backtest, cross-exchange matching, Polymarket scanner/parser, options-implied calculator |
 | `src/sibyl/domains/crypto/data/` | OHLCV, derivatives/IV/macro/fear-greed/on-chain/DeFi fetchers, parquet store, price service |
@@ -50,7 +50,7 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | `src/sibyl/domains/weather/` | Weather plugin, bias-corrected GFS model (normal CDF), Open-Meteo + NWS fetchers, per-city bias correction |
 | `src/sibyl/domains/shared/` | FOMC/CPI calendar, Glicko-2 ratings, Becker loader, CPCVSplitter, target permutation test |
 | `src/sibyl/models/` | Local model registry (JSON-backed catalog, lifecycle, CLI) |
-| `src/sibyl/research/` | Research registry (60 items, 12 categories, CLI) |
+| `src/sibyl/research/` | Research registry (62 items, 13 categories, CLI) |
 | `src/sibyl/config/` | TOML config loader, schema (TraderConfig, MonitorConfig) |
 | `src/sibyl/cli/` | Typer CLI: `sibyl markets/model/research/compare/arb/calibrate/logs/monitor` |
 | `src/sibyl/agents/` | Trading validator, portfolio monitor, execution auditor |
@@ -152,12 +152,12 @@ Dev: pytest, ruff, mypy
 
 ## Stats
 
-- 235 source files (225 Python + 7 R + 3 SQL) + 27 deploy files, ~62K LOC src, ~64K LOC tests
-- 4354 unit tests + 50 integration tests (all passing)
+- 243 source files (233 Python + 7 R + 3 SQL) + 27 deploy files, ~63K LOC src, ~66K LOC tests
+- 4512 unit tests + 50 integration tests (all passing)
 - 6 domains: NFL, Crypto, Economics, MLB, NHL, Weather
 - Trained models: NFL v3 (418 features, 61.8% acc, 0.661 AUC), Crypto v6 (36 features, 80.78% acc, 0.893 AUC) — production; Crypto v7 (44 features, 76.7% acc, 0.890 AUC) — experimental A/B
 - Production infra: 13 systemd units, deploy hook, 3 bootstraps
-- Research registry: 60 items (31 implemented, 29 proposed)
+- Research registry: 62 items (48 implemented, 14 proposed)
 
 > Full session-by-session changelog: `docs/SESSION_LOG.md`
 
