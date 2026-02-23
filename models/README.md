@@ -1,0 +1,290 @@
+# Model Registry
+
+Local model registry for Sibyl's prediction models. 8 trained models across 2 domains, backed by a JSON catalog (`registry.json`) with full metrics, features, and lineage tracking.
+
+## Status at a Glance
+
+```
+  2 Production    ██████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  25%
+  1 Experimental  ███░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  12%
+  5 Deprecated    ████████████████████░░░░░░░░░░░░░░░░░░░░  63%
+  ─────────────────────────────────────────────────────────
+  8 Total Models   2 domains (crypto, NFL), 4 status levels
+```
+
+## Production Models
+
+The two models currently serving live predictions:
+
+| | Crypto v6 | NFL v3 |
+|---|---|---|
+| **Status** | Production | Production |
+| **Accuracy** | 80.78% | 61.76% |
+| **AUC** | 0.893 | 0.661 |
+| **Brier** | 0.133 | 0.229 |
+| **Features** | 36 (from 56) | 418 |
+| **Assets** | BTC, ETH | -- |
+| **Training set** | 138,960 samples | 1,349 games |
+| **Validation** | 32,780 (2025) | 272 (2025 season) |
+| **Model size** | 387 KB | 1.04 MB |
+| **Sub-models** | 1 (binary classifier) | 3 (win_prob, spread, total) |
+| **Calibration** | Platt + Beta + Venn-ABERS | -- |
+| **Ensemble** | 5-seed XGB + LGB + CB | 5-seed XGB |
+| **Description** | Microstructure features (IBS, skewness, SMA cross) | 3 sub-models, 418 features |
+
+## Version Evolution
+
+### Crypto Model Lineage
+
+```mermaid
+graph LR
+    v1["v1\n28 features\n78.4% acc"]:::dep --> v2["v2\n38 features\n79.6% acc"]:::dep
+    v2 --> v3["v3\n51 features\n79.9% acc"]:::dep
+    v3 --> v4["v4\n53 features\n79.4% acc\n(regressed)"]:::dead
+    v3 --> v5["v5\n33 features\n80.8% acc\n(pruned)"]:::dep
+    v5 --> v6["v6\n36 features\n80.8% acc"]:::prod
+
+    classDef prod fill:#2d6a4f,stroke:#1b4332,color:#d8f3dc
+    classDef dep fill:#374151,stroke:#4b5563,color:#9ca3af
+    classDef dead fill:#7f1d1d,stroke:#991b1b,color:#fca5a5
+```
+
+```
+  v1 ──▶ v2 ──▶ v3 ──▶ v4 (dead end: Fear & Greed was noisy)
+                  │
+                  └──▶ v5 ──▶ v6 [PRODUCTION]
+                       (pruned)  (+ microstructure)
+```
+
+| Version | Features | Accuracy | AUC | Brier | What Changed |
+|---------|:--------:|:--------:|:---:|:-----:|--------------|
+| v1 | 28 | 78.43% | 0.872 | 0.152 | OHLCV-only baseline |
+| v2 | 38 | 79.64% | 0.883 | 0.144 | + derivatives, IV, macro |
+| v3 | 51 | 79.91% | 0.885 | 0.143 | + VRP, calendar, S/R, contrarian |
+| v4 | 53 | 79.37% | 0.883 | 0.145 | + Fear & Greed (regressed) |
+| v5 | 33 | 80.78% | 0.892 | 0.134 | Tuned + pruned (depth=5, gamma=0.5) |
+| **v6** | **36** | **80.78%** | **0.893** | **0.133** | + IBS, skewness, SMA cross |
+
+### NFL Model Lineage
+
+```mermaid
+graph LR
+    v3["v3\n418 features\n61.8% acc"]:::prod
+    v4["v4\n119 features\n59.9% acc\n(underperformed)"]:::exp
+
+    classDef prod fill:#2d6a4f,stroke:#1b4332,color:#d8f3dc
+    classDef exp fill:#92400e,stroke:#78350f,color:#fde68a
+```
+
+| Version | Features | Win Acc | Win AUC | Brier | Spread MAE | Total MAE | Status |
+|---------|:--------:|:-------:|:-------:|:-----:|:----------:|:---------:|--------|
+| **v3** | **418** | **61.76%** | **0.661** | **0.229** | **10.49** | **10.89** | Production |
+| v4 | 119 | 59.93% | 0.642 | 0.232 | 10.67 | 10.76 | Experimental |
+
+## Metrics Progression
+
+### Crypto Accuracy & AUC Over Versions
+
+```mermaid
+xychart-beta
+    title "Crypto Model Metrics by Version"
+    x-axis ["v1", "v2", "v3", "v4", "v5", "v6"]
+    y-axis "Score" 0.7 --> 0.95
+    line "AUC" [0.872, 0.883, 0.885, 0.883, 0.892, 0.893]
+    line "Accuracy" [0.784, 0.796, 0.799, 0.794, 0.808, 0.808]
+```
+
+### Crypto Brier Score (Lower is Better)
+
+```mermaid
+xychart-beta
+    title "Crypto Brier Score by Version"
+    x-axis ["v1", "v2", "v3", "v4", "v5", "v6"]
+    y-axis "Brier" 0.12 --> 0.16
+    line "Brier" [0.152, 0.144, 0.143, 0.145, 0.134, 0.133]
+```
+
+### Feature Count vs Accuracy
+
+```mermaid
+xychart-beta
+    title "Feature Count vs Accuracy (Crypto)"
+    x-axis ["v1 (28)", "v2 (38)", "v3 (51)", "v4 (53)", "v5 (33)", "v6 (36)"]
+    y-axis "Accuracy" 0.78 --> 0.82
+    line "Accuracy" [0.784, 0.796, 0.799, 0.794, 0.808, 0.808]
+```
+
+## Feature Importance (Production Models)
+
+### Crypto v6 — Top 15 Features
+
+```
+  Feature                  Importance
+  ─────────────────────────────────────────────────────
+  moneyness                ████████████████████████████████████  34.9%
+  norm_distance            ██████████████████                   17.4%
+  month_sin                ████                                  3.5%
+  yield_curve              ███                                   2.4%
+  vol_of_vol               ██                                    2.2%
+  days_to_cpi              ██                                    2.0%
+  days_to_fomc             ██                                    2.0%
+  rsi_14                   ██                                    2.0%
+  dxy                      ██                                    1.9%
+  tte_days                 ██                                    1.8%
+  ret_14d                  ██                                    1.8%
+  ret_90d                  ██                                    1.7%
+  drawdown_from_ath        ██                                    1.6%
+  donchian_position        ██                                    1.6%
+  vol_ratio_7d             ██                                    1.5%
+```
+
+### Crypto v6 — Feature Groups
+
+```mermaid
+pie title Feature Importance by Group (Crypto v6)
+    "Contract Structure (moneyness, distance, tte)" : 54.1
+    "Momentum (returns, RSI, trend, drawdown)" : 10.5
+    "Calendar (FOMC, CPI, month, day-of-week)" : 9.7
+    "Volatility (vol, vol-of-vol, Parkinson)" : 8.5
+    "Macro (yield curve, DXY, VIX)" : 7.1
+    "Microstructure (IBS, skew, SMA, S/R)" : 6.6
+    "Volume (relative)" : 0.9
+```
+
+### NFL v3 — Top 10 Features
+
+```
+  Feature                        Importance
+  ──────────────────────────────────────────────────────
+  consensus_spread               ████                     3.5%
+  opening_consensus              ██                       2.3%
+  home_off_rush_yds_per_game     ██                       2.2%
+  away_off_first_down_rate       ██                       1.7%
+  opp_adj_rush_efficiency        ██                       1.7%
+  res_nfelo_epa_weight_diff      █                        1.5%
+  opp_adj_late_down_pass_epa     █                        1.4%
+  injury_advantage               █                        1.4%
+  sov_away                       █                        1.4%
+  home_off_scoring_drives_pct    █                        1.3%
+```
+
+> NFL v3 has 418 features with a flat importance distribution — no single feature dominates, reflecting the multivariate nature of NFL prediction. The nfl_v4 experiment pruned to 119 features but lost 1.8pp accuracy.
+
+## Model Lifecycle
+
+```mermaid
+stateDiagram-v2
+    [*] --> experimental : sibyl train
+    experimental --> staging : sibyl model promote --to-status staging
+    staging --> production : sibyl model promote --to-status production
+    production --> deprecated : new model promoted
+    experimental --> deprecated : underperformed
+    staging --> deprecated : failed validation
+
+    note right of production
+        Only 1 production model
+        per domain at a time.
+        Promoting auto-demotes
+        the current production.
+    end note
+```
+
+```
+  Status Definitions:
+  ───────────────────────────────────────────────────────
+  production    Active in live/paper trading pipelines
+  staging       Validated, pending promotion
+  experimental  Under evaluation, may not be viable
+  deprecated    Superseded by a newer version
+```
+
+## Directory Structure
+
+Each model version is a directory containing JSON artifacts:
+
+```
+  models/
+  ├── registry.json              ← Master catalog (all models)
+  │
+  ├── crypto_v6/                 ← Production crypto model
+  │   ├── model.json             ← XGBoost model (JSON dump)
+  │   ├── features.json          ← Ordered feature name list
+  │   ├── metrics.json           ← Accuracy, AUC, Brier, sample counts
+  │   ├── platt.json             ← Platt calibration coefficients
+  │   └── feature_importance.json← Per-feature gain importance
+  │
+  ├── nfl_v3/                    ← Production NFL model
+  │   ├── win_prob_model.json    ← Win probability XGBoost
+  │   ├── spread_model.json      ← Spread prediction XGBoost
+  │   ├── total_model.json       ← Total points XGBoost
+  │   ├── feature_names.json     ← 418 feature names
+  │   └── metadata.json          ← Training config + metrics
+  │
+  ├── crypto_v1/ ... crypto_v5/  ← Deprecated crypto versions
+  └── nfl_v4/                    ← Experimental NFL version
+```
+
+### Production Enhancements (not in model dir)
+
+Production models are augmented at load time with components stored alongside or computed online:
+
+```
+  Model Artifacts (on disk)         Runtime Augmentation (factory)
+  ─────────────────────────         ──────────────────────────────
+  model.json (XGBoost)         +    5-seed ensemble (seeds 42-46)
+  platt.json (calibration)     +    BetaCalibrator (Kull 2017)
+  features.json                +    Venn-ABERS intervals
+                               +    DirichletStacker (ML+BS weights)
+                               +    CatBoostMetaStacker (8 meta-features)
+                               +    MetaLabeler (profitability gate)
+                               +    BorutaSHAPSelector (optional)
+```
+
+## Hyperparameters
+
+### Crypto v6
+
+| Parameter | Value | Notes |
+|-----------|-------|-------|
+| `max_depth` | 5 | Shallow trees for generalization |
+| `gamma` | 0.5 | Pruning threshold |
+| `min_child_weight` | 10 | Conservative leaf splits |
+| `n_features` | 36 | Pruned from 56 original |
+| `val_year` | 2025 | Temporal holdout |
+
+### NFL v3
+
+| Parameter | Value | Notes |
+|-----------|-------|-------|
+| `max_depth` | 6 | Deeper trees (richer feature space) |
+| `learning_rate` | 0.1 | Standard |
+| `n_estimators` | 500 | With early stopping |
+| `subsample` | 0.8 | Row sampling |
+| `colsample_bytree` | 0.8 | Feature sampling |
+| `reg_alpha` | 0.1 | L1 regularization |
+| `reg_lambda` | 1.0 | L2 regularization |
+
+## CLI Access
+
+```bash
+sibyl model list                               # List all registered models
+sibyl model show crypto_v6                     # Full details + metrics
+sibyl model compare crypto_v5 crypto_v6        # Side-by-side comparison
+sibyl model promote crypto_v7 --to-status production   # Promote (auto-demotes old)
+sibyl model scan --models-dir models           # Discover unregistered models
+```
+
+## Training New Models
+
+```bash
+# Crypto
+sibyl train crypto --data-dir data/crypto --val-season 2025
+sibyl train crypto --tune --mlflow --experiment my-exp
+
+# NFL
+sibyl train nfl --seasons 2022,2023,2024 --val-season 2025
+
+# MLB / NHL (not yet in registry — no trained models saved)
+sibyl train mlb --seasons 2022,2023,2024 --val-season 2025
+sibyl train nhl --seasons 2022,2023,2024 --val-season 2025
+```

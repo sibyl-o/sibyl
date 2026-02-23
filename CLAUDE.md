@@ -241,10 +241,10 @@ Dev: pytest, ruff, mypy
 - nflfastR writes R `logical` → PostgreSQL `boolean` (not int) — UNION queries must match types
 - All R scripts use delete-season-then-insert pattern for idempotent loads
 
-## Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D4)
+## Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D6)
 
-- 227 source files (217 Python + 7 R + 3 SQL) + 22 deploy files, ~57.8K LOC src, ~59.0K LOC tests
-- 4017 unit tests + 58 integration tests (all passing, 3 skipped)
+- 227 source files (217 Python + 7 R + 3 SQL) + 20 deploy files, ~61K LOC src, ~59.7K LOC tests
+- 4010 unit tests + 58 integration tests (4065 passing, 3 skipped)
 - Integration tests excluded by default (`addopts`), opt-in via `uv run pytest -m integration`
 - ruff src/ tests/: 0 errors
 - 6 domains: NFL (19 DB tables + 1 view, XGBoost + 5-seed ensemble), Crypto (BS baseline + XGBoost + diverse ensemble (XGB+LGB+CB) + beta calibration + DirichletStacker + MetaLabeler + options-implied 3rd expert, parquet store, EWMA correlation tracker), Economics (rule-based, FRED), MLB (6 DB tables, XGBoost win/spread/total + beta calibration, ~80 features), NHL (5 DB tables, XGBoost win/puck_line/total + beta calibration, ~80+ features, 7 sub-extractors), Weather (bias-corrected GFS, normal CDF, Open-Meteo + NWS APIs)
@@ -275,6 +275,8 @@ Dev: pytest, ruff, mypy
 - Logging infrastructure (D3): structlog centralized config (configure_logging + log_timing), trace ID propagation via contextvars (LiveTrader → TradeLogger), LoggingConfig schema + TOML/env, DuckDB LogQueryEngine (JSONL querying), `sibyl logs` CLI, --log-level/--log-format on `sibyl run` (+31 tests)
 - Domain plugin audit (D4): DomainRegistry routing hardened — try/except per parser in routing loop (one bad parser no longer crashes all routing), parse() fallthrough when can_handle=True but parse=None, model load failure cached as None sentinel (prevents infinite retry), None/empty contract_id guard, exception-safe unload_all/configure_all, status() diagnostics, TTLCache utility (src/sibyl/cache.py) (+38 tests)
 - Wire orphaned research modules (D5): PCA/AE drift detectors loaded from model dirs in factory→RiskManager→FeatureHealthChecker, autoencoder params added to RiskManager.__init__(), crypto trainer gains use_boruta/denoise/compute_pbo flags (BorutaSHAPSelector, SavitzkyGolayDenoiser, CPCVSplitter), ContextualStrategySelector wired into SettlementBus when contextual_bandit.enabled (+17 tests)
+- D5 wire orphaned modules: PCA/AE drift detectors loaded from model dirs, BorutaSHAP/SG-denoiser/CPCV-PBO opt-in flags in crypto trainer, ContextualStrategySelector wired into SettlementBus (+17 tests)
+- D6 risk hierarchy hardening: exception boundaries in RiskManager.check_signal() (fail-closed Layers 1-5, fail-open Layer 6), config validation (__post_init__) for TailRiskConfig/LiquidityConfig/LimitConfig/HealthConfig, single signal copy, sub-results (cvar_result/drift_result) on RiskCheckResult, monotonic clock for health cache TTL, docstring fixes (kill_switch Layer 6→1, feature_health Layer 5→4) (+48 tests)
 - Integrations: MLflow experiment tracking, DuckDB query engine, Prefect workflow orchestration (all optional)
 - Research registry: 38 ML enhancement items tracked (28 implemented, 10 proposed) across 4 priority phases and 9 categories, `sibyl research` CLI
 
@@ -285,5 +287,7 @@ When making code changes, keep these in sync:
 - `~/.claude/projects/-home-dro-rice-sibyl/memory/MEMORY.md` — Sibyl status, test counts, key patterns
 - Serena MCP memories — project_overview, task_completion_checklist, suggested_commands (via `mcp__plugin_serena_serena__*` tools)
 - `README.md` — CLI commands, architecture description, usage examples
+- `research/README.md` — research registry summary (item counts, category/status/dependency graphs, domain coverage, Mermaid knowledge graph) — sync against `research/registry.json`
+- `models/README.md` — model registry summary (version lineage, metrics, feature importance, Mermaid charts) — sync against `models/registry.json`
 
 A `Stop` hook automatically reminds you to check at session end. Run `/sync` for a thorough manual audit.
