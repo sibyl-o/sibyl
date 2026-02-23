@@ -6,6 +6,257 @@
 
 Domain-agnostic prediction market trading system.
 
+## Architecture
+
+Sibyl is a domain-agnostic prediction market trading system supporting multiple prediction domains via a plugin system and multiple exchanges (Kalshi, Polymarket) via an exchange abstraction layer.
+
+### System Overview
+
+```
+┌─────────────────────────────────────────────────────────────────────────┐
+│                           SIBYL TRADING SYSTEM                        │
+│                                                                       │
+│  ┌──────────┐   ┌──────────────┐   ┌──────────┐   ┌──────────────┐   │
+│  │  Market   │──▶│   Domain     │──▶│ Strategy │──▶│    Risk      │   │
+│  │  Scanner  │   │  Registry    │   │  Layer   │   │   Manager    │   │
+│  └──────────┘   └──────────────┘   └──────────┘   └──────┬───────┘   │
+│                        │                                  │           │
+│                        ▼                                  ▼           │
+│               ┌──────────────┐                   ┌──────────────┐    │
+│               │  Prediction  │                   │  Trade       │    │
+│               │  Model       │                   │  Executor    │    │
+│               └──────────────┘                   └──────┬───────┘    │
+│                                                         │            │
+│                                                         ▼            │
+│  ┌──────────┐   ┌──────────────┐   ┌──────────┐   ┌──────────────┐  │
+│  │   PnL    │◀──│   Trade      │◀──│ Drawdown │◀──│  Exchange    │  │
+│  │ Tracker  │   │   Logger     │   │ Monitor  │   │  Client      │  │
+│  └──────────┘   └──────────────┘   └──────────┘   └──────────────┘  │
+│                                                                      │
+│  ┌──────────────────────────────────────────────────────────────┐    │
+│  │                    Online Learning (SettlementBus)            │    │
+│  │  CalibrationTracker ← DriftDetector ← PerModelTracker        │    │
+│  └──────────────────────────────────────────────────────────────┘    │
+└─────────────────────────────────────────────────────────────────────────┘
+```
+
+### Domain Plugin System
+
+Six domains route through a shared plugin architecture. Each domain implements `ContractParser.can_handle()` for contract routing and `PredictionModel.predict()` for probability estimation.
+
+```
+                         Contract ID
+                             │
+                             ▼
+                    ┌─────────────────┐
+                    │ DomainRegistry  │
+                    │ (try each       │
+                    │  parser in      │
+                    │  sequence)      │
+                    └────────┬────────┘
+                             │
+          ┌──────┬───────┬───┴───┬───────┬────────┐
+          ▼      ▼       ▼       ▼       ▼        ▼
+       ┌─────┐┌──────┐┌─────┐┌─────┐┌─────┐┌─────────┐
+       │ NFL ││Crypto││Econ ││ MLB ││ NHL ││ Weather │
+       └──┬──┘└──┬───┘└──┬──┘└──┬──┘└──┬──┘└────┬────┘
+          │      │       │      │      │         │
+          ▼      ▼       ▼      ▼      ▼         ▼
+       XGBoost  XGB+BS  Rule   XGB    XGB     GFS+Bias
+       ensemble  +Diri  based  3-way  3-way   Corrected
+       5-seed   Stacker        model  model   Normal CDF
+```
+
+| Domain | Parser Patterns | Model | Data Source |
+|--------|----------------|-------|------------|
+| NFL | `KXNFL-*`, `KXSB-*` + 8 more | XGBoost 5-seed ensemble (418 features) | nflfastR → PostgreSQL |
+| Crypto | `KXBTC*`, `KXETH*` + Polymarket tokens | XGBoost + Black-Scholes + DirichletStacker (80→36 features) | Binance/Deribit/FRED → Parquet |
+| Economics | `KXCPI*`, `KXGDP*`, `KXRATE*`, `KXPAY*` | Rule-based (17 FRED features) | FRED API |
+| MLB | `KXMLB-*` | XGBoost win/spread/total (~80 features) | MLB Stats API → PostgreSQL |
+| NHL | `KXNHLGAME-*`, `KXNHL-*` | XGBoost win/puck_line/total (~80 features) | NHL Stats API → PostgreSQL |
+| Weather | `KXHIGH-*`, `KXLOW-*`, `KXSNOW-*` | Bias-corrected GFS (normal CDF) | Open-Meteo + NWS APIs |
+
+### Exchange Abstraction
+
+```
+                    MarketClient (ABC)
+                         │
+            ┌────────────┼────────────┐
+            ▼            ▼            ▼
+     ┌────────────┐┌───────────┐┌───────────┐
+     │   Kalshi   ││Polymarket ││  Paper    │
+     │  Client    ││  Client   ││  Client   │
+     │ (RSA-PSS)  ││(HMAC-256) ││ (in-mem)  │
+     └────────────┘└───────────┘└───────────┘
+
+     DualExchangeExecutor ── routes signals by
+     metadata["target_exchange"] to correct client
+```
+
+### Strategy Layer
+
+```
+     ┌──────────────────────────────────────────────┐
+     │          ContextualStrategySelector           │
+     │     (LinUCB contextual bandit, 7-dim ctx)     │
+     │         ↓ falls back to ↓                     │
+     │      ThompsonStrategySelector                 │
+     │     (Beta posterior bandit switching)          │
+     └──────────────────┬───────────────────────────┘
+                        │ selects
+        ┌───────────┬───┴───┬───────────┬───────────┐
+        ▼           ▼       ▼           ▼           ▼
+   Directional   Hybrid  Market     Arbitrage   Longshot
+   Strategy      Strat   Maker     (Stat/X-Exch) Fader
+        │                                           │
+        │  ┌───────────────────────────────────┐    │
+        └──│  SignalEnsembleStrategy            │────┘
+           │  (multi-strategy voting wrapper,   │
+           │   confidence-weighted majority)    │
+           └───────────────────────────────────┘
+```
+
+### Risk Hierarchy (6 Layers)
+
+Every trade signal passes through 6 sequential risk layers. Layers 1-5 fail-closed on exception (block the trade). Layer 6 (DriftGate) fails open (scale-only, safe to skip).
+
+```
+  Signal ──▶ ┌─────────────────────────────┐
+             │ Layer 1: KILL SWITCH        │  Emergency shutdown
+             │   (daily loss, peak DD,     │  ── hard block
+             │    manual kill, equity=0)   │
+             └────────────┬────────────────┘
+                          ▼
+             ┌─────────────────────────────┐
+             │ Layer 2: POSITION LIMITS    │  Size enforcement
+             │   L2a: Single position ≤5%  │  ── block or reduce qty
+             │   L2b: Total exposure ≤25%  │
+             │   L2c: Correlation ≤10%     │
+             │   L2d: Cash reserve ≥50%    │
+             └────────────┬────────────────┘
+                          ▼
+             ┌─────────────────────────────┐
+             │ Layer 3: LIQUIDITY GATE     │  Market quality
+             │   Hard block: spread >15%   │  ── block or scale 0.5x
+             │   Soft scale: spread 8-15%  │
+             │   Depth check: <10 contracts│
+             └────────────┬────────────────┘
+                          ▼
+             ┌─────────────────────────────┐
+             │ Layer 4: FEATURE HEALTH     │  Pipeline integrity
+             │   NaN ratio, zero ratio,    │  ── block if features
+             │   feature count checks      │     are degraded
+             └────────────┬────────────────┘
+                          ▼
+             ┌─────────────────────────────┐
+             │ Layer 5: CVaR GATE (EVT)    │  Tail risk
+             │   GPD fit on daily P&L      │  ── scale 0.5x or block
+             │   Elevated: CVaR > $50      │     based on CVaR level
+             │   Extreme:  CVaR > $100     │
+             └────────────┬────────────────┘
+                          ▼
+             ┌─────────────────────────────┐
+             │ Layer 6: DRIFT GATE         │  Model quality
+             │   ADWIN calibration drift   │  ── scale 0.5x only
+             │   detection (fail-open)     │     (never blocks)
+             └────────────┬────────────────┘
+                          ▼
+                      Approved ──▶ TradeExecutor
+```
+
+### Execution Pipeline
+
+```
+  Approved Signal
+        │
+        ▼
+  ┌──────────────┐     ┌─────────────┐
+  │ TradeExecutor │────▶│ CostModel   │  Slippage + exchange fees
+  │  - maker pos  │     │ (Dynamic:   │  Market impact estimation
+  │  - stale sweep│     │  half-spread │
+  │  - requote   │     │  + linear)   │
+  └──────┬───────┘     └─────────────┘
+         │
+         ├──── Kalshi (single exchange)
+         │
+         └──── DualExchangeExecutor (cross-exchange arb)
+                  │
+            ┌─────┴──────┐
+            ▼            ▼
+        Kalshi       Polymarket
+        Client        Client
+```
+
+### Online Learning Loop
+
+```
+  Settlement Event
+        │
+        ▼
+  ┌──────────────┐
+  │ SettlementBus │──── pub/sub for settlement outcomes
+  └──────┬───────┘
+         │
+    ┌────┼─────────────┬──────────────┬─────────────┐
+    ▼    ▼             ▼              ▼             ▼
+  Bayes  PerModel   Calibration   Thompson    Adaptive
+  Calib  Tracker    Drift         Strategy    Conformal
+  Track  (per-      Detector      Selector    Predictor
+  (Beta  domain     (ADWIN)       (bandit     (online α
+  post.) metrics)       │         update)     adjust)
+                        │
+                        ▼
+                   DriftGate ── scales positions
+                   when calibration has drifted
+```
+
+### Data Flow
+
+```
+  External APIs                    Internal Storage
+  ─────────────                    ────────────────
+  nflfastR        ──▶ PostgreSQL (19 NFL tables + 1 view)
+  MLB Stats API   ──▶ PostgreSQL (6 MLB tables)
+  NHL Stats API   ──▶ PostgreSQL (5 NHL tables)
+  Binance/Deribit ──▶ Parquet (OHLCV, derivatives, IV)
+  FRED API        ──▶ In-memory (9 macro series)
+  Open-Meteo/NWS  ──▶ File cache (per city-date)
+  DeFi Llama      ──▶ In-memory (TVL, yields)
+  Blockchain.com  ──▶ In-memory (on-chain metrics)
+```
+
+### Kelly Sizing Pipeline
+
+```
+  Model Probability
+        │
+        ▼
+  BetaCalibrator (Kull et al. 2017)
+        │
+        ▼
+  Venn-ABERS Intervals [p_lower, p_upper]
+        │
+        ▼
+  Bayesian Kelly (integrate over interval)
+        │
+        ▼
+  Baker-McHale Shrinkage (n_eff=2000)
+        │
+        ▼
+  KL-Divergence Bound (max deviation cap)
+        │
+        ▼
+  BlackLitterman Allocator (cross-domain weights)
+        │
+        ▼
+  EWMA Correlation Scaling (BTC↔ETH, λ=0.94)
+        │
+        ▼
+  Final Position Size (cents)
+```
+
+See [CLAUDE.md](CLAUDE.md) for the complete module map, key classes, and implementation details.
+
 ## Install
 
 ```bash
@@ -112,27 +363,6 @@ sibyl config --show
 sibyl db status
 sibyl version
 ```
-
-## Domains
-
-| Domain | Model | Data Source |
-|--------|-------|------------|
-| NFL | XGBoost ensemble (418 features) | nflfastR → PostgreSQL |
-| Crypto | XGBoost + BS + DirichletStacker (80→36 features) | Binance/Deribit/FRED → Parquet |
-| Economics | Rule-based (17 features) | FRED API |
-| MLB | XGBoost win/spread/total (~80 features) | MLB Stats API → PostgreSQL |
-| NHL | XGBoost win/puck_line/total (~80 features) | NHL Stats API → PostgreSQL |
-| Weather | Bias-corrected GFS (normal CDF) | Open-Meteo + NWS APIs |
-
-## Architecture
-
-Sibyl supports multiple prediction domains via a plugin system, and multiple exchanges (Kalshi, Polymarket) via an exchange abstraction layer.
-
-```
-Contract → DomainRegistry → PredictionModel → Strategy → RiskManager → Exchange
-```
-
-See [CLAUDE.md](CLAUDE.md) for full architecture documentation.
 
 ## Development
 
