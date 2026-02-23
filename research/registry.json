@@ -2975,5 +2975,46 @@
     "implemented_in_session": "F2",
     "benchmark": null,
     "session": "F2 (Settlement zone detection + edge boost for crypto contracts)"
+  },
+  "price-history-tracker": {
+    "title": "Shared Price History Tracker",
+    "category": "execution",
+    "status": "implemented",
+    "priority": 2,
+    "effort": "low",
+    "ev_impact": "moderate",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "src/sibyl/execution/price_history.py",
+        "symbol": "PriceHistoryTracker",
+        "action": "new",
+        "notes": "Per-contract ring buffer of (timestamp, price_cents, volume) with rolling stats (mean, std, z-score, velocity, acceleration)."
+      },
+      {
+        "file": "src/sibyl/execution/live_trader.py",
+        "symbol": "LiveTrader._poll_once",
+        "action": "extend",
+        "notes": "Wired into LiveTrader poll cycle — records price for all contracts each tick"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "economics",
+      "mlb",
+      "nfl",
+      "nhl",
+      "weather"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-23T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": "2026-02-23",
+    "implemented_in_session": "F3",
+    "benchmark": null,
+    "session": "F3 (Per-contract price history with rolling stats, wired into LiveTrader)"
   }
 }
