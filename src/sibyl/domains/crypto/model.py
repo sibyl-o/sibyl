@@ -218,7 +218,8 @@ class CryptoPredictionModel(PredictionModel):
                     self._catboost_stacker = None
 
                 # Load Regime-MOE stacker if available (preferred over global CatBoost)
-                regime_moe_config_path = Path(self._model_dir) / "regime_moe" / "regime_moe_config.json"
+                regime_moe_dir = Path(self._model_dir) / "regime_moe"
+                regime_moe_config_path = regime_moe_dir / "regime_moe_config.json"
                 if regime_moe_config_path.exists():
                     try:
                         from sibyl.learning.regime_moe_stacker import (
@@ -488,7 +489,8 @@ class CryptoPredictionModel(PredictionModel):
         conformal_upper = None
         hmm_regime_val = features.get("hmm_regime")
         regime_int = None
-        if hmm_regime_val is not None and not (isinstance(hmm_regime_val, float) and math.isnan(hmm_regime_val)):
+        is_nan = isinstance(hmm_regime_val, float) and math.isnan(hmm_regime_val)
+        if hmm_regime_val is not None and not is_nan:
             regime_int = int(hmm_regime_val)
         if self._regime_conformal is not None and self._regime_conformal.fitted:
             try:
