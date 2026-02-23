@@ -980,16 +980,7 @@ class DirectionalStrategy(TradingStrategy):
         p = model_prob
         c = price_cents / 100.0
 
-        # Bayesian Kelly when intervals available, else point estimate
-        if prob_lower is not None and prob_upper is not None:
-            kelly_raw = self._bayesian_kelly(prob_lower, prob_upper, c)
-        else:
-            kelly_raw = self._bounded_kelly(p, c)
-
-        if kelly_raw <= 0:
-            return 0
-
-        # Wasserstein-Kelly: DRO sizing replaces point Kelly + cap
+        # Wasserstein-Kelly: DRO sizing uses worst-case probability directly
         if self._config.use_wasserstein_kelly:
             from sibyl.trading.wasserstein_kelly import (
                 estimate_radius,
@@ -1005,8 +996,14 @@ class DirectionalStrategy(TradingStrategy):
                 min_radius=self._config.wasserstein_min_radius,
             )
             kelly_raw = wasserstein_kelly(p, c, radius)
-            if kelly_raw <= 0:
-                return 0
+        elif prob_lower is not None and prob_upper is not None:
+            # Bayesian Kelly when intervals available
+            kelly_raw = self._bayesian_kelly(prob_lower, prob_upper, c)
+        else:
+            kelly_raw = self._bounded_kelly(p, c)
+
+        if kelly_raw <= 0:
+            return 0
 
         # Baker-McHale shrinkage
         edge = abs(p - c)

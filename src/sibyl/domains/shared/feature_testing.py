@@ -69,6 +69,11 @@ def target_permutation_test(
     if len(feature_names) == 0 or X.size == 0:
         raise ValueError("X and features must be non-empty")
 
+    if len(feature_names) != X.shape[1]:
+        raise ValueError(
+            f"feature_names length ({len(feature_names)}) != X columns ({X.shape[1]})"
+        )
+
     rng = np.random.RandomState(random_state)
     n_features = X.shape[1]
 
@@ -76,7 +81,6 @@ def target_permutation_test(
         "n_estimators": 100,
         "max_depth": 4,
         "learning_rate": 0.1,
-        "use_label_encoder": False,
         "eval_metric": "logloss",
         "verbosity": 0,
         "random_state": random_state,
