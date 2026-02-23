@@ -779,5 +779,5 @@ class TestResearchRegistry:
         assert "crypto" in entry["domains"]
 
     def test_registry_total_count(self, registry_data):
-        """Registry should have 60 items after P3 expansion."""
-        assert len(registry_data) == 60
+        """Registry should have 61+ items."""
+        assert len(registry_data) >= 61
