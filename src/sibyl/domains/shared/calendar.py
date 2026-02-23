@@ -1,7 +1,8 @@
 """Economic event calendar for prediction features.
 
-Static FOMC and CPI release dates for 2024-2027.  These are published
-in advance by the Federal Reserve and BLS respectively.
+Static FOMC, CPI, Jobs Report, and GDP release dates for 2024-2027.
+These are published in advance by the Federal Reserve, BLS, and BEA
+respectively.
 
 Shared across domains (crypto, economics) that use event-proximity
 features for prediction.
@@ -11,7 +12,13 @@ Usage:
         days_until_next_fomc,
         hours_since_last_fomc,
         days_until_next_cpi,
+        days_until_next_jobs,
+        days_until_next_gdp,
         is_fomc_week,
+        FOMC_DATES,
+        CPI_DATES,
+        JOBS_DATES,
+        GDP_DATES,
     )
     dt = datetime(2025, 3, 18, 14, 0, tzinfo=UTC)
     days_until_next_fomc(dt)  # 0 (FOMC day)
@@ -161,5 +168,115 @@ def days_until_next_cpi(dt: datetime) -> int:
     for cpi in _CPI_DATES:
         if cpi > dt:
             delta = (cpi - dt).total_seconds() / 86400.0
+            return min(int(delta), _MAX_DAYS)
+    return _MAX_DAYS
+
+
+# Jobs Report / Non-Farm Payroll dates (first Friday of month, 8:30 AM ET).
+# 8:30 AM ET = 13:30 UTC in winter (EST), 12:30 UTC in summer (EDT).
+# Source: https://www.bls.gov/schedule/news_release/empsit.htm
+_JOBS_DATES: list[datetime] = [
+    # 2024
+    datetime(2024, 1, 5, 13, 30, tzinfo=UTC),
+    datetime(2024, 2, 2, 13, 30, tzinfo=UTC),
+    datetime(2024, 3, 8, 13, 30, tzinfo=UTC),
+    datetime(2024, 4, 5, 12, 30, tzinfo=UTC),
+    datetime(2024, 5, 3, 12, 30, tzinfo=UTC),
+    datetime(2024, 6, 7, 12, 30, tzinfo=UTC),
+    datetime(2024, 7, 5, 12, 30, tzinfo=UTC),
+    datetime(2024, 8, 2, 12, 30, tzinfo=UTC),
+    datetime(2024, 9, 6, 12, 30, tzinfo=UTC),
+    datetime(2024, 10, 4, 12, 30, tzinfo=UTC),
+    datetime(2024, 11, 1, 12, 30, tzinfo=UTC),
+    datetime(2024, 12, 6, 13, 30, tzinfo=UTC),
+    # 2025
+    datetime(2025, 1, 10, 13, 30, tzinfo=UTC),
+    datetime(2025, 2, 7, 13, 30, tzinfo=UTC),
+    datetime(2025, 3, 7, 13, 30, tzinfo=UTC),
+    datetime(2025, 4, 4, 12, 30, tzinfo=UTC),
+    datetime(2025, 5, 2, 12, 30, tzinfo=UTC),
+    datetime(2025, 6, 6, 12, 30, tzinfo=UTC),
+    datetime(2025, 7, 3, 12, 30, tzinfo=UTC),
+    datetime(2025, 8, 1, 12, 30, tzinfo=UTC),
+    datetime(2025, 9, 5, 12, 30, tzinfo=UTC),
+    datetime(2025, 10, 3, 12, 30, tzinfo=UTC),
+    datetime(2025, 11, 7, 13, 30, tzinfo=UTC),
+    datetime(2025, 12, 5, 13, 30, tzinfo=UTC),
+    # 2026
+    datetime(2026, 1, 9, 13, 30, tzinfo=UTC),
+    datetime(2026, 2, 6, 13, 30, tzinfo=UTC),
+    datetime(2026, 3, 6, 13, 30, tzinfo=UTC),
+    datetime(2026, 4, 3, 12, 30, tzinfo=UTC),
+    datetime(2026, 5, 1, 12, 30, tzinfo=UTC),
+    datetime(2026, 6, 5, 12, 30, tzinfo=UTC),
+    datetime(2026, 7, 2, 12, 30, tzinfo=UTC),
+    datetime(2026, 8, 7, 12, 30, tzinfo=UTC),
+    datetime(2026, 9, 4, 12, 30, tzinfo=UTC),
+    datetime(2026, 10, 2, 12, 30, tzinfo=UTC),
+    datetime(2026, 11, 6, 13, 30, tzinfo=UTC),
+    datetime(2026, 12, 4, 13, 30, tzinfo=UTC),
+    # 2027 (estimated — update when BLS publishes)
+    datetime(2027, 1, 8, 13, 30, tzinfo=UTC),
+    datetime(2027, 2, 5, 13, 30, tzinfo=UTC),
+    datetime(2027, 3, 5, 13, 30, tzinfo=UTC),
+    datetime(2027, 4, 2, 12, 30, tzinfo=UTC),
+    datetime(2027, 5, 7, 12, 30, tzinfo=UTC),
+    datetime(2027, 6, 4, 12, 30, tzinfo=UTC),
+    datetime(2027, 7, 2, 12, 30, tzinfo=UTC),
+    datetime(2027, 8, 6, 12, 30, tzinfo=UTC),
+    datetime(2027, 9, 3, 12, 30, tzinfo=UTC),
+    datetime(2027, 10, 1, 12, 30, tzinfo=UTC),
+    datetime(2027, 11, 5, 13, 30, tzinfo=UTC),
+    datetime(2027, 12, 3, 13, 30, tzinfo=UTC),
+]
+
+# GDP Advance Estimate release dates (8:30 AM ET, ~last week of month
+# following quarter end: Jan, Apr, Jul, Oct).
+# 8:30 AM ET = 13:30 UTC in winter (EST), 12:30 UTC in summer (EDT).
+# Source: https://www.bea.gov/news/schedule
+_GDP_DATES: list[datetime] = [
+    # 2024
+    datetime(2024, 1, 25, 13, 30, tzinfo=UTC),  # Q4 2023 advance
+    datetime(2024, 4, 25, 12, 30, tzinfo=UTC),  # Q1 2024 advance
+    datetime(2024, 7, 25, 12, 30, tzinfo=UTC),  # Q2 2024 advance
+    datetime(2024, 10, 30, 12, 30, tzinfo=UTC),  # Q3 2024 advance
+    # 2025
+    datetime(2025, 1, 30, 13, 30, tzinfo=UTC),  # Q4 2024 advance
+    datetime(2025, 4, 30, 12, 30, tzinfo=UTC),  # Q1 2025 advance
+    datetime(2025, 7, 30, 12, 30, tzinfo=UTC),  # Q2 2025 advance
+    datetime(2025, 10, 29, 12, 30, tzinfo=UTC),  # Q3 2025 advance
+    # 2026
+    datetime(2026, 1, 29, 13, 30, tzinfo=UTC),  # Q4 2025 advance
+    datetime(2026, 4, 29, 12, 30, tzinfo=UTC),  # Q1 2026 advance
+    datetime(2026, 7, 29, 12, 30, tzinfo=UTC),  # Q2 2026 advance
+    datetime(2026, 10, 28, 12, 30, tzinfo=UTC),  # Q3 2026 advance
+    # 2027 (estimated — update when BEA publishes)
+    datetime(2027, 1, 28, 13, 30, tzinfo=UTC),  # Q4 2026 advance
+    datetime(2027, 4, 28, 12, 30, tzinfo=UTC),  # Q1 2027 advance
+    datetime(2027, 7, 28, 12, 30, tzinfo=UTC),  # Q2 2027 advance
+    datetime(2027, 10, 27, 12, 30, tzinfo=UTC),  # Q3 2027 advance
+]
+
+# Public aliases for use by EventCalendar and external consumers
+FOMC_DATES: list[datetime] = _FOMC_DATES
+CPI_DATES: list[datetime] = _CPI_DATES
+JOBS_DATES: list[datetime] = _JOBS_DATES
+GDP_DATES: list[datetime] = _GDP_DATES
+
+
+def days_until_next_jobs(dt: datetime) -> int:
+    """Days until the next Jobs Report (Non-Farm Payroll).  Capped at 30."""
+    for jobs in _JOBS_DATES:
+        if jobs > dt:
+            delta = (jobs - dt).total_seconds() / 86400.0
+            return min(int(delta), _MAX_DAYS)
+    return _MAX_DAYS
+
+
+def days_until_next_gdp(dt: datetime) -> int:
+    """Days until the next GDP advance release.  Capped at 30."""
+    for gdp in _GDP_DATES:
+        if gdp > dt:
+            delta = (gdp - dt).total_seconds() / 86400.0
             return min(int(delta), _MAX_DAYS)
     return _MAX_DAYS
