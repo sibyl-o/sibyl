@@ -1,32 +1,47 @@
 # Session Handoff
 
-## Last Completed: E4 — Phase 4a+4b Regime-MOE Stacker + Regime-Aware Conformal (2026-02-23)
+## Last Completed: F1+F2 — Strategy Gap Closure: Mean-Reversion + Settlement Rules (2026-02-23)
 
 ### What was built
-Per-regime CatBoost meta-stacker ensemble and per-regime conformal prediction, replacing single global stacker/conformal with regime-routed specialists.
 
-### Changes
-1. **`src/sibyl/learning/regime_moe_stacker.py`** (NEW, ~275 LOC) — `RegimeMOEStacker` + `RegimeMOEConfig`: 3 per-regime CatBoost stackers (7 features, hmm_regime excluded) + 1 global fallback (8 features). Routes by hmm_regime; NaN/unknown→global. Min 20 samples per regime. Save/load via directory with per-stacker .cbm files.
-2. **`src/sibyl/learning/conformal_prediction.py`** (+212 LOC) — `RegimeConformalPredictor` + `RegimeConformalConfig`: per-regime AdaptiveConformalPredictors (bear α=0.15 wider, neutral α=0.10, bull α=0.05 tighter) + global SplitConformalPredictor fallback. Save/load JSON.
-3. **`src/sibyl/learning/catboost_stacker.py`** — Made `feature_names` configurable (backwards compatible, defaults to 8-feature list). Per-regime stackers pass 7-feature list.
-4. **`src/sibyl/domains/crypto/trainer.py`** (+190 LOC) — `_compute_regime_labels()` (GaussianHMM on ret_1d, states sorted by mean return: bear=0/neutral=1/bull=2), `_fit_regime_moe_stacker()`, `_fit_regime_conformal()`, `use_regime_moe`/`use_regime_conformal` params on `train()`, save both artifacts.
-5. **`src/sibyl/domains/crypto/model.py`** (+82 LOC) — Load regime_moe + regime_conformal in `load()`, route in `predict_full()` (Regime-MOE > global CatBoost > Dirichlet, regime-conformal > global conformal).
-6. **`src/sibyl/cli/__init__.py`** — `--regime-moe` and `--regime-conformal` typer.Option flags on train command.
-7. **Tests** (4 new files, +34 tests): test_regime_moe_stacker.py (10), test_regime_conformal.py (11), test_regime_moe_training.py (6), test_catboost_stacker.py (+4), test_model.py (+3).
+**F1: MeanReversionStrategy** — Standalone TradingStrategy that fades probability overshoots using Bollinger-band Z-scores.
+1. **`src/sibyl/trading/mean_reversion.py`** (NEW, ~280 LOC) — `MeanReversionStrategy(TradingStrategy)` + `MeanReversionConfig(StrategyConfig)`: per-contract deque ring buffer (configurable lookback=50), Z-score entry/exit triggers (|z|>2.0 entry, |z|<0.5 exit), velocity filter (only trade when price decelerating), time decay (scale size by days-to-expiry), cold-start protection (min_observations=20), exit signals for open positions.
+2. **`src/sibyl/markets/base.py`** — Added `expiration: datetime | None = None` field to `MarketData` dataclass.
+3. **`src/sibyl/config/schema.py`** — Added `MeanReversionStrategyConfig` + `mean_reversion` field on `StrategyConfigs`.
+4. **`src/sibyl/cli/factory.py`** — Added `mean_reversion` case in `create_strategy()`, added to candidate strategy list.
+5. **`src/sibyl/trading/__init__.py`** — Lazy imports for `MeanReversionConfig`/`MeanReversionStrategy`.
+6. **`research/registry.json`** — Added `mean-reversion-strategy` (status: implemented).
+7. **Tests**: 41 tests in `tests/unit/trading/test_mean_reversion.py`.
+
+**F2: SettlementRuleEngine** — Timezone-aware settlement zone detection with edge boost for high-confidence near-settlement crypto trades.
+1. **`src/sibyl/domains/crypto/settlement_rules.py`** (NEW, ~225 LOC) — `SettlementRuleEngine` + `SettlementWindow` dataclass: parses Kalshi crypto contract IDs (both numeric and alpha formats), computes settlement time in ET (DST-correct via zoneinfo), `is_in_settlement_zone()`, `hours_to_settlement()`, `settlement_edge_boost()` (linear interpolation [1.0, 1.5] for confidence>0.7).
+2. **`src/sibyl/trading/directional.py`** — Added `use_settlement_boost`, `settlement_zone_hours`, `settlement_edge_boost` fields to `DirectionalConfig`. Wired settlement boost logic after options-divergence block in `on_market_data()`.
+3. **`src/sibyl/config/schema.py`** — Added 3 settlement fields to `DirectionalStrategyConfig`.
+4. **`src/sibyl/cli/factory.py`** — Wired settlement config fields into `DirectionalConfig`.
+5. **`research/registry.json`** — Added `settlement-rules-engine` (status: implemented).
+6. **Tests**: 41 tests in `tests/unit/domains/crypto/test_settlement_rules.py`, 13 tests in `tests/unit/trading/test_directional_settlement.py`.
+
+### Also included (from P3/Phase 5 worktree, merged same session)
+- 6 new P3 modules (adverse selection, alpha decay, expiry scaler, VPIN gate, microarb, sample weights)
+- Polymarket wash discount in LiquidityGate
+- ExpiryGammaScaler + VPIN gate wired into strategy/risk layers
+- Sample uniqueness in crypto trainer + CLI
+- 8 registry items marked implemented (39→47/62)
 
 ### Verification
-- 4354 unit tests pass, 50 deselected (integration)
+- 4568 unit tests pass, 50 deselected (integration)
 - ruff: 0 errors
-- 235 source files (225 Python + 7 R + 3 SQL) + 27 deploy files
+- ~243 source files + 25 deploy files
 
 ### Current state
-- Branch: `main` (merged from `feature/regime-moe-conformal`, worktree cleaned up)
-- 4354 unit tests + 50 integration (all passing)
-- 235 source files + 27 deploy files
-- Research registry: 31/60 implemented, 29 proposed
+- Branch: `main` (feature/f1-f2-strategy-gap merged, branch deleted)
+- 4568 unit tests + 50 integration (all passing)
+- Research registry: 62 items (48 implemented, 14 proposed)
 - Trained models: NFL v3 (production), Crypto v6 (production), Crypto v7 (experimental A/B)
 
-### Natural next steps (from improvement roadmap)
-- **Phase 1**: Settlement analysis after 48-72h soak (compare v6 vs v7 Brier/ECE/edge)
-- **Phase 4b**: Automated alpha decay detection
-- **Train with regime-MOE**: `sibyl train crypto --regime-moe --regime-conformal` to test new ensemble
+### Natural next steps (F-series roadmap)
+- **F3**: PriceHistoryTracker — shared per-contract price history service wired into LiveTrader
+- **F4**: EventEngine — transform FOMC/CPI calendar into active event-triggering system
+- **F5**: CryptoSentimentFetcher — sentiment data sources + 5 new features
+- **F6**: VPIN toxicity gate + alpha decay monitor (partially done via P3)
+- **F7**: WebSocket streaming integration

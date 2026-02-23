@@ -35,7 +35,9 @@ def check_signal(
 ```
 
 ### Layer Ordering (Lines 215-345)
-The method runs 6 layers sequentially, short-circuiting on first block (unless audit_mode=True):
+The method runs 6 layers (+ opt-in VPIN Layer 2.5) sequentially, short-circuiting on first block (unless audit_mode=True).
+**Note (E5)**: VPIN gate inserted between Layer 2 (PositionLimits) and Layer 3 (LiquidityGate), enabled via `enforce_vpin_gate=True` + VPINEstimator instance.
+Layer order:
 
 1. **KillSwitch** (lines 228-237)
    - Checks equity >= minimum threshold

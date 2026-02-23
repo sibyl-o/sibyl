@@ -4,7 +4,7 @@
 
 ## Strategy Hierarchy
 
-- `TradingStrategy` (ABC) → `DirectionalStrategy`, `MarketMaker`, `HybridStrategy`, `ArbitrageStrategy`, `StatArbStrategy`, `CrossExchangeArbStrategy`, `LongshotFaderStrategy`
+- `TradingStrategy` (ABC) → `DirectionalStrategy`, `MarketMaker`, `HybridStrategy`, `ArbitrageStrategy`, `StatArbStrategy`, `CrossExchangeArbStrategy`, `LongshotFaderStrategy`, `MeanReversionStrategy`, `IntraMarketMicroArbStrategy`
 - `SignalEnsembleStrategy` — multi-strategy voting wrapper: wraps N child strategies, runs in parallel, combines via confidence-weighted majority vote, agreement filtering as alpha source
 - `EnsembleConfig` — min_agreement (strict majority), combination_method (confidence/equal weighted), require_unanimous_edge
 - `ThompsonStrategySelector` — multi-armed bandit strategy switching via Beta posteriors, SettlementBus subscriber, save/load JSON state
@@ -15,6 +15,9 @@
 - `LongshotFaderConfig` — threshold_cents, skip_zone, category_multipliers, half-Kelly config
 - `BlackLittermanAllocator` — cross-domain capital allocation: 6×6 domain covariance, equilibrium from PerModelTracker or equal-weighted, views from signal edges, weights constrained [0.05, 0.60]
 - `PortfolioConfig` — BL allocator config: risk_aversion=2.5, tau=0.05, min_weight=0.05, max_weight=0.60, equilibrium_method="equal"
+- `MeanReversionStrategy` — Bollinger-band Z-score mean-reversion: per-contract deque ring buffer (lookback=50), Z-score entry/exit (|z|>2.0 entry, |z|<0.5 exit), velocity deceleration filter, time decay, cold-start protection (min_observations=20)
+- `MeanReversionConfig` — lookback_periods, z_entry_threshold, z_exit_threshold, min_observations, use_velocity_filter, use_time_decay
+- `IntraMarketMicroArbStrategy` — detects YES+NO < $1 mispricing within single contracts, emits paired buy signals
 
 ## Exchange & Execution
 
@@ -73,11 +76,14 @@
 
 ## Risk Hierarchy
 
-- `RiskManager.check_signal()` — gates ALL signals through 6-layer risk hierarchy: KillSwitch → PositionLimits → LiquidityGate → FeatureHealth → CVaRGate → DriftGate
+- `RiskManager.check_signal()` — gates ALL signals through 6-layer risk hierarchy: KillSwitch → PositionLimits → [VPIN] → LiquidityGate → FeatureHealth → CVaRGate → DriftGate
 - `LiquidityGate` — pre-trade risk layer: hard-block on wide spreads (>15%) or thin books (<10 contracts), soft-scale (0.5x) on moderate spreads (8-15%)
 - `TailRiskEstimator` — EVT-based tail risk: fits GPD to daily P&L losses via POT method (scipy.stats.genpareto MLE), computes VaR/CVaR at configurable confidence levels
 - `CVaRGate` — risk Layer 5: scales 0.5x when CVaR elevated (>$50), blocks when extreme (>$100), cold start pass-through
 - `TailRiskConfig` — cvar_confidence=0.95, threshold_quantile=0.90, min_observations=30, window_days=60, elevated/extreme thresholds
+- `VPINEstimator` — Volume-Synchronized Probability of Informed Trading: bucket-based order flow toxicity from trade imbalance, configurable n_buckets and lookback
+- `VPINGate` — opt-in risk Layer 2.5 (between PositionLimits and LiquidityGate): blocks when VPIN > threshold, scales when elevated
+- `ExpiryGammaScaler` — linear ramp that scales position size near contract expiry (gamma increases as theta decays), opt-in via DirectionalStrategy
 
 ## Online Learning
 
@@ -114,6 +120,7 @@
 - `PermutationResult` / `target_permutation_test()` — null-distribution feature importance test: trains XGBoost on permuted targets, computes per-feature p-values, filters noise features with statistical significance
 - `FractionalDifferentiator` — De Prado AFML Ch.5: ADF grid search for min d per feature achieving stationarity, fit/transform/save/load, training-time only application (tree splits generalize to raw features)
 - `OptionsImpliedCalculator` — 3-method probability extraction from Deribit options chains: vertical spread (Moontower), Z-score (BS normal CDF), touch probability (2×|delta|), weighted consensus
+- `compute_uniqueness` / `sequential_bootstrap` — De Prado AFML Ch.4 sample uniqueness weights: average uniqueness per observation via concurrent label overlap, sequential bootstrap for IID sampling from dependent data
 
 ## Kelly Sizing
 
@@ -121,7 +128,7 @@
 
 ## Monitoring
 
-- `ResearchRegistry` — JSON-backed ML research tracker (60 items across 12 categories, dependency graph, benchmarks)
+- `ResearchRegistry` — JSON-backed ML research tracker (62 items across 13 categories, dependency graph, benchmarks)
 - `ResearchEntry` — dataclass: item_id, status lifecycle, code_targets, papers, benchmark results
 - `CalibrationAuditor` — unified calibration diagnostics: Brier decomposition (Murphy 1973: reliability + resolution + uncertainty), per-bucket regime classification, ECE, rich console report, JSON export for regime gate
 - `CalibrationAuditResult` — dataclass: per-bucket BucketStats, BrierDecomposition, regime_map, ECE, Brier score
@@ -131,3 +138,6 @@
 - `MonitorConfig` — schema for monitor settings: thresholds (min_trades, win_rate, edge), adjustment step sizes, TOML-loadable
 - `FeaturePSIMonitor` — per-feature Population Stability Index drift monitoring: percentile-based binning (10 bins), streaming (rolling deque) and batch check modes, save/load .npz reference distributions, informational only (no signal blocking)
 - `FeaturePSI` / `PSIDriftResult` — per-feature PSI result (psi, status, bin_details) and aggregate result (is_drifting, feature_results, top_drifting())
+- `AdverseSelectionAnalyzer` — post-fill mid-price movement analysis: DuckDB-backed, detects adverse selection via signed fill-to-midpoint movement
+- `AlphaDecayAnalyzer` — signal edge half-life tracking: DuckDB-backed, measures how quickly edge decays after signal generation
+- `SettlementRuleEngine` — timezone-aware settlement zone detection for Kalshi crypto contracts (DST-correct via zoneinfo), `settlement_edge_boost()` linear interpolation for high-confidence near-settlement trades

@@ -1,14 +1,14 @@
 # Research Registry Summary
 
-High-level overview of Sibyl's ML research registry: 60 tracked enhancement items across 12 categories, backed by academic papers and mapped to specific code targets.
+High-level overview of Sibyl's ML research registry: 62 tracked enhancement items across 13 categories, backed by academic papers and mapped to specific code targets.
 
 ## Status at a Glance
 
 ```
-  31 Implemented  ████████████████████░░░░░░░░░░░░░░░░░░░  52%
-  29 Proposed     ████████████████████░░░░░░░░░░░░░░░░░░░  48%
+  48 Implemented  ████████████████████████████████░░░░░░░  77%
+  14 Proposed     ██████████░░░░░░░░░░░░░░░░░░░░░░░░░░░░  23%
   ─────────────────────────────────────────────────────────
-  60 Total Items   across 12 categories, 4 priority phases
+  62 Total Items   across 13 categories, 4 priority phases
 ```
 
 ## How It All Fits Together
@@ -112,35 +112,32 @@ Items are organized into 4 priority phases. Higher priority = foundational infra
                                    │
                                    ▼
   ┌─────────────────────────────────────────────────────────────────────┐
-  │ P3: EXTENDED CAPABILITIES (27 items)        4 impl / 23 proposed   │
+  │ P3: EXTENDED CAPABILITIES (27 items)       17 impl / 10 proposed   │
   │─────────────────────────────────────────────────────────────────────│
   │ IMPLEMENTED:                                                        │
-  │   drift-detection      wasserstein-kelly     target-permutation     │
-  │   shap-drift                                                        │
-  │ PROPOSED (Tier 1 — low effort):                                     │
-  │   sequential-bootstrap  sample-uniqueness     regime-kelly-fraction  │
-  │   vpin-toxicity-gate    alpha-decay-monitor   adverse-selection-cost │
-  │   expiry-gamma-scaler   options-divergence    intra-market-microarb  │
-  │   polymarket-wash-discount                                          │
-  │ PROPOSED (Tier 2 — medium effort):                                  │
-  │   fractional-diff       per-feature-psi-drift  volume-dollar-bars   │
-  │   dynamic-pot-evt       regime-weighted-conformal                    │
+  │   drift-detection        wasserstein-kelly     target-permutation   │
+  │   shap-drift             sequential-bootstrap  sample-uniqueness    │
+  │   regime-kelly-fraction  vpin-toxicity-gate    alpha-decay-monitor  │
+  │   adverse-selection-cost expiry-gamma-scaler   options-divergence   │
+  │   intra-market-microarb  polymarket-wash-discount                   │
+  │   fractional-diff        per-feature-psi-drift regime-moe           │
+  │ PROPOSED (remaining):                                               │
+  │   volume-dollar-bars    dynamic-pot-evt        regime-weighted-conf  │
   │   lascal-label-shift    covariance-denoising   vol-surface-fitting  │
-  │ PROPOSED (existing):                                                │
-  │   stacking-ensemble     tabpfn-ensemble        regime-moe           │
-  │   tail-gan              drawdown-prediction                         │
+  │   stacking-ensemble     tabpfn-ensemble        tail-gan             │
+  │   drawdown-prediction                                               │
   └─────────────────────────────────────────────────────────────────────┘
                                    │
                                    ▼
   ┌─────────────────────────────────────────────────────────────────────┐
-  │ P4: FRONTIER RESEARCH (8 items)            2 impl / 6 proposed     │
+  │ P4: FRONTIER RESEARCH (8 items)            4 impl / 4 proposed     │
   │─────────────────────────────────────────────────────────────────────│
   │ IMPLEMENTED:                                                        │
   │   meta-labeling          contextual-bandits                         │
+  │   entropy-features       regime-weighted-conformal                  │
   │ PROPOSED:                                                           │
   │   ppo-strategy-tuning    tft-crypto           cusum-structural-brea │
   │   implementation-shortfall                    propagator-impact     │
-  │   entropy-features                                                  │
   └─────────────────────────────────────────────────────────────────────┘
 ```
 

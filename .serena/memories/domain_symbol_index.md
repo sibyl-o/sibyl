@@ -42,6 +42,9 @@ Quick-reference for navigating the Sibyl codebase. All paths relative to `src/si
 | `CryptoPriceService` | `domains/crypto/data/price_service.py` | Rolling OHLCV cache, interval-aware cooldown |
 | Data schemas | `domains/crypto/data/schema.py` | `FearGreedPoint`, etc. |
 | Calendar (re-export) | `domains/crypto/data/calendar.py` | Re-exports from `domains/shared/calendar` |
+| `SettlementRuleEngine` | `domains/crypto/settlement_rules.py` | Timezone-aware settlement zone detection, edge boost |
+| `FractionalDifferentiator` | `domains/crypto/features/frac_diff.py` | De Prado AFML Ch.5, ADF grid search (training-time) |
+| `OptionsImpliedCalculator` | `domains/crypto/options_implied.py` | Vertical spread + Z-score + touch prob (3rd DirichletStacker expert) |
 
 ## Economics Domain (`domains/economics/`)
 
@@ -114,6 +117,18 @@ Quick-reference for navigating the Sibyl codebase. All paths relative to `src/si
 | `VennAbersCalibrator` | `learning/venn_abers.py` | Conformal prediction intervals [p_lower, p_upper] via PAVA |
 | `PCADriftDetector` | `learning/feature_drift.py` | Feature distribution shift via SVD reconstruction error |
 | `DirichletStacker` | `learning/dirichlet_stacker.py` | Responsibility-weighted ML+BS combination, online weight updates via settlement bus |
+| `CatBoostMetaStacker` | `learning/catboost_stacker.py` | Non-linear 8-feature meta-stacker, configurable feature_names |
+| `RegimeMOEStacker` | `learning/regime_moe_stacker.py` | Per-regime CatBoost specialists (3×7 features + global 8 features) |
+| `RegimeConformalPredictor` | `learning/conformal_prediction.py` | Per-regime adaptive conformal (bear/neutral/bull alpha) |
+| `SplitConformalPredictor` | `learning/conformal_prediction.py` | Finite-sample conformal intervals |
+| `AdaptiveConformalPredictor` | `learning/conformal_prediction.py` | Online alpha adjustment |
+| `AutoencoderDriftDetector` | `learning/autoencoder_drift.py` | Pure-numpy autoencoder OOD detection |
+| `MetaLabeler` | `learning/meta_labeler.py` | 2nd-level XGBoost P(trade profitable) |
+| `BaseLearner` | `learning/ensemble_base.py` | Unified XGB/LGB/CB interface |
+| `HMMRegimeDetector` | `learning/hmm_regime.py` | 3-state Gaussian HMM (bull/neutral/bear) |
+| `BorutaSHAPSelector` | `learning/boruta_shap.py` | Shadow feature permutation selection |
+| `BetaCalibrator` | `learning/beta_calibrator.py` | 3-param Kull et al. 2017 calibration |
+| `compute_uniqueness` | `learning/sample_weights.py` | De Prado AFML Ch.4 uniqueness + sequential bootstrap |
 
 ## Trading (`trading/`) — Additional
 
@@ -130,6 +145,13 @@ Quick-reference for navigating the Sibyl codebase. All paths relative to `src/si
 | `SHAPMonitor` | `monitoring/shap_monitor.py` | Per-feature KS test on SHAP value distributions for drift detection |
 | `SHAPDriftResult` | `monitoring/shap_monitor.py` | Dataclass: drifted_features, feature_details, has_drift property |
 | `SHAPFeatureDrift` | `monitoring/shap_monitor.py` | Per-feature drift details: ks_statistic, p_value, mean_shift |
+| `FeaturePSIMonitor` | `monitoring/psi_monitor.py` | Per-feature PSI drift detection, percentile binning |
+| `AdverseSelectionAnalyzer` | `monitoring/adverse_selection.py` | Post-fill mid-price movement analysis (DuckDB) |
+| `AlphaDecayAnalyzer` | `monitoring/alpha_decay.py` | Signal edge half-life tracking (DuckDB) |
+| `PaperMonitorEngine` | `monitoring/paper_monitor.py` | Autonomous collect→evaluate→execute cycle |
+| `ConfigAdjuster` | `monitoring/config_adjuster.py` | JSON override sidecar for parameter tuning |
+| `LogQueryEngine` | `monitoring/log_query.py` | DuckDB JSONL querying |
+| `CalibrationAuditor` | `monitoring/calibration_audit.py` | Brier decomposition, regime classification |
 
 ## Trading Strategies (`trading/`)
 
@@ -143,6 +165,14 @@ Quick-reference for navigating the Sibyl codebase. All paths relative to `src/si
 | `StatArbStrategy` | `trading/stat_arb.py` | Statistical arbitrage |
 | `Signal` | `trading/signal.py` | Signal dataclass with metadata dict |
 | `ClaudeSignalValidator` | `trading/claude_signal_validator.py` | Optional AI signal review |
+| `CrossExchangeArbStrategy` | `trading/cross_exchange_arb.py` | Kalshi↔Polymarket arb |
+| `LongshotFaderStrategy` | `trading/longshot_fader.py` | Favorite-longshot bias fading |
+| `SignalEnsembleStrategy` | `trading/signal_ensemble.py` | Multi-strategy voting |
+| `MeanReversionStrategy` | `trading/mean_reversion.py` | Bollinger Z-score mean reversion |
+| `IntraMarketMicroArbStrategy` | `trading/microarb.py` | YES+NO < $1 detection |
+| `ThompsonStrategySelector` | `trading/thompson_selector.py` | Beta-posterior bandit |
+| `ContextualStrategySelector` | `trading/contextual_selector.py` | LinUCB contextual bandit |
+| `BlackLittermanAllocator` | `trading/portfolio_allocator.py` | Cross-domain capital allocation |
 
 ## Risk Management (`risk/`)
 
@@ -153,6 +183,11 @@ Quick-reference for navigating the Sibyl codebase. All paths relative to `src/si
 | `DrawdownMonitor` | `risk/drawdown_monitor.py` |
 | `PositionLimits` | `risk/position_limits.py` |
 | `FeatureHealthChecker` | `risk/feature_health.py` (+ optional PCADriftDetector integration) |
+| `TailRiskEstimator` + `CVaRGate` | `risk/tail_risk.py` | EVT-GPD tail risk (Layer 5) |
+| `LiquidityGate` | `risk/liquidity_gate.py` | Spread/depth gate (Layer 3), Polymarket wash discount |
+| `DriftGate` | `risk/drift_gate.py` | Calibration drift gate (Layer 6) |
+| `VPINEstimator` + `VPINGate` | `risk/vpin_gate.py` | Order flow toxicity (Layer 2.5, opt-in) |
+| `ExpiryGammaScaler` | `risk/expiry_scaler.py` | Linear ramp near expiry |
 
 ## Execution (`execution/`)
 

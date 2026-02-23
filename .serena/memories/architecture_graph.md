@@ -7,7 +7,7 @@
 | `DomainPlugin` | `NFLDomainPlugin`, `CryptoDomainPlugin`, `EconomicsDomainPlugin`, `MLBDomainPlugin`, `NHLDomainPlugin`, `WeatherDomainPlugin` | `domains/base.py` → `domains/{nfl,crypto,economics,mlb,nhl,weather}/plugin.py` |
 | `ContractParser` | `NFLContractParser`, `CryptoContractParser`, `EconomicsContractParser`, `MLBContractParser`, `NHLContractParser`, `WeatherContractParser` | `domains/base.py` → `domains/{nfl,crypto,economics,mlb,nhl,weather}/parser.py` |
 | `PredictionModel` | `NFLPredictionModel`, `NFLFuturesModel`, `CryptoPredictionModel`, `EconomicsPredictionModel`, `MLBPredictionModel`, `NHLPredictionModel`, `WeatherPredictionModel` | `domains/base.py` → `domains/{nfl,crypto,economics,mlb,nhl,weather}/model.py` + `nfl/futures/model.py` |
-| `TradingStrategy` | `DirectionalStrategy`, `MarketMaker`, `HybridStrategy`, `ArbitrageStrategy`, `StatArbStrategy`, `CrossExchangeArbStrategy`, `LongshotFaderStrategy`, `SignalEnsembleStrategy` | `trading/strategy.py` → `trading/{directional,market_maker,hybrid,arbitrage,stat_arb,cross_exchange_arb,longshot_fader,signal_ensemble}.py` |
+| `TradingStrategy` | `DirectionalStrategy`, `MarketMaker`, `HybridStrategy`, `ArbitrageStrategy`, `StatArbStrategy`, `CrossExchangeArbStrategy`, `LongshotFaderStrategy`, `SignalEnsembleStrategy`, `MeanReversionStrategy`, `IntraMarketMicroArbStrategy` | `trading/strategy.py` → `trading/{directional,market_maker,hybrid,arbitrage,stat_arb,cross_exchange_arb,longshot_fader,signal_ensemble,mean_reversion,microarb}.py` |
 | `MarketClient` | `KalshiClient`, `PolymarketClient`, `PaperMarketClient` | `markets/base.py` → `exchanges/{kalshi,polymarket}/client.py` + `markets/paper_client.py` |
 
 ## LiveTrader Dependency Tree
@@ -25,7 +25,8 @@ LiveTrader (execution/live_trader.py)
 │   ├── KillSwitch (risk/kill_switch.py) [zero-equity guard D1]
 │   ├── DrawdownMonitor (risk/drawdown_monitor.py) [UTC normalization D1]
 │   ├── PositionLimits (risk/position_limits.py)
-│   ├── LiquidityGate (risk/liquidity_gate.py) [linear scaling D1]
+│   ├── VPINGate [optional] (risk/vpin_gate.py) [Layer 2.5, opt-in E5]
+│   ├── LiquidityGate (risk/liquidity_gate.py) [linear scaling D1, Polymarket wash discount E5]
 │   ├── FeatureHealthChecker (risk/feature_health.py)
 │   │   └── PCADriftDetector [optional] (learning/feature_drift.py)
 │   ├── CVaRGate (risk/tail_risk.py) [infinite-mean block D1]
@@ -97,7 +98,8 @@ MarketData (price_feed / exchange WS)
 ```
 SibylConfig (config/schema.py)
 ├── ExchangeConfig (exchange, api_key, api_secret, ...)
-├── StrategyConfig → DirectionalStrategyConfig (edge thresholds, Kelly, vol-target)
+├── StrategyConfig → DirectionalStrategyConfig (edge thresholds, Kelly, vol-target, settlement boost)
+├── MeanReversionStrategyConfig (Z-score thresholds, velocity, lookback)
 ├── RiskConfig (max_drawdown, daily_loss_limit, position_limits)
 ├── LiveTraderConfig (poll_interval, contracts, checkpoint, auto_generate)
 ├── DomainConfig (domain name → extra config dict)

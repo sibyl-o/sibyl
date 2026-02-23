@@ -156,7 +156,8 @@ Integrated as 3rd expert in DirichletStacker alongside ML and BS.
 | `polymarket_scanner.py` | `PolymarketCryptoScanner` -- Gamma API discovery |
 | `polymarket_parser.py` | `PolymarketCryptoParser` -- registry-backed token lookup |
 | `options_implied.py` | `OptionsImpliedCalculator` -- 3-method probability extraction |
-| `features/extractor.py` | `CryptoFeatureExtractor` -- 80 features across 15 groups |
+| `settlement_rules.py` | `SettlementRuleEngine` -- timezone-aware settlement zone detection, edge boost |
+| `features/extractor.py` | `CryptoFeatureExtractor` -- 83 features across 15 groups |
 | `features/denoising.py` | `SavitzkyGolayDenoiser` -- S-G smoothing on training features |
 | `features/frac_diff.py` | `FractionalDifferentiator` -- De Prado AFML Ch.5, training-time only |
 | `data/fetcher.py` | Binance OHLCV fetcher |

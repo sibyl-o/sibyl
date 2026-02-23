@@ -41,6 +41,8 @@ MarketData update
 | `StatArbStrategy` | Statistical | Mean-reversion on contract pairs using z-score signals. |
 | `CrossExchangeArbStrategy` | Cross-exchange | Kalshi vs Polymarket price divergences. Paired signals with `arb_pair_id`. |
 | `LongshotFaderStrategy` | Structural bias | Fades favorite-longshot bias (Becker 2025). NO signals on <15c contracts, half-Kelly. |
+| `MeanReversionStrategy` | Mean-reversion | Bollinger-band Z-score mean-reversion with deque ring buffer, velocity deceleration filter, time decay. |
+| `IntraMarketMicroArbStrategy` | Micro-arb | Detects YES+NO < $1 mispricing within single contracts, emits paired buy signals. |
 
 ### LongshotFaderStrategy Details
 
@@ -188,5 +190,7 @@ Cost is deducted from edge before sizing: `effective_edge = edge - cost_model.pe
 | `contextual_selector.py` | `ContextualStrategySelector`: LinUCB bandit with 7-dim market context |
 | `portfolio_allocator.py` | `BlackLittermanAllocator`: cross-domain capital allocation (6x6 covariance) |
 | `wasserstein_kelly.py` | `wasserstein_kelly()`, `estimate_radius()`: DRO Kelly sizing |
+| `mean_reversion.py` | `MeanReversionStrategy`: Bollinger Z-score, velocity filter, time decay, cold-start |
+| `microarb.py` | `IntraMarketMicroArbStrategy`: YES+NO < $1 mispricing detection |
 | `claude_signal_validator.py` | Claude-powered signal validation (optional, uses anthropic API) |
 | `_legacy_parsing.py` | Extracted NFL regex parsing for backwards compatibility |
