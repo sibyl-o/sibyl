@@ -1291,7 +1291,7 @@
   "regime-moe": {
     "title": "Mixture of Experts (regime-conditional models)",
     "category": "regime",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 3,
     "effort": "medium",
     "ev_impact": "significant",
@@ -1342,7 +1342,8 @@
     "evaluated_at": null,
     "implemented_at": null,
     "implemented_in_session": null,
-    "benchmark": null
+    "benchmark": null,
+    "session": "E4 (RegimeMOEStacker in learning/regime_moe_stacker.py)"
   },
   "shap-drift": {
     "title": "SHAP-Based Feature Drift Monitoring",
@@ -2001,7 +2002,7 @@
   "regime-kelly-fraction": {
     "title": "Regime-Gated Kelly Fraction (HMM-conditional sizing)",
     "category": "sizing",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 3,
     "effort": "low",
     "ev_impact": "significant",
@@ -2030,7 +2031,7 @@
         "file": "src/sibyl/learning/hmm_regime.py",
         "symbol": "HMMRegimeDetector",
         "action": "extend",
-        "notes": "Expose regime→Kelly-multiplier lookup for strategy consumption"
+        "notes": "Expose regime\u2192Kelly-multiplier lookup for strategy consumption"
       }
     ],
     "depends_on": [],
@@ -2044,7 +2045,8 @@
     "evaluated_at": null,
     "implemented_at": null,
     "implemented_in_session": null,
-    "benchmark": null
+    "benchmark": null,
+    "session": "E1 (regime_kelly_caps in DirectionalStrategy+HybridStrategy)"
   },
   "vpin-toxicity-gate": {
     "title": "VPIN Order Flow Toxicity Gate",
@@ -2208,7 +2210,7 @@
         "file": "src/sibyl/risk/position_limits.py",
         "symbol": "PositionLimits",
         "action": "extend",
-        "notes": "Exponential size reduction as time_to_expiry→0 and |price-50|<threshold"
+        "notes": "Exponential size reduction as time_to_expiry\u21920 and |price-50|<threshold"
       },
       {
         "file": "src/sibyl/trading/directional.py",
@@ -2233,7 +2235,7 @@
   "options-divergence-signal": {
     "title": "Options-Implied Divergence Alpha Signal",
     "category": "execution",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 3,
     "effort": "low",
     "ev_impact": "significant",
@@ -2263,7 +2265,8 @@
     "evaluated_at": null,
     "implemented_at": null,
     "implemented_in_session": null,
-    "benchmark": null
+    "benchmark": null,
+    "session": "E2 (agreement/disagreement in DirectionalStrategy)"
   },
   "intra-market-microarb": {
     "title": "Intra-Market Micro-Arbitrage (YES+NO < $1)",
@@ -2352,7 +2355,7 @@
   "fractional-differentiation": {
     "title": "Fractional Differentiation (memory-preserving stationarity)",
     "category": "feature_engineering",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 3,
     "effort": "medium",
     "ev_impact": "significant",
@@ -2394,12 +2397,13 @@
     "evaluated_at": null,
     "implemented_at": null,
     "implemented_in_session": null,
-    "benchmark": null
+    "benchmark": null,
+    "session": "E2 (FractionalDifferentiator in crypto/features/frac_diff.py)"
   },
   "per-feature-psi-drift": {
     "title": "Per-Feature PSI Drift Detection",
     "category": "drift",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 3,
     "effort": "medium",
     "ev_impact": "significant",
@@ -2433,7 +2437,8 @@
     "evaluated_at": null,
     "implemented_at": null,
     "implemented_in_session": null,
-    "benchmark": null
+    "benchmark": null,
+    "session": "E2 (FeaturePSIMonitor in monitoring/psi_monitor.py)"
   },
   "volume-dollar-bars": {
     "title": "Volume/Dollar Bars (information-driven sampling)",
@@ -2540,7 +2545,7 @@
   "regime-weighted-conformal": {
     "title": "Regime-Weighted Conformal Prediction",
     "category": "calibration",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 3,
     "effort": "medium",
     "ev_impact": "significant",
@@ -2579,7 +2584,8 @@
     "evaluated_at": null,
     "implemented_at": null,
     "implemented_in_session": null,
-    "benchmark": null
+    "benchmark": null,
+    "session": "E4 (RegimeConformalPredictor in learning/conformal_prediction.py)"
   },
   "lascal-label-shift": {
     "title": "LaSCal Label Shift Recalibration",
@@ -2852,7 +2858,7 @@
   "entropy-features": {
     "title": "Entropy Features (Shannon + Lempel-Ziv predictability)",
     "category": "feature_engineering",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 4,
     "effort": "medium",
     "ev_impact": "moderate",
@@ -2875,7 +2881,7 @@
         "file": "src/sibyl/trading/directional.py",
         "symbol": "DirectionalStrategy._compute_quantity",
         "action": "extend",
-        "notes": "High entropy→reduce position, low entropy→increase confidence (meta-signal)"
+        "notes": "High entropy\u2192reduce position, low entropy\u2192increase confidence (meta-signal)"
       }
     ],
     "depends_on": [],
@@ -2889,6 +2895,7 @@
     "evaluated_at": null,
     "implemented_at": null,
     "implemented_in_session": null,
-    "benchmark": null
+    "benchmark": null,
+    "session": "E2 (Shannon+Renyi entropy in crypto feature extractor)"
   }
 }
