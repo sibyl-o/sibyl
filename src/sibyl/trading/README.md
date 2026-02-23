@@ -119,6 +119,7 @@ Model probability (p)
   └──▶ Wasserstein DRO Kelly (if enabled):
          p_worst = max(0, p - radius)
          radius from: Venn-ABERS interval > ensemble_std > default
+         radius *= regime_multipliers[hmm_regime]  (if configured)
          f* = KL(p_worst || c) / -log(c)
   │
   ▼
@@ -130,6 +131,10 @@ Bayesian Kelly: integrate over Venn-ABERS [p_lower, p_upper]
   ▼
 EWMA correlation scaling: reduce if |corr(BTC,ETH)| > 0.85
   │
+  ▼
+Regime-dependent Kelly cap (if regime_kelly_caps configured):
+  kelly_cap = regime_kelly_caps[hmm_regime]  # 0=bull, 1=neutral, 2=bear
+  │                                           # e.g. {0: 0.30, 1: 0.20, 2: 0.10}
   ▼
 Black-Litterman domain weight: scale by allocator.get_domain_weight()
   │

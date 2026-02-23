@@ -124,7 +124,7 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 - `BorutaSHAPSelector` — Boruta feature selection using SHAP values (or XGBoost gain fallback): shadow feature permutation, hit counting, binomial classification (confirmed/rejected/tentative)
 - `SavitzkyGolayDenoiser` — S-G polynomial smoothing for noisy time-series features during training (momentum, volatility, volume); handles NaN via interpolation, auto-adjusts window
 - `PermutationResult` / `target_permutation_test()` — null-distribution feature importance test: trains XGBoost on permuted targets, computes per-feature p-values, filters noise features with statistical significance
-- `WassersteinKellyConfig` / `wasserstein_kelly()` / `estimate_radius()` — DRO Kelly sizing via L1 Wasserstein ball: worst-case p = max(0, p-radius), radius from Venn-ABERS/ensemble_std/default, replaces ad-hoc kelly_fraction_cap
+- `WassersteinKellyConfig` / `wasserstein_kelly()` / `estimate_radius()` — DRO Kelly sizing via L1 Wasserstein ball: worst-case p = max(0, p-radius), radius from Venn-ABERS/ensemble_std/default (regime-scaled via `regime_multipliers`), replaces ad-hoc kelly_fraction_cap
 - `SHAPMonitor` / `SHAPDriftResult` / `SHAPFeatureDrift` — SHAP-based feature drift monitoring: per-feature KS test on SHAP value distributions, save/load reference, from_model classmethod (XGBoost native pred_contribs + shap fallback)
 - `DomainPlugin.get_feature_groups()` — feature group definitions for FeatureHealthChecker (all 5 domains implement)
 - `CanonicalContract` — frozen dataclass: asset, strike, expiry_date, direction, match_key (cross-exchange contract normalization)
@@ -247,10 +247,10 @@ Dev: pytest, ruff, mypy
 - nflfastR writes R `logical` → PostgreSQL `boolean` (not int) — UNION queries must match types
 - All R scripts use delete-season-then-insert pattern for idempotent loads
 
-## Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D9)
+## Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D9 + E1)
 
 - 232 source files (222 Python + 7 R + 3 SQL) + 27 deploy files, ~62K LOC src, ~60K LOC tests
-- 4153 unit tests + 50 integration tests (all passing, 50 deselected)
+- 4188 unit tests + 50 integration tests (all passing, 50 deselected)
 - Integration tests excluded by default (`addopts`), opt-in via `uv run pytest -m integration`
 - ruff src/ tests/: 0 errors
 - 6 domains: NFL (19 DB tables + 1 view, XGBoost + 5-seed ensemble), Crypto (BS baseline + XGBoost + diverse ensemble (XGB+LGB+CB) + beta calibration + DirichletStacker + MetaLabeler + options-implied 3rd expert, parquet store, EWMA correlation tracker), Economics (rule-based, FRED), MLB (6 DB tables, XGBoost win/spread/total + beta calibration, ~80 features), NHL (5 DB tables, XGBoost win/puck_line/total + beta calibration, ~80+ features, 7 sub-extractors), Weather (bias-corrected GFS, normal CDF, Open-Meteo + NWS APIs)
@@ -286,6 +286,7 @@ Dev: pytest, ruff, mypy
 - D8 research quick wins: target permutation feature test (p-value per feature via null distribution, wired into crypto trainer), Wasserstein-Kelly DRO sizing (L1 Wasserstein ball worst-case Kelly, replaces ad-hoc kelly_fraction_cap, wired into DirectionalStrategy), SHAP drift monitoring (per-feature KS test on SHAP distributions, save/load reference, from_model classmethod). Registry 28→31 implemented (+34 tests)
 - Paper monitor + cost wiring (D9): CostModel wired into DirectionalStrategy edge calculation (net_edge = gross - round_trip_cost), PaperMonitorEngine (collect→evaluate→execute cycle over JSONL trade logs via DuckDB), ConfigAdjuster (JSON sidecar for autonomous parameter tuning, bounded min_edge/kelly_cap), backtest Kelly ROI fix (BS baseline as market proxy, cost deduction), `sibyl monitor` CLI subgroup (check/status/reset/history), MonitorConfig schema + TOML loader, KALSHI_COSTS wired into factory DirectionalConfig, 3 systemd units (paper-crypto service, monitor oneshot, 30-min timer) (+38 tests)
 - CLI flag wiring + crypto v7 + A/B paper trading (D9p2): expose --boruta/--denoise/--pbo/--target-perm on `sibyl train`, --onchain/--defi/--options/--all on `sibyl fetch-data`, --cost on `sibyl backtest`; train crypto v7 (44 features, 76.7% acc, 0.890 AUC, PBO=0.857, diverse ensemble XGB×3+LGB+CB); A/B configs (paper_crypto_v6.toml/v7.toml with isolated checkpoints/logs/monitor state); systemd unit for v7 experiment
+- Regime-dependent Kelly sizing (E1): HMM regime-aware dynamic Kelly caps in DirectionalStrategy+HybridStrategy (bull→aggressive, bear→conservative), Wasserstein-Kelly DRO radius scaling by regime, hmm_regime propagated from crypto features into prediction full_output, DirectionalStrategyConfig gains regime_kelly_caps+regime_radius_multipliers, factory _int_key_dict TOML conversion (+26 tests)
 - Integrations: MLflow experiment tracking, DuckDB query engine, Prefect workflow orchestration (all optional)
 - Research registry: 60 ML enhancement items tracked (31 implemented, 29 proposed) across 4 priority phases and 12 categories, `sibyl research` CLI
 
