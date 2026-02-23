@@ -85,6 +85,7 @@ class CryptoModelTrainer:
         tracker: Any = None,
         decay_halflife_days: float | None = None,
         use_boruta: bool = False,
+        use_target_permutation: bool = False,
         denoise: bool = False,
         compute_pbo: bool = False,
     ) -> dict[str, Any]:
@@ -104,6 +105,8 @@ class CryptoModelTrainer:
             use_boruta: Use BorutaSHAP feature selection instead of importance
                 threshold pruning. Falls back to threshold pruning if shap
                 is not installed.
+            use_target_permutation: Use target permutation test to prune features
+                with p >= 0.05 (noise). Runs before threshold pruning.
             denoise: Apply Savitzky-Golay denoising to training features before
                 model fitting (training data only, not validation).
             compute_pbo: Run CPCV post-hoc to compute Probability of Backtest
@@ -268,6 +271,27 @@ class CryptoModelTrainer:
                     "Boruta selection failed, falling back to threshold pruning",
                     exc_info=True,
                 )
+
+        # Target permutation test (optional, runs before threshold pruning)
+        if use_target_permutation:
+            try:
+                from sibyl.domains.shared.feature_testing import target_permutation_test
+
+                perm_result = target_permutation_test(
+                    X_train, y_train, feature_cols,
+                    n_permutations=20,
+                    sample_weight=weights,
+                )
+                sig_features = perm_result.significant
+                if len(sig_features) >= 5:
+                    pruned_features = [f for f in pruned_features if f in sig_features]
+                    logger.info(
+                        "Target permutation kept %d/%d features (p < %.2f)",
+                        len(pruned_features), len(feature_cols),
+                        perm_result.significance_level,
+                    )
+            except Exception:
+                logger.warning("Target permutation test failed, skipping", exc_info=True)
 
         if min_feature_importance > 0:
             pruned_features = [
