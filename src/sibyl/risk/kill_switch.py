@@ -1,7 +1,7 @@
 """
 Emergency kill switch for the prediction market trading system.
 
-Layer 6 in the risk hierarchy — the nuclear option. When triggered:
+Layer 1 in the risk hierarchy — the nuclear option. When triggered:
 1. Cancel ALL open orders
 2. Alert via configured channels
 3. Halt all new order submission

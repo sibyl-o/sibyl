@@ -29,17 +29,17 @@ from __future__ import annotations
 
 import copy
 import logging
+import time
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from sibyl.learning.autoencoder_drift import AutoencoderDriftDetector
     from sibyl.learning.feature_drift import PCADriftDetector
-    from sibyl.risk.tail_risk import CVaRGate
+    from sibyl.risk.tail_risk import CVaRCheckResult, CVaRGate
 
 from sibyl.markets.base import OrderBook, Position
-from sibyl.risk.drift_gate import DriftGate
+from sibyl.risk.drift_gate import DriftGate, DriftGateResult
 from sibyl.risk.feature_health import (
     FeatureHealthChecker,
     HealthCheckResult,
@@ -74,6 +74,10 @@ class RiskManagerConfig:
     enforce_liquidity: bool = True
     enforce_cvar_gate: bool = True
 
+    # If True, layer exceptions block the signal (fail-closed).
+    # DriftGate always fails open regardless of this setting.
+    fail_closed: bool = True
+
 
 @dataclass
 class RiskCheckResult:
@@ -90,6 +94,8 @@ class RiskCheckResult:
     health_result: HealthCheckResult | None = None
     limit_result: LimitCheckResult | None = None
     liquidity_result: LiquidityCheckResult | None = None
+    cvar_result: CVaRCheckResult | None = None
+    drift_result: DriftGateResult | None = None
     kill_switch_active: bool = False
 
     @property
@@ -134,7 +140,7 @@ class RiskManager:
             autoencoder_feature_names=autoencoder_feature_names,
         )
         self._last_health_result: HealthCheckResult | None = None
-        self._last_health_check_time: datetime | None = None
+        self._last_health_check_time: float | None = None  # monotonic seconds
 
         # Layer 1: Kill switch (persistent state)
         self._kill_switch = KillSwitch(
@@ -225,11 +231,28 @@ class RiskManager:
         first_block: RiskCheckResult | None = None
         audit_blocks: list[str] = []
 
+        # Single copy — all layers mutate working, caller's signal untouched
+        working = copy.copy(signal)
+
+        # Collect sub-results for observability
+        limit_sub: LimitCheckResult | None = None
+        liq_sub: LiquidityCheckResult | None = None
+        health_sub: HealthCheckResult | None = None
+        cvar_sub: CVaRCheckResult | None = None
+        drift_sub: DriftGateResult | None = None
+
         # Layer 1: Kill switch — cheapest check, highest severity (O(1) boolean)
         if self.config.enforce_kill_switch:
-            result = self._check_kill_switch(signal)
+            try:
+                result = self._check_kill_switch(working)
+            except Exception:
+                logger.error("Layer 1 (kill_switch) raised", exc_info=True)
+                # _fail_closed_result already calls _record_block
+                result = self._fail_closed_result(working, original_qty, "kill_switch")
+            else:
+                if result is not None:
+                    self._record_block("kill_switch")
             if result is not None:
-                self._record_block("kill_switch")
                 if not audit_mode:
                     return result
                 if first_block is None:
@@ -237,110 +260,164 @@ class RiskManager:
                 audit_blocks.append("kill_switch")
 
         # Layer 2: Position limits — stateful, blocks overexposure
-        working_signal = copy.copy(signal)
         if self.config.enforce_position_limits:
-            limit_result = self._position_checker.check(working_signal, positions)
-            if not limit_result.approved:
-                self._record_block(limit_result.layer)
-                block_result = RiskCheckResult(
-                    approved=False,
-                    signal=working_signal,
-                    reason=limit_result.reason,
-                    layer=limit_result.layer,
-                    original_quantity=original_qty,
-                    limit_result=limit_result,
-                )
-                if not audit_mode:
-                    return block_result
-                if first_block is None:
-                    first_block = block_result
-                audit_blocks.append(limit_result.layer)
+            try:
+                limit_sub = self._position_checker.check(working, positions)
+            except Exception:
+                logger.error("Layer 2 (position_limits) raised", exc_info=True)
+                if self.config.fail_closed:
+                    block_result = self._fail_closed_result(
+                        working, original_qty, "position_limits",
+                    )
+                    if not audit_mode:
+                        return block_result
+                    if first_block is None:
+                        first_block = block_result
+                    audit_blocks.append("position_limits")
+                limit_sub = None
             else:
-                if limit_result.reduced:
+                if not limit_sub.approved:
+                    self._record_block(limit_sub.layer)
+                    block_result = RiskCheckResult(
+                        approved=False,
+                        signal=working,
+                        reason=limit_sub.reason,
+                        layer=limit_sub.layer,
+                        original_quantity=original_qty,
+                        limit_result=limit_sub,
+                    )
+                    if not audit_mode:
+                        return block_result
+                    if first_block is None:
+                        first_block = block_result
+                    audit_blocks.append(limit_sub.layer)
+                elif limit_sub.reduced:
                     self._total_reduced += 1
-                signal = working_signal
 
         # Layer 3: Liquidity gate — market data check, block or scale
         if self.config.enforce_liquidity:
-            liq_result = self._liquidity_gate.check(signal, orderbook)
-            if not liq_result.approved:
-                self._record_block("liquidity")
-                block_result = RiskCheckResult(
-                    approved=False,
-                    signal=signal,
-                    reason=f"Liquidity block: {liq_result.reason}",
-                    layer="liquidity",
-                    original_quantity=original_qty,
-                    liquidity_result=liq_result,
-                )
-                if not audit_mode:
-                    return block_result
-                if first_block is None:
-                    first_block = block_result
-                audit_blocks.append("liquidity")
-            elif liq_result.scaled:
-                new_qty = max(1, int(signal.quantity * liq_result.scale))
-                logger.info(
-                    "Liquidity scale: %s qty %d→%d (%.0f%%, %s)",
-                    signal.contract_id, signal.quantity, new_qty,
-                    liq_result.scale * 100, liq_result.reason,
-                )
-                signal = copy.copy(signal)
-                signal.quantity = new_qty
+            try:
+                liq_sub = self._liquidity_gate.check(working, orderbook)
+            except Exception:
+                logger.error("Layer 3 (liquidity) raised", exc_info=True)
+                if self.config.fail_closed:
+                    block_result = self._fail_closed_result(working, original_qty, "liquidity")
+                    if not audit_mode:
+                        return block_result
+                    if first_block is None:
+                        first_block = block_result
+                    audit_blocks.append("liquidity")
+                liq_sub = None
+            else:
+                if not liq_sub.approved:
+                    self._record_block("liquidity")
+                    block_result = RiskCheckResult(
+                        approved=False,
+                        signal=working,
+                        reason=f"Liquidity block: {liq_sub.reason}",
+                        layer="liquidity",
+                        original_quantity=original_qty,
+                        liquidity_result=liq_sub,
+                    )
+                    if not audit_mode:
+                        return block_result
+                    if first_block is None:
+                        first_block = block_result
+                    audit_blocks.append("liquidity")
+                elif liq_sub.scaled:
+                    new_qty = max(1, int(working.quantity * liq_sub.scale))
+                    logger.info(
+                        "Liquidity scale: %s qty %d→%d (%.0f%%, %s)",
+                        working.contract_id, working.quantity, new_qty,
+                        liq_sub.scale * 100, liq_sub.reason,
+                    )
+                    working.quantity = new_qty
 
         # Layer 4: Feature health — checks data pipeline quality
         if self.config.enforce_feature_health:
-            result = self._check_feature_health(signal, features)
+            try:
+                result = self._check_feature_health(working, features)
+            except Exception:
+                logger.error("Layer 4 (feature_health) raised", exc_info=True)
+                # _fail_closed_result already calls _record_block
+                result = self._fail_closed_result(working, original_qty, "feature_health")
+            else:
+                if result is not None:
+                    self._record_block("feature_health")
             if result is not None:
-                self._record_block("feature_health")
                 if not audit_mode:
                     return result
                 if first_block is None:
                     first_block = result
                 audit_blocks.append("feature_health")
+            health_sub = self._last_health_result
 
         # Layer 5: CVaR gate — tail risk scaling/blocking
         if self.config.enforce_cvar_gate and self._cvar_gate is not None:
-            cvar_result = self._cvar_gate.check(signal)
-            if not cvar_result.approved:
-                self._record_block("cvar_gate")
-                block_result = RiskCheckResult(
-                    approved=False,
-                    signal=signal,
-                    reason=f"CVaR gate: {cvar_result.reason}",
-                    layer="cvar_gate",
-                    original_quantity=original_qty,
-                )
-                if not audit_mode:
-                    return block_result
-                if first_block is None:
-                    first_block = block_result
-                audit_blocks.append("cvar_gate")
-            elif cvar_result.is_elevated:
-                new_qty = max(1, int(signal.quantity * cvar_result.scale))
-                logger.info(
-                    "CVaR scale: %s qty %d→%d (%.0f%%, CVaR=%d¢)",
-                    signal.contract_id, signal.quantity, new_qty,
-                    cvar_result.scale * 100, cvar_result.cvar_cents,
-                )
-                signal = copy.copy(signal)
-                signal.quantity = new_qty
+            try:
+                cvar_sub = self._cvar_gate.check(working)
+            except Exception:
+                logger.error("Layer 5 (cvar_gate) raised", exc_info=True)
+                if self.config.fail_closed:
+                    block_result = self._fail_closed_result(working, original_qty, "cvar_gate")
+                    if not audit_mode:
+                        return block_result
+                    if first_block is None:
+                        first_block = block_result
+                    audit_blocks.append("cvar_gate")
+                cvar_sub = None
+            else:
+                if not cvar_sub.approved:
+                    self._record_block("cvar_gate")
+                    block_result = RiskCheckResult(
+                        approved=False,
+                        signal=working,
+                        reason=f"CVaR gate: {cvar_sub.reason}",
+                        layer="cvar_gate",
+                        original_quantity=original_qty,
+                        cvar_result=cvar_sub,
+                    )
+                    if not audit_mode:
+                        return block_result
+                    if first_block is None:
+                        first_block = block_result
+                    audit_blocks.append("cvar_gate")
+                elif cvar_sub.is_elevated:
+                    new_qty = max(1, int(working.quantity * cvar_sub.scale))
+                    logger.info(
+                        "CVaR scale: %s qty %d→%d (%.0f%%, CVaR=%d¢)",
+                        working.contract_id, working.quantity, new_qty,
+                        cvar_sub.scale * 100, cvar_sub.cvar_cents,
+                    )
+                    working.quantity = new_qty
 
-        # Layer 6: Drift gate — scaling only, not blocking
+        # Layer 6: Drift gate — scaling only, always fails open
         if self.config.enforce_drift_gate and self._drift_gate is not None:
-            drift_result = self._drift_gate.check(signal)
-            if drift_result.is_drifting:
-                new_qty = max(1, int(signal.quantity * drift_result.scale))
+            try:
+                drift_sub = self._drift_gate.check(working)
+            except Exception:
+                # DriftGate always fails open — it only scales, never blocks
+                logger.error("Layer 6 (drift_gate) raised, failing open", exc_info=True)
+                drift_sub = DriftGateResult(
+                    approved=True, scale=1.0, is_drifting=False,
+                    reason="drift_check_error",
+                )
+            if drift_sub.is_drifting:
+                new_qty = max(1, int(working.quantity * drift_sub.scale))
                 logger.info(
                     "Drift scale: %s qty %d→%d (%.0f%%)",
-                    signal.contract_id, signal.quantity, new_qty,
-                    drift_result.scale * 100,
+                    working.contract_id, working.quantity, new_qty,
+                    drift_sub.scale * 100,
                 )
-                signal = copy.copy(signal)
-                signal.quantity = new_qty
+                working.quantity = new_qty
 
-        # In audit mode, return the first block with all layers evaluated
+        # In audit mode, return the first block with all sub-results attached
         if audit_mode and first_block is not None:
+            first_block.health_result = health_sub
+            first_block.limit_result = limit_sub
+            first_block.liquidity_result = liq_sub
+            first_block.cvar_result = cvar_sub
+            first_block.drift_result = drift_sub
             logger.info("Audit mode: %d layers blocked: %s", len(audit_blocks), audit_blocks)
             return first_block
 
@@ -348,11 +425,15 @@ class RiskManager:
         self._total_approved += 1
         return RiskCheckResult(
             approved=True,
-            signal=signal,
+            signal=working,
             layer="all_passed",
             original_quantity=original_qty,
-            reduced=signal.quantity != original_qty,
-            health_result=self._last_health_result,
+            reduced=working.quantity != original_qty,
+            health_result=health_sub,
+            limit_result=limit_sub,
+            liquidity_result=liq_sub,
+            cvar_result=cvar_sub,
+            drift_result=drift_sub,
         )
 
     def update_equity(
@@ -425,7 +506,7 @@ class RiskManager:
     def _check_feature_health(
         self, signal: Signal, features: dict[str, float] | None
     ) -> RiskCheckResult | None:
-        """Layer 5: Verify feature pipeline is healthy.
+        """Layer 4: Verify feature pipeline is healthy.
 
         Uses cached result if available and within TTL. Only blocks
         on critical group failures (configurable).
@@ -453,9 +534,9 @@ class RiskManager:
                 original_quantity=signal.quantity,
             )
 
-        # Check cache freshness
+        # Check cache freshness (monotonic clock — immune to NTP jumps)
         if self._last_health_check_time is not None:
-            age = (datetime.now(UTC) - self._last_health_check_time).total_seconds()
+            age = time.monotonic() - self._last_health_check_time
             if age > self.config.health_check_cache_seconds and features is not None:
                 self._run_health_check(features)
 
@@ -476,10 +557,10 @@ class RiskManager:
     def _run_health_check(self, features: dict[str, float]) -> None:
         """Execute a feature health check and cache the result."""
         self._last_health_result = self._health_checker.check_features(features)
-        self._last_health_check_time = datetime.now(UTC)
+        self._last_health_check_time = time.monotonic()
 
     def _check_kill_switch(self, signal: Signal) -> RiskCheckResult | None:
-        """Layer 6: Check if kill switch is active.
+        """Layer 1: Check if kill switch is active.
 
         Returns RiskCheckResult if blocked, None if passed.
         """
@@ -500,3 +581,16 @@ class RiskManager:
         """Record a blocked signal for stats."""
         self._total_blocked += 1
         self._blocks_by_layer[layer] = self._blocks_by_layer.get(layer, 0) + 1
+
+    def _fail_closed_result(
+        self, signal: Signal, original_qty: int, layer: str,
+    ) -> RiskCheckResult:
+        """Build a blocked result for a layer that raised an exception."""
+        self._record_block(layer)
+        return RiskCheckResult(
+            approved=False,
+            signal=signal,
+            reason=f"{layer} raised exception (fail-closed)",
+            layer=layer,
+            original_quantity=original_qty,
+        )

@@ -281,6 +281,30 @@ class TestSummary:
 
 
 # ============================================================
+# Shape warning
+# ============================================================
+
+
+class TestShapeWarning:
+    """Warning logged when GPD shape >= 1.0 at fit time."""
+
+    def test_shape_ge_1_logs_warning(self, caplog):
+        """Shape >= 1.0 should log a warning about infinite mean."""
+        est = TailRiskEstimator(TailRiskConfig(min_observations=5, threshold_quantile=0.50))
+        # Monkey-patch to force shape >= 1.0 after fit
+        import logging
+
+        with caplog.at_level(logging.WARNING, logger="sibyl.risk.tail_risk"):
+            # Force a degenerate fit by patching genpareto.fit
+            from unittest.mock import patch
+            with patch("sibyl.risk.tail_risk.genpareto.fit", return_value=(1.5, 0.0, 0.01)):
+                est.fit([-0.05 * i for i in range(1, 51)])
+        assert est._fitted is True
+        assert est._c >= 1.0
+        assert any("shape parameter >= 1.0" in r.message for r in caplog.records)
+
+
+# ============================================================
 # CVaRGate — cold start
 # ============================================================
 
