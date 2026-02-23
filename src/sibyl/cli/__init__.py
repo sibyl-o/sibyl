@@ -3044,6 +3044,81 @@ def model_scan(
 
 
 @app.command()
+def prices(
+    contract: str = typer.Option(..., "--contract", help="Contract ID to track"),
+    config_path: str = typer.Option(
+        "configs/paper_crypto.toml", "--config", help="Path to config file",
+    ),
+    exchange: str = typer.Option("kalshi", help="Exchange: kalshi or polymarket"),
+    paper: bool = typer.Option(True, help="Use paper client (no auth needed)"),
+    polls: int = typer.Option(20, "--polls", help="Number of price polls"),
+    interval: float = typer.Option(1.0, "--interval", help="Seconds between polls"),
+) -> None:
+    """Show live price stats for a contract (polls exchange N times)."""
+    import asyncio
+
+    from sibyl.config.loader import load_config
+    from sibyl.execution.price_history import PriceHistoryTracker
+
+    cfg = load_config(config_path)
+
+    async def _poll() -> None:
+        from sibyl.cli.factory import create_market_client
+
+        client = create_market_client(cfg, exchange, paper=paper)
+
+        # Paper client needs contract registration to respond
+        if hasattr(client, "register_contract"):
+            client.register_contract(contract, mid_price_cents=50)
+
+        tracker = PriceHistoryTracker(lookback_window=max(polls, 2))
+
+        console.print(
+            f"[bold]Polling {contract}[/bold] ({polls} polls, {interval}s interval)",
+        )
+
+        for i in range(polls):
+            try:
+                md = await client.get_market_data(contract)
+                tracker.record(contract, md.last_price_cents, md.volume_24h)
+                console.print(f"  [{i + 1}/{polls}] price={md.last_price_cents}\u00a2")
+            except Exception as e:
+                console.print(f"  [{i + 1}/{polls}] [red]error: {e}[/red]")
+            if i < polls - 1:
+                await asyncio.sleep(interval)
+
+        stats = tracker.get_stats(contract)
+        if stats is None:
+            console.print("[yellow]Not enough observations for stats[/yellow]")
+            return
+
+        table = Table(title=f"Price Stats: {contract}")
+        table.add_column("Metric", style="cyan")
+        table.add_column("Value", style="green")
+        table.add_row("Observations", str(stats.observation_count))
+        table.add_row("Mean", f"{stats.mean:.2f}\u00a2")
+        table.add_row("Std Dev", f"{stats.std:.4f}")
+        table.add_row(
+            "Z-Score",
+            f"{stats.z_score:.4f}" if stats.z_score is not None else "N/A",
+        )
+        table.add_row(
+            "Velocity",
+            f"{stats.velocity:.1f}" if stats.velocity is not None else "N/A",
+        )
+        table.add_row(
+            "Acceleration",
+            f"{stats.acceleration:.1f}" if stats.acceleration is not None else "N/A",
+        )
+        console.print(table)
+
+    try:
+        asyncio.run(_poll())
+    except KeyboardInterrupt:
+        console.print("\n[yellow]Interrupted[/]")
+
+
+@app.command()
 def version() -> None:
     """Show version information."""
     from sibyl import __version__
