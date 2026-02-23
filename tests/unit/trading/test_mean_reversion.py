@@ -29,17 +29,15 @@ def _md(
     contract_id: str = "KXBTC-26JAN15-B60000",
     expiration: datetime | None = None,
 ) -> MarketData:
-    md = MarketData(
+    return MarketData(
         contract_id=contract_id,
         last_price_cents=last_price,
         yes_bid_cents=max(1, last_price - 1),
         yes_ask_cents=min(99, last_price + 1),
         volume_24h=100,
         open_interest=500,
+        expiration=expiration,
     )
-    if expiration is not None:
-        md.expiration = expiration  # type: ignore[attr-defined]
-    return md
 
 
 def _ob(mid: int, depth: int = 50) -> OrderBook:

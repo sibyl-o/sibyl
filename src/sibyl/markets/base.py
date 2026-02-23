@@ -278,6 +278,7 @@ class MarketData:
     yes_ask_cents: int
     volume_24h: int
     open_interest: int
+    expiration: datetime | None = None
     timestamp: datetime = field(default_factory=lambda: datetime.now(UTC))
 
     @property
