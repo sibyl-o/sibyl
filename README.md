@@ -13,31 +13,31 @@ Sibyl is a domain-agnostic prediction market trading system supporting multiple 
 ### System Overview
 
 ```
-┌─────────────────────────────────────────────────────────────────────────┐
-│                           SIBYL TRADING SYSTEM                        │
-│                                                                       │
+┌──────────────────────────────────────────────────────────────────────┐
+│                           SIBYL TRADING SYSTEM                       │
+│                                                                      │
 │  ┌──────────┐   ┌──────────────┐   ┌──────────┐   ┌──────────────┐   │
-│  │  Market   │──▶│   Domain     │──▶│ Strategy │──▶│    Risk      │   │
-│  │  Scanner  │   │  Registry    │   │  Layer   │   │   Manager    │   │
+│  │  Market  │──▶│   Domain     │──▶│ Strategy │──▶│    Risk      │   │
+│  │  Scanner │   │  Registry    │   │  Layer   │   │   Manager    │   |
 │  └──────────┘   └──────────────┘   └──────────┘   └──────┬───────┘   │
-│                        │                                  │           │
-│                        ▼                                  ▼           │
+│                        │                                  │          │
+│                        ▼                                  ▼          │
 │               ┌──────────────┐                   ┌──────────────┐    │
 │               │  Prediction  │                   │  Trade       │    │
 │               │  Model       │                   │  Executor    │    │
 │               └──────────────┘                   └──────┬───────┘    │
 │                                                         │            │
 │                                                         ▼            │
-│  ┌──────────┐   ┌──────────────┐   ┌──────────┐   ┌──────────────┐  │
-│  │   PnL    │◀──│   Trade      │◀──│ Drawdown │◀──│  Exchange    │  │
-│  │ Tracker  │   │   Logger     │   │ Monitor  │   │  Client      │  │
-│  └──────────┘   └──────────────┘   └──────────┘   └──────────────┘  │
+│  ┌──────────┐   ┌──────────────┐   ┌──────────┐   ┌──────────────┐   │
+│  │   PnL    │◀──│   Trade      │◀──│ Drawdown │◀──│  Exchange    │   │
+│  │ Tracker  │   │   Logger     │   │ Monitor  │   │  Client      │   │
+│  └──────────┘   └──────────────┘   └──────────┘   └──────────────┘   │
 │                                                                      │
 │  ┌──────────────────────────────────────────────────────────────┐    │
-│  │                    Online Learning (SettlementBus)            │    │
+│  │                    Online Learning (SettlementBus)           │    │
 │  │  CalibrationTracker ← DriftDetector ← PerModelTracker        │    │
 │  └──────────────────────────────────────────────────────────────┘    │
-└─────────────────────────────────────────────────────────────────────────┘
+└──────────────────────────────────────────────────────────────────────┘
 ```
 
 ### Domain Plugin System
@@ -97,11 +97,11 @@ Six domains route through a shared plugin architecture. Each domain implements `
 
 ```
      ┌──────────────────────────────────────────────┐
-     │          ContextualStrategySelector           │
-     │     (LinUCB contextual bandit, 7-dim ctx)     │
-     │         ↓ falls back to ↓                     │
-     │      ThompsonStrategySelector                 │
-     │     (Beta posterior bandit switching)          │
+     │          ContextualStrategySelector          │
+     │     (LinUCB contextual bandit, 7-dim ctx)    │
+     │         ↓ falls back to ↓                    │
+     │      ThompsonStrategySelector                │
+     │     (Beta posterior bandit switching)        │
      └──────────────────┬───────────────────────────┘
                         │ selects
         ┌───────────┬───┴───┬───────────┬───────────┐
@@ -110,9 +110,9 @@ Six domains route through a shared plugin architecture. Each domain implements `
    Strategy      Strat   Maker     (Stat/X-Exch) Fader
         │                                           │
         │  ┌───────────────────────────────────┐    │
-        └──│  SignalEnsembleStrategy            │────┘
-           │  (multi-strategy voting wrapper,   │
-           │   confidence-weighted majority)    │
+        └──│  SignalEnsembleStrategy           │────┘
+           │  (multi-strategy voting wrapper,  │
+           │   confidence-weighted majority)   │
            └───────────────────────────────────┘
 ```
 
@@ -170,16 +170,16 @@ Every trade signal passes through 6 sequential risk layers. Layers 1-5 fail-clos
   Approved Signal
         │
         ▼
-  ┌──────────────┐     ┌─────────────┐
-  │ TradeExecutor │────▶│ CostModel   │  Slippage + exchange fees
-  │  - maker pos  │     │ (Dynamic:   │  Market impact estimation
+  ┌───────────────┐     ┌──────────────┐
+  │ TradeExecutor │────▶│ CostModel    │  Slippage + exchange fees
+  │  - maker pos  │     │ (Dynamic:    │  Market impact estimation
   │  - stale sweep│     │  half-spread │
-  │  - requote   │     │  + linear)   │
-  └──────┬───────┘     └─────────────┘
-         │
-         ├──── Kalshi (single exchange)
-         │
-         └──── DualExchangeExecutor (cross-exchange arb)
+  │  - requote    │     │  + linear)   │
+  └───────┬───────┘     └──────────────┘
+          │
+          ├──── Kalshi (single exchange)
+          │
+          └──── DualExchangeExecutor (cross-exchange arb)
                   │
             ┌─────┴──────┐
             ▼            ▼
@@ -193,9 +193,9 @@ Every trade signal passes through 6 sequential risk layers. Layers 1-5 fail-clos
   Settlement Event
         │
         ▼
-  ┌──────────────┐
+  ┌───────────────┐
   │ SettlementBus │──── pub/sub for settlement outcomes
-  └──────┬───────┘
+  └──────┬────────┘
          │
     ┌────┼─────────────┬──────────────┬─────────────┐
     ▼    ▼             ▼              ▼             ▼
