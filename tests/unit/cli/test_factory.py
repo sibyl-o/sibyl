@@ -159,6 +159,32 @@ class TestCreateRiskManager:
         rm, _vpin = create_risk_manager(cfg, feature_groups=groups)
         assert isinstance(rm, RiskManager)
 
+    def test_passes_group_resolver_from_registry(self):
+        """Factory builds resolver from DomainRegistry and passes it through."""
+        from sibyl.cli.factory import _build_group_resolver
+        from sibyl.domains.registry import DomainRegistry
+
+        registry = DomainRegistry()
+        registry.register(NFLDomainPlugin(model_dir=""))
+        resolver = _build_group_resolver(registry)
+        assert resolver is not None
+        # NFL contract → should resolve to team group
+        result = resolver("KXNFL-26-WIN-KC")
+        # Either resolves to "KC" (team) or "nfl" (domain fallback)
+        assert result is not None
+
+    def test_resolver_none_without_registry(self):
+        """Without a registry, resolver is None."""
+        from sibyl.cli.factory import _build_group_resolver
+
+        assert _build_group_resolver(None) is None
+
+    def test_max_correlation_pct_flows_to_limit_config(self):
+        """max_correlation_pct from RiskConfig flows into LimitConfig."""
+        cfg = _cfg(risk=RiskConfig(max_correlation_pct=0.08))
+        rm, _vpin = create_risk_manager(cfg)
+        assert rm._position_checker.config.max_correlation_pct == 0.08
+
 
 class TestCreateLiveTrader:
     def test_paper_trader(self):

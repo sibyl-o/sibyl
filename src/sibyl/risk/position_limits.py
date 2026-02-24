@@ -24,6 +24,7 @@ Usage:
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from sibyl.markets.base import Position
@@ -84,6 +85,7 @@ class PositionLimitChecker:
         bankroll_cents: int,
         config: LimitConfig | None = None,
         correlation_groups: dict[str, str] | None = None,
+        group_resolver: Callable[[str], str | None] | None = None,
     ):
         """
         Args:
@@ -92,10 +94,24 @@ class PositionLimitChecker:
             correlation_groups: Mapping of contract_id → group_id.
                 Contracts in the same group share the correlation limit.
                 Example: {"KC-WIN-SB": "KC", "KC-SPREAD-3": "KC"}
+            group_resolver: Optional callable that dynamically resolves
+                a contract_id to its correlation group. Used as fallback
+                when the static correlation_groups dict has no entry.
         """
         self.bankroll_cents = bankroll_cents
         self.config = config or LimitConfig()
         self.correlation_groups = correlation_groups or {}
+        self.group_resolver = group_resolver
+
+    def _resolve_group(self, contract_id: str) -> str | None:
+        """Resolve the correlation group for a contract ID.
+
+        Checks the static dict first; falls back to the dynamic resolver.
+        """
+        group = self.correlation_groups.get(contract_id)
+        if group is None and self.group_resolver is not None:
+            group = self.group_resolver(contract_id)
+        return group
 
     def update_bankroll(self, bankroll_cents: int) -> None:
         """Update bankroll (call after deposits, withdrawals, settlements)."""
@@ -277,7 +293,7 @@ class PositionLimitChecker:
         self, signal: Signal, positions: list[Position]
     ) -> LimitCheckResult:
         """Layer 3: Max exposure in correlated contract group."""
-        group = self.correlation_groups.get(signal.contract_id)
+        group = self._resolve_group(signal.contract_id)
         if group is None:
             # No group assigned, skip check
             logger.debug(
@@ -293,7 +309,7 @@ class PositionLimitChecker:
         # Sum net exposure in same group (net YES vs NO per contract)
         group_positions = [
             pos for pos in positions
-            if self.correlation_groups.get(pos.contract_id) == group
+            if self._resolve_group(pos.contract_id) == group
         ]
         group_exposure = self._net_exposure(group_positions)
 

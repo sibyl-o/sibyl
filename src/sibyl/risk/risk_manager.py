@@ -30,6 +30,7 @@ from __future__ import annotations
 import copy
 import logging
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
@@ -132,6 +133,7 @@ class RiskManager:
         cvar_gate: CVaRGate | None = None,
         psi_monitor: FeaturePSIMonitor | None = None,
         vpin_estimator: VPINEstimator | None = None,
+        group_resolver: Callable[[str], str | None] | None = None,
     ):
         self.config = config or RiskManagerConfig()
 
@@ -159,6 +161,7 @@ class RiskManager:
             bankroll_cents=bankroll_cents,
             config=self.config.limit_config,
             correlation_groups=correlation_groups,
+            group_resolver=group_resolver,
         )
 
         # Drift gate (optional)

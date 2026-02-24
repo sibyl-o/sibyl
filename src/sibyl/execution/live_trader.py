@@ -286,8 +286,15 @@ class LiveTrader:
 
         contracts = self._config.contract_ids[: self._config.max_contracts_per_cycle]
 
+        # Fetch positions for strategy cycle seeding (group Kelly budgets)
+        try:
+            positions = await self._client.get_positions()
+        except Exception:
+            positions = []
+            logger.debug("Failed to fetch positions for cycle start", exc_info=True)
+
         # Let strategy reset per-cycle state (e.g., correlation allocations)
-        await self._strategy.on_cycle_start()
+        await self._strategy.on_cycle_start(positions=positions)
 
         # Update paper prices from real market data
         if self._price_feed is not None:

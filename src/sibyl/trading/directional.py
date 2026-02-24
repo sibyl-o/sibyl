@@ -357,10 +357,26 @@ class DirectionalStrategy(TradingStrategy):
         """
         self.set_context(season=season, week=week)
 
-    async def on_cycle_start(self) -> None:
-        """Reset per-cycle correlation allocation and sentiment cache."""
+    async def on_cycle_start(self, positions: list[Position] | None = None) -> None:
+        """Reset per-cycle correlation allocation and sentiment cache.
+
+        Seeds ``_group_kelly_used`` from existing positions so that the
+        correlation-aware Kelly budget accounts for capital already committed.
+        Without this, the strategy would "forget" all prior allocations each
+        cycle, allowing over-allocation to a single group across cycles.
+        """
         self._group_kelly_used.clear()
         self._sentiment_cache.clear()
+        # Seed from existing positions
+        if positions:
+            bankroll = self._config.bankroll_cents or 100_000
+            for pos in positions:
+                group = self._get_correlation_group(pos.contract_id)
+                if group is not None:
+                    cost = pos.avg_entry_cents * pos.quantity
+                    self._group_kelly_used[group] = (
+                        self._group_kelly_used.get(group, 0.0) + cost / bankroll
+                    )
 
     async def on_start(self) -> None:
         """Initialize model components on strategy start."""

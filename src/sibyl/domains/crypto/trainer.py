@@ -74,7 +74,7 @@ class CryptoModelTrainer:
     def train(
         self,
         assets: list[str] | None = None,
-        val_year: int = 2025,
+        val_year: int | None = None,
         *,
         strike_pcts: list[float] | None = None,
         expiry_days: list[int] | None = None,
@@ -97,7 +97,7 @@ class CryptoModelTrainer:
 
         Args:
             assets: Assets to train on (default: ["BTC", "ETH"]).
-            val_year: Year for temporal validation split.
+            val_year: Year for temporal validation split (default: current year).
             strike_pcts: Strike grid as fractions of spot price.
             expiry_days: Expiry horizons in days.
             progress_cb: Optional callback(current, total) for progress.
@@ -128,6 +128,9 @@ class CryptoModelTrainer:
         Returns:
             Dict of evaluation metrics.
         """
+        if val_year is None:
+            val_year = datetime.now(UTC).year
+
         import xgboost as xgb
         from sklearn.metrics import (
             accuracy_score,

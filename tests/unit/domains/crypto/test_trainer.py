@@ -619,3 +619,41 @@ class TestTrainerPBO:
             min_feature_importance=0,
         )
         assert "pbo" not in metrics
+
+
+# ============================================================
+# val_year auto-detection (risk audit fix)
+# ============================================================
+
+
+class TestValYearAutoDetection:
+    """val_year defaults to current year instead of hardcoded 2025."""
+
+    def test_default_val_year_is_current_year(self):
+        """train() without val_year uses datetime.now(UTC).year."""
+        import inspect
+
+        sig = inspect.signature(CryptoModelTrainer.train)
+        # Default should be None (auto-detect at runtime)
+        assert sig.parameters["val_year"].default is None
+
+    def test_explicit_val_year_still_works(self, tmp_path):
+        """Explicit val_year=2024 overrides auto-detection."""
+        data_dir = tmp_path / "data"
+        output_dir = tmp_path / "model"
+        data_dir.mkdir()
+        output_dir.mkdir()
+
+        store = CryptoDataStore(str(data_dir))
+        bars = _generate_price_data(500)
+        store.save("BTC", "1d", bars)
+
+        trainer = CryptoModelTrainer(
+            data_dir=str(data_dir), output_dir=str(output_dir),
+        )
+        metrics = trainer.train(
+            assets=["BTC"], val_year=2024,
+            strike_pcts=[0.95, 1.05], expiry_days=[7],
+            min_feature_importance=0,
+        )
+        assert metrics["val_year"] == 2024

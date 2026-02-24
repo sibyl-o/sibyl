@@ -52,6 +52,7 @@ class RiskConfig:
     max_position_per_contract: int = 200
     max_total_exposure_pct: float = 0.50  # 50% of bankroll max exposed
     max_position_pct: float = 0.0  # Per-contract position limit (0 = auto: exposure/num_contracts)
+    max_correlation_pct: float = 0.10  # Max 10% in correlated group
     enforce_feature_health: bool = True
     enforce_kill_switch: bool = True
     enforce_position_limits: bool = True

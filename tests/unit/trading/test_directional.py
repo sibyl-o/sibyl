@@ -2779,3 +2779,92 @@ class TestSentimentFilter:
         assert len(signals) == 1
         assert signals[0].side == Side.NO
         assert signals[0].metadata["sentiment_scale"] == 0.5
+
+
+# ============================================================
+# Position-aware group Kelly seeding (risk audit fix)
+# ============================================================
+
+
+class TestGroupKellySeeding:
+    """on_cycle_start seeds _group_kelly_used from existing positions."""
+
+    def _make_strategy(self, **overrides):
+        defaults = dict(
+            bankroll_cents=100_000,
+            kelly_fraction_cap=0.25,
+            use_meta_labeling=False,
+            group_kelly_cap=0.15,
+            portfolio_kelly_cap=0.25,
+            cross_group_correlation=0.7,
+            max_contracts_per_signal=500,
+        )
+        defaults.update(overrides)
+        registry = MagicMock()
+        registry.parse_contract.return_value = MagicMock(
+            domain="crypto",
+            extra={"asset": "BTC"},
+        )
+        config = DirectionalConfig(**defaults)
+        return DirectionalStrategy(config=config, registry=registry), registry
+
+    async def test_existing_btc_position_seeds_group(self):
+        """Existing BTC position seeds _group_kelly_used['BTC']."""
+        strategy, _ = self._make_strategy()
+        positions = [
+            Position(
+                contract_id="KXBTC-ABOVE-90000",
+                side=Side.YES,
+                quantity=100,
+                avg_entry_cents=50,
+            ),
+        ]
+        await strategy.on_cycle_start(positions=positions)
+        # 100 * 50 = 5000¢ / 100_000 bankroll = 0.05
+        assert abs(strategy._group_kelly_used.get("BTC", 0) - 0.05) < 1e-6
+
+    async def test_no_positions_empty_dict(self):
+        """No positions = empty group_kelly_used (backward compat)."""
+        strategy, _ = self._make_strategy()
+        await strategy.on_cycle_start(positions=None)
+        assert strategy._group_kelly_used == {}
+
+    async def test_multiple_groups_seed_independently(self):
+        """Positions in different groups seed independently."""
+        strategy, registry = self._make_strategy()
+
+        def mock_parse(contract_id):
+            if "BTC" in contract_id:
+                return MagicMock(domain="crypto", extra={"asset": "BTC"})
+            if "ETH" in contract_id:
+                return MagicMock(domain="crypto", extra={"asset": "ETH"})
+            return None
+
+        registry.parse_contract.side_effect = mock_parse
+
+        positions = [
+            Position("KXBTC-A", Side.YES, quantity=100, avg_entry_cents=50),
+            Position("KXETH-A", Side.YES, quantity=50, avg_entry_cents=40),
+        ]
+        await strategy.on_cycle_start(positions=positions)
+        assert abs(strategy._group_kelly_used["BTC"] - 0.05) < 1e-6   # 5000/100000
+        assert abs(strategy._group_kelly_used["ETH"] - 0.02) < 1e-6   # 2000/100000
+
+    async def test_seeded_positions_reduce_kelly_budget(self):
+        """After seeding, new signals get reduced Kelly budget."""
+        strategy, _ = self._make_strategy(group_kelly_cap=0.10)
+        # Seed: 8000¢ / 100_000 = 0.08 used out of 0.10 cap
+        positions = [
+            Position("KXBTC-A", Side.YES, quantity=160, avg_entry_cents=50),
+        ]
+        await strategy.on_cycle_start(positions=positions)
+        # Only 0.02 remaining in group budget
+        qty = strategy._compute_quantity(
+            model_prob=0.80, price_cents=50, meta_prob=1.0, group="BTC",
+        )
+        # Should be much smaller than without seeding (full 0.10 budget)
+        strategy2, _ = self._make_strategy(group_kelly_cap=0.10)
+        qty_full = strategy2._compute_quantity(
+            model_prob=0.80, price_cents=50, meta_prob=1.0, group="BTC",
+        )
+        assert qty < qty_full

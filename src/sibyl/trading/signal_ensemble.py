@@ -197,7 +197,7 @@ class SignalEnsembleStrategy(TradingStrategy):
             await strat.on_stop()
         await super().on_stop()
 
-    async def on_cycle_start(self) -> None:
+    async def on_cycle_start(self, positions: list[Position] | None = None) -> None:
         """Delegate cycle start to all child strategies."""
         for strat in self._strategies:
-            await strat.on_cycle_start()
+            await strat.on_cycle_start(positions=positions)

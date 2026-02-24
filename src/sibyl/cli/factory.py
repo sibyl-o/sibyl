@@ -647,6 +647,29 @@ def create_strategy(
     )
 
 
+def _build_group_resolver(registry: DomainRegistry | None) -> Any:
+    """Build a dynamic correlation group resolver from a DomainRegistry.
+
+    Returns a callable ``(contract_id: str) -> str | None`` that uses
+    the registry's parser to extract the underlying asset (e.g. "BTC")
+    or domain-specific grouping (e.g. "KC" for NFL team).
+    """
+    if registry is None:
+        return None
+
+    def resolve(contract_id: str) -> str | None:
+        metadata = registry.parse_contract(contract_id)
+        if metadata is None:
+            return None
+        return (
+            metadata.extra.get("asset")
+            or metadata.extra.get("team")
+            or metadata.domain
+        )
+
+    return resolve
+
+
 def create_risk_manager(
     config: SibylConfig,
     feature_groups: dict[str, dict] | None = None,
@@ -656,6 +679,7 @@ def create_risk_manager(
     pca_feature_names: list[str] | None = None,
     autoencoder_detector: Any | None = None,
     autoencoder_feature_names: list[str] | None = None,
+    registry: DomainRegistry | None = None,
 ) -> tuple[RiskManager, Any]:
     """Create a risk manager from config.
 
@@ -698,10 +722,13 @@ def create_risk_manager(
             risk.vpin_bucket_volume, risk.vpin_n_buckets, risk.vpin_toxicity_threshold,
         )
 
+    group_resolver = _build_group_resolver(registry)
+
     rm_config = RiskManagerConfig(
         limit_config=LimitConfig(
             max_position_pct=position_pct,
             max_exposure_pct=risk.max_total_exposure_pct,
+            max_correlation_pct=risk.max_correlation_pct,
         ),
         kill_switch_config=KillSwitchConfig(
             max_daily_loss_pct=risk.max_daily_loss_pct,
@@ -725,6 +752,7 @@ def create_risk_manager(
         autoencoder_feature_names=autoencoder_feature_names,
         cvar_gate=cvar_gate,
         vpin_estimator=vpin_estimator,
+        group_resolver=group_resolver,
     )
     return rm, vpin_estimator
 
@@ -1020,6 +1048,7 @@ def create_live_trader(
         config, feature_groups, drift_gate=drift_gate, cvar_gate=cvar_gate,
         pca_detector=pca_detector, pca_feature_names=pca_feature_names,
         autoencoder_detector=ae_detector, autoencoder_feature_names=ae_feature_names,
+        registry=registry,
     )
 
     # Execution — wire appropriate CostModel per exchange

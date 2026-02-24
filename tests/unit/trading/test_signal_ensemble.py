@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from sibyl.markets.base import MarketData, OrderBook, Side
+from sibyl.markets.base import MarketData, OrderBook, Position, Side
 from sibyl.trading.signal import Signal
 from sibyl.trading.signal_ensemble import EnsembleConfig, SignalEnsembleStrategy
 
@@ -48,8 +48,9 @@ class FakeStrategy:
     async def on_stop(self) -> None:
         self.stopped = True
 
-    async def on_cycle_start(self) -> None:
+    async def on_cycle_start(self, positions=None) -> None:
         self.cycle_started = True
+        self.cycle_positions = positions
 
 
 class ErrorStrategy(FakeStrategy):
@@ -417,6 +418,20 @@ class TestLifecycleDelegation:
         await ens.on_cycle_start()
         assert s1.cycle_started is True
         assert s2.cycle_started is True
+
+    @pytest.mark.asyncio
+    async def test_on_cycle_start_forwards_positions(self) -> None:
+        """Positions are forwarded to all child strategies."""
+        s1 = FakeStrategy("s1")
+        s2 = FakeStrategy("s2")
+        ens = SignalEnsembleStrategy(strategies=[s1, s2])
+
+        fake_positions = [
+            Position("C-1", Side.YES, quantity=10, avg_entry_cents=50),
+        ]
+        await ens.on_cycle_start(positions=fake_positions)
+        assert s1.cycle_positions == fake_positions
+        assert s2.cycle_positions == fake_positions
 
 
 # -------------------------------------------------------------------

@@ -88,10 +88,15 @@ class TradingStrategy(ABC):
             List of Signal objects (empty = no action).
         """
 
-    async def on_cycle_start(self) -> None:
+    async def on_cycle_start(self, positions: list[Position] | None = None) -> None:
         """Called at the start of each poll cycle, before any on_market_data().
 
         Override to reset per-cycle state (e.g., allocation trackers).
+
+        Args:
+            positions: Current open positions, used to seed per-cycle
+                state like correlation group budgets. None if unavailable.
+
         Default: no-op.
         """
 

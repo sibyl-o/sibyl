@@ -332,3 +332,121 @@ class TestNetExposure:
         """No positions = zero exposure."""
         checker = PositionLimitChecker(bankroll_cents=100_000)
         assert checker._net_exposure([]) == 0
+
+
+# ============================================================
+# Dynamic group resolver (risk audit fix)
+# ============================================================
+
+
+class TestGroupResolver:
+    """Dynamic correlation group resolution via group_resolver callable."""
+
+    def test_resolver_fallback_when_static_misses(self):
+        """Resolver is called when static dict has no entry."""
+        def resolver(contract_id: str) -> str | None:
+            if "BTC" in contract_id:
+                return "BTC"
+            return None
+
+        checker = PositionLimitChecker(
+            bankroll_cents=100_000,
+            group_resolver=resolver,
+        )
+        group = checker._resolve_group("KXBTC-26FEB-ABOVE-90000")
+        assert group == "BTC"
+
+    def test_static_dict_takes_precedence(self):
+        """Static dict entry is preferred over resolver."""
+        def resolver(contract_id: str) -> str | None:
+            return "DYNAMIC"
+
+        checker = PositionLimitChecker(
+            bankroll_cents=100_000,
+            correlation_groups={"KC-WIN": "KC"},
+            group_resolver=resolver,
+        )
+        assert checker._resolve_group("KC-WIN") == "KC"
+
+    def test_resolver_returns_none_skips_check(self):
+        """When resolver returns None, correlation check is skipped."""
+        def resolver(contract_id: str) -> str | None:
+            return None
+
+        checker = PositionLimitChecker(
+            bankroll_cents=100_000,
+            group_resolver=resolver,
+        )
+        sig = _signal(contract_id="UNKNOWN-01", quantity=10, price_cents=50)
+        result = checker.check(sig, [])
+        assert result.approved
+
+    def test_resolver_blocks_over_correlation_limit(self):
+        """Dynamic resolver enables correlation limit enforcement."""
+        def resolver(contract_id: str) -> str | None:
+            if "BTC" in contract_id:
+                return "BTC"
+            return None
+
+        checker = PositionLimitChecker(
+            bankroll_cents=100_000,
+            group_resolver=resolver,
+        )
+        # Existing BTC position: 200 × 50¢ = 10,000¢ = 10% (at limit)
+        existing = _position("KXBTC-SPREAD-01", quantity=200, avg_entry_cents=50)
+        sig = _signal(contract_id="KXBTC-ABOVE-90000", quantity=10, price_cents=50)
+        result = checker.check(sig, [existing])
+        assert not result.approved
+        assert result.layer == "correlation"
+
+    def test_existing_positions_resolved_dynamically(self):
+        """Resolver is used for existing position group lookup too."""
+        def resolver(contract_id: str) -> str | None:
+            if "BTC" in contract_id:
+                return "BTC"
+            if "ETH" in contract_id:
+                return "ETH"
+            return None
+
+        checker = PositionLimitChecker(
+            bankroll_cents=100_000,
+            group_resolver=resolver,
+        )
+        # ETH position should NOT count toward BTC group
+        existing = _position("KXETH-ABOVE-3000", quantity=200, avg_entry_cents=50)
+        sig = _signal(contract_id="KXBTC-ABOVE-90000", quantity=10, price_cents=50)
+        result = checker.check(sig, [existing])
+        assert result.approved
+
+    def test_no_resolver_uses_static_dict_only(self):
+        """Backward compat: without resolver, only static dict is consulted."""
+        checker = PositionLimitChecker(
+            bankroll_cents=100_000,
+            correlation_groups={"KC-WIN": "KC"},
+        )
+        # Known contract: uses static dict
+        assert checker._resolve_group("KC-WIN") == "KC"
+        # Unknown contract: returns None (no resolver)
+        assert checker._resolve_group("UNKNOWN-01") is None
+
+    def test_max_correlation_pct_from_config(self):
+        """Custom max_correlation_pct flows through to LimitConfig."""
+        config = LimitConfig(max_correlation_pct=0.05)
+        assert config.max_correlation_pct == 0.05
+
+        def resolver(cid: str) -> str | None:
+            return "BTC" if "BTC" in cid else None
+
+        checker = PositionLimitChecker(
+            bankroll_cents=100_000,
+            config=config,
+            group_resolver=resolver,
+        )
+        # 5% of 100,000 = 5,000¢. At 50¢/contract → max 100 contracts.
+        # Existing: 90 × 50 = 4,500¢. Room for 10 more (500¢).
+        existing = _position("KXBTC-A", quantity=90, avg_entry_cents=50)
+        sig = _signal(contract_id="KXBTC-B", quantity=50, price_cents=50)
+        result = checker.check(sig, [existing])
+        assert result.approved
+        assert result.reduced
+        assert sig.quantity <= 10
