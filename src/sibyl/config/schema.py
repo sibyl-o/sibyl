@@ -89,6 +89,10 @@ class DirectionalStrategyConfig:
     partial_exit_enabled: bool = False
     partial_exit_edge_cents: int = 5
 
+    # Dynamic exit: ramp up exit threshold near expiry
+    dynamic_exit_enabled: bool = False
+    dynamic_exit_ramp_hours: float = 24.0
+
     # Options-divergence signal (opt-in, disabled by default)
     use_options_divergence: bool = False
     min_options_divergence_pct: float = 8.0

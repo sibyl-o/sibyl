@@ -90,6 +90,10 @@ class DirectionalConfig(StrategyConfig):
     partial_exit_enabled: bool = False  # Enable graduated position exits
     partial_exit_edge_cents: int = 5   # Partial exit when edge drops below this
 
+    # Dynamic exit: ramp up exit threshold near expiry
+    dynamic_exit_enabled: bool = False  # Ramp up exit threshold near expiry
+    dynamic_exit_ramp_hours: float = 24.0  # Hours before expiry to start ramping
+
     # Vol-targeting overlay (Ch. 6.5, 151 Trading Strategies)
     # When > 0, scale Kelly size by vol_target / realized_vol (capped at 2x).
     # Keeps portfolio variance roughly constant across market regimes.
@@ -383,7 +387,7 @@ class DirectionalStrategy(TradingStrategy):
         # Check for exit signals BEFORE cooldown (exits should be immediate)
         exit_signal = self._check_exit(
             contract_id, edge_cents, market_price_cents,
-            prediction, positions,
+            prediction, positions, market_data,
         )
         if exit_signal is not None:
             return [exit_signal]
@@ -704,6 +708,27 @@ class DirectionalStrategy(TradingStrategy):
     # Internal methods
     # ------------------------------------------------------------------
 
+    def _compute_dynamic_exit_threshold(self, market_data: MarketData) -> int:
+        """Compute time-adjusted exit edge threshold.
+
+        Linearly ramps from exit_edge_cents to min_edge_cents as
+        time-to-expiry approaches zero within the ramp window.
+        """
+        base = self._config.exit_edge_cents
+        if not self._config.dynamic_exit_enabled:
+            return base
+        expiration = market_data.expiration
+        if expiration is None:
+            return base
+        hours_left = (expiration - datetime.now(UTC)).total_seconds() / 3600.0
+        if hours_left <= 0:
+            return self._config.min_edge_cents
+        if hours_left >= self._config.dynamic_exit_ramp_hours:
+            return base
+        ramp_pct = 1.0 - hours_left / self._config.dynamic_exit_ramp_hours
+        ceiling = self._config.min_edge_cents
+        return base + round((ceiling - base) * ramp_pct)
+
     def _check_exit(
         self,
         contract_id: str,
@@ -711,6 +736,7 @@ class DirectionalStrategy(TradingStrategy):
         market_price_cents: int,
         prediction: CachedPrediction,
         positions: list[Position] | None,
+        market_data: MarketData | None = None,
     ) -> Signal | None:
         """Check if an existing position should be closed.
 
@@ -733,7 +759,10 @@ class DirectionalStrategy(TradingStrategy):
         if held_pos is None:
             return None
 
-        threshold = self._config.exit_edge_cents
+        if market_data is not None:
+            threshold = self._compute_dynamic_exit_threshold(market_data)
+        else:
+            threshold = self._config.exit_edge_cents
 
         # Partial exit: when edge is eroding but not yet at full-exit level
         if (

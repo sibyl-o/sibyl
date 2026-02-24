@@ -7,6 +7,7 @@ registry-based prediction routing.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from unittest.mock import MagicMock
 
 import pytest
@@ -2244,3 +2245,184 @@ class TestPartialExits:
         # No partial exit for quantity=1
         for sig in signals:
             assert sig.metadata.get("partial_exit") is not True
+
+
+# ============================================================
+# Dynamic exit thresholds (time-decay exits)
+# ============================================================
+
+
+class TestDynamicExitThresholds:
+    """Dynamic exit threshold ramps up near contract expiry."""
+
+    def _make_strategy(self, **overrides):
+        defaults = dict(
+            min_edge_cents=5,
+            bankroll_cents=100_000,
+            use_meta_labeling=False,
+            kelly_fraction_cap=0.25,
+            enable_exits=True,
+            exit_edge_cents=0,
+            dynamic_exit_enabled=True,
+            dynamic_exit_ramp_hours=24.0,
+        )
+        defaults.update(overrides)
+        config = DirectionalConfig(**defaults)
+        reg = MagicMock()
+        from sibyl.domains.base import ContractMetadata
+
+        reg.parse_contract.return_value = ContractMetadata(
+            domain="crypto", contract_type="price_above",
+            raw_id="KXBTC-260220-T95000",
+            extra={"asset": "BTC", "strike": 95000},
+        )
+        model = MagicMock()
+        reg.get_model_for_contract.return_value = model
+        reg.get_plugin.return_value = MagicMock(
+            get_prediction_context=MagicMock(return_value={}),
+        )
+        return DirectionalStrategy(config=config, registry=reg), model
+
+    def _md_and_ob(self, market_price: int = 50, expiration=None):
+        md = MarketData(
+            contract_id="KXBTC-260220-T95000",
+            last_price_cents=market_price,
+            yes_bid_cents=market_price - 1,
+            yes_ask_cents=market_price + 1,
+            volume_24h=100,
+            open_interest=0,
+            expiration=expiration,
+        )
+        ob = OrderBook(
+            contract_id="KXBTC-260220-T95000",
+            yes_bids=[OrderBookLevel(price_cents=market_price - 1, quantity=50)],
+            yes_asks=[OrderBookLevel(price_cents=market_price + 1, quantity=50)],
+        )
+        return md, ob
+
+    async def test_dynamic_exit_raises_threshold_near_expiry(self):
+        """Within ramp window (12h left of 24h), exit threshold increases.
+
+        exit_edge_cents=0, min_edge_cents=5, 12h left → ramp_pct=0.5
+        threshold = 0 + round((5 - 0) * 0.5) = 2
+        YES position with edge=2 (at threshold) → triggers full exit.
+        """
+
+        strat, model = self._make_strategy(
+            exit_edge_cents=0, min_edge_cents=5,
+            dynamic_exit_enabled=True, dynamic_exit_ramp_hours=24.0,
+        )
+        # Model 52%, market 50 → edge = 2. With dynamic threshold of ~2, exit fires.
+        model.predict_full.return_value = {"probability": 0.52, "confidence": 0.7}
+        pos = Position(
+            contract_id="KXBTC-260220-T95000", side=Side.YES,
+            quantity=10, avg_entry_cents=50,
+        )
+        expiry = datetime.now(UTC) + timedelta(hours=12)
+        md, ob = self._md_and_ob(market_price=50, expiration=expiry)
+        signals = await strat.on_market_data(
+            "KXBTC-260220-T95000", md, ob, positions=[pos],
+        )
+        assert len(signals) == 1
+        sig = signals[0]
+        assert sig.side == Side.NO  # Selling YES
+        assert sig.quantity == 10
+
+    async def test_dynamic_exit_no_effect_far_from_expiry(self):
+        """Beyond ramp window (48h to expiry, ramp=24h), normal exit_edge_cents applies.
+
+        exit_edge_cents=0, 48h left → threshold stays at 0.
+        YES position with edge=2 should NOT trigger exit.
+        """
+
+        strat, model = self._make_strategy(
+            exit_edge_cents=0, min_edge_cents=5,
+            dynamic_exit_enabled=True, dynamic_exit_ramp_hours=24.0,
+        )
+        model.predict_full.return_value = {"probability": 0.52, "confidence": 0.7}
+        pos = Position(
+            contract_id="KXBTC-260220-T95000", side=Side.YES,
+            quantity=10, avg_entry_cents=50,
+        )
+        expiry = datetime.now(UTC) + timedelta(hours=48)
+        md, ob = self._md_and_ob(market_price=50, expiration=expiry)
+        signals = await strat.on_market_data(
+            "KXBTC-260220-T95000", md, ob, positions=[pos],
+        )
+        # Edge=2 > exit_edge_cents=0, no exit. May produce entry (but unlikely
+        # since edge=2 < min_edge=5). No exit signal either way.
+        for sig in signals:
+            # Ensure no exit signal was generated (exit would be Side.NO for YES position)
+            if sig.side == Side.NO and sig.quantity == 10:
+                pytest.fail("Should not exit far from expiry with edge=2")
+
+    async def test_dynamic_exit_disabled_uses_static(self):
+        """dynamic_exit_enabled=False uses static exit_edge_cents threshold."""
+
+        strat, model = self._make_strategy(
+            exit_edge_cents=0, min_edge_cents=5,
+            dynamic_exit_enabled=False, dynamic_exit_ramp_hours=24.0,
+        )
+        # Edge=2, even though 12h from expiry, should NOT exit because
+        # dynamic exit is disabled and static threshold is 0
+        model.predict_full.return_value = {"probability": 0.52, "confidence": 0.7}
+        pos = Position(
+            contract_id="KXBTC-260220-T95000", side=Side.YES,
+            quantity=10, avg_entry_cents=50,
+        )
+        expiry = datetime.now(UTC) + timedelta(hours=12)
+        md, ob = self._md_and_ob(market_price=50, expiration=expiry)
+        signals = await strat.on_market_data(
+            "KXBTC-260220-T95000", md, ob, positions=[pos],
+        )
+        for sig in signals:
+            if sig.side == Side.NO and sig.quantity == 10:
+                pytest.fail("Should not exit with dynamic exit disabled and edge=2 > 0")
+
+    async def test_dynamic_exit_no_expiration_uses_static(self):
+        """MarketData with no expiration uses static exit_edge_cents."""
+        strat, model = self._make_strategy(
+            exit_edge_cents=0, min_edge_cents=5,
+            dynamic_exit_enabled=True, dynamic_exit_ramp_hours=24.0,
+        )
+        # Edge=2, no expiration → static threshold (0), no exit
+        model.predict_full.return_value = {"probability": 0.52, "confidence": 0.7}
+        pos = Position(
+            contract_id="KXBTC-260220-T95000", side=Side.YES,
+            quantity=10, avg_entry_cents=50,
+        )
+        md, ob = self._md_and_ob(market_price=50, expiration=None)
+        signals = await strat.on_market_data(
+            "KXBTC-260220-T95000", md, ob, positions=[pos],
+        )
+        for sig in signals:
+            if sig.side == Side.NO and sig.quantity == 10:
+                pytest.fail("Should not exit with no expiration and edge=2 > 0")
+
+    async def test_dynamic_exit_at_zero_hours_uses_max(self):
+        """At T=0 (past expiry), threshold equals min_edge_cents (maximum urgency).
+
+        exit_edge_cents=0, min_edge_cents=5, hours_left<=0 → threshold=5.
+        YES position with edge=4 (< 5) → triggers exit.
+        """
+
+        strat, model = self._make_strategy(
+            exit_edge_cents=0, min_edge_cents=5,
+            dynamic_exit_enabled=True, dynamic_exit_ramp_hours=24.0,
+        )
+        # Model 54%, market 50 → edge = 4, which is < min_edge_cents=5
+        model.predict_full.return_value = {"probability": 0.54, "confidence": 0.7}
+        pos = Position(
+            contract_id="KXBTC-260220-T95000", side=Side.YES,
+            quantity=10, avg_entry_cents=50,
+        )
+        # Expiry in the past
+        expiry = datetime.now(UTC) - timedelta(minutes=5)
+        md, ob = self._md_and_ob(market_price=50, expiration=expiry)
+        signals = await strat.on_market_data(
+            "KXBTC-260220-T95000", md, ob, positions=[pos],
+        )
+        assert len(signals) == 1
+        sig = signals[0]
+        assert sig.side == Side.NO  # Selling YES
+        assert sig.quantity == 10

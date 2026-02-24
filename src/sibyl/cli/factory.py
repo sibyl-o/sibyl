@@ -336,6 +336,8 @@ def create_strategy(
             stop_loss_cents=strat_cfg.stop_loss_cents,
             partial_exit_enabled=strat_cfg.partial_exit_enabled,
             partial_exit_edge_cents=strat_cfg.partial_exit_edge_cents,
+            dynamic_exit_enabled=strat_cfg.dynamic_exit_enabled,
+            dynamic_exit_ramp_hours=strat_cfg.dynamic_exit_ramp_hours,
             cost_model=cost_model,
             use_options_divergence=strat_cfg.use_options_divergence,
             min_options_divergence_pct=strat_cfg.min_options_divergence_pct,
