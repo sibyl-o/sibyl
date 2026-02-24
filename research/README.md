@@ -112,7 +112,7 @@ Items are organized into 4 priority phases. Higher priority = foundational infra
                                    │
                                    ▼
   ┌─────────────────────────────────────────────────────────────────────┐
-  │ P3: EXTENDED CAPABILITIES (27 items)       17 impl / 10 proposed    │
+  │ P3: EXTENDED CAPABILITIES (28 items)       26 impl / 2 proposed     │
   │─────────────────────────────────────────────────────────────────────│
   │ IMPLEMENTED:                                                        │
   │   drift-detection        wasserstein-kelly     target-permutation   │
@@ -121,23 +121,23 @@ Items are organized into 4 priority phases. Higher priority = foundational infra
   │   adverse-selection-cost expiry-gamma-scaler   options-divergence   │
   │   intra-market-microarb  polymarket-wash-discount                   │
   │   fractional-diff        per-feature-psi-drift regime-moe           │
+  │   volume-dollar-bars     dynamic-pot-evt       lascal-label-shift   │
+  │   covariance-denoising   vol-surface-fitting   tabpfn-ensemble      │
+  │   drawdown-prediction    regime-weighted-conf                       │
   │ PROPOSED (remaining):                                               │
-  │   volume-dollar-bars    dynamic-pot-evt        regime-weighted-conf │
-  │   lascal-label-shift    covariance-denoising   vol-surface-fitting  │
-  │   stacking-ensemble     tabpfn-ensemble        tail-gan             │
-  │   drawdown-prediction                                               │
+  │   stacking-ensemble      tail-gan                                   │
   └─────────────────────────────────────────────────────────────────────┘
                                    │
                                    ▼
   ┌─────────────────────────────────────────────────────────────────────┐
-  │ P4: FRONTIER RESEARCH (8 items)            4 impl / 4 proposed      │
+  │ P4: FRONTIER RESEARCH (8 items)            5 impl / 3 proposed      │
   │─────────────────────────────────────────────────────────────────────│
   │ IMPLEMENTED:                                                        │
   │   meta-labeling          contextual-bandits                         │
-  │   entropy-features       regime-weighted-conformal                  │
+  │   entropy-features       implementation-shortfall                   │
+  │   propagator-impact-model                                           │
   │ PROPOSED:                                                           │
-  │   ppo-strategy-tuning    tft-crypto           cusum-structural-brea │
-  │   implementation-shortfall                    propagator-impact     │
+  │   ppo-strategy-tuning    tft-crypto          cusum-structural-break │
   └─────────────────────────────────────────────────────────────────────┘
 ```
 
