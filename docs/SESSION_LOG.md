@@ -2,10 +2,10 @@
 
 > Extracted from CLAUDE.md. Full implementation history by session.
 
-## Summary Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D9 + E1-E5 + F1-F2)
+## Summary Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D9 + E1-E5 + F1-F4 + G1)
 
-- 243 source files (233 Python + 7 R + 3 SQL) + 25 deploy files, ~63K LOC src, ~66K LOC tests
-- 4568 unit tests + 50 integration tests (all passing, 50 deselected)
+- 245 source files (235 Python + 7 R + 3 SQL) + 25 deploy files, ~64K LOC src, ~68K LOC tests
+- 4673 unit tests + 50 integration tests (all passing, 50 deselected)
 - Integration tests excluded by default (`addopts`), opt-in via `uv run pytest -m integration`
 - ruff src/ tests/: 0 errors
 - 6 domains: NFL (19 DB tables + 1 view, XGBoost + 5-seed ensemble), Crypto (BS baseline + XGBoost + diverse ensemble (XGB+LGB+CB) + beta calibration + DirichletStacker + MetaLabeler + options-implied 3rd expert, parquet store, EWMA correlation tracker), Economics (rule-based, FRED), MLB (6 DB tables, XGBoost win/spread/total + beta calibration, ~80 features), NHL (5 DB tables, XGBoost win/puck_line/total + beta calibration, ~80+ features, 7 sub-extractors), Weather (bias-corrected GFS, normal CDF, Open-Meteo + NWS APIs)
@@ -15,7 +15,7 @@
 - Observability: signal metadata (JSONL), settlement-outcome pairing, calibration analysis (ECE), per-asset/daily P&L
 - Online learning wired: SettlementBus → PerModelTracker + refit triggers + CalibrationDriftDetector → DriftGate in RiskManager; PCA drift in FeatureHealthChecker; Venn-ABERS prediction intervals in all 4 XGBoost domain models; DirichletStacker for crypto ML+BS combination
 - Integrations: MLflow experiment tracking, DuckDB query engine, Prefect workflow orchestration (all optional)
-- Research registry: 62 ML enhancement items tracked (48 implemented, 14 proposed) across 4 priority phases and 13 categories, `sibyl research` CLI
+- Research registry: 64 ML enhancement items tracked (50 implemented, 14 proposed) across 4 priority phases and 13 categories, `sibyl research` CLI
 
 ## Per-Session Changelog
 
@@ -74,6 +74,11 @@
 ### F-Series: Strategy Gap Closure
 - F1: MeanReversionStrategy — Bollinger-band Z-score mean-reversion (deque ring buffer, velocity deceleration filter, time decay, cold-start protection, exit signals), MeanReversionConfig, wired into schema/factory/__init__/registry, `expiration` field on MarketData (+41 tests)
 - F2: SettlementRuleEngine — timezone-aware settlement zone detection for Kalshi crypto contracts (DST-correct via zoneinfo, numeric+alpha ID parsing), settlement_edge_boost linear interpolation for high-confidence near-settlement trades, wired into DirectionalStrategy (opt-in use_settlement_boost), schema/factory config. Registry 48→50 (+54 tests)
+- F3: PriceHistoryTracker — shared per-contract ring buffer (PriceObservation NamedTuple, PriceStats frozen dataclass), wired into LiveTrader poll cycle + MeanReversionStrategy, `sibyl prices` CLI command. Registry 50→51 (+56 tests)
+- F4: EventEngine — EventType StrEnum (FOMC/CPI/JOBS/GDP/OPTIONS_EXPIRY/CRYPTO_SETTLEMENT), EventCalendar (static dates, approach/pass windows), MacroSurpriseDetector, calendar.py extended with JOBS/GDP dates (2024-2027), DirectionalStrategy event_cooldown + event_approach_boost + per-type multipliers (+74 tests)
+
+### G-Series: Robustness & Config
+- G1: Config drift fix — DirectionalStrategyConfig 24→55 fields (parity with DirectionalConfig), factory passthrough for all fields (CRITICAL: Wasserstein-Kelly was silently disabled), loader builds all 9 strategy configs (was 4), _build_dataclass warns on unknown keys, conformal intervals wired into Kelly sizing, meta-labeler injected from domain model, default_n_effective 250→2000. Registry 51→51 (+18 tests)
 
 ## Implementation Detail Notes
 
