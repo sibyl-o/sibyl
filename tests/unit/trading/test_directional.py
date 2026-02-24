@@ -2426,3 +2426,236 @@ class TestDynamicExitThresholds:
         sig = signals[0]
         assert sig.side == Side.NO  # Selling YES
         assert sig.quantity == 10
+
+
+# ============================================================
+# Sentiment contra-signal filter (G9)
+# ============================================================
+
+
+class TestSentimentFilter:
+    """Tests for sentiment contra-signal filter in DirectionalStrategy."""
+
+    def _make_strategy(self, **overrides):
+        """Create a DirectionalStrategy with a mock registry, sentiment enabled."""
+        from sibyl.domains.base import ContractMetadata
+
+        registry = MagicMock()
+        registry.parse_contract.return_value = ContractMetadata(
+            domain="crypto",
+            contract_type="binary",
+            raw_id="KXBTC-260220-T95000",
+            extra={"asset": "BTC"},
+        )
+        model = MagicMock()
+        model.predict_full.return_value = {
+            "probability": 0.70,
+            "confidence": 0.8,
+            "asset": "BTC",
+        }
+        registry.get_model_for_contract.return_value = model
+        registry.get_plugin.return_value = None
+
+        defaults = dict(
+            min_edge_cents=5,
+            bankroll_cents=100_000,
+            use_meta_labeling=False,
+            kelly_fraction_cap=0.25,
+            use_sentiment_filter=True,
+            sentiment_contra_scale=0.5,
+            maker_enabled=False,
+        )
+        defaults.update(overrides)
+        config = DirectionalConfig(**defaults)
+        strategy = DirectionalStrategy(config=config, registry=registry)
+        return strategy, registry
+
+    def _md_and_ob(self, market_price: int = 50):
+        """Create MarketData + OrderBook at a given price."""
+        md = MarketData(
+            contract_id="KXBTC-260220-T95000",
+            last_price_cents=market_price,
+            yes_bid_cents=market_price - 1,
+            yes_ask_cents=market_price + 1,
+            volume_24h=100,
+            open_interest=0,
+        )
+        ob = OrderBook(
+            contract_id="KXBTC-260220-T95000",
+            yes_bids=[OrderBookLevel(price_cents=market_price - 1, quantity=50)],
+            yes_asks=[OrderBookLevel(price_cents=market_price + 1, quantity=50)],
+        )
+        return md, ob
+
+    async def test_sentiment_filter_disabled_no_effect(self):
+        """When use_sentiment_filter=False, no sentiment scaling applied."""
+        strategy, registry = self._make_strategy(use_sentiment_filter=False)
+        md, ob = self._md_and_ob(market_price=50)
+
+        # Model 70%, market 50% -> 20 cent edge -> YES signal
+        signals = await strategy.on_market_data("KXBTC-260220-T95000", md, ob)
+        assert len(signals) == 1
+        # No sentiment_scale in metadata
+        assert "sentiment_scale" not in signals[0].metadata
+
+    async def test_sentiment_contra_scales_kelly(self):
+        """Bearish sentiment + YES signal -> quantity scaled down by contra_scale."""
+        strategy, registry = self._make_strategy(sentiment_contra_scale=0.5)
+
+        # Inject a mock sentiment fetcher that returns bearish sentiment
+        from sibyl.domains.crypto.data.sentiment_fetcher import SentimentSnapshot
+
+        mock_fetcher = MagicMock()
+        mock_fetcher.fetch.return_value = SentimentSnapshot(
+            social_volume=0.5,
+            reddit_subscribers=5000,
+            reddit_active_users=10,  # Low activity -> bearish
+            twitter_followers=50000,
+            overall_sentiment=-0.5,  # Bearish
+        )
+        strategy._sentiment_fetcher = mock_fetcher
+
+        md, ob = self._md_and_ob(market_price=50)
+
+        # First call WITHOUT sentiment to get baseline quantity
+        strategy_baseline, _ = self._make_strategy(use_sentiment_filter=False)
+        baseline_signals = await strategy_baseline.on_market_data(
+            "KXBTC-260220-T95000", md, ob,
+        )
+        assert len(baseline_signals) == 1
+        baseline_qty = baseline_signals[0].quantity
+
+        # Now call WITH sentiment contra-filter
+        signals = await strategy.on_market_data("KXBTC-260220-T95000", md, ob)
+        assert len(signals) == 1
+        sig = signals[0]
+        assert sig.side == Side.YES  # Model says YES (70% > 50%)
+
+        # Quantity should be scaled down (approx baseline * 0.5, rounded)
+        expected_qty = max(1, round(baseline_qty * 0.5))
+        assert sig.quantity == expected_qty
+        assert sig.metadata["sentiment_scale"] == 0.5
+
+    async def test_sentiment_agrees_no_scaling(self):
+        """Bullish sentiment + YES signal -> no quantity scaling (1.0x)."""
+        strategy, registry = self._make_strategy(sentiment_contra_scale=0.5)
+
+        from sibyl.domains.crypto.data.sentiment_fetcher import SentimentSnapshot
+
+        mock_fetcher = MagicMock()
+        mock_fetcher.fetch.return_value = SentimentSnapshot(
+            social_volume=0.5,
+            reddit_subscribers=1000,
+            reddit_active_users=100,  # High activity
+            twitter_followers=50000,
+            overall_sentiment=0.7,  # Bullish
+        )
+        strategy._sentiment_fetcher = mock_fetcher
+
+        md, ob = self._md_and_ob(market_price=50)
+        signals = await strategy.on_market_data("KXBTC-260220-T95000", md, ob)
+        assert len(signals) == 1
+        sig = signals[0]
+        assert sig.side == Side.YES
+        assert sig.metadata["sentiment_scale"] == 1.0
+        # No pre_sentiment_qty because no scaling happened
+        assert "pre_sentiment_qty" not in sig.metadata
+
+    async def test_sentiment_default_snapshot_no_penalty(self):
+        """Default (all-zeros) sentiment snapshot -> no scaling."""
+        strategy, registry = self._make_strategy(sentiment_contra_scale=0.5)
+
+        from sibyl.domains.crypto.data.sentiment_fetcher import SentimentSnapshot
+
+        mock_fetcher = MagicMock()
+        mock_fetcher.fetch.return_value = SentimentSnapshot()  # All defaults
+        strategy._sentiment_fetcher = mock_fetcher
+
+        md, ob = self._md_and_ob(market_price=50)
+        signals = await strategy.on_market_data("KXBTC-260220-T95000", md, ob)
+        assert len(signals) == 1
+        assert signals[0].metadata["sentiment_scale"] == 1.0
+
+    async def test_sentiment_neutral_no_penalty(self):
+        """Neutral sentiment (overall_sentiment=0.0) -> no scaling."""
+        strategy, registry = self._make_strategy(sentiment_contra_scale=0.5)
+
+        from sibyl.domains.crypto.data.sentiment_fetcher import SentimentSnapshot
+
+        mock_fetcher = MagicMock()
+        mock_fetcher.fetch.return_value = SentimentSnapshot(
+            social_volume=0.5,
+            reddit_subscribers=5000,
+            reddit_active_users=100,
+            twitter_followers=50000,
+            overall_sentiment=0.0,  # Neutral
+        )
+        strategy._sentiment_fetcher = mock_fetcher
+
+        md, ob = self._md_and_ob(market_price=50)
+        signals = await strategy.on_market_data("KXBTC-260220-T95000", md, ob)
+        assert len(signals) == 1
+        assert signals[0].metadata["sentiment_scale"] == 1.0
+
+    async def test_sentiment_cached_per_cycle(self):
+        """Sentiment is fetched once per asset per cycle, not per contract."""
+        strategy, registry = self._make_strategy(sentiment_contra_scale=0.5)
+
+        from sibyl.domains.crypto.data.sentiment_fetcher import SentimentSnapshot
+
+        mock_fetcher = MagicMock()
+        mock_fetcher.fetch.return_value = SentimentSnapshot(
+            social_volume=0.5,
+            overall_sentiment=0.3,
+            reddit_subscribers=1000,
+            reddit_active_users=50,
+        )
+        strategy._sentiment_fetcher = mock_fetcher
+
+        md, ob = self._md_and_ob(market_price=50)
+        await strategy.on_market_data("KXBTC-260220-T95000", md, ob)
+
+        # Clear cooldown for second call
+        strategy._last_signal_time.clear()
+        strategy._prediction_cache.clear()
+
+        await strategy.on_market_data("KXBTC-260220-T95000", md, ob)
+
+        # Should have fetched only once (cached for the cycle)
+        assert mock_fetcher.fetch.call_count == 1
+
+    async def test_sentiment_cache_cleared_on_cycle_start(self):
+        """on_cycle_start clears the sentiment cache."""
+        strategy, _ = self._make_strategy()
+        strategy._sentiment_cache["BTC"] = "cached_value"
+        await strategy.on_cycle_start()
+        assert len(strategy._sentiment_cache) == 0
+
+    async def test_no_side_contra_with_bullish_sentiment(self):
+        """Bullish sentiment + NO signal -> scales down (contra)."""
+        strategy, registry = self._make_strategy(sentiment_contra_scale=0.5)
+
+        # Model says price should be 30% -> market at 50% -> 20 cent NO edge
+        registry.get_model_for_contract.return_value.predict_full.return_value = {
+            "probability": 0.30,
+            "confidence": 0.8,
+            "asset": "BTC",
+        }
+
+        from sibyl.domains.crypto.data.sentiment_fetcher import SentimentSnapshot
+
+        mock_fetcher = MagicMock()
+        mock_fetcher.fetch.return_value = SentimentSnapshot(
+            social_volume=0.5,
+            reddit_subscribers=1000,
+            reddit_active_users=100,
+            twitter_followers=50000,
+            overall_sentiment=0.7,  # Bullish -> contradicts NO signal
+        )
+        strategy._sentiment_fetcher = mock_fetcher
+
+        md, ob = self._md_and_ob(market_price=50)
+        signals = await strategy.on_market_data("KXBTC-260220-T95000", md, ob)
+        assert len(signals) == 1
+        assert signals[0].side == Side.NO
+        assert signals[0].metadata["sentiment_scale"] == 0.5

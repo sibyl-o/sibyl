@@ -433,6 +433,8 @@ def create_strategy(
             use_lascal=strat_cfg.use_lascal,
             lascal_source_prior=strat_cfg.lascal_source_prior,
             lascal_ema_alpha=strat_cfg.lascal_ema_alpha,
+            use_sentiment_filter=strat_cfg.use_sentiment_filter,
+            sentiment_contra_scale=strat_cfg.sentiment_contra_scale,
         )
 
         # Create Black-Litterman allocator if enabled

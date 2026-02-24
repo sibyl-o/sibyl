@@ -134,6 +134,10 @@ class DirectionalStrategyConfig:
     lascal_source_prior: float = 0.5
     lascal_ema_alpha: float = 0.05
 
+    # Sentiment contra-signal filter (G9)
+    use_sentiment_filter: bool = False
+    sentiment_contra_scale: float = 0.5
+
 
 @dataclass
 class ArbitrageStrategyConfig:

@@ -3171,5 +3171,47 @@
     "implemented_in_session": "G7",
     "benchmark": null,
     "session": "G7 (LaSCal label-shift recalibration: Bayesian prior adjustment for distribution shift)"
+  },
+  "crypto-sentiment-pipeline": {
+    "title": "Crypto Sentiment Pipeline",
+    "category": "feature_engineering",
+    "status": "implemented",
+    "priority": 3,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/crypto/data/sentiment_fetcher.py",
+        "symbol": "CryptoSentimentFetcher",
+        "action": "new",
+        "notes": "CryptoCompare Social Stats fetcher with SentimentSnapshot dataclass, graceful degradation, log-normalized social volume, Reddit activity sentiment proxy"
+      },
+      {
+        "file": "src/sibyl/trading/directional.py",
+        "symbol": "DirectionalStrategy._get_sentiment_scale",
+        "action": "extend",
+        "notes": "Sentiment contra-signal filter: scale Kelly by sentiment_contra_scale when social sentiment contradicts model direction, cached per cycle"
+      },
+      {
+        "file": "src/sibyl/config/schema.py",
+        "symbol": "DirectionalStrategyConfig",
+        "action": "extend",
+        "notes": "use_sentiment_filter + sentiment_contra_scale config fields"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-23T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": "2026-02-23",
+    "implemented_in_session": "G9",
+    "benchmark": null,
+    "session": "G9 (Crypto sentiment pipeline: CryptoCompare social fetcher + sentiment contra-signal Kelly filter)"
   }
 }

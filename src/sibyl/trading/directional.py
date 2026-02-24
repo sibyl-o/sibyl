@@ -201,6 +201,12 @@ class DirectionalConfig(StrategyConfig):
     lascal_source_prior: float = 0.5   # Training-time class prior P(Y=1)
     lascal_ema_alpha: float = 0.05     # EMA smoothing for target prior update
 
+    # Sentiment contra-signal filter (G9): when sentiment contradicts the
+    # model's predicted direction, scale down Kelly fraction to reduce
+    # exposure during disagreement periods.  Disabled by default.
+    use_sentiment_filter: bool = False
+    sentiment_contra_scale: float = 0.5  # Scale Kelly by this when sentiment contradicts
+
 
 @dataclass
 class CachedPrediction:
@@ -295,6 +301,24 @@ class DirectionalStrategy(TradingStrategy):
                 ema_alpha=cfg.lascal_ema_alpha,
             ))
 
+        # Sentiment filter (G9): fetch once per cycle, cache snapshot
+        self._sentiment_fetcher: Any | None = None
+        self._sentiment_cache: dict[str, Any] = {}  # asset → SentimentSnapshot
+        if cfg.use_sentiment_filter:
+            try:
+                from sibyl.domains.crypto.data.sentiment_fetcher import (
+                    CryptoSentimentFetcher,
+                )
+
+                self._sentiment_fetcher = CryptoSentimentFetcher()
+                logger.info("Sentiment contra-signal filter enabled (scale=%.2f)",
+                            cfg.sentiment_contra_scale)
+            except Exception:
+                logger.warning(
+                    "Failed to create CryptoSentimentFetcher, sentiment filter disabled",
+                    exc_info=True,
+                )
+
         # Calibration regime gate
         self._regime_map: dict[str, str] = {}
         if cfg.calibration_regime_filter and cfg.calibration_audit_path:
@@ -335,8 +359,9 @@ class DirectionalStrategy(TradingStrategy):
         self.set_context(season=season, week=week)
 
     async def on_cycle_start(self) -> None:
-        """Reset per-cycle correlation allocation tracking."""
+        """Reset per-cycle correlation allocation and sentiment cache."""
         self._group_kelly_used.clear()
+        self._sentiment_cache.clear()
 
     async def on_start(self) -> None:
         """Initialize model components on strategy start."""
@@ -574,6 +599,24 @@ class DirectionalStrategy(TradingStrategy):
         if quantity <= 0:
             return []
 
+        # Sentiment contra-signal filter (G9): scale down quantity when
+        # social sentiment contradicts the model's predicted direction.
+        sentiment_meta: dict[str, Any] = {}
+        if self._config.use_sentiment_filter and self._sentiment_fetcher is not None:
+            sentiment_scale = self._get_sentiment_scale(side, contract_id, prediction)
+            sentiment_meta["sentiment_scale"] = round(sentiment_scale, 3)
+            if sentiment_scale < 1.0:
+                pre_sentiment_qty = quantity
+                quantity = max(1, round(quantity * sentiment_scale))
+                sentiment_meta["pre_sentiment_qty"] = pre_sentiment_qty
+                logger.debug(
+                    "%s: sentiment contra-signal → qty %d→%d (scale=%.2f)",
+                    contract_id, pre_sentiment_qty, quantity, sentiment_scale,
+                )
+
+        if quantity <= 0:
+            return []
+
         # Options-divergence boost/reduction (opt-in)
         options_adjusted_edge = effective_edge
         options_divergence_meta: dict[str, Any] = {}
@@ -711,6 +754,8 @@ class DirectionalStrategy(TradingStrategy):
             signal_metadata.update(settlement_meta)
         if event_meta:
             signal_metadata.update(event_meta)
+        if sentiment_meta:
+            signal_metadata.update(sentiment_meta)
         signal = Signal(
             contract_id=contract_id,
             side=side,
@@ -1158,6 +1203,62 @@ class DirectionalStrategy(TradingStrategy):
             multiplier = min(multiplier, self._config.no_highprice_edge_multiplier)
 
         return max(1, round(base * multiplier))
+
+    def _get_sentiment_scale(
+        self,
+        side: Side,
+        contract_id: str,
+        prediction: CachedPrediction,
+    ) -> float:
+        """Compute sentiment-based Kelly scaling factor.
+
+        Returns 1.0 if sentiment agrees with the model direction (no
+        adjustment), or ``sentiment_contra_scale`` if sentiment contradicts
+        the predicted direction.
+
+        Sentiment is fetched once per cycle per asset and cached.
+        """
+        if self._sentiment_fetcher is None:
+            return 1.0
+
+        # Extract asset from prediction context or contract ID
+        asset = prediction.full_output.get("asset", "")
+        if not asset:
+            # Try extracting from contract ID (e.g. "KXBTC-..." → BTC)
+            upper = contract_id.upper()
+            for candidate in ("BTC", "ETH"):
+                if candidate in upper:
+                    asset = candidate
+                    break
+        if not asset:
+            return 1.0
+
+        # Fetch sentiment (cached per cycle via on_cycle_start clearing)
+        if asset not in self._sentiment_cache:
+            self._sentiment_cache[asset] = self._sentiment_fetcher.fetch(asset)
+        snapshot = self._sentiment_cache[asset]
+
+        # Default snapshot (all zeros) means no data — don't penalize
+        if snapshot.is_default:
+            return 1.0
+
+        # Determine sentiment direction:
+        #   overall_sentiment > 0 → bullish
+        #   overall_sentiment < 0 → bearish
+        #   overall_sentiment == 0 → neutral (no penalty)
+        sentiment = snapshot.overall_sentiment
+        if sentiment == 0.0:
+            return 1.0
+
+        # Model direction: YES = bullish, NO = bearish
+        model_bullish = side == Side.YES
+
+        # Sentiment agrees with model → no scaling
+        if (sentiment > 0 and model_bullish) or (sentiment < 0 and not model_bullish):
+            return 1.0
+
+        # Sentiment contradicts model → scale down
+        return self._config.sentiment_contra_scale
 
     def _compute_maker_price(
         self,
