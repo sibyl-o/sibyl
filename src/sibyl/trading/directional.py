@@ -1201,6 +1201,28 @@ class DirectionalStrategy(TradingStrategy):
         p = model_prob
         c = price_cents / 100.0
 
+        # Conformal intervals: tighter bounds when available
+        conformal_lower = full_output.get("conformal_lower") if full_output else None
+        conformal_upper = full_output.get("conformal_upper") if full_output else None
+
+        if conformal_lower is not None and conformal_upper is not None:
+            if prob_lower is not None and prob_upper is not None:
+                # Intersect conformal with Venn-ABERS for tightest valid interval
+                new_lower = max(prob_lower, conformal_lower)
+                new_upper = min(prob_upper, conformal_upper)
+                if new_lower <= new_upper:
+                    prob_lower = new_lower
+                    prob_upper = new_upper
+                else:
+                    # Intervals don't overlap — use conformal (typically more
+                    # calibrated on recent data)
+                    prob_lower = conformal_lower
+                    prob_upper = conformal_upper
+            else:
+                # No Venn-ABERS — use conformal directly
+                prob_lower = conformal_lower
+                prob_upper = conformal_upper
+
         # Wasserstein-Kelly: DRO sizing uses worst-case probability directly
         if self._config.use_wasserstein_kelly:
             from sibyl.trading.wasserstein_kelly import (

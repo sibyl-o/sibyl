@@ -1503,6 +1503,125 @@ class TestBayesianKelly:
         assert qty > 0
 
 
+class TestConformalIntervalIntegration:
+    """Tests for conformal interval integration into Kelly sizing."""
+
+    def test_conformal_tightens_venn_abers(self):
+        """Conformal bounds should intersect with Venn-ABERS for tighter interval."""
+        config = DirectionalConfig(
+            bankroll_cents=100_000,
+            use_meta_labeling=False,
+            max_contracts_per_signal=1000,
+        )
+        strat_va = DirectionalStrategy(config=config)
+        strat_both = DirectionalStrategy(config=config)
+
+        # Venn-ABERS [0.62, 0.78] only
+        qty_va = strat_va._compute_quantity(
+            model_prob=0.70, price_cents=50, meta_prob=1.0,
+            prob_lower=0.62, prob_upper=0.78,
+            full_output={"prob_lower": 0.62, "prob_upper": 0.78},
+        )
+        # Conformal intersects: [0.62, 0.78] ∩ [0.64, 0.76] = [0.64, 0.76]
+        qty_both = strat_both._compute_quantity(
+            model_prob=0.70, price_cents=50, meta_prob=1.0,
+            prob_lower=0.62, prob_upper=0.78,
+            full_output={
+                "prob_lower": 0.62, "prob_upper": 0.78,
+                "conformal_lower": 0.64, "conformal_upper": 0.76,
+            },
+        )
+        assert qty_va > 0
+        assert qty_both > 0
+        # Tighter interval → different quantity (narrower bounds)
+        assert qty_both != qty_va
+
+    def test_conformal_only_no_venn_abers(self):
+        """When Venn-ABERS absent, conformal provides the Bayesian Kelly interval."""
+        config = DirectionalConfig(
+            bankroll_cents=100_000,
+            use_meta_labeling=False,
+            max_contracts_per_signal=1000,
+        )
+        strat_point = DirectionalStrategy(config=config)
+        strat_conformal = DirectionalStrategy(config=config)
+
+        # No intervals → bounded Kelly (point estimate)
+        qty_point = strat_point._compute_quantity(
+            model_prob=0.70, price_cents=50, meta_prob=1.0,
+            prob_lower=None, prob_upper=None,
+            full_output={},
+        )
+        # Conformal only → Bayesian Kelly over [0.65, 0.75]
+        qty_conformal = strat_conformal._compute_quantity(
+            model_prob=0.70, price_cents=50, meta_prob=1.0,
+            prob_lower=None, prob_upper=None,
+            full_output={
+                "conformal_lower": 0.65, "conformal_upper": 0.75,
+            },
+        )
+        assert qty_point > 0
+        assert qty_conformal > 0
+        # Should differ: Bayesian Kelly (interval) vs bounded Kelly (point)
+        assert qty_conformal != qty_point
+
+    def test_conformal_absent_no_change(self):
+        """Without conformal intervals, behavior is unchanged."""
+        config = DirectionalConfig(
+            bankroll_cents=100_000,
+            use_meta_labeling=False,
+            max_contracts_per_signal=1000,
+        )
+        strat_a = DirectionalStrategy(config=config)
+        strat_b = DirectionalStrategy(config=config)
+
+        full_output = {"prob_lower": 0.65, "prob_upper": 0.75}
+        qty_without = strat_a._compute_quantity(
+            model_prob=0.70, price_cents=50, meta_prob=1.0,
+            prob_lower=0.65, prob_upper=0.75,
+            full_output=full_output,
+        )
+        full_output_none = {
+            "prob_lower": 0.65, "prob_upper": 0.75,
+            "conformal_lower": None, "conformal_upper": None,
+        }
+        qty_with_none = strat_b._compute_quantity(
+            model_prob=0.70, price_cents=50, meta_prob=1.0,
+            prob_lower=0.65, prob_upper=0.75,
+            full_output=full_output_none,
+        )
+        assert qty_without == qty_with_none
+
+    def test_non_overlapping_intervals_uses_conformal(self):
+        """When Venn-ABERS and conformal don't overlap, fall back to conformal."""
+        config = DirectionalConfig(
+            bankroll_cents=100_000,
+            use_meta_labeling=False,
+            max_contracts_per_signal=1000,
+        )
+        strat_conformal = DirectionalStrategy(config=config)
+        strat_va_only = DirectionalStrategy(config=config)
+
+        # Conformal [0.65, 0.75] (no overlap with VA [0.50, 0.58])
+        qty_conformal = strat_conformal._compute_quantity(
+            model_prob=0.70, price_cents=50, meta_prob=1.0,
+            prob_lower=0.50, prob_upper=0.58,
+            full_output={
+                "prob_lower": 0.50, "prob_upper": 0.58,
+                "conformal_lower": 0.65, "conformal_upper": 0.75,
+            },
+        )
+        # VA only [0.50, 0.58] — less edge than conformal [0.65, 0.75]
+        qty_va = strat_va_only._compute_quantity(
+            model_prob=0.70, price_cents=50, meta_prob=1.0,
+            prob_lower=0.50, prob_upper=0.58,
+            full_output={"prob_lower": 0.50, "prob_upper": 0.58},
+        )
+        assert qty_conformal > 0
+        # Conformal interval [0.65, 0.75] has more edge than VA [0.50, 0.58]
+        assert qty_conformal != qty_va
+
+
 class TestExpiryGammaScaling:
     """Tests for expiry gamma position scaling in DirectionalStrategy."""
 
