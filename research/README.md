@@ -69,11 +69,11 @@ The 12 research categories map onto the production trading pipeline. Each catego
                             ▼
   Risk Gates   ──▶ ┌───────────────────┐     ┌───────────────────┐
                    │      RISK         │     │      DRIFT        │
-                   │  kill-switch      │     │  drift-detection   │
-                   │  vpin-toxicity    │     │  pca-drift         │
-                   │  expiry-gamma     │     │  per-feature-psi   │
-                   │  + 4 more         │     │  + 2 more          │
-                   │  (7 items)        │     │  (5 items)         │
+                   │  kill-switch      │     │  drift-detection  │
+                   │  vpin-toxicity    │     │  pca-drift        │
+                   │  expiry-gamma     │     │  per-feature-psi  │
+                   │  + 4 more         │     │  + 2 more         │
+                   │  (7 items)        │     │  (5 items)        │
                    └────────┬──────────┘     └─────────┬─────────┘
                             │                          │
                             └──────────┬───────────────┘
@@ -112,7 +112,7 @@ Items are organized into 4 priority phases. Higher priority = foundational infra
                                    │
                                    ▼
   ┌─────────────────────────────────────────────────────────────────────┐
-  │ P3: EXTENDED CAPABILITIES (27 items)       17 impl / 10 proposed   │
+  │ P3: EXTENDED CAPABILITIES (27 items)       17 impl / 10 proposed    │
   │─────────────────────────────────────────────────────────────────────│
   │ IMPLEMENTED:                                                        │
   │   drift-detection        wasserstein-kelly     target-permutation   │
@@ -122,7 +122,7 @@ Items are organized into 4 priority phases. Higher priority = foundational infra
   │   intra-market-microarb  polymarket-wash-discount                   │
   │   fractional-diff        per-feature-psi-drift regime-moe           │
   │ PROPOSED (remaining):                                               │
-  │   volume-dollar-bars    dynamic-pot-evt        regime-weighted-conf  │
+  │   volume-dollar-bars    dynamic-pot-evt        regime-weighted-conf │
   │   lascal-label-shift    covariance-denoising   vol-surface-fitting  │
   │   stacking-ensemble     tabpfn-ensemble        tail-gan             │
   │   drawdown-prediction                                               │
@@ -130,7 +130,7 @@ Items are organized into 4 priority phases. Higher priority = foundational infra
                                    │
                                    ▼
   ┌─────────────────────────────────────────────────────────────────────┐
-  │ P4: FRONTIER RESEARCH (8 items)            4 impl / 4 proposed     │
+  │ P4: FRONTIER RESEARCH (8 items)            4 impl / 4 proposed      │
   │─────────────────────────────────────────────────────────────────────│
   │ IMPLEMENTED:                                                        │
   │   meta-labeling          contextual-bandits                         │
@@ -641,10 +641,10 @@ Combining multiple model predictions for robust probability estimates.
   │       │                                         │
   │       ▼                                         │
   │   CatBoostMetaStacker ─ 8 meta-features,        │
-  │       │                  non-linear combination  │
+  │       │                  non-linear combination │
   │       ▼                                         │
-  │   SignalEnsembleStrategy ── multi-strategy       │
-  │                              majority vote       │
+  │   SignalEnsembleStrategy ── multi-strategy      │
+  │                              majority vote      │
   └─────────────────────────────────────────────────┘
 ```
 
@@ -778,7 +778,7 @@ Detecting when model assumptions have shifted and predictions may be unreliable.
   (SVD recon error)   │             (ADWIN from River)
                       │                     │
   AutoencoderDriftDet─┤                     │
-  (d→d/2→d/4→d/2→d)  │                     │
+  (d→d/2→d/4→d/2→d)   │                     │
                       │                     │
   SHAPMonitor ────────┤                     │
   (per-feature KS)    │                     │
