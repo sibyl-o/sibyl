@@ -70,7 +70,7 @@ Six domains route through a shared plugin architecture. Each domain implements `
 | Domain | Parser Patterns | Model | Data Source |
 |--------|----------------|-------|------------|
 | NFL | `KXNFL-*`, `KXSB-*` + 8 more | XGBoost 5-seed ensemble (418 features) | nflfastR → PostgreSQL |
-| Crypto | `KXBTC*`, `KXETH*` + Polymarket tokens | XGBoost + Black-Scholes + DirichletStacker (80→36 features) | Binance/Deribit/FRED → Parquet |
+| Crypto | `KXBTC*`, `KXETH*` + Polymarket tokens | XGBoost + Black-Scholes + DirichletStacker (88→36 features) | Binance/Deribit/FRED → Parquet |
 | Economics | `KXCPI*`, `KXGDP*`, `KXRATE*`, `KXPAY*` | Rule-based (17 FRED features) | FRED API |
 | MLB | `KXMLB-*` | XGBoost win/spread/total (~80 features) | MLB Stats API → PostgreSQL |
 | NHL | `KXNHLGAME-*`, `KXNHL-*` | XGBoost win/puck_line/total (~80 features) | NHL Stats API → PostgreSQL |

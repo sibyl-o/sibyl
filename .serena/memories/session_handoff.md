@@ -29,7 +29,7 @@
 - 5088 unit tests + 50 integration (all passing)
 - Research registry: 66 items (61 implemented, 5 proposed)
 - Source: 256 files (246 Python + 7 R + 3 SQL) + 25 deploy
-- ~68K LOC src, ~75K LOC tests
+- ~71K LOC src, ~75K LOC tests
 
 ### Natural next steps
 - **Remaining proposed items**: PPO strategy tuning, TFT-crypto, CUSUM structural breaks (re-scoped), tail-GAN, stacking-ensemble
