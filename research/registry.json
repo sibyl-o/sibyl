@@ -2499,7 +2499,7 @@
   "volume-dollar-bars": {
     "title": "Volume/Dollar Bars (information-driven sampling)",
     "category": "feature_engineering",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 3,
     "effort": "medium",
     "ev_impact": "significant",
@@ -2513,22 +2513,28 @@
     ],
     "code_targets": [
       {
-        "file": "src/sibyl/domains/crypto/data/dollar_bars.py",
+        "file": "src/sibyl/domains/crypto/data/bar_aggregators.py",
         "symbol": "DollarBarAggregator",
         "action": "new",
-        "notes": "Emit bar every $X volume traded from tick/1m data, parquet storage"
+        "notes": "Emit bar every $X volume traded, streaming-friendly buffer"
       },
       {
-        "file": "src/sibyl/domains/crypto/data/ohlcv_fetcher.py",
-        "symbol": "OHLCVFetcher",
-        "action": "extend",
-        "notes": "Adapter to feed raw data into dollar bar aggregation"
+        "file": "src/sibyl/domains/crypto/data/bar_aggregators.py",
+        "symbol": "VolumeBarAggregator",
+        "action": "new",
+        "notes": "Emit bar every N contracts traded, same pattern as DollarBarAggregator"
       },
       {
-        "file": "src/sibyl/domains/crypto/features/extractor.py",
-        "symbol": "CryptoFeatureExtractor",
+        "file": "src/sibyl/domains/crypto/data/store.py",
+        "symbol": "CryptoDataStore",
         "action": "extend",
-        "notes": "Accept dollar bars as alternative to fixed-interval bars"
+        "notes": "save/load_trades + save/load_dollar_bars parquet methods"
+      },
+      {
+        "file": "src/sibyl/domains/crypto/trainer.py",
+        "symbol": "CryptoModelTrainer",
+        "action": "extend",
+        "notes": "4 dollar bar features merged into training samples when data exists"
       }
     ],
     "depends_on": [],
@@ -2540,8 +2546,8 @@
     "notes_file": null,
     "proposed_at": "2026-02-22T00:00:00+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-02-24T00:00:00+00:00",
+    "implemented_in_session": "H2 (DollarBarAggregator + VolumeBarAggregator in data/bar_aggregators.py)",
     "benchmark": null
   },
   "dynamic-pot-evt": {

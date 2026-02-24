@@ -420,3 +420,119 @@ class CryptoDataStore:
             ["timestamp", "total_oi", "max_pain_strike", "net_gamma", "put_call_oi_ratio"],
             start, end,
         )
+
+    # ── Trades (raw tick data) ────────────────────────────
+
+    def _trades_path(self, asset: str) -> Path:
+        trades_dir = self._dir / "trades"
+        trades_dir.mkdir(parents=True, exist_ok=True)
+        return trades_dir / f"{asset.upper()}_trades.parquet"
+
+    def save_trades(
+        self, asset: str, trades: list[Any],
+    ) -> int:
+        """Save raw trade ticks to parquet, returns total rows.
+
+        Args:
+            asset: "BTC" or "ETH".
+            trades: List of Trade dataclass instances (from bar_aggregators).
+        """
+        if not trades:
+            return 0
+        df = pd.DataFrame(
+            {
+                "timestamp": [t.timestamp for t in trades],
+                "price": [t.price for t in trades],
+                "amount": [t.amount for t in trades],
+                "direction": [t.direction for t in trades],
+            },
+        )
+        path = self._trades_path(asset)
+        df.to_parquet(path, index=False)
+        logger.info("Saved %d trades to %s", len(df), path)
+        return len(df)
+
+    def load_trades(self, asset: str) -> list[Any] | None:
+        """Load raw trade ticks from parquet.
+
+        Returns list of Trade dataclass instances, or None if file missing.
+        """
+        path = self._trades_path(asset)
+        if not path.exists():
+            return None
+
+        from sibyl.domains.crypto.data.bar_aggregators import Trade
+
+        df = pd.read_parquet(path)
+        return [
+            Trade(
+                timestamp=float(row["timestamp"]),
+                price=float(row["price"]),
+                amount=float(row["amount"]),
+                direction=str(row["direction"]),
+            )
+            for _, row in df.iterrows()
+        ]
+
+    # ── Dollar bars (aggregated) ──────────────────────────
+
+    def _dollar_bars_path(self, asset: str) -> Path:
+        return self._dir / f"{asset.upper()}_dollar_bars.parquet"
+
+    def save_dollar_bars(
+        self, asset: str, bars: list[Any],
+    ) -> int:
+        """Save aggregated dollar bars to parquet, returns total rows.
+
+        Args:
+            asset: "BTC" or "ETH".
+            bars: List of AggregatedBar dataclass instances (from bar_aggregators).
+        """
+        if not bars:
+            return 0
+        df = pd.DataFrame(
+            {
+                "start_ts": [b.start_ts for b in bars],
+                "end_ts": [b.end_ts for b in bars],
+                "open": [b.open for b in bars],
+                "high": [b.high for b in bars],
+                "low": [b.low for b in bars],
+                "close": [b.close for b in bars],
+                "volume": [b.volume for b in bars],
+                "dollar_volume": [b.dollar_volume for b in bars],
+                "n_trades": [b.n_trades for b in bars],
+                "buy_volume_pct": [b.buy_volume_pct for b in bars],
+            },
+        )
+        path = self._dollar_bars_path(asset)
+        df.to_parquet(path, index=False)
+        logger.info("Saved %d dollar bars to %s", len(df), path)
+        return len(df)
+
+    def load_dollar_bars(self, asset: str) -> list[Any] | None:
+        """Load aggregated dollar bars from parquet.
+
+        Returns list of AggregatedBar dataclass instances, or None if file missing.
+        """
+        path = self._dollar_bars_path(asset)
+        if not path.exists():
+            return None
+
+        from sibyl.domains.crypto.data.bar_aggregators import AggregatedBar
+
+        df = pd.read_parquet(path)
+        return [
+            AggregatedBar(
+                start_ts=float(row["start_ts"]),
+                end_ts=float(row["end_ts"]),
+                open=float(row["open"]),
+                high=float(row["high"]),
+                low=float(row["low"]),
+                close=float(row["close"]),
+                volume=float(row["volume"]),
+                dollar_volume=float(row["dollar_volume"]),
+                n_trades=int(row["n_trades"]),
+                buy_volume_pct=float(row["buy_volume_pct"]),
+            )
+            for _, row in df.iterrows()
+        ]

@@ -150,6 +150,11 @@ class CryptoModelTrainer:
         if samples.empty:
             raise ValueError("No training samples generated. Check data availability.")
 
+        # Merge dollar bar features (training-time only, 4 extra columns).
+        # These are NOT in the live extractor's feature list -- they come from
+        # pre-aggregated dollar bars stored in parquet.
+        samples = self._merge_dollar_bar_features(samples, assets or ["BTC", "ETH"])
+
         # Temporal split
         val_start = pd.Timestamp(datetime(val_year, 1, 1, tzinfo=UTC))
         train_df = samples[samples["as_of"] < val_start]
@@ -194,6 +199,22 @@ class CryptoModelTrainer:
         )
 
         feature_cols = self._extractor.feature_names()
+
+        # Append dollar bar feature columns if they were merged into samples
+        _DOLLAR_BAR_FEATURES = [
+            "dollar_bar_duration_var",
+            "dollar_bar_volume_clock",
+            "dollar_bar_return_autocorr",
+            "dollar_bar_buy_imbalance",
+        ]
+        for dbf in _DOLLAR_BAR_FEATURES:
+            if dbf in samples.columns:
+                feature_cols = [*feature_cols, dbf]
+        if any(dbf in samples.columns for dbf in _DOLLAR_BAR_FEATURES):
+            logger.info(
+                "Dollar bar features added to training: %d extra columns",
+                sum(1 for dbf in _DOLLAR_BAR_FEATURES if dbf in samples.columns),
+            )
 
         X_train = train_df[feature_cols].values
         y_train = train_df["label"].values
@@ -1147,6 +1168,59 @@ class CryptoModelTrainer:
         decay = math.log(2) / halflife
         weights = np.exp(-decay * days_ago.values)
         result: np.ndarray = weights / weights.mean()  # Normalize to mean=1
+        return result
+
+    def _merge_dollar_bar_features(
+        self,
+        samples: pd.DataFrame,
+        assets: list[str],
+    ) -> pd.DataFrame:
+        """Merge dollar bar features into training samples (training-time only).
+
+        For each asset, loads pre-aggregated dollar bars from the store and
+        computes 4 summary features. These features are constant per asset
+        (they describe the overall trade flow structure, not per-sample).
+
+        If no dollar bar data exists for any asset, the columns are not added.
+        """
+        try:
+            from sibyl.domains.crypto.data.bar_aggregators import (
+                compute_dollar_bar_features,
+            )
+        except ImportError:
+            return samples
+
+        # Collect per-asset dollar bar features
+        asset_features: dict[str, dict[str, float]] = {}
+        for asset in assets:
+            bars = self._store.load_dollar_bars(asset)
+            if bars is not None and len(bars) > 0:
+                asset_features[asset] = compute_dollar_bar_features(bars)
+
+        if not asset_features:
+            return samples
+
+        # Build a DataFrame mapping asset -> features, then merge
+        feature_rows = []
+        for _, row in samples.iterrows():
+            asset = row.get("asset", "BTC")
+            if asset in asset_features:
+                feature_rows.append(asset_features[asset])
+            else:
+                # NaN for assets without dollar bar data
+                feature_rows.append({
+                    "dollar_bar_duration_var": float("nan"),
+                    "dollar_bar_volume_clock": float("nan"),
+                    "dollar_bar_return_autocorr": float("nan"),
+                    "dollar_bar_buy_imbalance": float("nan"),
+                })
+
+        bar_df = pd.DataFrame(feature_rows, index=samples.index)
+        result = pd.concat([samples, bar_df], axis=1)
+        logger.info(
+            "Merged dollar bar features for %d/%d assets",
+            len(asset_features), len(assets),
+        )
         return result
 
     def _compute_va_width_metrics(
