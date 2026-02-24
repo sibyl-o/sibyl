@@ -1,14 +1,14 @@
 # Tests
 
-Test suite for Sibyl. 214 unit test files + 8 integration test files, covering 4808 unit tests and 50 integration tests.
+Test suite for Sibyl. 221 unit test files + 8 integration test files, covering 5088 unit tests and 50 integration tests.
 
 ## Stats
 
 ```
-  4808 Unit Tests       ████████████████████████████████████████  99%
+  5088 Unit Tests       ████████████████████████████████████████  99%
     50 Integration      █░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   1%
   ─────────────────────────────────────────────────────────────────
-  4858 Total Tests       214 unit files, 8 integration files
+  5138 Total Tests       222 unit files, 8 integration files
                          All passing, 0 ruff errors
 ```
 
@@ -147,13 +147,13 @@ Both fixtures skip gracefully when their dependencies are unavailable.
 
 | Module | Test Files | Approximate Tests |
 |--------|:----------:|:-----------------:|
-| domains/crypto | 31 | ~850 |
+| domains/crypto | 34 | ~920 |
 | domains/nfl | 14 + features(8) + futures(3) + ingestion(1) | ~600 |
 | domains/nhl | 10 + features(8) | ~490 |
 | domains/mlb | 17 | ~330 |
-| trading | 18 | ~400 |
-| risk | 11 | ~300 |
-| execution | 8 | ~250 |
-| learning | 15 | ~250 |
-| monitoring | 10 | ~200 |
+| trading | 19 | ~435 |
+| risk | 12 | ~340 |
+| execution | 9 | ~290 |
+| learning | 16 | ~285 |
+| monitoring | 11 | ~240 |
 | Other (cli, agents, markets, etc.) | ~20 | ~445 |
