@@ -369,9 +369,9 @@ class TestEntropyInExtractor:
         assert "renyi_entropy_q2" in core
 
     def test_feature_count_increased_by_three(self):
-        """Total feature count should be 83 (80 previous + 3 entropy)."""
+        """Total feature count should be 88 (80 previous + 3 entropy + 5 vol_surface)."""
         extractor = CryptoFeatureExtractor()
-        assert len(extractor.feature_names()) == 83
+        assert len(extractor.feature_names()) == 88
 
     def test_entropy_non_nan_with_sufficient_ohlcv(self):
         """With 100 daily bars, all entropy features should be non-NaN."""

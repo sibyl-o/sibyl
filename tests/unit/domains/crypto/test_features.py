@@ -66,7 +66,7 @@ class TestExtract:
         assert set(features.keys()) == set(expected_names)
 
     def test_feature_count(self, extractor):
-        assert len(extractor.feature_names()) == 83
+        assert len(extractor.feature_names()) == 88
 
     def test_insufficient_data_returns_nan(self, extractor):
         prices = _make_prices(1)
@@ -834,6 +834,10 @@ class TestBackwardCompat:
             "max_pain_distance", "total_options_oi",
             # Phase 2C: HMM regime
             "hmm_regime", "hmm_bull_prob", "hmm_bear_prob",
+            # Vol surface (SVI)
+            "vol_surface_atm_level", "vol_surface_skew",
+            "vol_surface_curvature", "vol_surface_min_variance_moneyness",
+            "vol_surface_smile_width",
         }
         assert supplementary == expected_supplementary
 

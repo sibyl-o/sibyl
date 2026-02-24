@@ -2736,7 +2736,7 @@
   "vol-surface-fitting": {
     "title": "Volatility Surface Fitting (SVI parameterization)",
     "category": "feature_engineering",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 3,
     "effort": "medium",
     "ev_impact": "significant",
@@ -2756,16 +2756,16 @@
     ],
     "code_targets": [
       {
-        "file": "src/sibyl/domains/crypto/options_implied.py",
-        "symbol": "OptionsImpliedCalculator",
-        "action": "extend",
-        "notes": "SVI parametric fit (5 params) to Deribit options chain for smoother implied probabilities"
+        "file": "src/sibyl/domains/crypto/vol_surface.py",
+        "symbol": "VolSurfaceFitter",
+        "action": "new",
+        "notes": "SVI parametric fit (5 params), feature extraction, vol interpolation"
       },
       {
-        "file": "src/sibyl/domains/crypto/data/options_fetcher.py",
-        "symbol": "OptionsFetcher",
+        "file": "src/sibyl/domains/crypto/features/extractor.py",
+        "symbol": "CryptoFeatureExtractor._extract_vol_surface_features",
         "action": "extend",
-        "notes": "Supply raw strike/IV data for surface fitting"
+        "notes": "5 vol_surface_* features from SVI fit to options chain"
       }
     ],
     "depends_on": [],
@@ -2776,9 +2776,9 @@
     ],
     "notes_file": null,
     "proposed_at": "2026-02-22T00:00:00+00:00",
-    "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "evaluated_at": "2026-02-24T00:00:00+00:00",
+    "implemented_at": "2026-02-24T00:00:00+00:00",
+    "implemented_in_session": "H1",
     "benchmark": null
   },
   "cusum-structural-breaks": {

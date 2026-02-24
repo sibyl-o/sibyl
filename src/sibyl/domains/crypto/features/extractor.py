@@ -1,6 +1,6 @@
 """Crypto feature extractor for ML model training.
 
-Computes ~83 features from OHLCV + supplementary data for a given point in time.
+Computes ~88 features from OHLCV + supplementary data for a given point in time.
 
 Feature groups:
     - Momentum (8): returns at 1h, 4h, 1d, 3d, 7d, 14d, 30d, 90d
@@ -31,6 +31,8 @@ Feature groups:
     - Liquidation (2): liquidation risk score, post-liquidation bounce
     - Entropy (3): Shannon entropy of returns, Shannon entropy of volume,
                    Renyi entropy (q=2) of returns — all normalized to [0, 1]
+    - Vol surface (5): SVI ATM level, skew, curvature, min-variance moneyness,
+                       smile width — from Gatheral SVI fit to options chain
 
 Usage:
     extractor = CryptoFeatureExtractor()
@@ -202,6 +204,11 @@ class CryptoFeatureExtractor:
         # --- Entropy features (3) ---
         features.update(self._entropy_features(close, volume))
 
+        # --- Vol surface features (5) ---
+        features.update(
+            self._extract_vol_surface_features(options_chain, current_price, as_of),
+        )
+
         return features
 
     def feature_names(self) -> list[str]:
@@ -243,6 +250,10 @@ class CryptoFeatureExtractor:
             "max_pain_distance", "total_options_oi",
             # HMM regime requires pre-fitted HMMRegimeDetector
             "hmm_regime", "hmm_bull_prob", "hmm_bear_prob",
+            # Vol surface requires options chain with per-strike IV
+            "vol_surface_atm_level", "vol_surface_skew",
+            "vol_surface_curvature", "vol_surface_min_variance_moneyness",
+            "vol_surface_smile_width",
         }
         return [n for n in self.feature_names() if n not in supplementary]
 
@@ -301,6 +312,10 @@ class CryptoFeatureExtractor:
             "hmm_regime", "hmm_bull_prob", "hmm_bear_prob",
             # Entropy (Phase 3C)
             "entropy_returns_20d", "entropy_volume_20d", "renyi_entropy_q2",
+            # Vol surface (SVI)
+            "vol_surface_atm_level", "vol_surface_skew",
+            "vol_surface_curvature", "vol_surface_min_variance_moneyness",
+            "vol_surface_smile_width",
         ]
         return {n: float("nan") for n in names}
 
@@ -1353,3 +1368,114 @@ class CryptoFeatureExtractor:
             features["entropy_volume_20d"] = shannon_v / _LOG_N_BINS
 
         return features
+
+    def _extract_vol_surface_features(
+        self,
+        options_chain: pd.DataFrame | None,
+        current_price: float,
+        as_of: datetime,
+    ) -> dict[str, float]:
+        """SVI volatility surface features from Deribit options chain.
+
+        Builds VolPoint list from per-strike IV data in the options chain,
+        fits the SVI parameterization, and returns 5 features.  Returns
+        NaN dict when data is unavailable or the fit fails.
+
+        Args:
+            options_chain: DataFrame with per-strike columns: strike, iv,
+                timestamp, nearest_expiry.  May also be the aggregated
+                chain (no per-strike data) — in that case we skip.
+            current_price: Current spot price.
+            as_of: Point-in-time for filtering.
+
+        Returns:
+            Dict of 5 vol_surface_* features (float or NaN).
+        """
+        from sibyl.domains.crypto.vol_surface import (
+            VOL_SURFACE_FEATURE_NAMES,
+            VolPoint,
+            VolSurfaceFitter,
+        )
+
+        nan_dict: dict[str, float] = {n: float("nan") for n in VOL_SURFACE_FEATURE_NAMES}
+
+        if options_chain is None or options_chain.empty:
+            return nan_dict
+
+        # Need per-strike IV data — columns: strike, iv
+        if "strike" not in options_chain.columns or "iv" not in options_chain.columns:
+            return nan_dict
+
+        # Filter to data available at as_of
+        if "timestamp" in options_chain.columns:
+            as_of_ts = _ensure_ts(as_of, options_chain["timestamp"])
+            oc = options_chain[options_chain["timestamp"] <= as_of_ts]
+        else:
+            oc = options_chain
+
+        if oc.empty or current_price <= 0:
+            return nan_dict
+
+        # Compute tte from nearest_expiry if available
+        default_tte = 7.0 / 365.25  # fallback: 7 days
+        if "nearest_expiry" in oc.columns:
+            nearest_expiry = oc["nearest_expiry"].iloc[-1]
+            if nearest_expiry is not None and not (
+                isinstance(nearest_expiry, float) and math.isnan(nearest_expiry)
+            ):
+                if isinstance(nearest_expiry, pd.Timestamp):
+                    nearest_expiry = nearest_expiry.to_pydatetime()
+                if hasattr(nearest_expiry, "tzinfo"):
+                    if nearest_expiry.tzinfo is None and as_of.tzinfo is not None:
+                        from datetime import UTC as _UTC
+
+                        nearest_expiry = nearest_expiry.replace(tzinfo=_UTC)
+                    elif nearest_expiry.tzinfo is not None and as_of.tzinfo is None:
+                        nearest_expiry = nearest_expiry.replace(tzinfo=None)
+                    tte_seconds = max(0, (nearest_expiry - as_of).total_seconds())
+                    if tte_seconds > 0:
+                        default_tte = tte_seconds / (365.25 * 86400)
+
+        # Build VolPoint list
+        points: list[VolPoint] = []
+        for _, row in oc.iterrows():
+            strike = row.get("strike")
+            iv = row.get("iv")
+
+            if strike is None or iv is None:
+                continue
+            try:
+                strike_f = float(strike)
+                iv_f = float(iv)
+            except (TypeError, ValueError):
+                continue
+
+            if not math.isfinite(iv_f) or iv_f <= 0:
+                continue
+            if not math.isfinite(strike_f) or strike_f <= 0:
+                continue
+
+            log_m = math.log(strike_f / current_price)
+
+            # Per-row tte if available, else use default
+            tte = default_tte
+            if "tte_years" in oc.columns:
+                row_tte = row.get("tte_years")
+                if row_tte is not None:
+                    try:
+                        tte_val = float(row_tte)
+                        if math.isfinite(tte_val) and tte_val > 0:
+                            tte = tte_val
+                    except (TypeError, ValueError):
+                        pass
+
+            points.append(VolPoint(
+                strike=strike_f,
+                tte_years=tte,
+                iv=iv_f,
+                log_moneyness=log_m,
+            ))
+
+        fitter = VolSurfaceFitter()
+        params = fitter.fit(points, spot=current_price)
+        return fitter.extract_features(params)
