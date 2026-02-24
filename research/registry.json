@@ -2170,9 +2170,15 @@
     "code_targets": [
       {
         "file": "src/sibyl/monitoring/alpha_decay.py",
-        "symbol": "AlphaDecayMonitor",
+        "symbol": "AlphaDecayAnalyzer",
         "action": "new",
-        "notes": "Autocorrelation at [5min, 30min, 1hr, 4hr, 1d] lags, half-life tracking, crowding alert"
+        "notes": "Exponential decay fit via linearized OLS (numpy polyfit): ln(edge_ratio) = -lambda * t, half_life = ln(2)/lambda. Min 5 observations, positive-lambda guard."
+      },
+      {
+        "file": "src/sibyl/monitoring/alpha_decay.py",
+        "symbol": "_fit_half_life",
+        "action": "new",
+        "notes": "Standalone helper: timestamp delta computation, valid-mask filtering, numpy polyfit degree 1, sanity checks"
       },
       {
         "file": "src/sibyl/learning/model_tracker.py",
@@ -2195,7 +2201,7 @@
     "proposed_at": "2026-02-22T00:00:00+00:00",
     "evaluated_at": null,
     "implemented_at": "2026-02-23",
-    "implemented_in_session": "E5",
+    "implemented_in_session": "G8",
     "benchmark": null
   },
   "adverse-selection-cost": {
