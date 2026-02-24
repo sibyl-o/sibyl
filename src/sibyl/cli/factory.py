@@ -426,6 +426,10 @@ def create_strategy(
             event_cooldown_hours=strat_cfg.event_cooldown_hours,
             event_approach_boost=strat_cfg.event_approach_boost,
             event_approach_hours=strat_cfg.event_approach_hours,
+            use_cusum=strat_cfg.use_cusum,
+            cusum_threshold=strat_cfg.cusum_threshold,
+            cusum_drift=strat_cfg.cusum_drift,
+            cusum_cooldown_seconds=strat_cfg.cusum_cooldown_seconds,
         )
 
         # Create Black-Litterman allocator if enabled

@@ -123,6 +123,12 @@ class DirectionalStrategyConfig:
     event_approach_boost: float = 0.2
     event_approach_hours: float = 4.0
 
+    # CUSUM structural break detection (G6)
+    use_cusum: bool = False
+    cusum_threshold: float = 5.0
+    cusum_drift: float = 0.5
+    cusum_cooldown_seconds: int = 300
+
 
 @dataclass
 class ArbitrageStrategyConfig:

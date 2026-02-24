@@ -187,6 +187,13 @@ class DirectionalConfig(StrategyConfig):
     event_approach_boost: float = 0.2  # Boost edge by this factor when event approaching
     event_approach_hours: float = 4.0  # Hours before event to start approach boost
 
+    # CUSUM structural break detection (G6): suppress new entries when a
+    # change-point is detected in the contract's price series.
+    use_cusum: bool = False
+    cusum_threshold: float = 5.0       # Detection threshold (h)
+    cusum_drift: float = 0.5           # Expected mean shift allowance (v)
+    cusum_cooldown_seconds: int = 300  # 5 min pause after break
+
 
 @dataclass
 class CachedPrediction:
@@ -267,6 +274,9 @@ class DirectionalStrategy(TradingStrategy):
 
         # Partial exit tracking: contracts that have had a partial exit
         self._partial_exits: set[str] = set()
+
+        # CUSUM structural break detectors: per-contract
+        self._cusum_detectors: dict[str, Any] = {}
 
         # Calibration regime gate
         self._regime_map: dict[str, str] = {}
@@ -395,6 +405,30 @@ class DirectionalStrategy(TradingStrategy):
         # Cooldown check (only for entries)
         if not self._check_cooldown(contract_id):
             return []
+
+        # CUSUM structural break detection: suppress new entries during cooldown
+        if self._config.use_cusum:
+            if contract_id not in self._cusum_detectors:
+                from sibyl.monitoring.cusum_detector import CUSUMConfig, CUSUMDetector
+
+                self._cusum_detectors[contract_id] = CUSUMDetector(CUSUMConfig(
+                    threshold=self._config.cusum_threshold,
+                    drift=self._config.cusum_drift,
+                    cooldown_seconds=self._config.cusum_cooldown_seconds,
+                ))
+            detector = self._cusum_detectors[contract_id]
+            broke = detector.update(float(market_data.last_price_cents or 0))
+            if broke:
+                logger.info(
+                    "%s: CUSUM structural break detected, entering %ds cooldown",
+                    contract_id, self._config.cusum_cooldown_seconds,
+                )
+            if detector.in_cooldown():
+                logger.debug(
+                    "%s: CUSUM cooldown active, suppressing entry",
+                    contract_id,
+                )
+                return []
 
         # Determine side and edge magnitude with bias-corrected thresholds
         # First pass: determine candidate side from raw edge direction

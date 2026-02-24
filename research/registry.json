@@ -1883,6 +1883,56 @@
     "implemented_in_session": "C7/C9",
     "benchmark": null
   },
+  "cusum-structural-breaks": {
+    "title": "CUSUM Structural Break Detection",
+    "category": "monitoring",
+    "status": "implemented",
+    "priority": 2,
+    "effort": "low",
+    "ev_impact": "moderate",
+    "papers": [
+      {
+        "title": "Continuous Inspection Schemes",
+        "authors": "Page, E.S.",
+        "year": "1954",
+        "url": "https://doi.org/10.1093/biomet/41.1-2.100"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/monitoring/cusum_detector.py",
+        "symbol": "CUSUMDetector",
+        "action": "new",
+        "notes": "Two-sided CUSUM with Welford online mean, configurable threshold/drift/cooldown"
+      },
+      {
+        "file": "src/sibyl/trading/directional.py",
+        "symbol": "DirectionalStrategy.on_market_data",
+        "action": "extend",
+        "notes": "Per-contract CUSUM detector, suppresses entries during post-break cooldown"
+      },
+      {
+        "file": "src/sibyl/config/schema.py",
+        "symbol": "DirectionalStrategyConfig",
+        "action": "extend",
+        "notes": "use_cusum, cusum_threshold, cusum_drift, cusum_cooldown_seconds fields"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "nfl",
+      "economics"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-23T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": "2026-02-23T00:00:00+00:00",
+    "implemented_in_session": "G6",
+    "benchmark": null
+  },
   "sequential-bootstrap": {
     "title": "Sequential Bootstrap (uniqueness-weighted sampling)",
     "category": "feature_engineering",
