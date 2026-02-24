@@ -17,7 +17,7 @@ Sibyl is a domain-agnostic prediction market trading system supporting multiple 
 │                           SIBYL TRADING SYSTEM                      │
 │                                                                     │
 │  ┌──────────┐   ┌──────────────┐   ┌──────────┐   ┌──────────────┐  │
-│  │  Market  │──▶│   Domain     │──▶│ Strategy │──▶│    Risk    |  |│
+│  │  Market  │──▶│   Domain     │──▶│ Strategy │──▶│    Risk    |  |
 │  │  Scanner │   │  Registry    │   │  Layer   │   │   Manager    │  |
 │  └──────────┘   └──────────────┘   └──────────┘   └──────┬───────┘  │
 │                        │                                  │         │
