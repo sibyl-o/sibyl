@@ -180,3 +180,40 @@ api_key = "${MY_SECRET}"
         config_path.write_bytes(toml_content)
         config = load_config(config_path)
         assert config.exchange_kalshi.api_key == "s3cr3t"
+
+    def test_all_strategy_configs_parsed(self, tmp_path):
+        """All 9 strategy config types should be parsed from TOML."""
+        toml_content = b"""
+[strategy.contextual_bandit]
+enabled = true
+alpha = 2.0
+
+[strategy.mean_reversion]
+enabled = true
+entry_z_threshold = 1.5
+
+[strategy.cross_exchange_arb]
+enabled = true
+min_edge_cents = 8
+
+[strategy.ensemble]
+enabled = true
+min_agreement = 0.7
+
+[strategy.portfolio]
+enabled = true
+risk_aversion = 3.0
+"""
+        config_path = tmp_path / "test.toml"
+        config_path.write_bytes(toml_content)
+        config = load_config(config_path)
+        assert config.strategies.contextual_bandit.enabled is True
+        assert config.strategies.contextual_bandit.alpha == 2.0
+        assert config.strategies.mean_reversion.enabled is True
+        assert config.strategies.mean_reversion.entry_z_threshold == 1.5
+        assert config.strategies.cross_exchange_arb.enabled is True
+        assert config.strategies.cross_exchange_arb.min_edge_cents == 8
+        assert config.strategies.ensemble.enabled is True
+        assert config.strategies.ensemble.min_agreement == 0.7
+        assert config.strategies.portfolio.enabled is True
+        assert config.strategies.portfolio.risk_aversion == 3.0

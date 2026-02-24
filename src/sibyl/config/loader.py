@@ -32,14 +32,19 @@ from typing import Any
 from sibyl.config.schema import (
     ArbitrageStrategyConfig,
     ClaudeValidatorConfig,
+    ContextualBanditStrategyConfig,
+    CrossExchangeArbStrategyConfig,
     DirectionalStrategyConfig,
     DomainConfig,
+    EnsembleStrategyConfig,
     KalshiExchangeConfig,
     LoggingConfig,
     MarketMakerStrategyConfig,
+    MeanReversionStrategyConfig,
     MonitorConfig,
     MonitoringConfig,
     PolymarketExchangeConfig,
+    PortfolioAllocatorConfig,
     RiskConfig,
     SibylConfig,
     StatArbStrategyConfig,
@@ -212,6 +217,11 @@ def _build_config(raw: dict[str, Any]) -> SibylConfig:
         arbitrage=_build_dataclass(ArbitrageStrategyConfig, strat_raw.get("arbitrage", {})),
         stat_arb=_build_dataclass(StatArbStrategyConfig, strat_raw.get("stat_arb", {})),
         market_maker=_build_dataclass(MarketMakerStrategyConfig, strat_raw.get("market_maker", {})),
+        cross_exchange_arb=_build_dataclass(CrossExchangeArbStrategyConfig, strat_raw.get("cross_exchange_arb", {})),
+        ensemble=_build_dataclass(EnsembleStrategyConfig, strat_raw.get("ensemble", {})),
+        contextual_bandit=_build_dataclass(ContextualBanditStrategyConfig, strat_raw.get("contextual_bandit", {})),
+        portfolio=_build_dataclass(PortfolioAllocatorConfig, strat_raw.get("portfolio", {})),
+        mean_reversion=_build_dataclass(MeanReversionStrategyConfig, strat_raw.get("mean_reversion", {})),
     )
 
     # Domains
