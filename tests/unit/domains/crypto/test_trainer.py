@@ -16,6 +16,14 @@ from sibyl.domains.crypto.model import CryptoPredictionModel
 from sibyl.domains.crypto.trainer import CryptoModelTrainer
 
 
+def _has_torch() -> bool:
+    try:
+        import torch  # noqa: F401
+        return True
+    except ImportError:
+        return False
+
+
 def _generate_price_data(
     n: int = 500, start_price: float = 50000.0,
 ) -> list[PriceBar]:
@@ -714,3 +722,50 @@ class TestCUSUMFeatureFlag:
                        "cusum_time_since_break_pct", "cusum_max_stat"}
         assert cusum_names.issubset(set(saved_features)), \
             "CUSUM features should be included when flag is on"
+
+
+class TestTailAugmentationFlag:
+    """Tests for use_tail_augmentation trainer flag."""
+
+    @pytest.mark.skipif(
+        not _has_torch(), reason="torch not installed",
+    )
+    def test_tail_augmentation_runs(self, tmp_path):
+        """With flag on and torch available, training should succeed."""
+        data_dir = tmp_path / "data"
+        output_dir = tmp_path / "model"
+        store = CryptoDataStore(data_dir)
+
+        bars = _generate_price_data(500)
+        store.save("BTC", "1d", bars)
+
+        trainer = CryptoModelTrainer(
+            data_dir=str(data_dir), output_dir=str(output_dir),
+        )
+        metrics = trainer.train(
+            assets=["BTC"], val_year=2024,
+            strike_pcts=[0.95, 1.05], expiry_days=[7],
+            min_feature_importance=0,
+            use_tail_augmentation=True,
+        )
+        assert "accuracy" in metrics
+
+    def test_tail_augmentation_off_by_default(self, tmp_path):
+        """Default training should work without torch."""
+        data_dir = tmp_path / "data"
+        output_dir = tmp_path / "model"
+        store = CryptoDataStore(data_dir)
+
+        bars = _generate_price_data(500)
+        store.save("BTC", "1d", bars)
+
+        trainer = CryptoModelTrainer(
+            data_dir=str(data_dir), output_dir=str(output_dir),
+        )
+        metrics = trainer.train(
+            assets=["BTC"], val_year=2024,
+            strike_pcts=[0.95, 1.05], expiry_days=[7],
+            min_feature_importance=0,
+        )
+        # No tail_gan directory should be created
+        assert not (output_dir / "tail_gan").exists()

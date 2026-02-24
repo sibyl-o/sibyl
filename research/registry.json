@@ -1553,7 +1553,7 @@
   "tail-gan": {
     "title": "Tail-GAN Stress Scenarios",
     "category": "backtesting",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 3,
     "effort": "medium",
     "ev_impact": "moderate",
@@ -1597,8 +1597,8 @@
     "notes_file": "research/papers/tail-gan.md",
     "proposed_at": "2026-02-20T00:00:00+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-02-24T00:00:00+00:00",
+    "implemented_in_session": "H2",
     "benchmark": null
   },
   "target-permutation": {

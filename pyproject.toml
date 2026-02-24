@@ -37,6 +37,7 @@ prefect = ["prefect>=3.0"]
 duckdb = ["duckdb>=1.1"]
 mlb = ["pybaseball>=2.2"]
 crypto-ml = ["hmmlearn>=0.3", "lightgbm>=4.0", "catboost>=1.2", "shap>=0.43"]
+deep = ["torch>=2.0"]
 prod = [
     "sibyl[nfl,claude]",
 ]

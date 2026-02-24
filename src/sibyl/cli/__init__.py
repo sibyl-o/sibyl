@@ -1010,6 +1010,10 @@ def train(
         False, "--cusum-features",
         help="Include CUSUM structural break features (crypto)",
     ),
+    tail_augment: bool = typer.Option(
+        False, "--tail-augment",
+        help="TailGAN synthetic tail-risk augmentation (crypto, requires torch)",
+    ),
 ) -> None:
     """Train prediction models for a domain."""
     if domain == "crypto":
@@ -1025,6 +1029,7 @@ def train(
             use_regime_conformal=regime_conformal,
             use_sample_uniqueness=sample_uniqueness,
             use_cusum_features=cusum_features,
+            use_tail_augmentation=tail_augment,
         )
         return
 
@@ -1155,6 +1160,7 @@ def _train_crypto(
     use_regime_conformal: bool = False,
     use_sample_uniqueness: bool = False,
     use_cusum_features: bool = False,
+    use_tail_augmentation: bool = False,
 ) -> None:
     """Train crypto XGBoost model."""
     from sibyl.domains.crypto.trainer import CryptoModelTrainer
@@ -1187,6 +1193,8 @@ def _train_crypto(
         console.print("  Uniqueness: [cyan]enabled[/]")
     if use_cusum_features:
         console.print("  CUSUM:      [cyan]enabled[/]")
+    if use_tail_augmentation:
+        console.print("  TailGAN:    [cyan]enabled[/]")
     if mlflow:
         console.print(f"  MLflow:     [cyan]{experiment}[/]")
     console.print()
@@ -1229,6 +1237,7 @@ def _train_crypto(
                 use_regime_conformal=use_regime_conformal,
                 use_sample_uniqueness=use_sample_uniqueness,
                 use_cusum_features=use_cusum_features,
+                use_tail_augmentation=use_tail_augmentation,
             )
             if tracker_ctx is not None:
                 with tracker_ctx as tracker:
