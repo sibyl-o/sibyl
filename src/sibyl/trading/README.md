@@ -193,4 +193,5 @@ Cost is deducted from edge before sizing: `effective_edge = edge - cost_model.pe
 | `mean_reversion.py` | `MeanReversionStrategy`: Bollinger Z-score, velocity filter, time decay, cold-start |
 | `microarb.py` | `IntraMarketMicroArbStrategy`: YES+NO < $1 mispricing detection |
 | `claude_signal_validator.py` | Claude-powered signal validation (optional, uses anthropic API) |
+| `covariance_denoising.py` | `denoise_covariance()`, `detone_covariance()`: Marchenko-Pastur RMT covariance denoising |
 | `_legacy_parsing.py` | Extracted NFL regex parsing for backwards compatibility |

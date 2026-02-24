@@ -1,37 +1,37 @@
 # Session Handoff
 
-## Last Completed: G1 — Config Drift Fix + Conformal/Meta-Labeler (2026-02-23)
+## Last Completed: H8 — Propagator Impact Model (2026-02-24)
 
-### What was built
+### What was built (H-series: Alpha, Risk, Ensemble, Execution)
 
-**G1: Config Drift Fix** — Fixed systemic config drift where TOML settings were silently dropped.
+**H1**: Vol surface fitting — SVI parameterization (Gatheral 2004) on Deribit options chains, 5 new features (ATM variance, skew, curvature, min-variance moneyness, smile width), crypto features 83→88. (+28 tests)
 
-1. **Schema parity**: `DirectionalStrategyConfig` expanded from 24 to 55 fields (full parity with `DirectionalConfig`). Parity guard test in `tests/unit/config/test_schema_parity.py` prevents future drift.
-2. **Factory passthrough**: All 55 schema fields now flow through factory to `DirectionalConfig`. **CRITICAL**: `use_wasserstein_kelly = true` in `paper_crypto_v6.toml` was being silently dropped — paper trading was running standard Kelly.
-3. **Loader completeness**: All 9 strategy config types built from TOML (was only 4). Added unknown-key warnings via `_build_dataclass()`.
-4. **Conformal intervals**: Wired into Kelly sizing — intersected with Venn-ABERS for tighter bounds.
-5. **Meta-labeler injection**: Factory extracts from domain model plugins, passes to DirectionalStrategy.
-6. **`default_n_effective`**: Fixed schema default from 250.0 to 2000.0 (Baker-McHale shrinkage).
-7. **DomainConfig routing**: `_build_domain_config()` routes unknown keys into `extra` dict without warning.
+**H2**: Dollar/volume bars — DollarBarAggregator + VolumeBarAggregator (De Prado AFML Ch.2), 4 dollar bar features (duration_var, volume_clock, return_autocorr, buy_imbalance), CryptoDataStore trades/bars persistence. (+39 tests)
 
-### Also includes (from prior sessions)
-- **F3**: PriceHistoryTracker — shared per-contract ring buffer, wired into LiveTrader + MeanReversion, `sibyl prices` CLI (+56 tests)
-- **F4**: EventEngine — EventCalendar (FOMC/CPI/JOBS/GDP/OPTIONS_EXPIRY/CRYPTO_SETTLEMENT), MacroSurpriseDetector, event cooldown + approach boost in DirectionalStrategy (+74 tests)
+**H3**: Drawdown prediction — DrawdownPredictor (XGBClassifier on 9 daily metrics), kelly_scale() defensive sizing, factory wiring + RiskConfig fields. (+42 tests)
+
+**H4**: Dynamic POT-EVT — EWMA-weighted GPD refit (fit_weighted), CVaRGate refit_interval_trades gating + ewma_halflife_days. (+~30 tests)
+
+**H5**: TabPFN ensemble — TabPFNExpert (in-context learning wrapper), 4th expert in DirichletStacker, optional dep. (+35 tests)
+
+**H6**: Marchenko-Pastur denoising — denoise_covariance() (RMT noise eigenvalue replacement), wired into BlackLittermanAllocator (default on). (+35 tests)
+
+**H7**: Implementation shortfall — ImplementationShortfallTracker (Perold/Bacidore decomposition: delay + impact), TradeLogger.log_benchmark(), `sibyl execution-report` CLI. (+36 tests)
+
+**H8**: Propagator impact — PropagatorModel (Bouchaud power-law transient decay: G(v,t) = eta * v^delta * t^(-gamma)), PropagatorCostModel (extends DynamicCostModel), OLS calibration. (+37 tests)
 
 ### Verification
-- 4808 unit tests pass, 50 deselected (integration)
+- 5088 unit tests pass, 50 deselected (integration)
 - ruff: 0 errors
-- mypy: 0 errors
 
 ### Current state
 - Branch: `main` (all merged and pushed)
-- 4808 unit tests + 50 integration (all passing)
-- Research registry: 66 items (53 implemented, 13 proposed)
-- Source: 249 files (239 Python + 7 R + 3 SQL) + 25 deploy
-- ~66K LOC src, ~71K LOC tests
+- 5088 unit tests + 50 integration (all passing)
+- Research registry: 66 items (61 implemented, 5 proposed)
+- Source: 256 files (246 Python + 7 R + 3 SQL) + 25 deploy
+- ~68K LOC src, ~75K LOC tests
 
 ### Natural next steps
-- **F5**: CryptoSentimentFetcher — sentiment data sources + new features
-- **G2**: Strategy selector wiring — Thompson/Contextual → LiveTrader dispatch (deferred from G1, needs LiveTrader architectural changes)
-- **P3 proposed**: drawdown-prediction, stacking-ensemble, TabPFN, tail-GAN, volume-dollar-bars, dynamic-POT-EVT, label-shift, covariance-denoising
-- **P4 proposed**: PPO strategy tuning, TFT-crypto, CUSUM breaks, implementation-shortfall, propagator-impact
+- **Remaining proposed items**: PPO strategy tuning, TFT-crypto, CUSUM structural breaks (re-scoped), tail-GAN, stacking-ensemble
+- **Live trading readiness**: End-to-end paper test with all H-series features enabled
+- **Model retraining**: Crypto v8 with 88 features + dollar bar features + TabPFN expert

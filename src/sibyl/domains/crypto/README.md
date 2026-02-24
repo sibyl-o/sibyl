@@ -8,29 +8,29 @@ BTC/ETH binary price contracts on Kalshi and Polymarket. The most complex domain
 |--------|:---------------:|:-----------------:|
 | Accuracy | **80.78%** | 76.66% |
 | AUC | **0.893** | 0.890 |
-| Total features | 83 | 83 |
+| Total features | 88 | 88 |
 | Surviving features | 36 | 44 |
 | PBO | -- | 0.857 |
 | Calibration | Platt + Beta + Venn-ABERS | Platt + Beta + Venn-ABERS |
 | Ensemble | XGBoost x3 + LightGBM + CatBoost | XGBoost x3 + LightGBM + CatBoost |
-| Stacking | DirichletStacker (ML + BS + options-implied) | DirichletStacker + CatBoostMetaStacker |
+| Stacking | DirichletStacker (ML + BS + options-implied + TabPFN) | DirichletStacker + CatBoostMetaStacker |
 | Meta-labeler | 2nd-level XGBoost (12 meta-features) | 2nd-level XGBoost (12 meta-features) |
 | Status | Production | A/B testing vs v6 |
 
 ### Prediction Pipeline
 
 ```
-Contract ──▶ CryptoFeatureExtractor (80 features)
+Contract ──▶ CryptoFeatureExtractor (88 features)
                     │
-         ┌──────────┼──────────────────┐
-         ▼          ▼                  ▼
-     ML Ensemble   Black-Scholes   OptionsImplied
-     (5 models)    (N(d2) fallback) (3 methods)
-         │          │                  │
-         └──────────┼──────────────────┘
+         ┌──────────┼──────────────────┬──────────────┐
+         ▼          ▼                  ▼              ▼
+     ML Ensemble   Black-Scholes   OptionsImplied  TabPFN
+     (5 models)    (N(d2) fallback) (3 methods)    (optional)
+         │          │                  │              │
+         └──────────┼──────────────────┴──────────────┘
                     ▼
             DirichletStacker
-            (responsibility-weighted combination)
+            (responsibility-weighted combination, up to 4 experts)
                     │
                     ▼
             CatBoostMetaStacker / RegimeMOEStacker
@@ -44,7 +44,7 @@ Contract ──▶ CryptoFeatureExtractor (80 features)
              (P(trade profitable))
 ```
 
-## Feature Extractor (83 features, 15+ groups)
+## Feature Extractor (88 features, 15+ groups)
 
 | Group | Count | Features |
 |-------|-------|----------|
@@ -70,8 +70,9 @@ Contract ──▶ CryptoFeatureExtractor (80 features)
 | Liquidation | 2 | Liquidation risk score, post-liquidation bounce |
 | Contrarian | 2 | Contrarian signal, smart money indicator |
 | Entropy | 3 | Shannon entropy (returns/volume), Renyi entropy q=2 |
+| Vol Surface (SVI) | 5 | ATM variance level, skew, curvature, min-variance moneyness, smile width |
 
-## Data Pipeline (13+ fetchers)
+## Data Pipeline (14+ fetchers/processors)
 
 | Fetcher | Source | Data |
 |---------|--------|------|
@@ -157,7 +158,7 @@ Integrated as 3rd expert in DirichletStacker alongside ML and BS.
 | `polymarket_parser.py` | `PolymarketCryptoParser` -- registry-backed token lookup |
 | `options_implied.py` | `OptionsImpliedCalculator` -- 3-method probability extraction |
 | `settlement_rules.py` | `SettlementRuleEngine` -- timezone-aware settlement zone detection, edge boost |
-| `features/extractor.py` | `CryptoFeatureExtractor` -- 83 features across 15 groups |
+| `features/extractor.py` | `CryptoFeatureExtractor` -- 88 features across 16 groups |
 | `features/denoising.py` | `SavitzkyGolayDenoiser` -- S-G smoothing on training features |
 | `features/frac_diff.py` | `FractionalDifferentiator` -- De Prado AFML Ch.5, training-time only |
 | `data/fetcher.py` | Binance OHLCV fetcher |
@@ -172,4 +173,6 @@ Integrated as 3rd expert in DirichletStacker alongside ML and BS.
 | `data/price_service.py` | `CryptoPriceService` -- rolling OHLCV cache |
 | `data/store.py` | `CryptoDataStore` -- parquet read/write |
 | `data/sentiment_fetcher.py` | `CryptoSentimentFetcher`: CryptoCompare Social Stats (Reddit/Twitter activity) |
+| `vol_surface.py` | SVI vol surface fitting (Gatheral 2004): 5 features from Deribit options chains |
+| `data/bar_aggregators.py` | `DollarBarAggregator`, `VolumeBarAggregator`: information-driven bar sampling (De Prado AFML Ch.2) |
 | `data/schema.py` | Dataclasses for all data types |

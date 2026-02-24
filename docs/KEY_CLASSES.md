@@ -128,7 +128,7 @@
 
 ## Monitoring
 
-- `ResearchRegistry` — JSON-backed ML research tracker (66 items across 14 categories, dependency graph, benchmarks)
+- `ResearchRegistry` — JSON-backed ML research tracker (66 items across 13 categories, dependency graph, benchmarks)
 - `ResearchEntry` — dataclass: item_id, status lifecycle, code_targets, papers, benchmark results
 - `CalibrationAuditor` — unified calibration diagnostics: Brier decomposition (Murphy 1973: reliability + resolution + uncertainty), per-bucket regime classification, ECE, rich console report, JSON export for regime gate
 - `CalibrationAuditResult` — dataclass: per-bucket BucketStats, BrierDecomposition, regime_map, ECE, Brier score
@@ -146,3 +146,14 @@
 - `CryptoSentimentFetcher` — CryptoCompare Social Stats API: Reddit/Twitter activity, contra-signal Kelly filter for sentiment divergence
 - `StreamingTrader` — WebSocket + REST dual-mode trader: real-time market data via WS with exponential backoff reconnect, automatic REST fallback
 - `StreamingConfig` — WS configuration: reconnect_delay, max_reconnect_delay, fallback_to_rest
+
+## H-Series: Alpha, Risk, Ensemble, Execution
+
+- `SVIVolSurface` — SVI parameterization (Gatheral 2004) fit to Deribit options chains: 5 features (ATM variance level, skew b*rho, curvature b*sqrt(1-rho^2), min-variance moneyness, smile width)
+- `DollarBarAggregator` / `VolumeBarAggregator` — Information-driven bar sampling (De Prado AFML Ch.2): emit bars on cumulative dollar/volume thresholds, streaming carry-over buffers, `compute_dollar_bar_features()` for 4 features
+- `DrawdownPredictor` — XGBClassifier on 9 daily trading metrics (win_rate, vol, consecutive_losses, vpin, regime, dd, sharpe, sortino, daily_pnl), `kelly_scale()` for defensive position sizing (not a risk layer)
+- `TabPFNExpert` — In-context learning ensemble member wrapper for TabPFN, stores training data at inference time, .npy save/load, optional dependency (graceful skip)
+- `denoise_covariance()` / `detone_covariance()` — Random Matrix Theory Marchenko-Pastur covariance denoising (De Prado MLAM Ch.2): replaces noise eigenvalues below MP upper bound with mean, preserves signal subspace, guarantees PSD
+- `ImplementationShortfallTracker` — Perold (1988) / Bacidore (2003) execution cost decomposition: delay cost (half-spread at decision time) + market impact (remainder), benchmark matching, JSON persistence, aggregated stats
+- `PropagatorModel` — Bouchaud power-law transient impact model: G(v,t) = eta * v^delta * t^(-gamma), OLS calibration from historical shortfall data, JSON save/load
+- `PropagatorCostModel(DynamicCostModel)` — Propagator-based spread estimation extending DynamicCostModel, carries forward base cost model fields

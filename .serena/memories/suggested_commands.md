@@ -104,6 +104,9 @@ uv run sibyl ingest mlb all --seasons 2024,2025,2026  # Ingest MLB data
 uv run sibyl train nhl                    # Train NHL model
 uv run sibyl train nhl --tune             # Train with hyperparameter grid search
 uv run sibyl ingest nhl all --seasons 2024,2025,2026  # Ingest NHL data
+uv run sibyl execution-report                           # Implementation shortfall summary + per-fill detail
+uv run sibyl prices                                      # Price history tracker state
+uv run sibyl run --config configs/paper_crypto_v6.toml --streaming  # WebSocket streaming mode
 uv run sibyl version
 ```
 

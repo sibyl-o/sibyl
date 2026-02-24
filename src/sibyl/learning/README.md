@@ -172,3 +172,4 @@ States sorted by mean return for consistency across refits. Requires `hmmlearn` 
 | `regime_moe_stacker.py` | `RegimeMOEStacker`: per-regime CatBoost meta-stacker ensemble (3 specialists + global fallback) |
 | `sample_weights.py` | `compute_uniqueness()`, `sequential_bootstrap()`: De Prado AFML Ch.4 sample uniqueness weights |
 | `lascal.py` | `LaSCalRecalibrator`: Bayesian label-shift recalibration (π_t/π_s ratio adjustment), SettlementBus + market price updates |
+| `tabpfn_expert.py` | `TabPFNExpert`: in-context learning ensemble member (TabPFN wrapper), .npy save/load, optional dependency |

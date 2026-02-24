@@ -2,10 +2,10 @@
 
 > Extracted from CLAUDE.md. Full implementation history by session.
 
-## Summary Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D9 + E1-E5 + F1-F4 + G1-G10)
+## Summary Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D9 + E1-E5 + F1-F4 + G1-G10 + H1-H8)
 
-- 249 source files (239 Python + 7 R + 3 SQL) + 27 deploy files, ~66K LOC src, ~71K LOC tests
-- 4808 unit tests + 50 integration tests (all passing, 50 deselected)
+- 256 source files (246 Python + 7 R + 3 SQL) + 25 deploy files, ~68K LOC src, ~75K LOC tests
+- 5088 unit tests + 50 integration tests (all passing, 50 deselected)
 - Integration tests excluded by default (`addopts`), opt-in via `uv run pytest -m integration`
 - ruff src/ tests/: 0 errors
 - 6 domains: NFL (19 DB tables + 1 view, XGBoost + 5-seed ensemble), Crypto (BS baseline + XGBoost + diverse ensemble (XGB+LGB+CB) + beta calibration + DirichletStacker + MetaLabeler + options-implied 3rd expert, parquet store, EWMA correlation tracker), Economics (rule-based, FRED), MLB (6 DB tables, XGBoost win/spread/total + beta calibration, ~80 features), NHL (5 DB tables, XGBoost win/puck_line/total + beta calibration, ~80+ features, 7 sub-extractors), Weather (bias-corrected GFS, normal CDF, Open-Meteo + NWS APIs)
@@ -15,7 +15,7 @@
 - Observability: signal metadata (JSONL), settlement-outcome pairing, calibration analysis (ECE), per-asset/daily P&L
 - Online learning wired: SettlementBus → PerModelTracker + refit triggers + CalibrationDriftDetector → DriftGate in RiskManager; PCA drift in FeatureHealthChecker; Venn-ABERS prediction intervals in all 4 XGBoost domain models; DirichletStacker for crypto ML+BS combination
 - Integrations: MLflow experiment tracking, DuckDB query engine, Prefect workflow orchestration (all optional)
-- Research registry: 66 ML enhancement items tracked (53 implemented, 13 proposed) across 4 priority phases and 14 categories, `sibyl research` CLI
+- Research registry: 66 ML enhancement items tracked (61 implemented, 5 proposed) across 4 priority phases and 13 categories, `sibyl research` CLI
 
 ## Per-Session Changelog
 
@@ -89,6 +89,16 @@
 - G8: Alpha decay half-life — linearized exponential fit via numpy polyfit, edge(t)=edge_0*exp(-λt), half_life=ln(2)/λ (+10 tests)
 - G9: Crypto sentiment pipeline — CryptoSentimentFetcher (CryptoCompare Social Stats), contra-signal Kelly filter (+23 tests)
 - G10: WebSocket streaming — StreamingTrader (dual-mode WS+REST fallback, exponential backoff reconnect), StreamingConfig, --streaming CLI flag (+27 tests)
+
+### H-Series: Alpha, Risk, Ensemble, Execution
+- H1: Vol surface fitting — SVI parameterization (Gatheral 2004) on Deribit options chains, 5 new features (ATM variance, skew, curvature, min-variance moneyness, smile width), crypto features 83→88 (+28 tests)
+- H2: Dollar/volume bars — DollarBarAggregator + VolumeBarAggregator (De Prado AFML Ch.2), 4 dollar bar features (duration_var, volume_clock, return_autocorr, buy_imbalance), CryptoDataStore trades/bars persistence, trainer merge (+39 tests)
+- H3: Drawdown prediction — DrawdownPredictor (XGBClassifier on 9 daily metrics), kelly_scale() defensive sizing, factory wiring + RiskConfig fields (+42 tests)
+- H4: Dynamic POT-EVT — EWMA-weighted GPD refit (fit_weighted), CVaRGate refit_interval_trades gating + ewma_halflife_days, schema/factory wiring (+~30 new tests)
+- H5: TabPFN ensemble — TabPFNExpert (in-context learning wrapper), 4th expert in DirichletStacker, optional dep, trainer fit + model load/predict (+35 tests)
+- H6: Marchenko-Pastur denoising — denoise_covariance() (RMT noise eigenvalue replacement), detone_covariance(), wired into BlackLittermanAllocator (default on), schema/factory (+35 tests)
+- H7: Implementation shortfall — ImplementationShortfallTracker (Perold/Bacidore decomposition: delay + impact), TradeLogger.log_benchmark(), `sibyl execution-report` CLI (+36 tests)
+- H8: Propagator impact — PropagatorModel (Bouchaud power-law transient decay), PropagatorCostModel (extends DynamicCostModel), OLS calibration from shortfall data, schema/factory wiring (+37 tests)
 
 ## Implementation Detail Notes
 

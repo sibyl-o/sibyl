@@ -263,3 +263,4 @@ sibyl report --checkpoint data/paper_state.json
 | `adverse_selection.py` | `AdverseSelectionAnalyzer`: post-fill mid-price movement analysis, DuckDB-backed |
 | `alpha_decay.py` | `AlphaDecayAnalyzer`: signal edge half-life tracking + exponential fit (linearized OLS), DuckDB-backed |
 | `cusum_detector.py` | `CUSUMDetector`: Page's two-sided CUSUM with Welford online mean for structural break detection |
+| `implementation_shortfall.py` | `ImplementationShortfallTracker`: Perold/Bacidore execution cost decomposition (delay + impact), benchmark matching, JSON persistence |
