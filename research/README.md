@@ -5,8 +5,9 @@ High-level overview of Sibyl's ML research registry: 66 tracked enhancement item
 ## Status at a Glance
 
 ```
-  61 Implemented  ████████████████████████████████████████  92%
-   5 Proposed     ████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   8%
+  64 Implemented  ████████████████████████████████████████  97%
+   1 Proposed     █░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   2%
+   1 Superseded   █░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   2%
   ─────────────────────────────────────────────────────────
   66 Total Items   across 14 categories, 4 priority phases
 ```
@@ -212,9 +213,9 @@ graph TB
         dirichlet["dirichlet-stacking"]:::done
         signalens["signal-ensemble"]:::done
         cbstack["catboost-stacking"]:::done
-        stackens["stacking-ensemble"]:::todo
+        stackens["stacking-ensemble"]:::superseded
         tabpfn["tabpfn-ensemble"]:::done
-        tft["tft-crypto"]:::todo
+        tft["tft-crypto"]:::done
     end
 
     subgraph REG["Regime (1)"]
@@ -282,7 +283,7 @@ graph TB
 
     subgraph BT["Backtesting (2)"]
         cpcv["cpcv-backtest"]:::done
-        tailgan["tail-gan"]:::todo
+        tailgan["tail-gan"]:::done
     end
 
     venn -->|depends| conformal
@@ -338,7 +339,7 @@ graph LR
     end
 
     subgraph ensemble_chain ["Ensemble Chain"]
-        CS["catboost-stacking\n(D2)"]:::done -.->|blocks| SE["stacking-ensemble\n(proposed)"]:::todo
+        CS["catboost-stacking\n(D2)"]:::done -.->|blocks| SE["stacking-ensemble\n(superseded)"]:::superseded
     end
 
     subgraph execution_chain ["Execution Chain"]
@@ -645,12 +646,13 @@ Transforming raw data into better model inputs via information-theoretic and fin
 
 | Item | Status | Source | Key Idea |
 |------|--------|--------|----------|
+<<<<<<< HEAD
 | sequential-bootstrap | impl | De Prado AFML Ch.4 | Uniqueness-weighted bootstrap for overlapping labels |
 | sample-uniqueness-weights | impl | De Prado AFML Ch.4 | `uniqueness(i) = mean(1/c_t)` concurrency weighting |
 | fractional-differentiation | impl | De Prado AFML Ch.5 | Min-d fractional differencing preserving memory |
 | volume-dollar-bars | impl | De Prado AFML Ch.2 | Information-driven sampling (bar per $X volume) |
 | vol-surface-fitting | impl | Gatheral SVI 2014 | Parametric vol surface for stable options-implied probs |
-| cusum-structural-breaks | **proposed** | De Prado AFML Ch.17 | Hard structural break detection (complements HMM) |
+| cusum-structural-breaks | impl | De Prado AFML Ch.17 | Batch CUSUM features in crypto extractor (5 features, I1) |
 | entropy-features | impl | De Prado AFML Ch.18 | Shannon entropy + LZ complexity as predictability signal |
 | crypto-sentiment-pipeline | impl | -- | CryptoCompare social stats + contra-signal Kelly filter |
 
@@ -722,9 +724,9 @@ Combining multiple model predictions for robust probability estimates.
 | dirichlet-stacking | impl | -- | Responsibility-weighted ML+BS combination |
 | signal-ensemble | impl | FinRL 2025 | Confidence-weighted majority voting |
 | catboost-stacking | impl | Prokhorenkova 2018 | Ordered boosting, 8 meta-features |
-| stacking-ensemble | **proposed** | Wolpert 1992 | XGB+LGB+CB + logistic meta-learner |
+| stacking-ensemble | superseded | Wolpert 1992 | Superseded by CatBoostMetaStacker + RegimeMOEStacker + DirichletStacker |
 | tabpfn-ensemble | impl | Hollmann 2025 | Tabular foundation model member |
-| tft-crypto | **proposed** | Lim et al. 2021 | Temporal Fusion Transformer |
+| tft-crypto | impl | Lim et al. 2021 | TFT as 5th DirichletStacker expert (I3) |
 
 ### Sizing (7 items, all implemented)
 
@@ -903,7 +905,7 @@ Validating that observed alpha is real, not overfit.
 | Item | Status | Paper | Key Idea |
 |------|--------|-------|----------|
 | cpcv-backtest | impl | Various 2024 | CPCV + PBO + Deflated Sharpe (De Prado) |
-| tail-gan | **proposed** | Cont et al. 2023 | GAN-generated extreme stress scenarios |
+| tail-gan | **implemented** | Cont et al. 2023 | WGAN-GP tail-risk training augmentation (I2) |
 
 ### Regime (1 item, implemented)
 

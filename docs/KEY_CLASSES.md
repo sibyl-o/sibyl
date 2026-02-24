@@ -45,7 +45,7 @@
 ## Domain Plugins
 
 - `DomainPlugin` (ABC) → `NFLDomainPlugin`, `CryptoDomainPlugin`, `EconomicsDomainPlugin`, `MLBDomainPlugin`, `NHLDomainPlugin`, `WeatherDomainPlugin`
-- `PredictionModel` (ABC) → `NFLPredictionModel` (XGBoost game-level), `NFLFuturesModel` (Elo+MC), `CryptoPredictionModel` (XGBoost ML + BS fallback, Platt calibration, Dirichlet stacking, options-implied 3rd expert), `EconomicsPredictionModel` (rule-based, FRED data), `MLBPredictionModel` (XGBoost win/spread/total), `NHLPredictionModel` (XGBoost win/puck_line/total), `WeatherPredictionModel` (bias-corrected GFS normal CDF)
+- `PredictionModel` (ABC) → `NFLPredictionModel` (XGBoost game-level), `NFLFuturesModel` (Elo+MC), `CryptoPredictionModel` (XGBoost ML + BS fallback, Platt calibration, Dirichlet stacking, options-implied 3rd expert, TFT 5th expert), `EconomicsPredictionModel` (rule-based, FRED data), `MLBPredictionModel` (XGBoost win/spread/total), `NHLPredictionModel` (XGBoost win/puck_line/total), `WeatherPredictionModel` (bias-corrected GFS normal CDF)
 - `ContractParser` (ABC) — maps contract IDs to domains (10 NFL patterns + crypto KXBTC/KXETH + Polymarket token IDs + economics KXCPI/KXGDP/KXRATECUTCOUNT/KXPAYROLLS + MLB KXMLB-* + NHL KXNHLGAME-*/KXNHL-* + weather KXHIGH-*/KXLOW-*/KXSNOW-*)
 - `DomainPlugin.get_feature_groups()` — feature group definitions for FeatureHealthChecker (all 5 domains implement)
 
@@ -157,3 +157,11 @@
 - `ImplementationShortfallTracker` — Perold (1988) / Bacidore (2003) execution cost decomposition: delay cost (half-spread at decision time) + market impact (remainder), benchmark matching, JSON persistence, aggregated stats
 - `PropagatorModel` — Bouchaud power-law transient impact model: G(v,t) = eta * v^delta * t^(-gamma), OLS calibration from historical shortfall data, JSON save/load
 - `PropagatorCostModel(DynamicCostModel)` — Propagator-based spread estimation extending DynamicCostModel, carries forward base cost model fields
+
+## Research: CUSUM Features, Tail-GAN, TFT Ensemble
+
+- `TFTCryptoModel` — Temporal Fusion Transformer for crypto probability prediction: LSTM encoder → multi-head self-attention → sigmoid output (~500K params), predict_proba() on (batch, lookback, features) sequences, save/load with config.json + tft_model.pt
+- `_TFTNetwork(nn.Module)` — Internal PyTorch module: Linear projection → LSTM → MultiheadAttention → LayerNorm → output head
+- `TFTTrainer` — Trains TFT on sliding-window sequences from parquet data: temporal val split, BCE loss, early stopping, NaN handling
+- `TailGAN` — WGAN-GP for synthetic tail-risk training samples: Generator + Discriminator (3-layer MLPs), fits on extreme-quantile rows, generates (X, y) pairs for training augmentation
+- CUSUM batch features — 5 features in CryptoFeatureExtractor: cusum_pos, cusum_neg, cusum_break_count, cusum_time_since_break_pct, cusum_max_stat (Page's two-sided CUSUM on log returns, threshold=0.15)

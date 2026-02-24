@@ -1,14 +1,14 @@
 # Tests
 
-Test suite for Sibyl. 221 unit test files + 8 integration test files, covering 5105 unit tests and 50 integration tests.
+Test suite for Sibyl. 224 unit test files + 8 integration test files, covering 5153 unit tests and 50 integration tests.
 
 ## Stats
 
 ```
-  5105 Unit Tests       ████████████████████████████████████████  99%
+  5153 Unit Tests       ████████████████████████████████████████  99%
     50 Integration      █░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   1%
   ─────────────────────────────────────────────────────────────────
-  5155 Total Tests       221 unit files, 8 integration files
+  5203 Total Tests       224 unit files, 8 integration files
                          All passing, 0 ruff errors
 ```
 
@@ -42,7 +42,7 @@ Test suite for Sibyl. 221 unit test files + 8 integration test files, covering 5
       │   │   └── ingestion/          R ingestion pipeline
       │   ├── nhl/                    10 files + features/
       │   │   └── features/           8 sub-extractor tests
-      │   ├── shared/                 CPCV, Glicko-2, target permutation
+      │   ├── shared/                 CPCV, Glicko-2, target permutation, TailGAN
       │   └── weather/                4 files (model, parser, fetcher, plugin)
       ├── exchanges/                  Kalshi + Polymarket client tests
       │   ├── kalshi/
@@ -147,7 +147,7 @@ Both fixtures skip gracefully when their dependencies are unavailable.
 
 | Module | Test Files | Approximate Tests |
 |--------|:----------:|:-----------------:|
-| domains/crypto | 34 | ~920 |
+| domains/crypto | 40 | ~970 |
 | domains/nfl | 14 + features(8) + futures(3) + ingestion(1) | ~600 |
 | domains/nhl | 10 + features(8) | ~490 |
 | domains/mlb | 17 | ~330 |

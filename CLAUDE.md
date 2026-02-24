@@ -42,13 +42,13 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | `src/sibyl/monitoring/` | PnL tracker, trade logger, alert manager, calibration audit, performance report, LogQueryEngine (DuckDB), PaperMonitorEngine, ConfigAdjuster, FeaturePSIMonitor, SHAPMonitor, AdverseSelectionAnalyzer, AlphaDecayAnalyzer, CUSUMDetector, ImplementationShortfallTracker |
 | `src/sibyl/learning/` | SettlementBus, BayesianCalibrationTracker, CalibrationDriftDetector, PerModelTracker, refit triggers, VennAbers, conformal predictors (Split/Adaptive/RegimeConformal), PCA/AE drift, DirichletStacker, CatBoostMetaStacker, RegimeMOEStacker, BetaCalibrator, MetaLabeler, BaseLearner, HMMRegimeDetector, BorutaSHAPSelector, sample uniqueness weights, LaSCalRecalibrator, TabPFNExpert |
 | `src/sibyl/domains/nfl/` | NFL plugin, XGBoost model, Elo, futures (MC simulator), market scanner, backtest, R ingestion |
-| `src/sibyl/domains/crypto/` | Crypto plugin, BS+ML models, 88-feature extractor, trainer, backtest, cross-exchange matching, Polymarket scanner/parser, options-implied calculator, SVI vol surface |
+| `src/sibyl/domains/crypto/` | Crypto plugin, BS+ML models, 93-feature extractor (+5 CUSUM), TFT ensemble member, trainer, backtest, cross-exchange matching, Polymarket scanner/parser, options-implied calculator, SVI vol surface |
 | `src/sibyl/domains/crypto/data/` | OHLCV, derivatives/IV/macro/fear-greed/on-chain/DeFi/sentiment fetchers, dollar/volume bar aggregators, parquet store, price service |
 | `src/sibyl/domains/economics/` | Economics plugin, rule-based model, 17-feature extractor, FRED data |
 | `src/sibyl/domains/mlb/` | MLB plugin, XGBoost (win/spread/total), 6 sub-extractors (~80 features), 6 DB tables, API/Statcast |
 | `src/sibyl/domains/nhl/` | NHL plugin, XGBoost (win/puck_line/total), 7 sub-extractors (~80+ features), 5 DB tables, NHL API |
 | `src/sibyl/domains/weather/` | Weather plugin, bias-corrected GFS model (normal CDF), Open-Meteo + NWS fetchers, per-city bias correction |
-| `src/sibyl/domains/shared/` | FOMC/CPI calendar, Glicko-2 ratings, Becker loader, CPCVSplitter, target permutation test |
+| `src/sibyl/domains/shared/` | FOMC/CPI calendar, Glicko-2 ratings, Becker loader, CPCVSplitter, target permutation test, TailGAN (WGAN-GP stress scenarios) |
 | `src/sibyl/models/` | Local model registry (JSON-backed catalog, lifecycle, CLI) |
 | `src/sibyl/cli/` | Typer CLI: `sibyl markets/model/research/compare/arb/calibrate/logs/monitor/execution-report` |
 | `src/sibyl/research/` | Research registry (66 items, 14 categories, CLI) |
@@ -66,7 +66,7 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 - `TradingStrategy` → DirectionalStrategy, MarketMaker, HybridStrategy, ArbitrageStrategy, StatArbStrategy, CrossExchangeArbStrategy, LongshotFaderStrategy, MeanReversionStrategy, IntraMarketMicroArbStrategy
 - `MarketClient` → KalshiClient, PolymarketClient, PaperMarketClient
 - `DomainPlugin` → NFL, Crypto, Economics, MLB, NHL, Weather
-- `PredictionModel` → NFLPredictionModel (XGBoost), NFLFuturesModel (Elo+MC), CryptoPredictionModel (XGBoost+BS+Dirichlet+options), EconomicsPredictionModel (rule-based), MLBPredictionModel (XGBoost), NHLPredictionModel (XGBoost), WeatherPredictionModel (GFS+CDF)
+- `PredictionModel` → NFLPredictionModel (XGBoost), NFLFuturesModel (Elo+MC), CryptoPredictionModel (XGBoost+BS+Dirichlet+options+TFT), EconomicsPredictionModel (rule-based), MLBPredictionModel (XGBoost), NHLPredictionModel (XGBoost), WeatherPredictionModel (GFS+CDF)
 - `ContractParser` — maps contract IDs to domains (NFL/crypto/economics/MLB/NHL/weather patterns + Polymarket token IDs)
 - `RiskManager.check_signal()` — 6-layer hierarchy: KillSwitch → PositionLimits → LiquidityGate → FeatureHealth → CVaRGate → DriftGate
 - `LiveTrader.run()` — main async orchestration loop (systemd watchdog, SIGTERM/SIGUSR1)
@@ -152,12 +152,12 @@ Dev: pytest, ruff, mypy
 
 ## Stats
 
-- 256 source files (246 Python + 7 R + 3 SQL) + 25 deploy files, ~71K LOC src, ~75K LOC tests
-- 5105 unit tests + 50 integration tests (all passing)
+- 259 source files (249 Python + 7 R + 3 SQL) + 25 deploy files, ~72K LOC src, ~76K LOC tests
+- 5153 unit tests + 50 integration tests (all passing)
 - 6 domains: NFL, Crypto, Economics, MLB, NHL, Weather
 - Trained models: NFL v3 (418 features, 61.8% acc, 0.661 AUC), Crypto v6 (36 features, 80.78% acc, 0.893 AUC) — production; Crypto v7 (44 features, 76.7% acc, 0.890 AUC) — experimental A/B
 - Production infra: 13 systemd units, deploy hook, 3 bootstraps
-- Research registry: 66 items (61 implemented, 5 proposed)
+- Research registry: 66 items (64 implemented, 1 proposed, 1 superseded)
 
 > Full session-by-session changelog: `docs/SESSION_LOG.md`
 

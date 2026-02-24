@@ -11,7 +11,8 @@ shared/
 ├── glicko2.py         ◀── any sport domain (dynamic ratings with uncertainty)
 ├── cpcv.py            ◀── crypto trainer (backtest overfit detection)
 ├── becker_loader.py   ◀── longshot fader (historical trade analysis)
-└── feature_testing.py ◀── crypto trainer (feature significance testing)
+├── feature_testing.py ◀── crypto trainer (feature significance testing)
+└── tail_gan.py        ◀── crypto trainer (synthetic tail-risk augmentation)
 ```
 
 ## FOMC/CPI/JOBS/GDP Calendar (calendar.py)
@@ -114,4 +115,5 @@ Simpler and faster than BorutaSHAPSelector. No SHAP dependency. Wired into crypt
 | `becker_loader.py` | Kalshi historical trades parquet loader (optional 33GB dataset) |
 | `event_engine.py` | `EventEngine`, `EventCalendar`, `MacroSurpriseDetector` -- event triggers + post-event surprise detection |
 | `feature_testing.py` | `target_permutation_test()` -- p-value per feature via null distribution |
+| `tail_gan.py` | `TailGAN` -- WGAN-GP for synthetic tail-risk training samples (extreme-quantile augmentation) |
 | `__init__.py` | Package init |

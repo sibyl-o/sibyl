@@ -8,7 +8,7 @@ BTC/ETH binary price contracts on Kalshi and Polymarket. The most complex domain
 |--------|:---------------:|:-----------------:|
 | Accuracy | **80.78%** | 76.66% |
 | AUC | **0.893** | 0.890 |
-| Total features | 88 | 88 |
+| Total features | 93 | 93 |
 | Surviving features | 36 | 44 |
 | PBO | -- | 0.857 |
 | Calibration | Platt + Beta + Venn-ABERS | Platt + Beta + Venn-ABERS |
@@ -24,13 +24,13 @@ Contract ──▶ CryptoFeatureExtractor (88 features)
                     │
          ┌──────────┼──────────────────┬──────────────┐
          ▼          ▼                  ▼              ▼
-     ML Ensemble   Black-Scholes   OptionsImplied  TabPFN
-     (5 models)    (N(d2) fallback) (3 methods)    (optional)
-         │          │                  │              │
-         └──────────┼──────────────────┴──────────────┘
+     ML Ensemble   Black-Scholes   OptionsImplied  TabPFN     TFT
+     (5 models)    (N(d2) fallback) (3 methods)    (optional) (optional)
+         │          │                  │              │          │
+         └──────────┼──────────────────┴──────────────┴──────────┘
                     ▼
             DirichletStacker
-            (responsibility-weighted combination, up to 4 experts)
+            (responsibility-weighted combination, up to 5 experts)
                     │
                     ▼
             CatBoostMetaStacker / RegimeMOEStacker
@@ -44,7 +44,7 @@ Contract ──▶ CryptoFeatureExtractor (88 features)
              (P(trade profitable))
 ```
 
-## Feature Extractor (88 features, 15+ groups)
+## Feature Extractor (93 features, 17+ groups)
 
 | Group | Count | Features |
 |-------|-------|----------|
@@ -71,6 +71,7 @@ Contract ──▶ CryptoFeatureExtractor (88 features)
 | Contrarian | 2 | Contrarian signal, smart money indicator |
 | Entropy | 3 | Shannon entropy (returns/volume), Renyi entropy q=2 |
 | Vol Surface (SVI) | 5 | ATM variance level, skew, curvature, min-variance moneyness, smile width |
+| CUSUM Breaks | 5 | cusum_pos, cusum_neg, break_count, time_since_break_pct, max_stat |
 
 ## Data Pipeline (14+ fetchers/processors)
 
@@ -158,7 +159,7 @@ Integrated as 3rd expert in DirichletStacker alongside ML and BS.
 | `polymarket_parser.py` | `PolymarketCryptoParser` -- registry-backed token lookup |
 | `options_implied.py` | `OptionsImpliedCalculator` -- 3-method probability extraction |
 | `settlement_rules.py` | `SettlementRuleEngine` -- timezone-aware settlement zone detection, edge boost |
-| `features/extractor.py` | `CryptoFeatureExtractor` -- 88 features across 16 groups |
+| `features/extractor.py` | `CryptoFeatureExtractor` -- 93 features across 17 groups |
 | `features/denoising.py` | `SavitzkyGolayDenoiser` -- S-G smoothing on training features |
 | `features/frac_diff.py` | `FractionalDifferentiator` -- De Prado AFML Ch.5, training-time only |
 | `data/fetcher.py` | Binance OHLCV fetcher |
@@ -176,3 +177,5 @@ Integrated as 3rd expert in DirichletStacker alongside ML and BS.
 | `vol_surface.py` | SVI vol surface fitting (Gatheral 2004): 5 features from Deribit options chains |
 | `data/bar_aggregators.py` | `DollarBarAggregator`, `VolumeBarAggregator`: information-driven bar sampling (De Prado AFML Ch.2) |
 | `data/schema.py` | Dataclasses for all data types |
+| `tft_model.py` | `TFTCryptoModel` -- LSTM+attention temporal model (~500K params), 5th DirichletStacker expert |
+| `tft_trainer.py` | `TFTTrainer` -- sliding-window sequence construction, temporal split, early stopping |
