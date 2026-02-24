@@ -15,6 +15,7 @@ from sibyl.learning.elo_refit_trigger import EloRefitTrigger
 from sibyl.learning.ensemble_base import BaseLearner
 from sibyl.learning.feature_drift import PCADriftDetector
 from sibyl.learning.hmm_regime import HMMRegimeDetector
+from sibyl.learning.lascal import LaSCalConfig, LaSCalRecalibrator
 from sibyl.learning.meta_labeler import MetaLabeler
 from sibyl.learning.model_tracker import PerModelTracker
 from sibyl.learning.refit_trigger import BayesianRefitTrigger, RefitRecommendation
@@ -34,6 +35,8 @@ __all__ = [
     "EconomicsRefitTrigger",
     "EloRefitTrigger",
     "HMMRegimeDetector",
+    "LaSCalConfig",
+    "LaSCalRecalibrator",
     "MetaLabeler",
     "PCADriftDetector",
     "PerModelTracker",

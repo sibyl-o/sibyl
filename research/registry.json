@@ -3111,5 +3111,59 @@
     "implemented_in_session": "F4",
     "benchmark": null,
     "session": "F4 (Event-driven calendar engine: EventCalendar + MacroSurpriseDetector + DirectionalStrategy wiring)"
+  },
+  "lascal-label-shift": {
+    "title": "LaSCal Label Shift Recalibration",
+    "category": "calibration",
+    "status": "implemented",
+    "priority": 3,
+    "effort": "low",
+    "ev_impact": "moderate",
+    "papers": [
+      {
+        "title": "Detecting and Correcting for Label Shift with Black Box Predictors",
+        "authors": "Lipton, Z., Wang, Y.-X. & Smola, A.",
+        "year": "2018",
+        "url": "https://arxiv.org/abs/1802.03916"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/learning/lascal.py",
+        "symbol": "LaSCalRecalibrator",
+        "action": "new",
+        "notes": "Bayesian label-shift recalibrator with EMA target prior estimation (~120 LOC)"
+      },
+      {
+        "file": "src/sibyl/trading/directional.py",
+        "symbol": "DirectionalStrategy.on_market_data",
+        "action": "extend",
+        "notes": "Apply recalibration in prediction path, update target prior from market prices"
+      },
+      {
+        "file": "src/sibyl/config/schema.py",
+        "symbol": "DirectionalStrategyConfig",
+        "action": "extend",
+        "notes": "use_lascal, lascal_source_prior, lascal_ema_alpha config fields"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "nfl",
+      "mlb",
+      "nhl",
+      "economics",
+      "weather"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-23T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": "2026-02-23",
+    "implemented_in_session": "G7",
+    "benchmark": null,
+    "session": "G7 (LaSCal label-shift recalibration: Bayesian prior adjustment for distribution shift)"
   }
 }

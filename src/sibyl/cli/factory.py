@@ -430,6 +430,9 @@ def create_strategy(
             cusum_threshold=strat_cfg.cusum_threshold,
             cusum_drift=strat_cfg.cusum_drift,
             cusum_cooldown_seconds=strat_cfg.cusum_cooldown_seconds,
+            use_lascal=strat_cfg.use_lascal,
+            lascal_source_prior=strat_cfg.lascal_source_prior,
+            lascal_ema_alpha=strat_cfg.lascal_ema_alpha,
         )
 
         # Create Black-Litterman allocator if enabled

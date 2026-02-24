@@ -194,6 +194,13 @@ class DirectionalConfig(StrategyConfig):
     cusum_drift: float = 0.5           # Expected mean shift allowance (v)
     cusum_cooldown_seconds: int = 300  # 5 min pause after break
 
+    # LaSCal label-shift recalibration (G7): Bayesian adjustment of model
+    # probabilities when the deployment class prior drifts from training.
+    # Target prior is estimated via EMA of observed market prices.
+    use_lascal: bool = False
+    lascal_source_prior: float = 0.5   # Training-time class prior P(Y=1)
+    lascal_ema_alpha: float = 0.05     # EMA smoothing for target prior update
+
 
 @dataclass
 class CachedPrediction:
@@ -277,6 +284,16 @@ class DirectionalStrategy(TradingStrategy):
 
         # CUSUM structural break detectors: per-contract
         self._cusum_detectors: dict[str, Any] = {}
+
+        # LaSCal label-shift recalibrator
+        self._lascal: Any | None = None
+        if cfg.use_lascal:
+            from sibyl.learning.lascal import LaSCalConfig, LaSCalRecalibrator
+
+            self._lascal = LaSCalRecalibrator(LaSCalConfig(
+                source_prior=cfg.lascal_source_prior,
+                ema_alpha=cfg.lascal_ema_alpha,
+            ))
 
         # Calibration regime gate
         self._regime_map: dict[str, str] = {}
@@ -367,6 +384,13 @@ class DirectionalStrategy(TradingStrategy):
 
         # Calculate edge
         model_prob = prediction.probability
+
+        # LaSCal label-shift recalibration: update target prior from
+        # market price and adjust model probability for distribution shift
+        if self._lascal is not None:
+            self._lascal.update_from_market(market_price_cents / 100.0)
+            model_prob = self._lascal.recalibrate(model_prob)
+
         model_prob_cents = round(model_prob * 100)
         gross_edge_cents = model_prob_cents - market_price_cents
 

@@ -129,6 +129,11 @@ class DirectionalStrategyConfig:
     cusum_drift: float = 0.5
     cusum_cooldown_seconds: int = 300
 
+    # LaSCal label-shift recalibration (G7)
+    use_lascal: bool = False
+    lascal_source_prior: float = 0.5
+    lascal_ema_alpha: float = 0.05
+
 
 @dataclass
 class ArbitrageStrategyConfig:
