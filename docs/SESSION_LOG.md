@@ -2,10 +2,10 @@
 
 > Extracted from CLAUDE.md. Full implementation history by session.
 
-## Summary Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D9 + E1-E5 + F1-F4 + G1)
+## Summary Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D9 + E1-E5 + F1-F4 + G1-G10)
 
-- 245 source files (235 Python + 7 R + 3 SQL) + 25 deploy files, ~64K LOC src, ~68K LOC tests
-- 4673 unit tests + 50 integration tests (all passing, 50 deselected)
+- 249 source files (239 Python + 7 R + 3 SQL) + 25 deploy files, ~66K LOC src, ~71K LOC tests
+- 4808 unit tests + 50 integration tests (all passing, 50 deselected)
 - Integration tests excluded by default (`addopts`), opt-in via `uv run pytest -m integration`
 - ruff src/ tests/: 0 errors
 - 6 domains: NFL (19 DB tables + 1 view, XGBoost + 5-seed ensemble), Crypto (BS baseline + XGBoost + diverse ensemble (XGB+LGB+CB) + beta calibration + DirichletStacker + MetaLabeler + options-implied 3rd expert, parquet store, EWMA correlation tracker), Economics (rule-based, FRED), MLB (6 DB tables, XGBoost win/spread/total + beta calibration, ~80 features), NHL (5 DB tables, XGBoost win/puck_line/total + beta calibration, ~80+ features, 7 sub-extractors), Weather (bias-corrected GFS, normal CDF, Open-Meteo + NWS APIs)
@@ -15,7 +15,7 @@
 - Observability: signal metadata (JSONL), settlement-outcome pairing, calibration analysis (ECE), per-asset/daily P&L
 - Online learning wired: SettlementBus → PerModelTracker + refit triggers + CalibrationDriftDetector → DriftGate in RiskManager; PCA drift in FeatureHealthChecker; Venn-ABERS prediction intervals in all 4 XGBoost domain models; DirichletStacker for crypto ML+BS combination
 - Integrations: MLflow experiment tracking, DuckDB query engine, Prefect workflow orchestration (all optional)
-- Research registry: 64 ML enhancement items tracked (50 implemented, 14 proposed) across 4 priority phases and 13 categories, `sibyl research` CLI
+- Research registry: 66 ML enhancement items tracked (53 implemented, 13 proposed) across 4 priority phases and 14 categories, `sibyl research` CLI
 
 ## Per-Session Changelog
 
@@ -79,6 +79,16 @@
 
 ### G-Series: Robustness & Config
 - G1: Config drift fix — DirectionalStrategyConfig 24→55 fields (parity with DirectionalConfig), factory passthrough for all fields (CRITICAL: Wasserstein-Kelly was silently disabled), loader builds all 9 strategy configs (was 4), _build_dataclass warns on unknown keys, conformal intervals wired into Kelly sizing, meta-labeler injected from domain model, default_n_effective 250→2000. Registry 51→51 (+18 tests)
+- G1-ROI: Stop-loss exits — configurable stop_loss_cents on unrealized position loss, DirectionalStrategy exit signal (+5 tests)
+- G2: Partial exits — graduated position scaling (50%/100% exit at edge thresholds), partial_exit_enabled + partial_exit_edge_cents (+6 tests)
+- G3: Dynamic exit thresholds — ramp up exit edge near contract expiry, dynamic_exit_enabled + dynamic_exit_ramp_hours (+5 tests)
+- G4: Multi-strategy portfolio — auto-wrap directional + mean_reversion in SignalEnsembleStrategy when both enabled, _create_mean_reversion_strategy helper, _skip_ensemble_wrap anti-nesting (+12 tests)
+- G5: VPIN gate wiring — schema fields for VPIN, factory VPINEstimator creation, LiveTrader fill feed to VPIN (+8 tests)
+- G6: CUSUM structural breaks — CUSUMDetector (Page's two-sided with Welford online mean), DirectionalStrategy suppresses entries during cooldown (+16 tests)
+- G7: LaSCal label-shift recalibration — Bayesian P_t(Y=1|X) = P_s(Y=1|X) * (π_t/π_s) / Z, updates from market prices + settlements (+23 tests)
+- G8: Alpha decay half-life — linearized exponential fit via numpy polyfit, edge(t)=edge_0*exp(-λt), half_life=ln(2)/λ (+10 tests)
+- G9: Crypto sentiment pipeline — CryptoSentimentFetcher (CryptoCompare Social Stats), contra-signal Kelly filter (+23 tests)
+- G10: WebSocket streaming — StreamingTrader (dual-mode WS+REST fallback, exponential backoff reconnect), StreamingConfig, --streaming CLI flag (+27 tests)
 
 ## Implementation Detail Notes
 

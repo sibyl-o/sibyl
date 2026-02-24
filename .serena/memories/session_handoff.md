@@ -19,16 +19,16 @@
 - **F4**: EventEngine — EventCalendar (FOMC/CPI/JOBS/GDP/OPTIONS_EXPIRY/CRYPTO_SETTLEMENT), MacroSurpriseDetector, event cooldown + approach boost in DirectionalStrategy (+74 tests)
 
 ### Verification
-- 4673 unit tests pass, 50 deselected (integration)
+- 4808 unit tests pass, 50 deselected (integration)
 - ruff: 0 errors
 - mypy: 0 errors
 
 ### Current state
 - Branch: `main` (all merged and pushed)
-- 4673 unit tests + 50 integration (all passing)
-- Research registry: 64 items (50 implemented, 14 proposed)
-- Source: 245 files (235 Python + 7 R + 3 SQL) + 25 deploy
-- ~64K LOC src, ~68K LOC tests
+- 4808 unit tests + 50 integration (all passing)
+- Research registry: 66 items (53 implemented, 13 proposed)
+- Source: 249 files (239 Python + 7 R + 3 SQL) + 25 deploy
+- ~66K LOC src, ~71K LOC tests
 
 ### Natural next steps
 - **F5**: CryptoSentimentFetcher — sentiment data sources + new features

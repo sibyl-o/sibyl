@@ -261,4 +261,5 @@ sibyl report --checkpoint data/paper_state.json
 | `config_adjuster.py` | `ConfigAdjuster`: JSON sidecar for bounded parameter tuning (min_edge, kelly_cap) |
 | `psi_monitor.py` | `FeaturePSIMonitor`: per-feature Population Stability Index drift, percentile binning, informational |
 | `adverse_selection.py` | `AdverseSelectionAnalyzer`: post-fill mid-price movement analysis, DuckDB-backed |
-| `alpha_decay.py` | `AlphaDecayAnalyzer`: signal edge half-life tracking, DuckDB-backed |
+| `alpha_decay.py` | `AlphaDecayAnalyzer`: signal edge half-life tracking + exponential fit (linearized OLS), DuckDB-backed |
+| `cusum_detector.py` | `CUSUMDetector`: Page's two-sided CUSUM with Welford online mean for structural break detection |

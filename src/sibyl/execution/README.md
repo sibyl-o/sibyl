@@ -189,3 +189,5 @@ Designed as a daily scheduled task (cron 6am ET). Supports alert dispatch and co
 | `price_feed.py` | `PaperPriceFeed`: BS-derived contract prices from real spot data |
 | `microprice.py` | `compute_microprice()`: Stoikov volume-weighted fair value |
 | `reconciliation.py` | `Reconciler`: daily local-vs-exchange state verification |
+| `streaming_trader.py` | `StreamingTrader`: WebSocket + REST dual-mode trader with exponential backoff reconnect |
+| `price_history.py` | `PriceHistoryTracker`: shared per-contract ring buffer (PriceObservation, PriceStats) |

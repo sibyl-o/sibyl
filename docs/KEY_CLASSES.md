@@ -128,7 +128,7 @@
 
 ## Monitoring
 
-- `ResearchRegistry` — JSON-backed ML research tracker (62 items across 13 categories, dependency graph, benchmarks)
+- `ResearchRegistry` — JSON-backed ML research tracker (66 items across 14 categories, dependency graph, benchmarks)
 - `ResearchEntry` — dataclass: item_id, status lifecycle, code_targets, papers, benchmark results
 - `CalibrationAuditor` — unified calibration diagnostics: Brier decomposition (Murphy 1973: reliability + resolution + uncertainty), per-bucket regime classification, ECE, rich console report, JSON export for regime gate
 - `CalibrationAuditResult` — dataclass: per-bucket BucketStats, BrierDecomposition, regime_map, ECE, Brier score
@@ -141,3 +141,8 @@
 - `AdverseSelectionAnalyzer` — post-fill mid-price movement analysis: DuckDB-backed, detects adverse selection via signed fill-to-midpoint movement
 - `AlphaDecayAnalyzer` — signal edge half-life tracking: DuckDB-backed, measures how quickly edge decays after signal generation
 - `SettlementRuleEngine` — timezone-aware settlement zone detection for Kalshi crypto contracts (DST-correct via zoneinfo), `settlement_edge_boost()` linear interpolation for high-confidence near-settlement trades
+- `CUSUMDetector` — Page's two-sided CUSUM with Welford online mean: detects structural breaks in price series, used by DirectionalStrategy for entry suppression during cooldown
+- `LaSCalRecalibrator` — Bayesian label-shift recalibration (Schumacher et al.): P_t(Y=1|X) = P_s(Y=1|X) * (π_t/π_s) / Z, updates from market prices + settlements
+- `CryptoSentimentFetcher` — CryptoCompare Social Stats API: Reddit/Twitter activity, contra-signal Kelly filter for sentiment divergence
+- `StreamingTrader` — WebSocket + REST dual-mode trader: real-time market data via WS with exponential backoff reconnect, automatic REST fallback
+- `StreamingConfig` — WS configuration: reconnect_delay, max_reconnect_delay, fallback_to_rest

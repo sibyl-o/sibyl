@@ -75,7 +75,7 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 | `src/sibyl/config/` | TOML config loader, schema (incl. TraderConfig) |
 | `src/sibyl/domains/mlb/` | MLB domain: plugin, parser, XGBoost model (win/spread/total), trainer, 6 sub-extractors (~80 features), DB (6 tables), API fetcher, Statcast, ingestion |
 | `src/sibyl/domains/nhl/` | NHL domain: plugin, parser, XGBoost model (win/puck_line/total), trainer, 7 sub-extractors (~80+ features), DB (5 tables), NHL Stats API fetcher, ingestion |
-| `src/sibyl/research/` | Research registry: JSON-backed ML enhancement tracker (64 items across 13 categories), CLI commands |
+| `src/sibyl/research/` | Research registry: JSON-backed ML enhancement tracker (66 items across 14 categories), CLI commands |
 | `research/` | Research artifacts: registry.json (catalog), papers/ (12 topic notes), benchmarks/ (gitignored) |
 | `src/sibyl/domains/weather/` | Weather domain: plugin, parser (KXHIGH/KXLOW/KXSNOW), GFS bias-corrected model, Open-Meteo + NWS fetchers, per-city bias correction |
 | `src/sibyl/domains/crypto/options_implied.py` | Options-implied probability: vertical spread, Z-score, touch prob, weighted consensus |
@@ -116,12 +116,12 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 - Directory READMEs (20 files) — component tables, architecture diagrams, thresholds
 
 ## Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D9 + E1-E5 + F1-F4 + G1)
-- ~245 source files (235 Python + 7 R + 3 SQL) + 25 deploy files (in deploy/)
-- ~64K LOC src, ~68K LOC tests
-- 4673 unit tests + 50 integration tests (all passing, 50 deselected)
+- 249 source files (239 Python + 7 R + 3 SQL) + 25 deploy files (in deploy/)
+- ~66K LOC src, ~71K LOC tests
+- 4808 unit tests + 50 integration tests (all passing, 50 deselected)
 - ruff: 0 errors
 - 6 domains: NFL (19 tables + 1 view, XGBoost), Crypto (BS + diverse ensemble [XGB+LGB+CB] + Platt + Beta + DirichletStacker + MetaLabeler + HMM regime + options-implied 3rd expert, parquet), Economics (rule-based, FRED), MLB (6 tables, XGBoost, ~80 features), NHL (5 tables, XGBoost, ~80+ features), Weather (bias-corrected GFS, normal CDF, Open-Meteo + NWS)
-- Research registry: 64 ML enhancement items (50 implemented, 14 proposed) across 4 priority phases and 13 categories, `sibyl research` CLI
+- Research registry: 66 ML enhancement items (53 implemented, 13 proposed) across 4 priority phases and 14 categories, `sibyl research` CLI
 - Trained models: NFL v3 (418 features, 61.8% win acc, 0.661 AUC), Crypto v6 (36 features, 80.78% acc, 0.893 AUC) — production; Crypto v7 (44 features, 76.7% acc, 0.890 AUC) — experimental A/B
 - Correlation-aware Kelly sizing, FIFO mark-to-market P&L, signal immutability
 - Production deploy infra: 13 systemd units, post-receive hook, bootstraps (full + crypto-only + Debian), PG tuning

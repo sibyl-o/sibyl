@@ -171,4 +171,5 @@ Integrated as 3rd expert in DirichletStacker alongside ML and BS.
 | `data/calendar.py` | FOMC/CPI event date lookups |
 | `data/price_service.py` | `CryptoPriceService` -- rolling OHLCV cache |
 | `data/store.py` | `CryptoDataStore` -- parquet read/write |
+| `data/sentiment_fetcher.py` | `CryptoSentimentFetcher`: CryptoCompare Social Stats (Reddit/Twitter activity) |
 | `data/schema.py` | Dataclasses for all data types |

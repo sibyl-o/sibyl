@@ -38,19 +38,19 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | `src/sibyl/markets/` | MarketClient ABC, Order, Position, OrderBook, paper client |
 | `src/sibyl/trading/` | Strategies (directional, market maker, hybrid, arb, stat arb, cross-exchange arb, longshot fader, microarb, mean reversion), SignalEnsemble, Thompson/Contextual strategy selectors, BlackLitterman allocator |
 | `src/sibyl/risk/` | 6-layer risk hierarchy: KillSwitch → PositionLimits → (VPIN) → LiquidityGate → FeatureHealth → CVaRGate → DriftGate, ExpiryGammaScaler |
-| `src/sibyl/execution/` | TradeExecutor (CostModel/DynamicCostModel, maker positioning, stale sweep), LiveTrader, DualExchangeExecutor, ArbOrchestrator, reconciliation, price feed, microprice |
-| `src/sibyl/monitoring/` | PnL tracker, trade logger, alert manager, calibration audit, performance report, LogQueryEngine (DuckDB), PaperMonitorEngine, ConfigAdjuster, FeaturePSIMonitor, SHAPMonitor, AdverseSelectionAnalyzer, AlphaDecayAnalyzer |
-| `src/sibyl/learning/` | SettlementBus, BayesianCalibrationTracker, CalibrationDriftDetector, PerModelTracker, refit triggers, VennAbers, conformal predictors (Split/Adaptive/RegimeConformal), PCA/AE drift, DirichletStacker, CatBoostMetaStacker, RegimeMOEStacker, BetaCalibrator, MetaLabeler, BaseLearner, HMMRegimeDetector, BorutaSHAPSelector, sample uniqueness weights |
+| `src/sibyl/execution/` | TradeExecutor (CostModel/DynamicCostModel, maker positioning, stale sweep), LiveTrader, StreamingTrader (WS+REST dual-mode), DualExchangeExecutor, ArbOrchestrator, reconciliation, price feed, microprice |
+| `src/sibyl/monitoring/` | PnL tracker, trade logger, alert manager, calibration audit, performance report, LogQueryEngine (DuckDB), PaperMonitorEngine, ConfigAdjuster, FeaturePSIMonitor, SHAPMonitor, AdverseSelectionAnalyzer, AlphaDecayAnalyzer, CUSUMDetector |
+| `src/sibyl/learning/` | SettlementBus, BayesianCalibrationTracker, CalibrationDriftDetector, PerModelTracker, refit triggers, VennAbers, conformal predictors (Split/Adaptive/RegimeConformal), PCA/AE drift, DirichletStacker, CatBoostMetaStacker, RegimeMOEStacker, BetaCalibrator, MetaLabeler, BaseLearner, HMMRegimeDetector, BorutaSHAPSelector, sample uniqueness weights, LaSCalRecalibrator |
 | `src/sibyl/domains/nfl/` | NFL plugin, XGBoost model, Elo, futures (MC simulator), market scanner, backtest, R ingestion |
 | `src/sibyl/domains/crypto/` | Crypto plugin, BS+ML models, 83-feature extractor, trainer, backtest, cross-exchange matching, Polymarket scanner/parser, options-implied calculator |
-| `src/sibyl/domains/crypto/data/` | OHLCV, derivatives/IV/macro/fear-greed/on-chain/DeFi fetchers, parquet store, price service |
+| `src/sibyl/domains/crypto/data/` | OHLCV, derivatives/IV/macro/fear-greed/on-chain/DeFi/sentiment fetchers, parquet store, price service |
 | `src/sibyl/domains/economics/` | Economics plugin, rule-based model, 17-feature extractor, FRED data |
 | `src/sibyl/domains/mlb/` | MLB plugin, XGBoost (win/spread/total), 6 sub-extractors (~80 features), 6 DB tables, API/Statcast |
 | `src/sibyl/domains/nhl/` | NHL plugin, XGBoost (win/puck_line/total), 7 sub-extractors (~80+ features), 5 DB tables, NHL API |
 | `src/sibyl/domains/weather/` | Weather plugin, bias-corrected GFS model (normal CDF), Open-Meteo + NWS fetchers, per-city bias correction |
 | `src/sibyl/domains/shared/` | FOMC/CPI calendar, Glicko-2 ratings, Becker loader, CPCVSplitter, target permutation test |
 | `src/sibyl/models/` | Local model registry (JSON-backed catalog, lifecycle, CLI) |
-| `src/sibyl/research/` | Research registry (62 items, 13 categories, CLI) |
+| `src/sibyl/research/` | Research registry (66 items, 14 categories, CLI) |
 | `src/sibyl/config/` | TOML config loader, schema (TraderConfig, MonitorConfig) |
 | `src/sibyl/cli/` | Typer CLI: `sibyl markets/model/research/compare/arb/calibrate/logs/monitor` |
 | `src/sibyl/agents/` | Trading validator, portfolio monitor, execution auditor |
@@ -63,7 +63,7 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 
 > Full class catalog with descriptions: `docs/KEY_CLASSES.md`
 
-- `TradingStrategy` → DirectionalStrategy, MarketMaker, HybridStrategy, ArbitrageStrategy, StatArbStrategy, CrossExchangeArbStrategy, LongshotFaderStrategy
+- `TradingStrategy` → DirectionalStrategy, MarketMaker, HybridStrategy, ArbitrageStrategy, StatArbStrategy, CrossExchangeArbStrategy, LongshotFaderStrategy, MeanReversionStrategy, IntraMarketMicroArbStrategy
 - `MarketClient` → KalshiClient, PolymarketClient, PaperMarketClient
 - `DomainPlugin` → NFL, Crypto, Economics, MLB, NHL, Weather
 - `PredictionModel` → NFLPredictionModel (XGBoost), NFLFuturesModel (Elo+MC), CryptoPredictionModel (XGBoost+BS+Dirichlet+options), EconomicsPredictionModel (rule-based), MLBPredictionModel (XGBoost), NHLPredictionModel (XGBoost), WeatherPredictionModel (GFS+CDF)
@@ -152,12 +152,12 @@ Dev: pytest, ruff, mypy
 
 ## Stats
 
-- 245 source files (235 Python + 7 R + 3 SQL) + 25 deploy files, ~64K LOC src, ~68K LOC tests
-- 4673 unit tests + 50 integration tests (all passing)
+- 249 source files (239 Python + 7 R + 3 SQL) + 25 deploy files, ~66K LOC src, ~71K LOC tests
+- 4808 unit tests + 50 integration tests (all passing)
 - 6 domains: NFL, Crypto, Economics, MLB, NHL, Weather
 - Trained models: NFL v3 (418 features, 61.8% acc, 0.661 AUC), Crypto v6 (36 features, 80.78% acc, 0.893 AUC) — production; Crypto v7 (44 features, 76.7% acc, 0.890 AUC) — experimental A/B
 - Production infra: 13 systemd units, deploy hook, 3 bootstraps
-- Research registry: 64 items (50 implemented, 14 proposed)
+- Research registry: 66 items (53 implemented, 13 proposed)
 
 > Full session-by-session changelog: `docs/SESSION_LOG.md`
 
