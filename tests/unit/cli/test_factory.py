@@ -18,6 +18,7 @@ from sibyl.cli.factory import (
 from sibyl.config.schema import (
     ContextualBanditStrategyConfig,
     DomainConfig,
+    MeanReversionStrategyConfig,
     RiskConfig,
     SibylConfig,
     StrategyConfigs,
@@ -30,6 +31,8 @@ from sibyl.risk.risk_manager import RiskManager
 from sibyl.trading.arbitrage import ArbitrageStrategy
 from sibyl.trading.directional import DirectionalStrategy
 from sibyl.trading.market_maker import MarketMaker
+from sibyl.trading.mean_reversion import MeanReversionStrategy
+from sibyl.trading.signal_ensemble import SignalEnsembleStrategy
 from sibyl.trading.stat_arb import StatArbStrategy
 
 
@@ -572,3 +575,129 @@ class TestPaperPositionRestore:
         assert client._positions["CONTRACT-B"].quantity == 15
         # Balance synced from PnL tracker cash (100K - 40*20 - 30*15)
         assert client._balance_cents == tracker._cash_cents
+
+
+class TestMultiStrategyEnsembleWrapping:
+    """Tests for automatic directional + mean_reversion ensemble wrapping."""
+
+    def _cfg_with_mean_reversion(self, enabled: bool = True) -> SibylConfig:
+        """Create a config with mean_reversion enabled or disabled."""
+        strategies = StrategyConfigs()
+        strategies.mean_reversion = MeanReversionStrategyConfig(
+            enabled=enabled,
+            entry_z_threshold=2.0,
+            exit_z_threshold=0.5,
+            lookback_window=50,
+            min_observations=20,
+            min_days_to_expiry=1.0,
+            reversion_confidence=0.6,
+            kelly_fraction_cap=0.10,
+            max_contracts_per_signal=50,
+            cooldown_seconds=120,
+        )
+        return _cfg(strategies=strategies)
+
+    def test_directional_with_mean_reversion_returns_ensemble(self):
+        """When mean_reversion enabled + directional, returns SignalEnsembleStrategy."""
+        cfg = self._cfg_with_mean_reversion(enabled=True)
+        strat = create_strategy("directional", cfg)
+        assert isinstance(strat, SignalEnsembleStrategy)
+        assert strat.name == "signal_ensemble"
+
+    def test_directional_without_mean_reversion_returns_directional(self):
+        """When mean_reversion disabled, returns plain DirectionalStrategy."""
+        cfg = self._cfg_with_mean_reversion(enabled=False)
+        strat = create_strategy("directional", cfg)
+        assert isinstance(strat, DirectionalStrategy)
+        assert strat.name == "directional"
+
+    def test_default_config_returns_directional(self):
+        """Default config (mean_reversion disabled) returns DirectionalStrategy."""
+        cfg = _cfg()
+        strat = create_strategy("directional", cfg)
+        assert isinstance(strat, DirectionalStrategy)
+
+    def test_ensemble_has_two_child_strategies(self):
+        """Ensemble wraps exactly 2 child strategies."""
+        cfg = self._cfg_with_mean_reversion(enabled=True)
+        strat = create_strategy("directional", cfg)
+        assert isinstance(strat, SignalEnsembleStrategy)
+        assert len(strat._strategies) == 2
+
+    def test_ensemble_children_are_correct_types(self):
+        """First child is DirectionalStrategy, second is MeanReversionStrategy."""
+        cfg = self._cfg_with_mean_reversion(enabled=True)
+        strat = create_strategy("directional", cfg)
+        assert isinstance(strat, SignalEnsembleStrategy)
+        assert isinstance(strat._strategies[0], DirectionalStrategy)
+        assert isinstance(strat._strategies[1], MeanReversionStrategy)
+
+    def test_ensemble_config_min_agreement(self):
+        """Ensemble uses min_agreement=0.4 so individual signals pass."""
+        cfg = self._cfg_with_mean_reversion(enabled=True)
+        strat = create_strategy("directional", cfg)
+        assert isinstance(strat, SignalEnsembleStrategy)
+        assert strat._config.min_agreement == 0.4
+
+    def test_ensemble_config_no_unanimous_edge(self):
+        """Ensemble uses require_unanimous_edge=False."""
+        cfg = self._cfg_with_mean_reversion(enabled=True)
+        strat = create_strategy("directional", cfg)
+        assert isinstance(strat, SignalEnsembleStrategy)
+        assert strat._config.require_unanimous_edge is False
+
+    def test_ensemble_config_confidence_weighted(self):
+        """Ensemble uses confidence_weighted combination method."""
+        cfg = self._cfg_with_mean_reversion(enabled=True)
+        strat = create_strategy("directional", cfg)
+        assert isinstance(strat, SignalEnsembleStrategy)
+        assert strat._config.combination_method == "confidence_weighted"
+
+    def test_mean_reversion_child_uses_config_params(self):
+        """MeanReversionStrategy child gets its config from the TOML section."""
+        strategies = StrategyConfigs()
+        strategies.mean_reversion = MeanReversionStrategyConfig(
+            enabled=True,
+            entry_z_threshold=3.0,
+            kelly_fraction_cap=0.05,
+            cooldown_seconds=200,
+        )
+        cfg = _cfg(strategies=strategies)
+        strat = create_strategy("directional", cfg)
+        assert isinstance(strat, SignalEnsembleStrategy)
+        mr = strat._strategies[1]
+        assert isinstance(mr, MeanReversionStrategy)
+        assert mr._config.entry_z_threshold == 3.0
+        assert mr._config.kelly_fraction_cap == 0.05
+        assert mr._config.cooldown_seconds == 200
+
+    def test_mean_reversion_child_uses_bankroll_from_risk(self):
+        """MeanReversionStrategy child inherits bankroll from risk config."""
+        strategies = StrategyConfigs()
+        strategies.mean_reversion = MeanReversionStrategyConfig(enabled=True)
+        cfg = _cfg(
+            strategies=strategies,
+            risk=RiskConfig(bankroll_cents=200_000),
+        )
+        strat = create_strategy("directional", cfg)
+        assert isinstance(strat, SignalEnsembleStrategy)
+        mr = strat._strategies[1]
+        assert isinstance(mr, MeanReversionStrategy)
+        assert mr._config.bankroll_cents == 200_000
+
+    def test_mean_reversion_standalone_not_affected(self):
+        """Creating mean_reversion directly still works independently."""
+        strategies = StrategyConfigs()
+        strategies.mean_reversion = MeanReversionStrategyConfig(enabled=True)
+        cfg = _cfg(strategies=strategies)
+        strat = create_strategy("mean_reversion", cfg)
+        assert isinstance(strat, MeanReversionStrategy)
+        assert not isinstance(strat, SignalEnsembleStrategy)
+
+    def test_live_trader_gets_ensemble_when_mean_reversion_enabled(self):
+        """create_live_trader passes ensemble strategy to LiveTrader."""
+        strategies = StrategyConfigs()
+        strategies.mean_reversion = MeanReversionStrategyConfig(enabled=True)
+        cfg = _cfg(strategies=strategies)
+        trader = create_live_trader(cfg, paper=True)
+        assert isinstance(trader._strategy, SignalEnsembleStrategy)

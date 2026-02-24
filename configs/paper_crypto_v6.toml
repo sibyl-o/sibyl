@@ -35,6 +35,19 @@ use_wasserstein_kelly = true
 wasserstein_default_radius = 0.05
 wasserstein_min_radius = 0.01
 
+[strategy.mean_reversion]
+enabled = true
+entry_z_threshold = 2.0
+exit_z_threshold = 0.5
+lookback_window = 50
+velocity_lookback = 5
+min_observations = 20
+min_days_to_expiry = 1.0
+reversion_confidence = 0.6
+kelly_fraction_cap = 0.10
+max_contracts_per_signal = 50
+cooldown_seconds = 120
+
 [monitoring]
 log_trades = true
 log_dir = "logs/trading_v6"

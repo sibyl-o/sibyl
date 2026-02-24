@@ -271,10 +271,82 @@ def create_domain_registry(
     return registry
 
 
+def _create_mean_reversion_strategy(config: SibylConfig) -> TradingStrategy:
+    """Create a MeanReversionStrategy from config.
+
+    Shared helper used by both the standalone ``mean_reversion`` path and
+    the auto-wrap ensemble path, eliminating config-mapping duplication.
+    """
+    from sibyl.trading.mean_reversion import MeanReversionConfig, MeanReversionStrategy
+
+    mr_cfg = config.strategies.mean_reversion
+    return MeanReversionStrategy(
+        config=MeanReversionConfig(
+            entry_z_threshold=mr_cfg.entry_z_threshold,
+            exit_z_threshold=mr_cfg.exit_z_threshold,
+            lookback_window=mr_cfg.lookback_window,
+            velocity_lookback=mr_cfg.velocity_lookback,
+            min_observations=mr_cfg.min_observations,
+            min_days_to_expiry=mr_cfg.min_days_to_expiry,
+            reversion_confidence=mr_cfg.reversion_confidence,
+            kelly_fraction_cap=mr_cfg.kelly_fraction_cap,
+            max_contracts_per_signal=mr_cfg.max_contracts_per_signal,
+            cooldown_seconds=mr_cfg.cooldown_seconds,
+            bankroll_cents=config.risk.bankroll_cents,
+        ),
+    )
+
+
+def _wrap_with_mean_reversion(
+    directional: TradingStrategy,
+    config: SibylConfig,
+) -> TradingStrategy:
+    """Wrap a DirectionalStrategy with a MeanReversionStrategy in an ensemble.
+
+    When both ``[strategy.directional]`` and ``[strategy.mean_reversion]``
+    are enabled, this creates a ``SignalEnsembleStrategy`` that runs both
+    strategies on every market data event.  This doubles signal diversity:
+    directional captures ML-predicted edge while mean-reversion captures
+    Bollinger-band dislocations.
+
+    Uses ``min_agreement=0.4`` so that a single strategy's signal (50%
+    agreement with 2 strategies) passes the ``> min_agreement`` filter.
+    Sets ``require_unanimous_edge=False`` since mean-reversion signals
+    use a different edge model than directional.
+
+    Args:
+        directional: The already-constructed DirectionalStrategy.
+        config: Sibyl configuration (used for mean-reversion params).
+
+    Returns:
+        A SignalEnsembleStrategy wrapping both strategies.
+    """
+    from sibyl.trading.signal_ensemble import EnsembleConfig, SignalEnsembleStrategy
+
+    mr_strategy = _create_mean_reversion_strategy(config)
+
+    ensemble = SignalEnsembleStrategy(
+        strategies=[directional, mr_strategy],
+        config=EnsembleConfig(
+            min_agreement=0.4,
+            combination_method="confidence_weighted",
+            require_unanimous_edge=False,
+        ),
+    )
+
+    logger.info(
+        "Wrapped directional + mean_reversion in SignalEnsembleStrategy "
+        "(min_agreement=0.4, require_unanimous_edge=False)",
+    )
+    return ensemble
+
+
 def create_strategy(
     name: str,
     config: SibylConfig,
     registry: DomainRegistry | None = None,
+    *,
+    _skip_ensemble_wrap: bool = False,
 ) -> TradingStrategy:
     """Create a trading strategy from config.
 
@@ -282,6 +354,8 @@ def create_strategy(
         name: Strategy name ("directional", "market_maker", "arbitrage", "stat_arb").
         config: Sibyl configuration.
         registry: DomainRegistry for contract routing (required for directional/hybrid).
+        _skip_ensemble_wrap: Internal flag to prevent nested ensemble wrapping
+            when called recursively from the ``ensemble`` path.
 
     Returns:
         A TradingStrategy instance.
@@ -385,10 +459,19 @@ def create_strategy(
             except Exception:
                 logger.warning("Failed to create EventCalendar", exc_info=True)
 
-        return DirectionalStrategy(
+        directional = DirectionalStrategy(
             config=dc, registry=registry, allocator=allocator,
             event_calendar=event_calendar,
         )
+
+        # Auto-wrap: when mean_reversion is also enabled, combine both
+        # strategies in a SignalEnsembleStrategy for signal diversity.
+        # Skip when called from the explicit "ensemble" path to prevent nesting.
+        mr_cfg = config.strategies.mean_reversion
+        if mr_cfg.enabled and not _skip_ensemble_wrap:
+            directional = _wrap_with_mean_reversion(directional, config)
+
+        return directional
 
     if name == "market_maker":
         from sibyl.trading.market_maker import MarketMaker, MarketMakerConfig
@@ -461,30 +544,17 @@ def create_strategy(
         return LongshotFaderStrategy(config=lf_cfg)
 
     if name == "mean_reversion":
-        from sibyl.trading.mean_reversion import MeanReversionConfig, MeanReversionStrategy
-
-        mr_cfg = config.strategies.mean_reversion
-        mc = MeanReversionConfig(
-            entry_z_threshold=mr_cfg.entry_z_threshold,
-            exit_z_threshold=mr_cfg.exit_z_threshold,
-            lookback_window=mr_cfg.lookback_window,
-            velocity_lookback=mr_cfg.velocity_lookback,
-            min_observations=mr_cfg.min_observations,
-            min_days_to_expiry=mr_cfg.min_days_to_expiry,
-            reversion_confidence=mr_cfg.reversion_confidence,
-            kelly_fraction_cap=mr_cfg.kelly_fraction_cap,
-            max_contracts_per_signal=mr_cfg.max_contracts_per_signal,
-            cooldown_seconds=mr_cfg.cooldown_seconds,
-            bankroll_cents=config.risk.bankroll_cents,
-        )
-        return MeanReversionStrategy(config=mc)
+        return _create_mean_reversion_strategy(config)
 
     if name == "ensemble":
         from sibyl.trading.signal_ensemble import EnsembleConfig, SignalEnsembleStrategy
 
         ens_cfg = config.strategies.ensemble
         child_strategies = [
-            create_strategy(child_name, config, registry=registry)
+            create_strategy(
+                child_name, config, registry=registry,
+                _skip_ensemble_wrap=True,
+            )
             for child_name in ens_cfg.strategies
         ]
         return SignalEnsembleStrategy(
