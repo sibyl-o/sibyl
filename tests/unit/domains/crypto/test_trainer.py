@@ -645,6 +645,7 @@ class TestValYearAutoDetection:
         output_dir.mkdir()
 
         store = CryptoDataStore(str(data_dir))
+
         bars = _generate_price_data(500)
         store.save("BTC", "1d", bars)
 
@@ -657,3 +658,59 @@ class TestValYearAutoDetection:
             min_feature_importance=0,
         )
         assert metrics["val_year"] == 2024
+
+
+class TestCUSUMFeatureFlag:
+    """Tests for use_cusum_features trainer flag."""
+
+    def test_cusum_features_excluded_by_default(self, tmp_path):
+        """Without flag, CUSUM features should be excluded from the model."""
+        data_dir = tmp_path / "data"
+        output_dir = tmp_path / "model"
+        store = CryptoDataStore(data_dir)
+
+        bars = _generate_price_data(500)
+        store.save("BTC", "1d", bars)
+
+        trainer = CryptoModelTrainer(
+            data_dir=str(data_dir), output_dir=str(output_dir),
+        )
+        metrics = trainer.train(
+            assets=["BTC"], val_year=2024,
+            strike_pcts=[0.95, 1.05], expiry_days=[7],
+            min_feature_importance=0,
+        )
+        # Load the saved feature names
+        features_file = output_dir / "features.json"
+        assert features_file.exists()
+        saved_features = json.loads(features_file.read_text())
+        cusum_names = {"cusum_pos", "cusum_neg", "cusum_break_count",
+                       "cusum_time_since_break_pct", "cusum_max_stat"}
+        assert not cusum_names.intersection(saved_features), \
+            "CUSUM features should be excluded when flag is off"
+
+    def test_cusum_features_included_with_flag(self, tmp_path):
+        """With use_cusum_features=True, CUSUM features should be in the model."""
+        data_dir = tmp_path / "data"
+        output_dir = tmp_path / "model"
+        store = CryptoDataStore(data_dir)
+
+        bars = _generate_price_data(500)
+        store.save("BTC", "1d", bars)
+
+        trainer = CryptoModelTrainer(
+            data_dir=str(data_dir), output_dir=str(output_dir),
+        )
+        metrics = trainer.train(
+            assets=["BTC"], val_year=2024,
+            strike_pcts=[0.95, 1.05], expiry_days=[7],
+            min_feature_importance=0,
+            use_cusum_features=True,
+        )
+        features_file = output_dir / "features.json"
+        assert features_file.exists()
+        saved_features = json.loads(features_file.read_text())
+        cusum_names = {"cusum_pos", "cusum_neg", "cusum_break_count",
+                       "cusum_time_since_break_pct", "cusum_max_stat"}
+        assert cusum_names.issubset(set(saved_features)), \
+            "CUSUM features should be included when flag is on"

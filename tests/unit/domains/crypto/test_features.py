@@ -66,7 +66,7 @@ class TestExtract:
         assert set(features.keys()) == set(expected_names)
 
     def test_feature_count(self, extractor):
-        assert len(extractor.feature_names()) == 88
+        assert len(extractor.feature_names()) == 93
 
     def test_insufficient_data_returns_nan(self, extractor):
         prices = _make_prices(1)
@@ -892,3 +892,125 @@ class TestCalendarModule:
         # Way past all known dates
         dt = datetime(2030, 1, 1, tzinfo=UTC)
         assert days_until_next_fomc(dt) == 30
+
+
+class TestCUSUMFeatures:
+    """Tests for CUSUM structural break features."""
+
+    def test_cusum_features_present(self, extractor):
+        """CUSUM features should be in the feature set."""
+        names = extractor.feature_names()
+        expected = [
+            "cusum_pos", "cusum_neg", "cusum_break_count",
+            "cusum_time_since_break_pct", "cusum_max_stat",
+        ]
+        for feat in expected:
+            assert feat in names, f"Missing CUSUM feature: {feat}"
+
+    def test_cusum_features_extracted(self, extractor):
+        """CUSUM features should have finite values with sufficient data."""
+        prices = _make_prices(100)
+        meta = _make_meta()
+        as_of = prices["timestamp"].iloc[-1].to_pydatetime()
+        features = extractor.extract(prices, meta, as_of)
+
+        for feat in ["cusum_pos", "cusum_neg", "cusum_break_count",
+                      "cusum_time_since_break_pct", "cusum_max_stat"]:
+            assert feat in features
+            assert math.isfinite(features[feat]), f"{feat} should be finite"
+
+    def test_cusum_break_count_non_negative(self, extractor):
+        """Break count should always be >= 0."""
+        prices = _make_prices(100)
+        meta = _make_meta()
+        as_of = prices["timestamp"].iloc[-1].to_pydatetime()
+        features = extractor.extract(prices, meta, as_of)
+        assert features["cusum_break_count"] >= 0
+
+    def test_cusum_time_since_break_range(self, extractor):
+        """Time since break should be in (0, 1]."""
+        prices = _make_prices(100)
+        meta = _make_meta()
+        as_of = prices["timestamp"].iloc[-1].to_pydatetime()
+        features = extractor.extract(prices, meta, as_of)
+        val = features["cusum_time_since_break_pct"]
+        assert 0 < val <= 1.0
+
+    def test_cusum_nan_with_insufficient_data(self, extractor):
+        """Should return NaN features with < 2 data points."""
+        prices = _make_prices(1)
+        meta = _make_meta()
+        as_of = prices["timestamp"].iloc[-1].to_pydatetime()
+        features = extractor.extract(prices, meta, as_of)
+        for feat in ["cusum_pos", "cusum_neg", "cusum_break_count",
+                      "cusum_time_since_break_pct", "cusum_max_stat"]:
+            assert math.isnan(features[feat])
+
+    def test_cusum_with_constant_prices(self, extractor):
+        """Constant prices → zero returns → no breaks."""
+        n = 50
+        dates = [datetime(2024, 1, 1, tzinfo=UTC) + timedelta(days=i) for i in range(n)]
+        prices = pd.DataFrame({
+            "timestamp": pd.to_datetime(dates, utc=True),
+            "open": [50000.0] * n,
+            "high": [50000.0] * n,
+            "low": [50000.0] * n,
+            "close": [50000.0] * n,
+            "volume": [100.0] * n,
+        })
+        meta = _make_meta()
+        as_of = prices["timestamp"].iloc[-1].to_pydatetime()
+        features = extractor.extract(prices, meta, as_of)
+        assert features["cusum_break_count"] == 0
+        assert features["cusum_time_since_break_pct"] == 1.0
+
+    def test_cusum_detects_break_with_sustained_shift(self, extractor):
+        """A sustained mean shift should trigger at least one break."""
+        n = 100
+        rng = np.random.default_rng(42)
+        dates = [datetime(2024, 1, 1, tzinfo=UTC) + timedelta(days=i) for i in range(n)]
+        # First 50 bars: stable around 50k; next 50: consistent +3% daily growth
+        closes = [50000.0]
+        for i in range(1, n):
+            if i < 50:
+                closes.append(closes[-1] * (1 + rng.normal(0, 0.005)))
+            else:
+                closes.append(closes[-1] * (1 + 0.03 + rng.normal(0, 0.005)))
+        closes_arr = np.array(closes, dtype=float)
+        prices = pd.DataFrame({
+            "timestamp": pd.to_datetime(dates, utc=True),
+            "open": closes_arr,
+            "high": closes_arr * 1.01,
+            "low": closes_arr * 0.99,
+            "close": closes_arr,
+            "volume": rng.uniform(100, 1000, n),
+        })
+        meta = _make_meta()
+        as_of = prices["timestamp"].iloc[-1].to_pydatetime()
+        features = extractor.extract(prices, meta, as_of)
+        assert features["cusum_break_count"] >= 1
+
+    def test_cusum_max_stat_nonnegative(self, extractor):
+        """Max CUSUM statistic should be >= 0."""
+        prices = _make_prices(100)
+        meta = _make_meta()
+        as_of = prices["timestamp"].iloc[-1].to_pydatetime()
+        features = extractor.extract(prices, meta, as_of)
+        assert features["cusum_max_stat"] >= 0
+
+    def test_cusum_accumulators_nonnegative(self, extractor):
+        """Both pos and neg accumulators should be >= 0."""
+        prices = _make_prices(100)
+        meta = _make_meta()
+        as_of = prices["timestamp"].iloc[-1].to_pydatetime()
+        features = extractor.extract(prices, meta, as_of)
+        assert features["cusum_pos"] >= 0
+        assert features["cusum_neg"] >= 0
+
+    def test_empty_features_includes_cusum(self, extractor):
+        """_empty_features() should include all 5 CUSUM keys."""
+        empty = extractor._empty_features()
+        for feat in ["cusum_pos", "cusum_neg", "cusum_break_count",
+                      "cusum_time_since_break_pct", "cusum_max_stat"]:
+            assert feat in empty
+            assert math.isnan(empty[feat])

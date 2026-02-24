@@ -9,7 +9,8 @@ from pathlib import Path
 from typing import Any
 
 VALID_STATUSES = frozenset(
-    {"proposed", "evaluating", "implementing", "implemented", "rejected", "deferred"}
+    {"proposed", "evaluating", "implementing", "implemented", "rejected", "deferred",
+     "superseded"}
 )
 VALID_CATEGORIES = frozenset(
     {"calibration", "ensemble", "sizing", "drift", "regime", "execution",

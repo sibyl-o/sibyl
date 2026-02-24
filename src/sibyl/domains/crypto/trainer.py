@@ -92,6 +92,7 @@ class CryptoModelTrainer:
         use_regime_moe: bool = False,
         use_regime_conformal: bool = False,
         use_sample_uniqueness: bool = False,
+        use_cusum_features: bool = False,
     ) -> dict[str, Any]:
         """Train a model on historical crypto data.
 
@@ -124,6 +125,8 @@ class CryptoModelTrainer:
                 + 1 global fallback) using retroactive HMM regime labels.
             use_regime_conformal: Train per-regime conformal predictors with
                 regime-tuned alpha/gamma (bear=wider, bull=tighter).
+            use_cusum_features: Include CUSUM structural break features (5 features
+                from Page's two-sided CUSUM on log returns).
 
         Returns:
             Dict of evaluation metrics.
@@ -202,6 +205,14 @@ class CryptoModelTrainer:
         )
 
         feature_cols = self._extractor.feature_names()
+
+        # Optionally exclude CUSUM features (always extracted, toggled here)
+        if not use_cusum_features:
+            _CUSUM_FEATURES = {
+                "cusum_pos", "cusum_neg", "cusum_break_count",
+                "cusum_time_since_break_pct", "cusum_max_stat",
+            }
+            feature_cols = [f for f in feature_cols if f not in _CUSUM_FEATURES]
 
         # Append dollar bar feature columns if they were merged into samples
         _DOLLAR_BAR_FEATURES = [

@@ -209,6 +209,9 @@ class CryptoFeatureExtractor:
             self._extract_vol_surface_features(options_chain, current_price, as_of),
         )
 
+        # --- CUSUM structural break features (5) ---
+        features.update(self._cusum_features(close))
+
         return features
 
     def feature_names(self) -> list[str]:
@@ -316,6 +319,9 @@ class CryptoFeatureExtractor:
             "vol_surface_atm_level", "vol_surface_skew",
             "vol_surface_curvature", "vol_surface_min_variance_moneyness",
             "vol_surface_smile_width",
+            # CUSUM structural break
+            "cusum_pos", "cusum_neg", "cusum_break_count",
+            "cusum_time_since_break_pct", "cusum_max_stat",
         ]
         return {n: float("nan") for n in names}
 
@@ -1479,3 +1485,82 @@ class CryptoFeatureExtractor:
         fitter = VolSurfaceFitter()
         params = fitter.fit(points, spot=current_price)
         return fitter.extract_features(params)
+
+    def _cusum_features(
+        self, close: np.ndarray, threshold: float = 0.15, drift: float = 0.5,
+    ) -> dict[str, float]:
+        """CUSUM structural break features from historical close prices.
+
+        Runs Page's two-sided CUSUM over the log-return series to detect
+        structural breaks.  The resulting statistics — current accumulator
+        levels, break count, recency, and maximum statistic — let XGBoost learn
+        whether recent structural instability correlates with prediction edges.
+
+        Unlike the streaming CUSUMDetector (monitoring/cusum_detector.py) that
+        operates on absolute price ticks with cooldown, this runs in batch over
+        log returns.  The default threshold (0.15) is calibrated for daily
+        crypto log returns (σ ≈ 0.02-0.04).
+
+        Features:
+        - cusum_pos: Current positive accumulator (upward shift signal).
+        - cusum_neg: Current negative accumulator (downward shift signal).
+        - cusum_break_count: Total breaks detected in the series.
+        - cusum_time_since_break_pct: Fraction of series since last break (1.0 = no break).
+        - cusum_max_stat: Maximum CUSUM statistic observed (peak instability).
+
+        All five require at least 2 close prices; otherwise NaN is returned.
+        """
+        features: dict[str, float] = {
+            "cusum_pos": float("nan"),
+            "cusum_neg": float("nan"),
+            "cusum_break_count": float("nan"),
+            "cusum_time_since_break_pct": float("nan"),
+            "cusum_max_stat": float("nan"),
+        }
+
+        if len(close) < 2:
+            return features
+
+        # Compute log returns
+        with np.errstate(divide="ignore", invalid="ignore"):
+            returns = np.diff(np.log(close))
+
+        finite_mask = np.isfinite(returns)
+        if not np.any(finite_mask):
+            return features
+
+        returns = returns[finite_mask]
+        if len(returns) == 0:
+            return features
+
+        mean_ret = float(np.mean(returns))
+        std_ret = float(np.std(returns))
+        if std_ret == 0:
+            std_ret = 1.0  # avoid zero drift term
+
+        pos, neg = 0.0, 0.0
+        break_count = 0
+        last_break_idx = -1
+        max_stat = 0.0
+        drift_term = drift * std_ret
+
+        for i, r in enumerate(returns):
+            pos = max(0.0, pos + r - mean_ret - drift_term)
+            neg = max(0.0, neg - r + mean_ret - drift_term)
+            current_max = max(pos, neg)
+            max_stat = max(max_stat, current_max)
+            if current_max > threshold:
+                break_count += 1
+                last_break_idx = i
+                pos, neg = 0.0, 0.0
+
+        n = len(returns)
+        time_since_break_pct = (n - last_break_idx) / n if last_break_idx >= 0 else 1.0
+
+        features["cusum_pos"] = pos
+        features["cusum_neg"] = neg
+        features["cusum_break_count"] = float(break_count)
+        features["cusum_time_since_break_pct"] = time_since_break_pct
+        features["cusum_max_stat"] = max_stat
+
+        return features

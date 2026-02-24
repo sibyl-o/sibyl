@@ -1006,6 +1006,10 @@ def train(
         False, "--sample-uniqueness",
         help="De Prado AFML sample uniqueness weights (crypto)",
     ),
+    cusum_features: bool = typer.Option(
+        False, "--cusum-features",
+        help="Include CUSUM structural break features (crypto)",
+    ),
 ) -> None:
     """Train prediction models for a domain."""
     if domain == "crypto":
@@ -1020,6 +1024,7 @@ def train(
             use_regime_moe=regime_moe,
             use_regime_conformal=regime_conformal,
             use_sample_uniqueness=sample_uniqueness,
+            use_cusum_features=cusum_features,
         )
         return
 
@@ -1149,6 +1154,7 @@ def _train_crypto(
     use_regime_moe: bool = False,
     use_regime_conformal: bool = False,
     use_sample_uniqueness: bool = False,
+    use_cusum_features: bool = False,
 ) -> None:
     """Train crypto XGBoost model."""
     from sibyl.domains.crypto.trainer import CryptoModelTrainer
@@ -1179,6 +1185,8 @@ def _train_crypto(
         console.print("  RegimeConf: [cyan]enabled[/]")
     if use_sample_uniqueness:
         console.print("  Uniqueness: [cyan]enabled[/]")
+    if use_cusum_features:
+        console.print("  CUSUM:      [cyan]enabled[/]")
     if mlflow:
         console.print(f"  MLflow:     [cyan]{experiment}[/]")
     console.print()
@@ -1220,6 +1228,7 @@ def _train_crypto(
                 use_regime_moe=use_regime_moe,
                 use_regime_conformal=use_regime_conformal,
                 use_sample_uniqueness=use_sample_uniqueness,
+                use_cusum_features=use_cusum_features,
             )
             if tracker_ctx is not None:
                 with tracker_ctx as tracker:

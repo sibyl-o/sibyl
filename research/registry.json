@@ -1454,7 +1454,7 @@
   "stacking-ensemble": {
     "title": "Stacking Ensemble (XGBoost + LightGBM + CatBoost)",
     "category": "ensemble",
-    "status": "proposed",
+    "status": "superseded",
     "priority": 3,
     "effort": "medium",
     "ev_impact": "moderate",
@@ -1898,7 +1898,7 @@
   "cusum-structural-breaks": {
     "title": "CUSUM Structural Break Detection",
     "category": "feature_engineering",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 4,
     "effort": "medium",
     "ev_impact": "moderate",
@@ -1933,8 +1933,8 @@
     "notes_file": null,
     "proposed_at": "2026-02-22T00:00:00+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-02-24T00:00:00+00:00",
+    "implemented_in_session": "H1",
     "benchmark": null
   },
   "sequential-bootstrap": {
