@@ -80,6 +80,7 @@ class CryptoPredictionModel(PredictionModel):
         self._regime_moe_stacker: Any = None
         self._regime_conformal: Any = None
         self._tabpfn_expert: Any = None
+        self._tft_expert: Any = None
         self.calibration_tracker: BayesianCalibrationTracker | None = None
 
     def load(self) -> None:
@@ -283,6 +284,23 @@ class CryptoPredictionModel(PredictionModel):
                 else:
                     self._tabpfn_expert = None
 
+                # Load TFT expert if available (optional dependency)
+                tft_dir = Path(self._model_dir) / "tft"
+                tft_config_path = tft_dir / "config.json"
+                if tft_config_path.exists():
+                    try:
+                        from sibyl.domains.crypto.tft_model import TFTCryptoModel
+                        self._tft_expert = TFTCryptoModel.load(str(tft_dir))
+                        logger.info("TFT expert loaded from %s", tft_dir)
+                    except ImportError:
+                        logger.debug("torch not installed, skipping TFT expert")
+                        self._tft_expert = None
+                    except Exception:
+                        logger.debug("TFT expert load failed", exc_info=True)
+                        self._tft_expert = None
+                else:
+                    self._tft_expert = None
+
                 logger.info(
                     "Crypto ML model loaded from %s (%d features)",
                     self._model_dir, len(self._feature_names),
@@ -314,6 +332,7 @@ class CryptoPredictionModel(PredictionModel):
         self._regime_moe_stacker = None
         self._regime_conformal = None
         self._tabpfn_expert = None
+        self._tft_expert = None
 
     @property
     def meta_labeler(self) -> Any:
@@ -392,6 +411,35 @@ class CryptoPredictionModel(PredictionModel):
                             "TabPFN prediction failed", exc_info=True,
                         )
 
+                # TFT expert prediction (optional, needs feature sequence)
+                tft_prob: float | None = None
+                if (
+                    self._tft_expert is not None
+                    and self._tft_expert.is_fitted
+                ):
+                    try:
+                        # Build feature sequence from _feature_history if available,
+                        # otherwise use single feature vector repeated (degraded mode)
+                        feature_seq = context.get("_feature_sequence")
+                        if feature_seq is not None:
+                            tft_prob = self._tft_expert.predict_single(feature_seq)
+                        else:
+                            # Fallback: repeat current features as (1, lookback, F)
+                            feat_dict = result.get("_features", {})
+                            feat_vec = np.array(
+                                [feat_dict.get(f, float("nan"))
+                                 for f in self._feature_names],
+                                dtype=np.float32,
+                            )
+                            lookback = self._tft_expert.lookback
+                            seq = np.tile(feat_vec, (lookback, 1))
+                            tft_prob = self._tft_expert.predict_single(seq)
+                        result["tft_prob"] = tft_prob
+                    except Exception:
+                        logger.debug(
+                            "TFT prediction failed", exc_info=True,
+                        )
+
                 # Prefer Regime-MOE > global CatBoost > DirichletStacker
                 if (
                     self._catboost_stacker is not None
@@ -442,6 +490,8 @@ class CryptoPredictionModel(PredictionModel):
                         expert_probs["options"] = options_prob
                     if tabpfn_prob is not None:
                         expert_probs["tabpfn"] = tabpfn_prob
+                    if tft_prob is not None:
+                        expert_probs["tft"] = tft_prob
 
                     combined = self._stacker.combine(
                         expert_probs, contract_id,

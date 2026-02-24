@@ -1014,6 +1014,10 @@ def train(
         False, "--tail-augment",
         help="TailGAN synthetic tail-risk augmentation (crypto, requires torch)",
     ),
+    use_tft: bool = typer.Option(
+        False, "--tft",
+        help="Train TFT ensemble expert (crypto, requires torch)",
+    ),
 ) -> None:
     """Train prediction models for a domain."""
     if domain == "crypto":
@@ -1030,6 +1034,7 @@ def train(
             use_sample_uniqueness=sample_uniqueness,
             use_cusum_features=cusum_features,
             use_tail_augmentation=tail_augment,
+            use_tft=use_tft,
         )
         return
 
@@ -1161,6 +1166,7 @@ def _train_crypto(
     use_sample_uniqueness: bool = False,
     use_cusum_features: bool = False,
     use_tail_augmentation: bool = False,
+    use_tft: bool = False,
 ) -> None:
     """Train crypto XGBoost model."""
     from sibyl.domains.crypto.trainer import CryptoModelTrainer
@@ -1195,6 +1201,8 @@ def _train_crypto(
         console.print("  CUSUM:      [cyan]enabled[/]")
     if use_tail_augmentation:
         console.print("  TailGAN:    [cyan]enabled[/]")
+    if use_tft:
+        console.print("  TFT:        [cyan]enabled[/]")
     if mlflow:
         console.print(f"  MLflow:     [cyan]{experiment}[/]")
     console.print()
@@ -1238,6 +1246,7 @@ def _train_crypto(
                 use_sample_uniqueness=use_sample_uniqueness,
                 use_cusum_features=use_cusum_features,
                 use_tail_augmentation=use_tail_augmentation,
+                use_tft=use_tft,
             )
             if tracker_ctx is not None:
                 with tracker_ctx as tracker:

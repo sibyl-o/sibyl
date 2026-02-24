@@ -95,6 +95,7 @@ class CryptoModelTrainer:
         use_cusum_features: bool = False,
         use_tail_augmentation: bool = False,
         tail_augmentation_ratio: float = 0.1,
+        use_tft: bool = False,
     ) -> dict[str, Any]:
         """Train a model on historical crypto data.
 
@@ -777,6 +778,28 @@ class CryptoModelTrainer:
         # Save PSI reference distribution from training features (opt-in monitor)
         # Uses the training split only — never validation data.
         self._save_psi_reference(train_df, pruned_features)
+
+        # Optional: Train TFT ensemble expert (requires torch)
+        if use_tft:
+            try:
+                from sibyl.domains.crypto.tft_trainer import TFTTrainer
+
+                tft_trainer = TFTTrainer()
+                tft_model = tft_trainer.train(
+                    df=samples,
+                    feature_cols=pruned_features,
+                    label_col="label",
+                    lookback=30,
+                    n_epochs=50,
+                    patience=5,
+                )
+                tft_dir = str(self._output_dir / "tft")
+                tft_model.save(tft_dir)
+                logger.info("TFT expert saved to %s", tft_dir)
+            except ImportError:
+                logger.warning("TFT requires torch. Install: pip install 'sibyl[deep]'")
+            except Exception:
+                logger.warning("TFT training failed, continuing without", exc_info=True)
 
         # Log artifacts to MLflow
         if tracker is not None:

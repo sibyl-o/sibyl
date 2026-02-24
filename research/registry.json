@@ -1649,7 +1649,7 @@
   "tft-crypto": {
     "title": "Temporal Fusion Transformer (ensemble member)",
     "category": "ensemble",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 4,
     "effort": "high",
     "ev_impact": "significant",
@@ -1693,8 +1693,8 @@
     "notes_file": "research/papers/tft-crypto.md",
     "proposed_at": "2026-02-20T00:00:00+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-02-24T00:00:00+00:00",
+    "implemented_in_session": "H3",
     "benchmark": null
   },
   "thompson-strategy": {
