@@ -75,14 +75,60 @@ class DirectionalStrategyConfig:
     min_meta_prob: float = 0.40
     prediction_cache_seconds: int = 300
     cooldown_seconds: int = 60
+    # Exit signal parameters
+    exit_edge_cents: int = 0  # Close when edge drops to this (0 = no edge left)
     # Correlation-aware Kelly sizing
     group_kelly_cap: float = 0.15
     portfolio_kelly_cap: float = 0.25
     cross_group_correlation: float = 0.7
     # Vol-targeting: scale Kelly by vol_target / realized_vol (0 = disabled)
     vol_target: float = 0.0
+    # Base strategy fields (inherited by DirectionalConfig from StrategyConfig)
+    min_confidence: float = 0.50
+    enabled_sports: list[str] = field(default_factory=lambda: ["nfl"])
+
+    # Kelly sizing
+    use_kelly_sizing: bool = True
+    enable_exits: bool = True
+
     # Baker-McHale shrinkage default sample size
-    default_n_effective: float = 250.0
+    # 2000 avoids zeroing out typical 5-10¢ prediction market edges
+    default_n_effective: float = 2000.0
+
+    # Cross-asset correlation scaling
+    correlation_scale_threshold: float = 0.85
+    correlation_min_scale: float = 0.3
+
+    # Favorite-longshot bias filter
+    longshot_threshold_cents: int = 15
+    longshot_edge_multiplier: float = 2.0
+    favorite_threshold_cents: int = 85
+    favorite_edge_multiplier: float = 0.6
+
+    # YES/NO asymmetry correction
+    yes_lowprice_threshold_cents: int = 10
+    yes_lowprice_edge_multiplier: float = 2.5
+    no_highprice_threshold_cents: int = 90
+    no_highprice_edge_multiplier: float = 0.5
+
+    # Maker positioning
+    maker_enabled: bool = True
+    maker_spread_threshold_cents: int = 4
+    maker_offset_cents: int = 0
+    maker_max_wait_seconds: float = 60.0
+    maker_requote_aggression_cents: int = 1
+    maker_max_requotes: int = 3
+
+    # Calibration regime gate
+    calibration_regime_filter: bool = False
+    calibration_audit_path: str = ""
+    overconfident_scale: float = 0.5
+    underconfident_scale: float = 0.5
+
+    # Wasserstein-Kelly DRO sizing
+    use_wasserstein_kelly: bool = False
+    wasserstein_default_radius: float = 0.05
+    wasserstein_min_radius: float = 0.01
 
     # Options-divergence signal (opt-in, disabled by default)
     use_options_divergence: bool = False
@@ -99,6 +145,12 @@ class DirectionalStrategyConfig:
     regime_kelly_caps: dict[int, float] | None = None
     # Wasserstein-Kelly regime radius multipliers: {0: bull_mult, 1: neutral_mult, 2: bear_mult}
     regime_radius_multipliers: dict[int, float] | None = None
+
+    # Expiry gamma scaling
+    use_expiry_gamma_scaler: bool = False
+    expiry_min_tte_hours: float = 1.0
+    expiry_ramp_start_hours: float = 24.0
+    expiry_min_scale: float = 0.25
 
     # Event-driven calendar (F4)
     use_event_scaling: bool = False
