@@ -86,6 +86,7 @@ class DirectionalConfig(StrategyConfig):
     # Exit signal parameters
     enable_exits: bool = True  # Generate exit signals when edge reverses
     exit_edge_cents: int = 0  # Close when edge drops to this (0 = no edge left)
+    stop_loss_cents: int = 0  # Exit if position loss exceeds this (0 = disabled)
 
     # Vol-targeting overlay (Ch. 6.5, 151 Trading Strategies)
     # When > 0, scale Kelly size by vol_target / realized_vol (capped at 2x).
@@ -775,6 +776,45 @@ class DirectionalStrategy(TradingStrategy):
                     confidence=prediction.confidence,
                     strategy=self.name,
                     metadata=self._build_signal_metadata(prediction, contract_id),
+                )
+
+        # Stop-loss: exit if unrealized loss exceeds stop_loss_cents
+        if self._config.stop_loss_cents > 0 and held_pos.avg_entry_cents > 0:
+            if held_pos.side == Side.YES:
+                # YES position: loss = entry_price - current_market_price
+                loss = held_pos.avg_entry_cents - market_price_cents
+            else:
+                # NO position: entry was at (100 - yes_price), current likewise
+                current_no_price = 100 - market_price_cents
+                loss = held_pos.avg_entry_cents - current_no_price
+
+            if loss > self._config.stop_loss_cents:
+                if held_pos.side == Side.YES:
+                    exit_side = Side.NO
+                    exit_price = 100 - market_price_cents
+                else:
+                    exit_side = Side.YES
+                    exit_price = market_price_cents
+
+                logger.info(
+                    "Stop-loss: %s %s %dx @%d¢ (loss=%d¢ > %d¢)",
+                    exit_side.value.upper(), contract_id, held_pos.quantity,
+                    exit_price, loss, self._config.stop_loss_cents,
+                )
+                self._record_signal(contract_id)
+                meta = self._build_signal_metadata(prediction, contract_id)
+                meta["stop_loss"] = True
+                meta["loss_cents"] = loss
+                return Signal(
+                    contract_id=contract_id,
+                    side=exit_side,
+                    quantity=held_pos.quantity,
+                    price_cents=exit_price,
+                    edge_cents=abs(edge_cents),
+                    model_prob=prediction.probability,
+                    confidence=prediction.confidence,
+                    strategy=self.name,
+                    metadata=meta,
                 )
 
         return None

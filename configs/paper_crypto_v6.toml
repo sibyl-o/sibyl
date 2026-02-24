@@ -26,6 +26,7 @@ cooldown_seconds = 30
 group_kelly_cap = 0.12
 portfolio_kelly_cap = 0.20
 cross_group_correlation = 0.70
+stop_loss_cents = 8
 use_wasserstein_kelly = true
 wasserstein_default_radius = 0.05
 wasserstein_min_radius = 0.01

@@ -84,6 +84,9 @@ class DirectionalStrategyConfig:
     # Baker-McHale shrinkage default sample size
     default_n_effective: float = 250.0
 
+    # Exit: stop-loss on unrealized position loss (0 = disabled)
+    stop_loss_cents: int = 0
+
     # Options-divergence signal (opt-in, disabled by default)
     use_options_divergence: bool = False
     min_options_divergence_pct: float = 8.0

@@ -1879,3 +1879,152 @@ class TestEventScaling:
         assert len(signals) == 1
         assert signals[0].side == Side.NO  # Selling YES = buying NO
         assert signals[0].quantity == 10
+
+
+# ============================================================
+# Stop-loss exit
+# ============================================================
+
+
+class TestStopLoss:
+    """Stop-loss exit when unrealized loss exceeds stop_loss_cents."""
+
+    def _make_strategy(self, **overrides):
+        defaults = dict(
+            min_edge_cents=5,
+            bankroll_cents=100_000,
+            use_meta_labeling=False,
+            kelly_fraction_cap=0.25,
+            enable_exits=True,
+            exit_edge_cents=0,
+            stop_loss_cents=8,
+        )
+        defaults.update(overrides)
+        config = DirectionalConfig(**defaults)
+        reg = MagicMock()
+        from sibyl.domains.base import ContractMetadata
+
+        reg.parse_contract.return_value = ContractMetadata(
+            domain="crypto", contract_type="price_above",
+            raw_id="KXBTC-260220-T95000",
+            extra={"asset": "BTC", "strike": 95000},
+        )
+        model = MagicMock()
+        reg.get_model_for_contract.return_value = model
+        reg.get_plugin.return_value = MagicMock(
+            get_prediction_context=MagicMock(return_value={}),
+        )
+        return DirectionalStrategy(config=config, registry=reg), model
+
+    def _md_and_ob(self, market_price: int = 50):
+        md = MarketData(
+            contract_id="KXBTC-260220-T95000",
+            last_price_cents=market_price,
+            yes_bid_cents=market_price - 1,
+            yes_ask_cents=market_price + 1,
+            volume_24h=100,
+            open_interest=0,
+        )
+        ob = OrderBook(
+            contract_id="KXBTC-260220-T95000",
+            yes_bids=[OrderBookLevel(price_cents=market_price - 1, quantity=50)],
+            yes_asks=[OrderBookLevel(price_cents=market_price + 1, quantity=50)],
+        )
+        return md, ob
+
+    async def test_stop_loss_triggers_exit_yes_position(self):
+        """YES position losing > stop_loss_cents triggers exit with metadata."""
+        strat, model = self._make_strategy(stop_loss_cents=8)
+        # Model still agrees with position direction (edge > 0), but price has dropped
+        # Entry at 60, market now at 50 → loss = 10 > 8 → stop-loss triggers
+        model.predict_full.return_value = {"probability": 0.55, "confidence": 0.7}
+        pos = Position(
+            contract_id="KXBTC-260220-T95000", side=Side.YES,
+            quantity=10, avg_entry_cents=60,
+        )
+        md, ob = self._md_and_ob(market_price=50)
+        signals = await strat.on_market_data(
+            "KXBTC-260220-T95000", md, ob, positions=[pos],
+        )
+        assert len(signals) == 1
+        sig = signals[0]
+        assert sig.side == Side.NO  # Selling YES = buying NO
+        assert sig.quantity == 10
+        assert sig.metadata["stop_loss"] is True
+        assert sig.metadata["loss_cents"] == 10
+
+    async def test_stop_loss_triggers_exit_no_position(self):
+        """NO position losing > stop_loss_cents triggers exit."""
+        strat, model = self._make_strategy(stop_loss_cents=8)
+        # NO position entry at 40 (100-60), market YES now at 70 → NO price = 30
+        # Loss = 40 - 30 = 10 > 8 → stop-loss triggers
+        # Model says 65% (edge positive, so normal edge-exit won't fire for NO holder)
+        model.predict_full.return_value = {"probability": 0.35, "confidence": 0.7}
+        pos = Position(
+            contract_id="KXBTC-260220-T95000", side=Side.NO,
+            quantity=10, avg_entry_cents=40,
+        )
+        md, ob = self._md_and_ob(market_price=70)
+        signals = await strat.on_market_data(
+            "KXBTC-260220-T95000", md, ob, positions=[pos],
+        )
+        assert len(signals) == 1
+        sig = signals[0]
+        assert sig.side == Side.YES  # Selling NO = buying YES
+        assert sig.quantity == 10
+        assert sig.metadata["stop_loss"] is True
+        assert sig.metadata["loss_cents"] == 10
+
+    async def test_stop_loss_disabled_by_default(self):
+        """stop_loss_cents=0 means no stop-loss check (huge loss doesn't trigger)."""
+        strat, model = self._make_strategy(stop_loss_cents=0)
+        # Entry at 80, market now at 50 → loss = 30, but stop-loss disabled
+        # Edge = 55 - 50 = 5 ≥ exit_edge_cents=0, so no edge-based exit either
+        model.predict_full.return_value = {"probability": 0.55, "confidence": 0.7}
+        pos = Position(
+            contract_id="KXBTC-260220-T95000", side=Side.YES,
+            quantity=10, avg_entry_cents=80,
+        )
+        md, ob = self._md_and_ob(market_price=50)
+        signals = await strat.on_market_data(
+            "KXBTC-260220-T95000", md, ob, positions=[pos],
+        )
+        # No stop-loss exit; may or may not generate entry depending on edge
+        # The key assertion: no signal has stop_loss metadata
+        for sig in signals:
+            assert sig.metadata.get("stop_loss") is not True
+
+    async def test_stop_loss_within_threshold_no_exit(self):
+        """Loss within threshold does NOT trigger stop-loss."""
+        strat, model = self._make_strategy(stop_loss_cents=8)
+        # Entry at 55, market at 50 → loss = 5, which is < 8 threshold
+        # Edge = 55 - 50 = 5 ≥ exit_edge_cents=0, so no edge-based exit either
+        model.predict_full.return_value = {"probability": 0.55, "confidence": 0.7}
+        pos = Position(
+            contract_id="KXBTC-260220-T95000", side=Side.YES,
+            quantity=10, avg_entry_cents=55,
+        )
+        md, ob = self._md_and_ob(market_price=50)
+        signals = await strat.on_market_data(
+            "KXBTC-260220-T95000", md, ob, positions=[pos],
+        )
+        # No stop-loss exit
+        for sig in signals:
+            assert sig.metadata.get("stop_loss") is not True
+
+    async def test_stop_loss_no_avg_entry_no_exit(self):
+        """If avg_entry_cents is 0, stop-loss is skipped."""
+        strat, model = self._make_strategy(stop_loss_cents=8)
+        # avg_entry_cents=0 (unknown entry price) → stop-loss should skip
+        model.predict_full.return_value = {"probability": 0.55, "confidence": 0.7}
+        pos = Position(
+            contract_id="KXBTC-260220-T95000", side=Side.YES,
+            quantity=10, avg_entry_cents=0,
+        )
+        md, ob = self._md_and_ob(market_price=50)
+        signals = await strat.on_market_data(
+            "KXBTC-260220-T95000", md, ob, positions=[pos],
+        )
+        # No stop-loss exit
+        for sig in signals:
+            assert sig.metadata.get("stop_loss") is not True
