@@ -582,7 +582,7 @@ def create_risk_manager(
     pca_feature_names: list[str] | None = None,
     autoencoder_detector: Any | None = None,
     autoencoder_feature_names: list[str] | None = None,
-) -> RiskManager:
+) -> tuple[RiskManager, Any]:
     """Create a risk manager from config.
 
     Args:
@@ -596,7 +596,7 @@ def create_risk_manager(
         autoencoder_feature_names: Feature names for autoencoder drift detection.
 
     Returns:
-        A configured RiskManager.
+        Tuple of (RiskManager, VPINEstimator | None).
     """
     risk = config.risk
     # Per-contract position limit: use explicit config or default to
@@ -605,6 +605,25 @@ def create_risk_manager(
     if position_pct <= 0:
         n_contracts = len(config.trader.contract_ids) or 10
         position_pct = max(0.05, risk.max_total_exposure_pct / n_contracts)
+
+    # VPIN toxicity gate (opt-in)
+    vpin_estimator = None
+    if risk.enforce_vpin_gate:
+        from sibyl.risk.vpin_gate import VPINConfig, VPINEstimator
+
+        vpin_config = VPINConfig(
+            bucket_volume=risk.vpin_bucket_volume,
+            n_buckets=risk.vpin_n_buckets,
+            toxicity_threshold=risk.vpin_toxicity_threshold,
+            scale_threshold=risk.vpin_scale_threshold,
+            min_scale=risk.vpin_min_scale,
+        )
+        vpin_estimator = VPINEstimator(config=vpin_config)
+        logger.info(
+            "VPIN gate enabled (bucket=%d, n=%d, threshold=%.2f)",
+            risk.vpin_bucket_volume, risk.vpin_n_buckets, risk.vpin_toxicity_threshold,
+        )
+
     rm_config = RiskManagerConfig(
         limit_config=LimitConfig(
             max_position_pct=position_pct,
@@ -619,8 +638,9 @@ def create_risk_manager(
         enforce_kill_switch=risk.enforce_kill_switch,
         enforce_position_limits=risk.enforce_position_limits,
         enforce_cvar_gate=risk.enforce_cvar_gate,
+        enforce_vpin_gate=risk.enforce_vpin_gate,
     )
-    return RiskManager(
+    rm = RiskManager(
         bankroll_cents=risk.bankroll_cents,
         config=rm_config,
         feature_groups=feature_groups,
@@ -630,7 +650,9 @@ def create_risk_manager(
         autoencoder_detector=autoencoder_detector,
         autoencoder_feature_names=autoencoder_feature_names,
         cvar_gate=cvar_gate,
+        vpin_estimator=vpin_estimator,
     )
+    return rm, vpin_estimator
 
 
 def create_live_trader(
@@ -898,7 +920,7 @@ def create_live_trader(
                 )
 
     # Risk
-    risk_mgr = create_risk_manager(
+    risk_mgr, vpin_estimator = create_risk_manager(
         config, feature_groups, drift_gate=drift_gate, cvar_gate=cvar_gate,
         pca_detector=pca_detector, pca_feature_names=pca_feature_names,
         autoencoder_detector=ae_detector, autoencoder_feature_names=ae_feature_names,
@@ -1147,6 +1169,7 @@ def create_live_trader(
         price_history=price_tracker,
         signal_registry=signal_registry,
         settlement_bus=settlement_bus,
+        vpin_estimator=vpin_estimator,
     )
 
     if strategy_selector is not None:

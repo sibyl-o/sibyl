@@ -61,6 +61,13 @@ class RiskConfig:
     cvar_min_observations: int = 30
     cvar_elevated_cents: int = 5000
     cvar_extreme_cents: int = 10000
+    # VPIN toxicity gate (opt-in)
+    enforce_vpin_gate: bool = False
+    vpin_bucket_volume: int = 50
+    vpin_n_buckets: int = 50
+    vpin_toxicity_threshold: float = 0.7
+    vpin_scale_threshold: float = 0.5
+    vpin_min_scale: float = 0.3
 
 
 @dataclass

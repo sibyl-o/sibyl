@@ -470,7 +470,7 @@ def validate(
 
     # Create risk manager from config and check signal
     cfg = load_config(config)
-    risk_mgr = create_risk_manager(cfg)
+    risk_mgr, _vpin = create_risk_manager(cfg)
     result = risk_mgr.check_signal(signal)
 
     # Display result

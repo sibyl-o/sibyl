@@ -145,18 +145,18 @@ class TestCreateStrategy:
 class TestCreateRiskManager:
     def test_returns_risk_manager(self):
         cfg = _cfg()
-        rm = create_risk_manager(cfg)
+        rm, _vpin = create_risk_manager(cfg)
         assert isinstance(rm, RiskManager)
 
     def test_uses_bankroll(self):
         cfg = _cfg(risk=RiskConfig(bankroll_cents=75_000))
-        rm = create_risk_manager(cfg)
+        rm, _vpin = create_risk_manager(cfg)
         assert rm._kill_switch._peak_equity_cents == 75_000
 
     def test_with_feature_groups(self):
         cfg = _cfg()
         groups = {"base": {"prefixes": ["x_"], "min_count": 5, "critical": True}}
-        rm = create_risk_manager(cfg, feature_groups=groups)
+        rm, _vpin = create_risk_manager(cfg, feature_groups=groups)
         assert isinstance(rm, RiskManager)
 
 
@@ -326,7 +326,7 @@ class TestRiskManagerDriftDetectorWiring:
         """PCA detector is forwarded to FeatureHealthChecker."""
         mock_pca = MagicMock()
         cfg = _cfg()
-        rm = create_risk_manager(
+        rm, _vpin = create_risk_manager(
             cfg,
             pca_detector=mock_pca,
             pca_feature_names=["feat_a", "feat_b"],
@@ -338,7 +338,7 @@ class TestRiskManagerDriftDetectorWiring:
         """Autoencoder detector is forwarded to FeatureHealthChecker."""
         mock_ae = MagicMock()
         cfg = _cfg()
-        rm = create_risk_manager(
+        rm, _vpin = create_risk_manager(
             cfg,
             autoencoder_detector=mock_ae,
             autoencoder_feature_names=["feat_x", "feat_y"],
@@ -351,7 +351,7 @@ class TestRiskManagerDriftDetectorWiring:
         mock_pca = MagicMock()
         mock_ae = MagicMock()
         cfg = _cfg()
-        rm = create_risk_manager(
+        rm, _vpin = create_risk_manager(
             cfg,
             pca_detector=mock_pca,
             pca_feature_names=["a"],
@@ -364,7 +364,7 @@ class TestRiskManagerDriftDetectorWiring:
     def test_risk_manager_none_detectors_by_default(self):
         """When no detectors provided, FeatureHealthChecker gets None."""
         cfg = _cfg()
-        rm = create_risk_manager(cfg)
+        rm, _vpin = create_risk_manager(cfg)
         assert rm._health_checker._pca_detector is None
         assert rm._health_checker._ae_detector is None
 
@@ -701,3 +701,113 @@ class TestMultiStrategyEnsembleWrapping:
         cfg = _cfg(strategies=strategies)
         trader = create_live_trader(cfg, paper=True)
         assert isinstance(trader._strategy, SignalEnsembleStrategy)
+
+
+class TestVPINGateWiring:
+    """Tests for VPIN toxicity gate wiring through factory → RiskManager → LiveTrader."""
+
+    def test_vpin_not_created_when_disabled(self):
+        """Factory does not create VPINEstimator when enforce_vpin_gate=False."""
+        cfg = _cfg(risk=RiskConfig(bankroll_cents=50_000, enforce_vpin_gate=False))
+        rm, vpin = create_risk_manager(cfg)
+        assert vpin is None
+        assert rm._vpin_estimator is None
+        assert rm.config.enforce_vpin_gate is False
+
+    def test_vpin_created_when_enabled(self):
+        """Factory creates VPINEstimator when enforce_vpin_gate=True."""
+        cfg = _cfg(risk=RiskConfig(
+            bankroll_cents=50_000,
+            enforce_vpin_gate=True,
+            vpin_bucket_volume=100,
+            vpin_n_buckets=20,
+            vpin_toxicity_threshold=0.8,
+            vpin_scale_threshold=0.4,
+            vpin_min_scale=0.2,
+        ))
+        rm, vpin = create_risk_manager(cfg)
+        assert vpin is not None
+        assert rm._vpin_estimator is vpin
+        assert rm.config.enforce_vpin_gate is True
+        # Verify config values propagated
+        assert vpin._config.bucket_volume == 100
+        assert vpin._config.n_buckets == 20
+        assert vpin._config.toxicity_threshold == 0.8
+        assert vpin._config.scale_threshold == 0.4
+        assert vpin._config.min_scale == 0.2
+
+    def test_vpin_defaults(self):
+        """Factory uses default VPIN config values."""
+        cfg = _cfg(risk=RiskConfig(bankroll_cents=50_000, enforce_vpin_gate=True))
+        rm, vpin = create_risk_manager(cfg)
+        assert vpin is not None
+        assert vpin._config.bucket_volume == 50
+        assert vpin._config.n_buckets == 50
+        assert vpin._config.toxicity_threshold == 0.7
+
+    def test_risk_manager_receives_vpin(self):
+        """RiskManager has VPIN estimator stored and enforce flag set."""
+        cfg = _cfg(risk=RiskConfig(bankroll_cents=50_000, enforce_vpin_gate=True))
+        rm, vpin = create_risk_manager(cfg)
+        assert rm._vpin_estimator is not None
+        assert rm._vpin_estimator is vpin
+
+    def test_live_trader_receives_vpin_when_enabled(self):
+        """LiveTrader gets VPINEstimator when enforce_vpin_gate=True."""
+        cfg = _cfg(risk=RiskConfig(bankroll_cents=50_000, enforce_vpin_gate=True))
+        trader = create_live_trader(cfg, paper=True)
+        assert trader._vpin_estimator is not None
+        assert trader._risk_manager._vpin_estimator is trader._vpin_estimator
+
+    def test_live_trader_no_vpin_when_disabled(self):
+        """LiveTrader gets no VPINEstimator when enforce_vpin_gate=False."""
+        cfg = _cfg(risk=RiskConfig(bankroll_cents=50_000, enforce_vpin_gate=False))
+        trader = create_live_trader(cfg, paper=True)
+        assert trader._vpin_estimator is None
+
+    def test_live_trader_vpin_fed_on_fill(self):
+        """LiveTrader feeds VPIN estimator on fill events."""
+        from sibyl.markets.base import Order, Side
+        from sibyl.risk.vpin_gate import VPINEstimator
+
+        cfg = _cfg(risk=RiskConfig(bankroll_cents=50_000, enforce_vpin_gate=True))
+        trader = create_live_trader(cfg, paper=True)
+        vpin = trader._vpin_estimator
+        assert isinstance(vpin, VPINEstimator)
+
+        # Simulate a fill
+        order = Order(
+            order_id="test-001",
+            contract_id="KXNFL-26-WIN-KC",
+            side=Side.YES,
+            price_cents=55,
+            quantity=10,
+            status="filled",
+        )
+        order.avg_fill_price_cents = 55
+        order.filled_quantity = 10
+
+        signal = MagicMock()
+        signal.contract_id = "KXNFL-26-WIN-KC"
+        signal.side = Side.YES
+        signal.price_cents = 55
+        signal.quantity = 10
+        signal.metadata = {}
+
+        initial_buy_vol = vpin._buy_volume
+        initial_sell_vol = vpin._sell_volume
+        trader._on_fill_callback(order, signal)
+
+        # VPIN should have been fed: YES side maps to buy, volume increased
+        assert vpin._buy_volume > initial_buy_vol or len(vpin._buckets) > 0
+        assert vpin._sell_volume == initial_sell_vol  # Sell side unchanged
+
+    def test_schema_vpin_fields_exist(self):
+        """RiskConfig has all VPIN fields with correct defaults."""
+        rc = RiskConfig()
+        assert rc.enforce_vpin_gate is False
+        assert rc.vpin_bucket_volume == 50
+        assert rc.vpin_n_buckets == 50
+        assert rc.vpin_toxicity_threshold == 0.7
+        assert rc.vpin_scale_threshold == 0.5
+        assert rc.vpin_min_scale == 0.3
