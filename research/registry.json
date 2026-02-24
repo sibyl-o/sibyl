@@ -1501,7 +1501,7 @@
   "tabpfn-ensemble": {
     "title": "TabPFN v2 Ensemble Member",
     "category": "ensemble",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 3,
     "effort": "medium",
     "ev_impact": "moderate",
@@ -1515,16 +1515,22 @@
     ],
     "code_targets": [
       {
+        "file": "src/sibyl/learning/tabpfn_expert.py",
+        "symbol": "TabPFNExpert",
+        "action": "new",
+        "notes": "TabPFN wrapper for in-context learning, stores training data, save/load via .npy"
+      },
+      {
         "file": "src/sibyl/domains/crypto/model.py",
         "symbol": "CryptoPredictionModel",
         "action": "extend",
-        "notes": "Add TabPFN inference alongside XGBoost with weighted averaging"
+        "notes": "Loads TabPFN expert, adds tabpfn prob to DirichletStacker expert_probs"
       },
       {
         "file": "src/sibyl/domains/crypto/trainer.py",
         "symbol": "CryptoModelTrainer.train",
         "action": "extend",
-        "notes": "Fit TabPFN on same training data, save as secondary model"
+        "notes": "Fits TabPFN on val_cal split, saves to tabpfn/ subdir"
       }
     ],
     "depends_on": [],
@@ -1539,9 +1545,9 @@
     ],
     "notes_file": "research/papers/tabpfn-ensemble.md",
     "proposed_at": "2026-02-20T00:00:00+00:00",
-    "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "evaluated_at": "2026-02-24T00:00:00+00:00",
+    "implemented_at": "2026-02-24T00:00:00+00:00",
+    "implemented_in_session": "H5",
     "benchmark": null
   },
   "tail-gan": {

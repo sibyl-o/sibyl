@@ -79,6 +79,7 @@ class CryptoPredictionModel(PredictionModel):
         self._catboost_stacker: Any = None
         self._regime_moe_stacker: Any = None
         self._regime_conformal: Any = None
+        self._tabpfn_expert: Any = None
         self.calibration_tracker: BayesianCalibrationTracker | None = None
 
     def load(self) -> None:
@@ -258,6 +259,30 @@ class CryptoPredictionModel(PredictionModel):
                 else:
                     self._regime_conformal = None
 
+                # Load TabPFN expert if available (optional dependency)
+                tabpfn_dir = Path(self._model_dir) / "tabpfn"
+                tabpfn_config_path = tabpfn_dir / "config.json"
+                if tabpfn_config_path.exists():
+                    try:
+                        from sibyl.learning.tabpfn_expert import TabPFNExpert
+                        self._tabpfn_expert = TabPFNExpert.load(tabpfn_dir)
+                        logger.info(
+                            "TabPFN expert loaded from %s",
+                            tabpfn_dir,
+                        )
+                    except ImportError:
+                        logger.debug(
+                            "tabpfn not installed, skipping TabPFN expert",
+                        )
+                        self._tabpfn_expert = None
+                    except Exception:
+                        logger.debug(
+                            "TabPFN expert load failed", exc_info=True,
+                        )
+                        self._tabpfn_expert = None
+                else:
+                    self._tabpfn_expert = None
+
                 logger.info(
                     "Crypto ML model loaded from %s (%d features)",
                     self._model_dir, len(self._feature_names),
@@ -288,6 +313,7 @@ class CryptoPredictionModel(PredictionModel):
         self._catboost_stacker = None
         self._regime_moe_stacker = None
         self._regime_conformal = None
+        self._tabpfn_expert = None
 
     @property
     def meta_labeler(self) -> Any:
@@ -349,6 +375,23 @@ class CryptoPredictionModel(PredictionModel):
                         abs(options_prob - ml_prob) * 100, 2,
                     )
 
+                # TabPFN expert prediction (optional)
+                tabpfn_prob: float | None = None
+                if (
+                    self._tabpfn_expert is not None
+                    and self._tabpfn_expert.is_fitted
+                ):
+                    try:
+                        tabpfn_prob = self._tabpfn_expert.predict_single(
+                            result.get("_features", {}),
+                            self._feature_names,
+                        )
+                        result["tabpfn_prob"] = tabpfn_prob
+                    except Exception:
+                        logger.debug(
+                            "TabPFN prediction failed", exc_info=True,
+                        )
+
                 # Prefer Regime-MOE > global CatBoost > DirichletStacker
                 if (
                     self._catboost_stacker is not None
@@ -389,6 +432,7 @@ class CryptoPredictionModel(PredictionModel):
                 # Fallback: Dirichlet stacker
                 if (
                     result.get("model_type") != "crypto_ml_catboost_stacked"
+                    and result.get("model_type") != "crypto_ml_regime_moe_stacked"
                     and self._stacker is not None
                 ):
                     expert_probs: dict[str, float] = {
@@ -396,6 +440,8 @@ class CryptoPredictionModel(PredictionModel):
                     }
                     if options_prob is not None:
                         expert_probs["options"] = options_prob
+                    if tabpfn_prob is not None:
+                        expert_probs["tabpfn"] = tabpfn_prob
 
                     combined = self._stacker.combine(
                         expert_probs, contract_id,
@@ -538,6 +584,7 @@ class CryptoPredictionModel(PredictionModel):
             "vol": self._vols.get(asset, DEFAULT_BTC_VOL),
             "top_features": top_features,
             "n_features": len(self._feature_names),
+            "_features": features,  # private: used by TabPFN in predict_full
         }
         if ensemble_std is not None:
             result["ensemble_std"] = round(ensemble_std, 6)

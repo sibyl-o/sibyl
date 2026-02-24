@@ -638,6 +638,9 @@ class CryptoModelTrainer:
                     y_pred_proba_cal, y_val_cal, regime_labels,
                 )
 
+        # TabPFN expert (optional — auto-detected from installation)
+        tabpfn_expert = self._fit_tabpfn_expert(X_val_cal, y_val_cal)
+
         # Venn-ABERS interval width monitoring
         va_width_metrics = self._compute_va_width_metrics(venn_abers, y_pred_proba_cal)
 
@@ -722,6 +725,7 @@ class CryptoModelTrainer:
             frac_diff=frac_diff_model,
             regime_moe_stacker=regime_moe_stacker,
             regime_conformal=regime_conformal,
+            tabpfn_expert=tabpfn_expert,
         )
 
         # Save PSI reference distribution from training features (opt-in monitor)
@@ -1674,6 +1678,34 @@ class CryptoModelTrainer:
             logger.warning("Regime conformal fitting failed", exc_info=True)
             return None
 
+    def _fit_tabpfn_expert(
+        self,
+        X_val: np.ndarray,
+        y_val: np.ndarray,
+    ) -> Any | None:
+        """Fit TabPFN expert on validation data for in-context learning.
+
+        TabPFN stores training data at prediction time, so we fit it on
+        the val_cal split.  Returns None if tabpfn is not installed.
+        """
+        try:
+            from sibyl.learning.tabpfn_expert import TabPFNExpert
+
+            expert = TabPFNExpert(n_ensemble=16)
+            expert.fit(X_val, y_val)
+            logger.info(
+                "TabPFN expert fitted on %d validation samples", len(y_val),
+            )
+            return expert
+        except ImportError:
+            logger.debug("tabpfn not installed, skipping TabPFN expert")
+            return None
+        except Exception:
+            logger.warning(
+                "TabPFN expert fitting failed, skipping", exc_info=True,
+            )
+            return None
+
     def _save_psi_reference(
         self,
         train_df: pd.DataFrame,
@@ -1727,6 +1759,7 @@ class CryptoModelTrainer:
         frac_diff: Any | None = None,
         regime_moe_stacker: Any | None = None,
         regime_conformal: Any | None = None,
+        tabpfn_expert: Any | None = None,
     ) -> None:
         """Save model artifacts to output directory."""
         from sibyl.learning.ensemble_base import BaseLearner
@@ -1830,5 +1863,11 @@ class CryptoModelTrainer:
             regime_conformal_path = self._output_dir / "regime_conformal.json"
             regime_conformal.save(regime_conformal_path)
             logger.info("Regime conformal saved to %s", regime_conformal_path)
+
+        # Save TabPFN expert (training data for in-context learning)
+        if tabpfn_expert is not None:
+            tabpfn_path = self._output_dir / "tabpfn"
+            tabpfn_expert.save(tabpfn_path)
+            logger.info("TabPFN expert saved to %s", tabpfn_path)
 
         logger.info("Model saved to %s", self._output_dir)
