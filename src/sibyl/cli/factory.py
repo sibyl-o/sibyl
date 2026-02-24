@@ -1036,6 +1036,45 @@ def create_live_trader(
         exec_cost_model = None
     else:
         exec_cost_model = POLYMARKET_COSTS if exchange == "polymarket" else KALSHI_COSTS
+
+    # Propagator impact model: if config file exists in a domain model dir,
+    # load it and create a PropagatorCostModel for the executor.
+    if not paper and config.strategies.directional.use_propagator_model:
+        for dname in domain_names:
+            dcfg = config.domains.get(dname)
+            if dcfg is None or not dcfg.model_dir:
+                continue
+            prop_path = Path(dcfg.model_dir) / "propagator_model.json"
+            if prop_path.is_file():
+                try:
+                    from sibyl.execution.propagator_model import (
+                        PropagatorCostModel,
+                        PropagatorModel,
+                    )
+
+                    propagator = PropagatorModel.load(prop_path)
+                    # Carry forward the base cost model fields
+                    base = exec_cost_model or KALSHI_COSTS
+                    exec_cost_model = PropagatorCostModel(
+                        slippage_cents=base.slippage_cents,
+                        exchange_fee_cents=base.exchange_fee_cents,
+                        exchange_fee_pct=base.exchange_fee_pct,
+                        propagator=propagator,
+                    )
+                    logger.info(
+                        "Loaded propagator impact model from %s (eta=%.4f, delta=%.4f, gamma=%.4f)",
+                        prop_path,
+                        propagator.params["eta"],
+                        propagator.params["delta"],
+                        propagator.params["gamma"],
+                    )
+                except Exception:
+                    logger.warning(
+                        "Failed to load propagator model from %s", prop_path,
+                        exc_info=True,
+                    )
+                break  # Use first found
+
     executor = TradeExecutor(client, config=ExecutorConfig(cost_model=exec_cost_model))
 
     # Reconciliation

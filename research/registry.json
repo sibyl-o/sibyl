@@ -1897,52 +1897,44 @@
   },
   "cusum-structural-breaks": {
     "title": "CUSUM Structural Break Detection",
-    "category": "monitoring",
-    "status": "implemented",
-    "priority": 2,
-    "effort": "low",
+    "category": "feature_engineering",
+    "status": "proposed",
+    "priority": 4,
+    "effort": "medium",
     "ev_impact": "moderate",
     "papers": [
       {
-        "title": "Continuous Inspection Schemes",
-        "authors": "Page, E.S.",
-        "year": "1954",
-        "url": "https://doi.org/10.1093/biomet/41.1-2.100"
+        "title": "Advances in Financial Machine Learning (Ch. 17)",
+        "authors": "Lopez de Prado, M.",
+        "year": "2018",
+        "url": "https://doi.org/10.1002/9781119482086"
       }
     ],
     "code_targets": [
       {
-        "file": "src/sibyl/monitoring/cusum_detector.py",
-        "symbol": "CUSUMDetector",
-        "action": "new",
-        "notes": "Two-sided CUSUM with Welford online mean, configurable threshold/drift/cooldown"
+        "file": "src/sibyl/learning/hmm_regime.py",
+        "symbol": "HMMRegimeDetector",
+        "action": "extend",
+        "notes": "CUSUM filter for hard structural breaks, complementing HMM soft regime classification"
       },
       {
-        "file": "src/sibyl/trading/directional.py",
-        "symbol": "DirectionalStrategy.on_market_data",
+        "file": "src/sibyl/domains/crypto/features/extractor.py",
+        "symbol": "CryptoFeatureExtractor",
         "action": "extend",
-        "notes": "Per-contract CUSUM detector, suppresses entries during post-break cooldown"
-      },
-      {
-        "file": "src/sibyl/config/schema.py",
-        "symbol": "DirectionalStrategyConfig",
-        "action": "extend",
-        "notes": "use_cusum, cusum_threshold, cusum_drift, cusum_cooldown_seconds fields"
+        "notes": "CUSUM break events as input features"
       }
     ],
     "depends_on": [],
     "blocks": [],
     "new_deps": [],
     "domains": [
-      "crypto",
-      "nfl",
-      "economics"
+      "crypto"
     ],
     "notes_file": null,
-    "proposed_at": "2026-02-23T00:00:00+00:00",
+    "proposed_at": "2026-02-22T00:00:00+00:00",
     "evaluated_at": null,
-    "implemented_at": "2026-02-23T00:00:00+00:00",
-    "implemented_in_session": "G6",
+    "implemented_at": null,
+    "implemented_in_session": null,
     "benchmark": null
   },
   "sequential-bootstrap": {
@@ -2664,50 +2656,56 @@
   "lascal-label-shift": {
     "title": "LaSCal Label Shift Recalibration",
     "category": "calibration",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 3,
-    "effort": "medium",
-    "ev_impact": "significant",
+    "effort": "low",
+    "ev_impact": "moderate",
     "papers": [
       {
-        "title": "Unsupervised Calibration under Covariate Shift",
-        "authors": "Various",
-        "year": "2024",
-        "url": "https://proceedings.neurips.cc/paper/2024"
+        "title": "Detecting and Correcting for Label Shift with Black Box Predictors",
+        "authors": "Lipton, Z., Wang, Y.-X. & Smola, A.",
+        "year": "2018",
+        "url": "https://arxiv.org/abs/1802.03916"
       }
     ],
     "code_targets": [
       {
-        "file": "src/sibyl/learning/beta_calibrator.py",
-        "symbol": "BetaCalibrator",
-        "action": "extend",
-        "notes": "Estimate label shift ratio from prediction distribution, adjust calibration map"
+        "file": "src/sibyl/learning/lascal.py",
+        "symbol": "LaSCalRecalibrator",
+        "action": "new",
+        "notes": "Bayesian label-shift recalibrator with EMA target prior estimation (~120 LOC)"
       },
       {
-        "file": "src/sibyl/learning/calibration.py",
-        "symbol": "BayesianCalibrationTracker",
+        "file": "src/sibyl/trading/directional.py",
+        "symbol": "DirectionalStrategy.on_market_data",
         "action": "extend",
-        "notes": "Integrate label shift detection into online calibration updates"
+        "notes": "Apply recalibration in prediction path, update target prior from market prices"
+      },
+      {
+        "file": "src/sibyl/config/schema.py",
+        "symbol": "DirectionalStrategyConfig",
+        "action": "extend",
+        "notes": "use_lascal, lascal_source_prior, lascal_ema_alpha config fields"
       }
     ],
-    "depends_on": [
-      "beta-calibration"
-    ],
+    "depends_on": [],
     "blocks": [],
     "new_deps": [],
     "domains": [
       "crypto",
-      "economics",
-      "mlb",
       "nfl",
-      "nhl"
+      "mlb",
+      "nhl",
+      "economics",
+      "weather"
     ],
     "notes_file": null,
-    "proposed_at": "2026-02-22T00:00:00+00:00",
+    "proposed_at": "2026-02-23T00:00:00+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
-    "benchmark": null
+    "implemented_at": "2026-02-23",
+    "implemented_in_session": "G7",
+    "benchmark": null,
+    "session": "G7 (LaSCal label-shift recalibration: Bayesian prior adjustment for distribution shift)"
   },
   "covariance-denoising": {
     "title": "Covariance Denoising (Marcenko-Pastur RMT)",
@@ -2811,48 +2809,6 @@
     "implemented_in_session": "H1",
     "benchmark": null
   },
-  "cusum-structural-breaks": {
-    "title": "CUSUM Structural Break Detection",
-    "category": "feature_engineering",
-    "status": "proposed",
-    "priority": 4,
-    "effort": "medium",
-    "ev_impact": "moderate",
-    "papers": [
-      {
-        "title": "Advances in Financial Machine Learning (Ch. 17)",
-        "authors": "Lopez de Prado, M.",
-        "year": "2018",
-        "url": "https://doi.org/10.1002/9781119482086"
-      }
-    ],
-    "code_targets": [
-      {
-        "file": "src/sibyl/learning/hmm_regime.py",
-        "symbol": "HMMRegimeDetector",
-        "action": "extend",
-        "notes": "CUSUM filter for hard structural breaks, complementing HMM soft regime classification"
-      },
-      {
-        "file": "src/sibyl/domains/crypto/features/extractor.py",
-        "symbol": "CryptoFeatureExtractor",
-        "action": "extend",
-        "notes": "CUSUM break events as input features"
-      }
-    ],
-    "depends_on": [],
-    "blocks": [],
-    "new_deps": [],
-    "domains": [
-      "crypto"
-    ],
-    "notes_file": null,
-    "proposed_at": "2026-02-22T00:00:00+00:00",
-    "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
-    "benchmark": null
-  },
   "implementation-shortfall": {
     "title": "Implementation Shortfall Decomposition",
     "category": "execution",
@@ -2879,7 +2835,7 @@
         "file": "src/sibyl/monitoring/implementation_shortfall.py",
         "symbol": "ImplementationShortfallTracker",
         "action": "new",
-        "notes": "Benchmark→Fill→ShortfallResult pipeline, delay+impact decomposition, JSON persistence"
+        "notes": "Benchmark\u2192Fill\u2192ShortfallResult pipeline, delay+impact decomposition, JSON persistence"
       },
       {
         "file": "src/sibyl/monitoring/trade_logger.py",
@@ -2908,7 +2864,7 @@
   "propagator-impact-model": {
     "title": "Propagator Impact Model (power-law transient decay)",
     "category": "execution",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 4,
     "effort": "medium-high",
     "ev_impact": "moderate",
@@ -2937,8 +2893,8 @@
     "notes_file": null,
     "proposed_at": "2026-02-22T00:00:00+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-02-24T00:00:00+00:00",
+    "implemented_in_session": "H8",
     "benchmark": null
   },
   "entropy-features": {
@@ -3081,7 +3037,7 @@
         "file": "src/sibyl/execution/live_trader.py",
         "symbol": "LiveTrader._poll_once",
         "action": "extend",
-        "notes": "Wired into LiveTrader poll cycle — records price for all contracts each tick"
+        "notes": "Wired into LiveTrader poll cycle \u2014 records price for all contracts each tick"
       }
     ],
     "depends_on": [],
@@ -3147,60 +3103,6 @@
     "implemented_in_session": "F4",
     "benchmark": null,
     "session": "F4 (Event-driven calendar engine: EventCalendar + MacroSurpriseDetector + DirectionalStrategy wiring)"
-  },
-  "lascal-label-shift": {
-    "title": "LaSCal Label Shift Recalibration",
-    "category": "calibration",
-    "status": "implemented",
-    "priority": 3,
-    "effort": "low",
-    "ev_impact": "moderate",
-    "papers": [
-      {
-        "title": "Detecting and Correcting for Label Shift with Black Box Predictors",
-        "authors": "Lipton, Z., Wang, Y.-X. & Smola, A.",
-        "year": "2018",
-        "url": "https://arxiv.org/abs/1802.03916"
-      }
-    ],
-    "code_targets": [
-      {
-        "file": "src/sibyl/learning/lascal.py",
-        "symbol": "LaSCalRecalibrator",
-        "action": "new",
-        "notes": "Bayesian label-shift recalibrator with EMA target prior estimation (~120 LOC)"
-      },
-      {
-        "file": "src/sibyl/trading/directional.py",
-        "symbol": "DirectionalStrategy.on_market_data",
-        "action": "extend",
-        "notes": "Apply recalibration in prediction path, update target prior from market prices"
-      },
-      {
-        "file": "src/sibyl/config/schema.py",
-        "symbol": "DirectionalStrategyConfig",
-        "action": "extend",
-        "notes": "use_lascal, lascal_source_prior, lascal_ema_alpha config fields"
-      }
-    ],
-    "depends_on": [],
-    "blocks": [],
-    "new_deps": [],
-    "domains": [
-      "crypto",
-      "nfl",
-      "mlb",
-      "nhl",
-      "economics",
-      "weather"
-    ],
-    "notes_file": null,
-    "proposed_at": "2026-02-23T00:00:00+00:00",
-    "evaluated_at": null,
-    "implemented_at": "2026-02-23",
-    "implemented_in_session": "G7",
-    "benchmark": null,
-    "session": "G7 (LaSCal label-shift recalibration: Bayesian prior adjustment for distribution shift)"
   },
   "crypto-sentiment-pipeline": {
     "title": "Crypto Sentiment Pipeline",

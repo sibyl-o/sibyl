@@ -196,6 +196,9 @@ class DirectionalStrategyConfig:
     use_sentiment_filter: bool = False
     sentiment_contra_scale: float = 0.5
 
+    # Propagator impact model (H8)
+    use_propagator_model: bool = False
+
 
 @dataclass
 class ArbitrageStrategyConfig:
