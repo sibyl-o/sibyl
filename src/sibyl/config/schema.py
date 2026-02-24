@@ -86,6 +86,8 @@ class DirectionalStrategyConfig:
 
     # Exit: stop-loss on unrealized position loss (0 = disabled)
     stop_loss_cents: int = 0
+    partial_exit_enabled: bool = False
+    partial_exit_edge_cents: int = 5
 
     # Options-divergence signal (opt-in, disabled by default)
     use_options_divergence: bool = False

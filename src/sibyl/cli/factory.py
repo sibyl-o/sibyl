@@ -334,6 +334,8 @@ def create_strategy(
             cross_group_correlation=strat_cfg.cross_group_correlation,
             vol_target=strat_cfg.vol_target,
             stop_loss_cents=strat_cfg.stop_loss_cents,
+            partial_exit_enabled=strat_cfg.partial_exit_enabled,
+            partial_exit_edge_cents=strat_cfg.partial_exit_edge_cents,
             cost_model=cost_model,
             use_options_divergence=strat_cfg.use_options_divergence,
             min_options_divergence_pct=strat_cfg.min_options_divergence_pct,

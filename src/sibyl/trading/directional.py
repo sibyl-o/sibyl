@@ -87,6 +87,8 @@ class DirectionalConfig(StrategyConfig):
     enable_exits: bool = True  # Generate exit signals when edge reverses
     exit_edge_cents: int = 0  # Close when edge drops to this (0 = no edge left)
     stop_loss_cents: int = 0  # Exit if position loss exceeds this (0 = disabled)
+    partial_exit_enabled: bool = False  # Enable graduated position exits
+    partial_exit_edge_cents: int = 5   # Partial exit when edge drops below this
 
     # Vol-targeting overlay (Ch. 6.5, 151 Trading Strategies)
     # When > 0, scale Kelly size by vol_target / realized_vol (capped at 2x).
@@ -258,6 +260,9 @@ class DirectionalStrategy(TradingStrategy):
 
         # Correlation-aware Kelly: tracks Kelly allocation per group per cycle
         self._group_kelly_used: dict[str, float] = {}
+
+        # Partial exit tracking: contracts that have had a partial exit
+        self._partial_exits: set[str] = set()
 
         # Calibration regime gate
         self._regime_map: dict[str, str] = {}
@@ -730,6 +735,54 @@ class DirectionalStrategy(TradingStrategy):
 
         threshold = self._config.exit_edge_cents
 
+        # Partial exit: when edge is eroding but not yet at full-exit level
+        if (
+            self._config.partial_exit_enabled
+            and held_pos.quantity > 1
+            and contract_id not in self._partial_exits
+        ):
+            # Determine the relevant edge for this position's side
+            if held_pos.side == Side.YES:
+                relevant_edge = edge_cents
+            else:
+                relevant_edge = -edge_cents  # Invert for NO positions
+
+            full_exit_threshold = threshold
+            partial_threshold = self._config.partial_exit_edge_cents
+
+            if full_exit_threshold < relevant_edge <= partial_threshold:
+                partial_qty = max(1, held_pos.quantity // 2)
+                self._partial_exits.add(contract_id)
+
+                if held_pos.side == Side.YES:
+                    exit_side = Side.NO
+                    exit_price = 100 - market_price_cents
+                else:
+                    exit_side = Side.YES
+                    exit_price = market_price_cents
+
+                logger.info(
+                    "Partial exit: %s %s %d/%dx @%d¢ (edge=%d¢, partial_threshold=%d¢)",
+                    exit_side.value.upper(), contract_id, partial_qty, held_pos.quantity,
+                    exit_price, relevant_edge, partial_threshold,
+                )
+                self._record_signal(contract_id)
+                meta = self._build_signal_metadata(prediction, contract_id)
+                meta["partial_exit"] = True
+                meta["partial_qty"] = partial_qty
+                meta["remaining_qty"] = held_pos.quantity - partial_qty
+                return Signal(
+                    contract_id=contract_id,
+                    side=exit_side,
+                    quantity=partial_qty,
+                    price_cents=exit_price,
+                    edge_cents=abs(edge_cents),
+                    model_prob=prediction.probability,
+                    confidence=prediction.confidence,
+                    strategy=self.name,
+                    metadata=meta,
+                )
+
         if held_pos.side == Side.YES:
             # We hold YES. Edge = model_prob_cents - market_price.
             # Positive edge means our YES position is still good.
@@ -742,6 +795,7 @@ class DirectionalStrategy(TradingStrategy):
                     edge_cents, threshold,
                 )
                 self._record_signal(contract_id)
+                self._partial_exits.discard(contract_id)
                 return Signal(
                     contract_id=contract_id,
                     side=Side.NO,  # Selling YES = buying NO
@@ -766,6 +820,7 @@ class DirectionalStrategy(TradingStrategy):
                     inverted_edge, threshold,
                 )
                 self._record_signal(contract_id)
+                self._partial_exits.discard(contract_id)
                 return Signal(
                     contract_id=contract_id,
                     side=Side.YES,  # Selling NO = buying YES
@@ -802,6 +857,7 @@ class DirectionalStrategy(TradingStrategy):
                     exit_price, loss, self._config.stop_loss_cents,
                 )
                 self._record_signal(contract_id)
+                self._partial_exits.discard(contract_id)
                 meta = self._build_signal_metadata(prediction, contract_id)
                 meta["stop_loss"] = True
                 meta["loss_cents"] = loss
