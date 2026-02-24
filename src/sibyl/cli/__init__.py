@@ -129,6 +129,9 @@ def run(
     log_format: str | None = typer.Option(
         None, "--log-format", help="Log format: json or pretty (auto-detect if omitted)",
     ),
+    streaming: bool = typer.Option(
+        False, "--streaming", help="Enable WebSocket streaming (real-time ticks, reduced polling)",
+    ),
     yes: bool = typer.Option(
         False, "--yes", "-y", help="Skip confirmation prompt (for headless/systemd)",
     ),
@@ -172,22 +175,41 @@ def run(
 
     import asyncio
 
-    from sibyl.cli.factory import create_live_trader
-
     is_paper = mode == "PAPER"
+
+    # Override streaming config from CLI flag
+    if streaming:
+        cfg.streaming.enabled = True
+
     try:
-        trader = create_live_trader(
-            cfg,
-            strategy=strategy,
-            domain=domain,
-            exchange=exchange,
-            paper=is_paper,
-        )
+        if cfg.streaming.enabled:
+            from sibyl.cli.factory import create_streaming_trader
+
+            trader = create_streaming_trader(
+                cfg,
+                strategy=strategy,
+                domain=domain,
+                exchange=exchange,
+                paper=is_paper,
+            )
+            console.print("  Streaming: [cyan]enabled[/]")
+        else:
+            from sibyl.cli.factory import create_live_trader
+
+            trader = create_live_trader(
+                cfg,
+                strategy=strategy,
+                domain=domain,
+                exchange=exchange,
+                paper=is_paper,
+            )
     except Exception as e:
         console.print(f"[red]Failed to create trader: {e}[/]")
         raise typer.Exit(1) from e
 
-    n_contracts = len(trader._config.contract_ids)
+    # StreamingTrader wraps LiveTrader; get the inner trader for config access
+    inner_trader = getattr(trader, "_trader", trader)
+    n_contracts = len(inner_trader._config.contract_ids)
     console.print(f"  Contracts: [cyan]{n_contracts}[/]")
     console.print()
 
@@ -243,7 +265,7 @@ def run(
                     )
         elif cycle > 0:
             n_pos = s.get("position_count", 0)
-            n_contracts = len(trader._config.contract_ids)
+            n_contracts = len(inner_trader._config.contract_ids)
             if n_pos > 0 and n_pos >= n_contracts:
                 console.print(f"  [dim]holding {n_pos} positions, no new signals[/]")
             elif n_pos > 0:
@@ -251,7 +273,7 @@ def run(
             else:
                 console.print("  [dim]no edge found[/]")
 
-    trader._on_cycle = _cycle_reporter
+    inner_trader._on_cycle = _cycle_reporter
 
     async def _run() -> None:
         await trader.start()
@@ -470,7 +492,7 @@ def validate(
 
     # Create risk manager from config and check signal
     cfg = load_config(config)
-    risk_mgr = create_risk_manager(cfg)
+    risk_mgr, _vpin = create_risk_manager(cfg)
     result = risk_mgr.check_signal(signal)
 
     # Display result

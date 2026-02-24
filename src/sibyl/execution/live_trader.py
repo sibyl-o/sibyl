@@ -94,6 +94,7 @@ class LiveTrader:
         price_history: Any | None = None,
         signal_registry: dict[str, dict] | None = None,
         settlement_bus: SettlementBus | None = None,
+        vpin_estimator: Any | None = None,
     ):
         self._config = config
         self._client = client
@@ -115,6 +116,7 @@ class LiveTrader:
         self._strategy_selector: Any = None  # Optional strategy selector (bandit)
 
         self._settlement_bus = settlement_bus
+        self._vpin_estimator = vpin_estimator
 
         # Signal registry: maps contract_id → prediction data for settlement pairing
         self._signal_registry: dict[str, dict] = signal_registry or {}
@@ -460,6 +462,15 @@ class LiveTrader:
             order.avg_fill_price_cents,
             order.filled_quantity,
         )
+
+        # Feed VPIN estimator with fill data (map yes/no → buy/sell)
+        if self._vpin_estimator is not None:
+            vpin_side = "buy" if order.side.value == "yes" else "sell"
+            self._vpin_estimator.update(
+                price_cents=order.avg_fill_price_cents,
+                volume=order.filled_quantity,
+                side=vpin_side,
+            )
 
         # Update kill switch equity and position limit bankroll
         equity = self._pnl_tracker.total_equity_cents

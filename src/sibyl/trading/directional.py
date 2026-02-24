@@ -86,6 +86,13 @@ class DirectionalConfig(StrategyConfig):
     # Exit signal parameters
     enable_exits: bool = True  # Generate exit signals when edge reverses
     exit_edge_cents: int = 0  # Close when edge drops to this (0 = no edge left)
+    stop_loss_cents: int = 0  # Exit if position loss exceeds this (0 = disabled)
+    partial_exit_enabled: bool = False  # Enable graduated position exits
+    partial_exit_edge_cents: int = 5   # Partial exit when edge drops below this
+
+    # Dynamic exit: ramp up exit threshold near expiry
+    dynamic_exit_enabled: bool = False  # Ramp up exit threshold near expiry
+    dynamic_exit_ramp_hours: float = 24.0  # Hours before expiry to start ramping
 
     # Vol-targeting overlay (Ch. 6.5, 151 Trading Strategies)
     # When > 0, scale Kelly size by vol_target / realized_vol (capped at 2x).
@@ -180,6 +187,25 @@ class DirectionalConfig(StrategyConfig):
     event_approach_boost: float = 0.2  # Boost edge by this factor when event approaching
     event_approach_hours: float = 4.0  # Hours before event to start approach boost
 
+    # CUSUM structural break detection (G6): suppress new entries when a
+    # change-point is detected in the contract's price series.
+    use_cusum: bool = False
+    cusum_threshold: float = 5.0       # Detection threshold (h)
+    cusum_drift: float = 0.5           # Expected mean shift allowance (v)
+    cusum_cooldown_seconds: int = 300  # 5 min pause after break
+
+    # LaSCal label-shift recalibration (G7): Bayesian adjustment of model
+    # probabilities when the deployment class prior drifts from training.
+    # Target prior is estimated via EMA of observed market prices.
+    use_lascal: bool = False
+    lascal_source_prior: float = 0.5   # Training-time class prior P(Y=1)
+    lascal_ema_alpha: float = 0.05     # EMA smoothing for target prior update
+
+    # Sentiment contra-signal filter (G9): when sentiment contradicts the
+    # model's predicted direction, scale down Kelly fraction to reduce
+    # exposure during disagreement periods.  Disabled by default.
+    use_sentiment_filter: bool = False
+    sentiment_contra_scale: float = 0.5  # Scale Kelly by this when sentiment contradicts
 
 @dataclass
 class CachedPrediction:
@@ -258,6 +284,40 @@ class DirectionalStrategy(TradingStrategy):
         # Correlation-aware Kelly: tracks Kelly allocation per group per cycle
         self._group_kelly_used: dict[str, float] = {}
 
+        # Partial exit tracking: contracts that have had a partial exit
+        self._partial_exits: set[str] = set()
+
+        # CUSUM structural break detectors: per-contract
+        self._cusum_detectors: dict[str, Any] = {}
+
+        # LaSCal label-shift recalibrator
+        self._lascal: Any | None = None
+        if cfg.use_lascal:
+            from sibyl.learning.lascal import LaSCalConfig, LaSCalRecalibrator
+
+            self._lascal = LaSCalRecalibrator(LaSCalConfig(
+                source_prior=cfg.lascal_source_prior,
+                ema_alpha=cfg.lascal_ema_alpha,
+            ))
+
+        # Sentiment filter (G9): fetch once per cycle, cache snapshot
+        self._sentiment_fetcher: Any | None = None
+        self._sentiment_cache: dict[str, Any] = {}  # asset → SentimentSnapshot
+        if cfg.use_sentiment_filter:
+            try:
+                from sibyl.domains.crypto.data.sentiment_fetcher import (
+                    CryptoSentimentFetcher,
+                )
+
+                self._sentiment_fetcher = CryptoSentimentFetcher()
+                logger.info("Sentiment contra-signal filter enabled (scale=%.2f)",
+                            cfg.sentiment_contra_scale)
+            except Exception:
+                logger.warning(
+                    "Failed to create CryptoSentimentFetcher, sentiment filter disabled",
+                    exc_info=True,
+                )
+
         # Calibration regime gate
         self._regime_map: dict[str, str] = {}
         if cfg.calibration_regime_filter and cfg.calibration_audit_path:
@@ -298,8 +358,9 @@ class DirectionalStrategy(TradingStrategy):
         self.set_context(season=season, week=week)
 
     async def on_cycle_start(self) -> None:
-        """Reset per-cycle correlation allocation tracking."""
+        """Reset per-cycle correlation allocation and sentiment cache."""
         self._group_kelly_used.clear()
+        self._sentiment_cache.clear()
 
     async def on_start(self) -> None:
         """Initialize model components on strategy start."""
@@ -347,6 +408,13 @@ class DirectionalStrategy(TradingStrategy):
 
         # Calculate edge
         model_prob = prediction.probability
+
+        # LaSCal label-shift recalibration: update target prior from
+        # market price and adjust model probability for distribution shift
+        if self._lascal is not None:
+            self._lascal.update_from_market(market_price_cents / 100.0)
+            model_prob = self._lascal.recalibrate(model_prob)
+
         model_prob_cents = round(model_prob * 100)
         gross_edge_cents = model_prob_cents - market_price_cents
 
@@ -377,7 +445,7 @@ class DirectionalStrategy(TradingStrategy):
         # Check for exit signals BEFORE cooldown (exits should be immediate)
         exit_signal = self._check_exit(
             contract_id, edge_cents, market_price_cents,
-            prediction, positions,
+            prediction, positions, market_data,
         )
         if exit_signal is not None:
             return [exit_signal]
@@ -385,6 +453,30 @@ class DirectionalStrategy(TradingStrategy):
         # Cooldown check (only for entries)
         if not self._check_cooldown(contract_id):
             return []
+
+        # CUSUM structural break detection: suppress new entries during cooldown
+        if self._config.use_cusum:
+            if contract_id not in self._cusum_detectors:
+                from sibyl.monitoring.cusum_detector import CUSUMConfig, CUSUMDetector
+
+                self._cusum_detectors[contract_id] = CUSUMDetector(CUSUMConfig(
+                    threshold=self._config.cusum_threshold,
+                    drift=self._config.cusum_drift,
+                    cooldown_seconds=self._config.cusum_cooldown_seconds,
+                ))
+            detector = self._cusum_detectors[contract_id]
+            broke = detector.update(float(market_data.last_price_cents or 0))
+            if broke:
+                logger.info(
+                    "%s: CUSUM structural break detected, entering %ds cooldown",
+                    contract_id, self._config.cusum_cooldown_seconds,
+                )
+            if detector.in_cooldown():
+                logger.debug(
+                    "%s: CUSUM cooldown active, suppressing entry",
+                    contract_id,
+                )
+                return []
 
         # Determine side and edge magnitude with bias-corrected thresholds
         # First pass: determine candidate side from raw edge direction
@@ -502,6 +594,24 @@ class DirectionalStrategy(TradingStrategy):
                     contract_id, tte_hours or 0,
                 )
                 return []
+
+        if quantity <= 0:
+            return []
+
+        # Sentiment contra-signal filter (G9): scale down quantity when
+        # social sentiment contradicts the model's predicted direction.
+        sentiment_meta: dict[str, Any] = {}
+        if self._config.use_sentiment_filter and self._sentiment_fetcher is not None:
+            sentiment_scale = self._get_sentiment_scale(side, contract_id, prediction)
+            sentiment_meta["sentiment_scale"] = round(sentiment_scale, 3)
+            if sentiment_scale < 1.0:
+                pre_sentiment_qty = quantity
+                quantity = max(1, round(quantity * sentiment_scale))
+                sentiment_meta["pre_sentiment_qty"] = pre_sentiment_qty
+                logger.debug(
+                    "%s: sentiment contra-signal → qty %d→%d (scale=%.2f)",
+                    contract_id, pre_sentiment_qty, quantity, sentiment_scale,
+                )
 
         if quantity <= 0:
             return []
@@ -643,6 +753,8 @@ class DirectionalStrategy(TradingStrategy):
             signal_metadata.update(settlement_meta)
         if event_meta:
             signal_metadata.update(event_meta)
+        if sentiment_meta:
+            signal_metadata.update(sentiment_meta)
         signal = Signal(
             contract_id=contract_id,
             side=side,
@@ -698,6 +810,27 @@ class DirectionalStrategy(TradingStrategy):
     # Internal methods
     # ------------------------------------------------------------------
 
+    def _compute_dynamic_exit_threshold(self, market_data: MarketData) -> int:
+        """Compute time-adjusted exit edge threshold.
+
+        Linearly ramps from exit_edge_cents to min_edge_cents as
+        time-to-expiry approaches zero within the ramp window.
+        """
+        base = self._config.exit_edge_cents
+        if not self._config.dynamic_exit_enabled:
+            return base
+        expiration = market_data.expiration
+        if expiration is None:
+            return base
+        hours_left = (expiration - datetime.now(UTC)).total_seconds() / 3600.0
+        if hours_left <= 0:
+            return self._config.min_edge_cents
+        if hours_left >= self._config.dynamic_exit_ramp_hours:
+            return base
+        ramp_pct = 1.0 - hours_left / self._config.dynamic_exit_ramp_hours
+        ceiling = self._config.min_edge_cents
+        return base + round((ceiling - base) * ramp_pct)
+
     def _check_exit(
         self,
         contract_id: str,
@@ -705,6 +838,7 @@ class DirectionalStrategy(TradingStrategy):
         market_price_cents: int,
         prediction: CachedPrediction,
         positions: list[Position] | None,
+        market_data: MarketData | None = None,
     ) -> Signal | None:
         """Check if an existing position should be closed.
 
@@ -727,7 +861,58 @@ class DirectionalStrategy(TradingStrategy):
         if held_pos is None:
             return None
 
-        threshold = self._config.exit_edge_cents
+        if market_data is not None:
+            threshold = self._compute_dynamic_exit_threshold(market_data)
+        else:
+            threshold = self._config.exit_edge_cents
+
+        # Partial exit: when edge is eroding but not yet at full-exit level
+        if (
+            self._config.partial_exit_enabled
+            and held_pos.quantity > 1
+            and contract_id not in self._partial_exits
+        ):
+            # Determine the relevant edge for this position's side
+            if held_pos.side == Side.YES:
+                relevant_edge = edge_cents
+            else:
+                relevant_edge = -edge_cents  # Invert for NO positions
+
+            full_exit_threshold = threshold
+            partial_threshold = self._config.partial_exit_edge_cents
+
+            if full_exit_threshold < relevant_edge <= partial_threshold:
+                partial_qty = max(1, held_pos.quantity // 2)
+                self._partial_exits.add(contract_id)
+
+                if held_pos.side == Side.YES:
+                    exit_side = Side.NO
+                    exit_price = 100 - market_price_cents
+                else:
+                    exit_side = Side.YES
+                    exit_price = market_price_cents
+
+                logger.info(
+                    "Partial exit: %s %s %d/%dx @%d¢ (edge=%d¢, partial_threshold=%d¢)",
+                    exit_side.value.upper(), contract_id, partial_qty, held_pos.quantity,
+                    exit_price, relevant_edge, partial_threshold,
+                )
+                self._record_signal(contract_id)
+                meta = self._build_signal_metadata(prediction, contract_id)
+                meta["partial_exit"] = True
+                meta["partial_qty"] = partial_qty
+                meta["remaining_qty"] = held_pos.quantity - partial_qty
+                return Signal(
+                    contract_id=contract_id,
+                    side=exit_side,
+                    quantity=partial_qty,
+                    price_cents=exit_price,
+                    edge_cents=abs(edge_cents),
+                    model_prob=prediction.probability,
+                    confidence=prediction.confidence,
+                    strategy=self.name,
+                    metadata=meta,
+                )
 
         if held_pos.side == Side.YES:
             # We hold YES. Edge = model_prob_cents - market_price.
@@ -741,6 +926,7 @@ class DirectionalStrategy(TradingStrategy):
                     edge_cents, threshold,
                 )
                 self._record_signal(contract_id)
+                self._partial_exits.discard(contract_id)
                 return Signal(
                     contract_id=contract_id,
                     side=Side.NO,  # Selling YES = buying NO
@@ -765,6 +951,7 @@ class DirectionalStrategy(TradingStrategy):
                     inverted_edge, threshold,
                 )
                 self._record_signal(contract_id)
+                self._partial_exits.discard(contract_id)
                 return Signal(
                     contract_id=contract_id,
                     side=Side.YES,  # Selling NO = buying YES
@@ -775,6 +962,46 @@ class DirectionalStrategy(TradingStrategy):
                     confidence=prediction.confidence,
                     strategy=self.name,
                     metadata=self._build_signal_metadata(prediction, contract_id),
+                )
+
+        # Stop-loss: exit if unrealized loss exceeds stop_loss_cents
+        if self._config.stop_loss_cents > 0 and held_pos.avg_entry_cents > 0:
+            if held_pos.side == Side.YES:
+                # YES position: loss = entry_price - current_market_price
+                loss = held_pos.avg_entry_cents - market_price_cents
+            else:
+                # NO position: entry was at (100 - yes_price), current likewise
+                current_no_price = 100 - market_price_cents
+                loss = held_pos.avg_entry_cents - current_no_price
+
+            if loss > self._config.stop_loss_cents:
+                if held_pos.side == Side.YES:
+                    exit_side = Side.NO
+                    exit_price = 100 - market_price_cents
+                else:
+                    exit_side = Side.YES
+                    exit_price = market_price_cents
+
+                logger.info(
+                    "Stop-loss: %s %s %dx @%d¢ (loss=%d¢ > %d¢)",
+                    exit_side.value.upper(), contract_id, held_pos.quantity,
+                    exit_price, loss, self._config.stop_loss_cents,
+                )
+                self._record_signal(contract_id)
+                self._partial_exits.discard(contract_id)
+                meta = self._build_signal_metadata(prediction, contract_id)
+                meta["stop_loss"] = True
+                meta["loss_cents"] = loss
+                return Signal(
+                    contract_id=contract_id,
+                    side=exit_side,
+                    quantity=held_pos.quantity,
+                    price_cents=exit_price,
+                    edge_cents=abs(edge_cents),
+                    model_prob=prediction.probability,
+                    confidence=prediction.confidence,
+                    strategy=self.name,
+                    metadata=meta,
                 )
 
         return None
@@ -975,6 +1202,62 @@ class DirectionalStrategy(TradingStrategy):
             multiplier = min(multiplier, self._config.no_highprice_edge_multiplier)
 
         return max(1, round(base * multiplier))
+
+    def _get_sentiment_scale(
+        self,
+        side: Side,
+        contract_id: str,
+        prediction: CachedPrediction,
+    ) -> float:
+        """Compute sentiment-based Kelly scaling factor.
+
+        Returns 1.0 if sentiment agrees with the model direction (no
+        adjustment), or ``sentiment_contra_scale`` if sentiment contradicts
+        the predicted direction.
+
+        Sentiment is fetched once per cycle per asset and cached.
+        """
+        if self._sentiment_fetcher is None:
+            return 1.0
+
+        # Extract asset from prediction context or contract ID
+        asset = prediction.full_output.get("asset", "")
+        if not asset:
+            # Try extracting from contract ID (e.g. "KXBTC-..." → BTC)
+            upper = contract_id.upper()
+            for candidate in ("BTC", "ETH"):
+                if candidate in upper:
+                    asset = candidate
+                    break
+        if not asset:
+            return 1.0
+
+        # Fetch sentiment (cached per cycle via on_cycle_start clearing)
+        if asset not in self._sentiment_cache:
+            self._sentiment_cache[asset] = self._sentiment_fetcher.fetch(asset)
+        snapshot = self._sentiment_cache[asset]
+
+        # Default snapshot (all zeros) means no data — don't penalize
+        if snapshot.is_default:
+            return 1.0
+
+        # Determine sentiment direction:
+        #   overall_sentiment > 0 → bullish
+        #   overall_sentiment < 0 → bearish
+        #   overall_sentiment == 0 → neutral (no penalty)
+        sentiment = snapshot.overall_sentiment
+        if sentiment == 0.0:
+            return 1.0
+
+        # Model direction: YES = bullish, NO = bearish
+        model_bullish = side == Side.YES
+
+        # Sentiment agrees with model → no scaling
+        if (sentiment > 0 and model_bullish) or (sentiment < 0 and not model_bullish):
+            return 1.0
+
+        # Sentiment contradicts model → scale down
+        return self._config.sentiment_contra_scale
 
     def _compute_maker_price(
         self,

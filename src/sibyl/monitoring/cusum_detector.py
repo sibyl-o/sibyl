@@ -1,0 +1,140 @@
+"""CUSUM (Cumulative Sum) structural break detector.
+
+Implements Page's two-sided CUSUM algorithm with Welford online mean
+estimation for sequential change-point detection in contract price series.
+
+When a structural break is detected, the detector enters a configurable
+cooldown period during which new entry signals should be suppressed.
+The idea: a sudden price jump indicates the market has new information
+that our model hasn't incorporated yet -- pause entries until the new
+regime stabilises.
+
+Reference:
+    Page, E.S. (1954). "Continuous Inspection Schemes."
+    Biometrika, 41(1/2), pp. 100-115.
+"""
+
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass
+
+
+@dataclass
+class CUSUMConfig:
+    """Configuration for the CUSUM detector.
+
+    Attributes:
+        threshold: Detection threshold *h* for the CUSUM statistic.
+            Larger values require a more pronounced shift to trigger.
+        drift: Expected mean shift magnitude *v* (allowance / slack).
+            Values below this are absorbed without accumulating.
+        cooldown_seconds: Seconds to suppress new entries after a break.
+    """
+
+    threshold: float = 5.0
+    drift: float = 0.5
+    cooldown_seconds: int = 300  # 5 minutes
+
+
+class CUSUMDetector:
+    """Two-sided CUSUM detector for structural breaks in price series.
+
+    Uses Page's CUSUM algorithm with Welford online mean estimation.
+    Detects both upward and downward mean shifts.
+
+    Usage::
+
+        detector = CUSUMDetector(CUSUMConfig(threshold=5.0, drift=0.5))
+        for price in price_stream:
+            if detector.update(price):
+                print("Break detected!")
+            if detector.in_cooldown():
+                # suppress new entry signals
+                pass
+    """
+
+    def __init__(self, config: CUSUMConfig | None = None) -> None:
+        self._config = config or CUSUMConfig()
+        self._pos: float = 0.0  # Positive CUSUM statistic (upward shift)
+        self._neg: float = 0.0  # Negative CUSUM statistic (downward shift)
+        self._mean: float | None = None  # Running mean (Welford)
+        self._n: int = 0
+        self._last_break_time: float | None = None  # monotonic time of last break
+
+    # -- Public API ----------------------------------------------------------
+
+    def update(self, value: float) -> bool:
+        """Update with a new price observation.
+
+        Returns ``True`` if a structural break was detected on this update.
+        The CUSUM statistics are reset after detection so the detector
+        immediately begins monitoring for the next change point.
+        """
+        self._n += 1
+
+        # First observation: initialise running mean, no detection possible.
+        if self._mean is None:
+            self._mean = value
+            return False
+
+        # Deviation from running mean
+        delta = value - self._mean
+
+        # Update Welford running mean
+        self._mean += delta / self._n
+
+        # Two-sided CUSUM accumulation
+        self._pos = max(0.0, self._pos + delta - self._config.drift)
+        self._neg = max(0.0, self._neg - delta - self._config.drift)
+
+        # Check threshold
+        if self._pos > self._config.threshold or self._neg > self._config.threshold:
+            # Reset accumulators so detection starts fresh
+            self._pos = 0.0
+            self._neg = 0.0
+            self._last_break_time = time.monotonic()
+            return True
+
+        return False
+
+    def in_cooldown(self) -> bool:
+        """Check if currently in post-break cooldown.
+
+        Returns ``True`` if a break was detected within the last
+        ``cooldown_seconds``.
+        """
+        if self._last_break_time is None:
+            return False
+        elapsed = time.monotonic() - self._last_break_time
+        return elapsed < self._config.cooldown_seconds
+
+    def reset(self) -> None:
+        """Clear all accumulated state (statistics, mean, cooldown)."""
+        self._pos = 0.0
+        self._neg = 0.0
+        self._mean = None
+        self._n = 0
+        self._last_break_time = None
+
+    # -- Introspection -------------------------------------------------------
+
+    @property
+    def pos_statistic(self) -> float:
+        """Current positive CUSUM statistic."""
+        return self._pos
+
+    @property
+    def neg_statistic(self) -> float:
+        """Current negative CUSUM statistic."""
+        return self._neg
+
+    @property
+    def observation_count(self) -> int:
+        """Total observations processed."""
+        return self._n
+
+    @property
+    def running_mean(self) -> float | None:
+        """Current Welford running mean (None if no observations)."""
+        return self._mean

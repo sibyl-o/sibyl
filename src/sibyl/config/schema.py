@@ -61,6 +61,13 @@ class RiskConfig:
     cvar_min_observations: int = 30
     cvar_elevated_cents: int = 5000
     cvar_extreme_cents: int = 10000
+    # VPIN toxicity gate (opt-in)
+    enforce_vpin_gate: bool = False
+    vpin_bucket_volume: int = 50
+    vpin_n_buckets: int = 50
+    vpin_toxicity_threshold: float = 0.7
+    vpin_scale_threshold: float = 0.5
+    vpin_min_scale: float = 0.3
 
 
 @dataclass
@@ -92,8 +99,7 @@ class DirectionalStrategyConfig:
     enable_exits: bool = True
 
     # Baker-McHale shrinkage default sample size
-    # 2000 avoids zeroing out typical 5-10¢ prediction market edges
-    default_n_effective: float = 2000.0
+    default_n_effective: float = 250.0
 
     # Cross-asset correlation scaling
     correlation_scale_threshold: float = 0.85
@@ -130,6 +136,15 @@ class DirectionalStrategyConfig:
     wasserstein_default_radius: float = 0.05
     wasserstein_min_radius: float = 0.01
 
+    # Exit: stop-loss on unrealized position loss (0 = disabled)
+    stop_loss_cents: int = 0
+    partial_exit_enabled: bool = False
+    partial_exit_edge_cents: int = 5
+
+    # Dynamic exit: ramp up exit threshold near expiry
+    dynamic_exit_enabled: bool = False
+    dynamic_exit_ramp_hours: float = 24.0
+
     # Options-divergence signal (opt-in, disabled by default)
     use_options_divergence: bool = False
     min_options_divergence_pct: float = 8.0
@@ -158,6 +173,21 @@ class DirectionalStrategyConfig:
     event_cooldown_hours: float = 2.0
     event_approach_boost: float = 0.2
     event_approach_hours: float = 4.0
+
+    # CUSUM structural break detection (G6)
+    use_cusum: bool = False
+    cusum_threshold: float = 5.0
+    cusum_drift: float = 0.5
+    cusum_cooldown_seconds: int = 300
+
+    # LaSCal label-shift recalibration (G7)
+    use_lascal: bool = False
+    lascal_source_prior: float = 0.5
+    lascal_ema_alpha: float = 0.05
+
+    # Sentiment contra-signal filter (G9)
+    use_sentiment_filter: bool = False
+    sentiment_contra_scale: float = 0.5
 
 
 @dataclass
@@ -336,6 +366,18 @@ class IntegrationsConfig:
 
 
 @dataclass
+class StreamingConfig:
+    """WebSocket streaming configuration (maps to [streaming] in TOML)."""
+
+    enabled: bool = False
+    poll_slowdown_factor: float = 3.0
+    max_signals_per_second: float = 10.0
+    subscribe_orderbook: bool = False
+    reconnect_delay_seconds: float = 5.0
+    max_reconnect_attempts: int = 10
+
+
+@dataclass
 class MonitorConfig:
     """Autonomous paper trading monitor configuration (maps to [monitor] in TOML)."""
 
@@ -386,4 +428,5 @@ class SibylConfig:
     integrations: IntegrationsConfig = field(default_factory=IntegrationsConfig)
     trader: TraderConfig = field(default_factory=TraderConfig)
     monitor: MonitorConfig = field(default_factory=MonitorConfig)
+    streaming: StreamingConfig = field(default_factory=StreamingConfig)
     paper_mode: bool = True  # Default to paper trading (safe)

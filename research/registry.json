@@ -1883,6 +1883,56 @@
     "implemented_in_session": "C7/C9",
     "benchmark": null
   },
+  "cusum-structural-breaks": {
+    "title": "CUSUM Structural Break Detection",
+    "category": "monitoring",
+    "status": "implemented",
+    "priority": 2,
+    "effort": "low",
+    "ev_impact": "moderate",
+    "papers": [
+      {
+        "title": "Continuous Inspection Schemes",
+        "authors": "Page, E.S.",
+        "year": "1954",
+        "url": "https://doi.org/10.1093/biomet/41.1-2.100"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/monitoring/cusum_detector.py",
+        "symbol": "CUSUMDetector",
+        "action": "new",
+        "notes": "Two-sided CUSUM with Welford online mean, configurable threshold/drift/cooldown"
+      },
+      {
+        "file": "src/sibyl/trading/directional.py",
+        "symbol": "DirectionalStrategy.on_market_data",
+        "action": "extend",
+        "notes": "Per-contract CUSUM detector, suppresses entries during post-break cooldown"
+      },
+      {
+        "file": "src/sibyl/config/schema.py",
+        "symbol": "DirectionalStrategyConfig",
+        "action": "extend",
+        "notes": "use_cusum, cusum_threshold, cusum_drift, cusum_cooldown_seconds fields"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "nfl",
+      "economics"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-23T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": "2026-02-23T00:00:00+00:00",
+    "implemented_in_session": "G6",
+    "benchmark": null
+  },
   "sequential-bootstrap": {
     "title": "Sequential Bootstrap (uniqueness-weighted sampling)",
     "category": "feature_engineering",
@@ -2120,9 +2170,15 @@
     "code_targets": [
       {
         "file": "src/sibyl/monitoring/alpha_decay.py",
-        "symbol": "AlphaDecayMonitor",
+        "symbol": "AlphaDecayAnalyzer",
         "action": "new",
-        "notes": "Autocorrelation at [5min, 30min, 1hr, 4hr, 1d] lags, half-life tracking, crowding alert"
+        "notes": "Exponential decay fit via linearized OLS (numpy polyfit): ln(edge_ratio) = -lambda * t, half_life = ln(2)/lambda. Min 5 observations, positive-lambda guard."
+      },
+      {
+        "file": "src/sibyl/monitoring/alpha_decay.py",
+        "symbol": "_fit_half_life",
+        "action": "new",
+        "notes": "Standalone helper: timestamp delta computation, valid-mask filtering, numpy polyfit degree 1, sanity checks"
       },
       {
         "file": "src/sibyl/learning/model_tracker.py",
@@ -2145,7 +2201,7 @@
     "proposed_at": "2026-02-22T00:00:00+00:00",
     "evaluated_at": null,
     "implemented_at": "2026-02-23",
-    "implemented_in_session": "E5",
+    "implemented_in_session": "G8",
     "benchmark": null
   },
   "adverse-selection-cost": {
@@ -3061,5 +3117,154 @@
     "implemented_in_session": "F4",
     "benchmark": null,
     "session": "F4 (Event-driven calendar engine: EventCalendar + MacroSurpriseDetector + DirectionalStrategy wiring)"
+  },
+  "lascal-label-shift": {
+    "title": "LaSCal Label Shift Recalibration",
+    "category": "calibration",
+    "status": "implemented",
+    "priority": 3,
+    "effort": "low",
+    "ev_impact": "moderate",
+    "papers": [
+      {
+        "title": "Detecting and Correcting for Label Shift with Black Box Predictors",
+        "authors": "Lipton, Z., Wang, Y.-X. & Smola, A.",
+        "year": "2018",
+        "url": "https://arxiv.org/abs/1802.03916"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/learning/lascal.py",
+        "symbol": "LaSCalRecalibrator",
+        "action": "new",
+        "notes": "Bayesian label-shift recalibrator with EMA target prior estimation (~120 LOC)"
+      },
+      {
+        "file": "src/sibyl/trading/directional.py",
+        "symbol": "DirectionalStrategy.on_market_data",
+        "action": "extend",
+        "notes": "Apply recalibration in prediction path, update target prior from market prices"
+      },
+      {
+        "file": "src/sibyl/config/schema.py",
+        "symbol": "DirectionalStrategyConfig",
+        "action": "extend",
+        "notes": "use_lascal, lascal_source_prior, lascal_ema_alpha config fields"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "nfl",
+      "mlb",
+      "nhl",
+      "economics",
+      "weather"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-23T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": "2026-02-23",
+    "implemented_in_session": "G7",
+    "benchmark": null,
+    "session": "G7 (LaSCal label-shift recalibration: Bayesian prior adjustment for distribution shift)"
+  },
+  "crypto-sentiment-pipeline": {
+    "title": "Crypto Sentiment Pipeline",
+    "category": "feature_engineering",
+    "status": "implemented",
+    "priority": 3,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/crypto/data/sentiment_fetcher.py",
+        "symbol": "CryptoSentimentFetcher",
+        "action": "new",
+        "notes": "CryptoCompare Social Stats fetcher with SentimentSnapshot dataclass, graceful degradation, log-normalized social volume, Reddit activity sentiment proxy"
+      },
+      {
+        "file": "src/sibyl/trading/directional.py",
+        "symbol": "DirectionalStrategy._get_sentiment_scale",
+        "action": "extend",
+        "notes": "Sentiment contra-signal filter: scale Kelly by sentiment_contra_scale when social sentiment contradicts model direction, cached per cycle"
+      },
+      {
+        "file": "src/sibyl/config/schema.py",
+        "symbol": "DirectionalStrategyConfig",
+        "action": "extend",
+        "notes": "use_sentiment_filter + sentiment_contra_scale config fields"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-23T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": "2026-02-23",
+    "implemented_in_session": "G9",
+    "benchmark": null,
+    "session": "G9 (Crypto sentiment pipeline: CryptoCompare social fetcher + sentiment contra-signal Kelly filter)"
+  },
+  "websocket-streaming": {
+    "title": "WebSocket Streaming Integration",
+    "category": "execution",
+    "status": "implemented",
+    "priority": 2,
+    "effort": "moderate",
+    "ev_impact": "moderate",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "src/sibyl/execution/streaming_trader.py",
+        "symbol": "StreamingTrader",
+        "action": "new",
+        "notes": "Wraps LiveTrader with KalshiWebSocket for real-time ticker/fill data, exponential backoff reconnect, poll interval management"
+      },
+      {
+        "file": "src/sibyl/config/schema.py",
+        "symbol": "StreamingConfig",
+        "action": "new",
+        "notes": "WebSocket streaming config: enabled, poll_slowdown_factor, max_signals_per_second, subscribe_orderbook, reconnect settings"
+      },
+      {
+        "file": "src/sibyl/cli/factory.py",
+        "symbol": "create_streaming_trader",
+        "action": "new",
+        "notes": "Factory: creates LiveTrader + KalshiWebSocket + StreamingTrader wrapper"
+      },
+      {
+        "file": "src/sibyl/cli/__init__.py",
+        "symbol": "run",
+        "action": "extend",
+        "notes": "--streaming flag to enable WebSocket streaming mode"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "nfl",
+      "economics",
+      "mlb",
+      "nhl",
+      "weather"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-23T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": "2026-02-23",
+    "implemented_in_session": "G10",
+    "benchmark": null,
+    "session": "G10 (WebSocket streaming: StreamingTrader wrapper, dual-mode REST/WS, exponential backoff reconnect, poll interval management)"
   }
 }

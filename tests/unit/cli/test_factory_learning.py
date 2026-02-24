@@ -102,7 +102,7 @@ class TestRiskManagerDriftGateWiring:
         config = SibylConfig(risk=RiskConfig(bankroll_cents=10000))
         from sibyl.cli.factory import create_risk_manager
 
-        rm = create_risk_manager(config)
+        rm, _vpin = create_risk_manager(config)
         assert rm._drift_gate is None
 
     def test_drift_gate_passed_through(self):
@@ -115,5 +115,5 @@ class TestRiskManagerDriftGateWiring:
 
         detector = CalibrationDriftDetector()
         gate = DriftGate(detector=detector)
-        rm = create_risk_manager(config, drift_gate=gate)
+        rm, _vpin = create_risk_manager(config, drift_gate=gate)
         assert rm._drift_gate is gate

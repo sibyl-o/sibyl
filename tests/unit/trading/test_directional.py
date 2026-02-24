@@ -7,6 +7,7 @@ registry-based prediction routing.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from unittest.mock import MagicMock
 
 import pytest
@@ -1622,6 +1623,7 @@ class TestConformalIntervalIntegration:
         assert qty_conformal != qty_va
 
 
+
 class TestExpiryGammaScaling:
     """Tests for expiry gamma position scaling in DirectionalStrategy."""
 
@@ -1998,3 +2000,782 @@ class TestEventScaling:
         assert len(signals) == 1
         assert signals[0].side == Side.NO  # Selling YES = buying NO
         assert signals[0].quantity == 10
+
+
+# ============================================================
+# Stop-loss exit
+# ============================================================
+
+
+class TestStopLoss:
+    """Stop-loss exit when unrealized loss exceeds stop_loss_cents."""
+
+    def _make_strategy(self, **overrides):
+        defaults = dict(
+            min_edge_cents=5,
+            bankroll_cents=100_000,
+            use_meta_labeling=False,
+            kelly_fraction_cap=0.25,
+            enable_exits=True,
+            exit_edge_cents=0,
+            stop_loss_cents=8,
+        )
+        defaults.update(overrides)
+        config = DirectionalConfig(**defaults)
+        reg = MagicMock()
+        from sibyl.domains.base import ContractMetadata
+
+        reg.parse_contract.return_value = ContractMetadata(
+            domain="crypto", contract_type="price_above",
+            raw_id="KXBTC-260220-T95000",
+            extra={"asset": "BTC", "strike": 95000},
+        )
+        model = MagicMock()
+        reg.get_model_for_contract.return_value = model
+        reg.get_plugin.return_value = MagicMock(
+            get_prediction_context=MagicMock(return_value={}),
+        )
+        return DirectionalStrategy(config=config, registry=reg), model
+
+    def _md_and_ob(self, market_price: int = 50):
+        md = MarketData(
+            contract_id="KXBTC-260220-T95000",
+            last_price_cents=market_price,
+            yes_bid_cents=market_price - 1,
+            yes_ask_cents=market_price + 1,
+            volume_24h=100,
+            open_interest=0,
+        )
+        ob = OrderBook(
+            contract_id="KXBTC-260220-T95000",
+            yes_bids=[OrderBookLevel(price_cents=market_price - 1, quantity=50)],
+            yes_asks=[OrderBookLevel(price_cents=market_price + 1, quantity=50)],
+        )
+        return md, ob
+
+    async def test_stop_loss_triggers_exit_yes_position(self):
+        """YES position losing > stop_loss_cents triggers exit with metadata."""
+        strat, model = self._make_strategy(stop_loss_cents=8)
+        # Model still agrees with position direction (edge > 0), but price has dropped
+        # Entry at 60, market now at 50 → loss = 10 > 8 → stop-loss triggers
+        model.predict_full.return_value = {"probability": 0.55, "confidence": 0.7}
+        pos = Position(
+            contract_id="KXBTC-260220-T95000", side=Side.YES,
+            quantity=10, avg_entry_cents=60,
+        )
+        md, ob = self._md_and_ob(market_price=50)
+        signals = await strat.on_market_data(
+            "KXBTC-260220-T95000", md, ob, positions=[pos],
+        )
+        assert len(signals) == 1
+        sig = signals[0]
+        assert sig.side == Side.NO  # Selling YES = buying NO
+        assert sig.quantity == 10
+        assert sig.metadata["stop_loss"] is True
+        assert sig.metadata["loss_cents"] == 10
+
+    async def test_stop_loss_triggers_exit_no_position(self):
+        """NO position losing > stop_loss_cents triggers exit."""
+        strat, model = self._make_strategy(stop_loss_cents=8)
+        # NO position entry at 40 (100-60), market YES now at 70 → NO price = 30
+        # Loss = 40 - 30 = 10 > 8 → stop-loss triggers
+        # Model says 65% (edge positive, so normal edge-exit won't fire for NO holder)
+        model.predict_full.return_value = {"probability": 0.35, "confidence": 0.7}
+        pos = Position(
+            contract_id="KXBTC-260220-T95000", side=Side.NO,
+            quantity=10, avg_entry_cents=40,
+        )
+        md, ob = self._md_and_ob(market_price=70)
+        signals = await strat.on_market_data(
+            "KXBTC-260220-T95000", md, ob, positions=[pos],
+        )
+        assert len(signals) == 1
+        sig = signals[0]
+        assert sig.side == Side.YES  # Selling NO = buying YES
+        assert sig.quantity == 10
+        assert sig.metadata["stop_loss"] is True
+        assert sig.metadata["loss_cents"] == 10
+
+    async def test_stop_loss_disabled_by_default(self):
+        """stop_loss_cents=0 means no stop-loss check (huge loss doesn't trigger)."""
+        strat, model = self._make_strategy(stop_loss_cents=0)
+        # Entry at 80, market now at 50 → loss = 30, but stop-loss disabled
+        # Edge = 55 - 50 = 5 ≥ exit_edge_cents=0, so no edge-based exit either
+        model.predict_full.return_value = {"probability": 0.55, "confidence": 0.7}
+        pos = Position(
+            contract_id="KXBTC-260220-T95000", side=Side.YES,
+            quantity=10, avg_entry_cents=80,
+        )
+        md, ob = self._md_and_ob(market_price=50)
+        signals = await strat.on_market_data(
+            "KXBTC-260220-T95000", md, ob, positions=[pos],
+        )
+        # No stop-loss exit; may or may not generate entry depending on edge
+        # The key assertion: no signal has stop_loss metadata
+        for sig in signals:
+            assert sig.metadata.get("stop_loss") is not True
+
+    async def test_stop_loss_within_threshold_no_exit(self):
+        """Loss within threshold does NOT trigger stop-loss."""
+        strat, model = self._make_strategy(stop_loss_cents=8)
+        # Entry at 55, market at 50 → loss = 5, which is < 8 threshold
+        # Edge = 55 - 50 = 5 ≥ exit_edge_cents=0, so no edge-based exit either
+        model.predict_full.return_value = {"probability": 0.55, "confidence": 0.7}
+        pos = Position(
+            contract_id="KXBTC-260220-T95000", side=Side.YES,
+            quantity=10, avg_entry_cents=55,
+        )
+        md, ob = self._md_and_ob(market_price=50)
+        signals = await strat.on_market_data(
+            "KXBTC-260220-T95000", md, ob, positions=[pos],
+        )
+        # No stop-loss exit
+        for sig in signals:
+            assert sig.metadata.get("stop_loss") is not True
+
+    async def test_stop_loss_no_avg_entry_no_exit(self):
+        """If avg_entry_cents is 0, stop-loss is skipped."""
+        strat, model = self._make_strategy(stop_loss_cents=8)
+        # avg_entry_cents=0 (unknown entry price) → stop-loss should skip
+        model.predict_full.return_value = {"probability": 0.55, "confidence": 0.7}
+        pos = Position(
+            contract_id="KXBTC-260220-T95000", side=Side.YES,
+            quantity=10, avg_entry_cents=0,
+        )
+        md, ob = self._md_and_ob(market_price=50)
+        signals = await strat.on_market_data(
+            "KXBTC-260220-T95000", md, ob, positions=[pos],
+        )
+        # No stop-loss exit
+        for sig in signals:
+            assert sig.metadata.get("stop_loss") is not True
+
+
+# ============================================================
+# Partial exits (graduated position scaling)
+# ============================================================
+
+
+class TestPartialExits:
+    """Partial exit when edge erodes below partial threshold but above full exit."""
+
+    def _make_strategy(self, **overrides):
+        defaults = dict(
+            min_edge_cents=5,
+            bankroll_cents=100_000,
+            use_meta_labeling=False,
+            kelly_fraction_cap=0.25,
+            enable_exits=True,
+            exit_edge_cents=0,
+            partial_exit_enabled=True,
+            partial_exit_edge_cents=5,
+        )
+        defaults.update(overrides)
+        config = DirectionalConfig(**defaults)
+        reg = MagicMock()
+        from sibyl.domains.base import ContractMetadata
+
+        reg.parse_contract.return_value = ContractMetadata(
+            domain="crypto", contract_type="price_above",
+            raw_id="KXBTC-260220-T95000",
+            extra={"asset": "BTC", "strike": 95000},
+        )
+        model = MagicMock()
+        reg.get_model_for_contract.return_value = model
+        reg.get_plugin.return_value = MagicMock(
+            get_prediction_context=MagicMock(return_value={}),
+        )
+        return DirectionalStrategy(config=config, registry=reg), model
+
+    def _md_and_ob(self, market_price: int = 50):
+        md = MarketData(
+            contract_id="KXBTC-260220-T95000",
+            last_price_cents=market_price,
+            yes_bid_cents=market_price - 1,
+            yes_ask_cents=market_price + 1,
+            volume_24h=100,
+            open_interest=0,
+        )
+        ob = OrderBook(
+            contract_id="KXBTC-260220-T95000",
+            yes_bids=[OrderBookLevel(price_cents=market_price - 1, quantity=50)],
+            yes_asks=[OrderBookLevel(price_cents=market_price + 1, quantity=50)],
+        )
+        return md, ob
+
+    async def test_partial_exit_fires_in_edge_zone(self):
+        """YES position with edge between partial (5) and full (0) exits 50%."""
+        strat, model = self._make_strategy(
+            exit_edge_cents=0, partial_exit_edge_cents=5,
+        )
+        # Model says 53% → edge = 53 - 50 = 3, which is > 0 (no full exit)
+        # but <= 5 (partial exit fires)
+        model.predict_full.return_value = {"probability": 0.53, "confidence": 0.7}
+        pos = Position(
+            contract_id="KXBTC-260220-T95000", side=Side.YES,
+            quantity=10, avg_entry_cents=50,
+        )
+        md, ob = self._md_and_ob(market_price=50)
+        signals = await strat.on_market_data(
+            "KXBTC-260220-T95000", md, ob, positions=[pos],
+        )
+        assert len(signals) == 1
+        sig = signals[0]
+        assert sig.side == Side.NO  # Selling YES = buying NO
+        assert sig.quantity == 5  # 50% of 10
+        assert sig.metadata["partial_exit"] is True
+        assert sig.metadata["partial_qty"] == 5
+        assert sig.metadata["remaining_qty"] == 5
+
+    async def test_partial_exit_no_position(self):
+        """NO position in the partial zone exits 50%."""
+        strat, model = self._make_strategy(
+            exit_edge_cents=0, partial_exit_edge_cents=5,
+        )
+        # We hold NO. Model says 47% → edge = 47 - 50 = -3
+        # Inverted (relevant) edge for NO = -(-3) = 3, which is > 0 but <= 5
+        model.predict_full.return_value = {"probability": 0.47, "confidence": 0.7}
+        pos = Position(
+            contract_id="KXBTC-260220-T95000", side=Side.NO,
+            quantity=10, avg_entry_cents=50,
+        )
+        md, ob = self._md_and_ob(market_price=50)
+        signals = await strat.on_market_data(
+            "KXBTC-260220-T95000", md, ob, positions=[pos],
+        )
+        assert len(signals) == 1
+        sig = signals[0]
+        assert sig.side == Side.YES  # Selling NO = buying YES
+        assert sig.quantity == 5  # 50% of 10
+        assert sig.metadata["partial_exit"] is True
+
+    async def test_partial_exit_disabled_no_effect(self):
+        """partial_exit_enabled=False means no partial exit."""
+        strat, model = self._make_strategy(
+            exit_edge_cents=0, partial_exit_enabled=False,
+            partial_exit_edge_cents=5,
+        )
+        # Edge of 3 is in the partial zone but feature is disabled
+        model.predict_full.return_value = {"probability": 0.53, "confidence": 0.7}
+        pos = Position(
+            contract_id="KXBTC-260220-T95000", side=Side.YES,
+            quantity=10, avg_entry_cents=50,
+        )
+        md, ob = self._md_and_ob(market_price=50)
+        signals = await strat.on_market_data(
+            "KXBTC-260220-T95000", md, ob, positions=[pos],
+        )
+        # No partial exit signal — edge is still positive so no full exit either
+        for sig in signals:
+            assert sig.metadata.get("partial_exit") is not True
+
+    async def test_partial_exit_only_fires_once(self):
+        """Same contract can only trigger partial exit once."""
+        strat, model = self._make_strategy(
+            exit_edge_cents=0, partial_exit_edge_cents=5,
+        )
+        model.predict_full.return_value = {"probability": 0.53, "confidence": 0.7}
+        pos = Position(
+            contract_id="KXBTC-260220-T95000", side=Side.YES,
+            quantity=10, avg_entry_cents=50,
+        )
+        md, ob = self._md_and_ob(market_price=50)
+
+        # First call: partial exit fires
+        signals1 = await strat.on_market_data(
+            "KXBTC-260220-T95000", md, ob, positions=[pos],
+        )
+        assert len(signals1) == 1
+        assert signals1[0].metadata.get("partial_exit") is True
+
+        # Second call with same conditions: partial exit does NOT fire again
+        # (Simulate that 5 were sold, now holding 5)
+        pos2 = Position(
+            contract_id="KXBTC-260220-T95000", side=Side.YES,
+            quantity=5, avg_entry_cents=50,
+        )
+        signals2 = await strat.on_market_data(
+            "KXBTC-260220-T95000", md, ob, positions=[pos2],
+        )
+        # No partial exit; edge is still positive so no full exit either
+        for sig in signals2:
+            assert sig.metadata.get("partial_exit") is not True
+
+    async def test_partial_exit_cleared_on_full_exit(self):
+        """After a full exit, the contract is eligible for partial exit again."""
+        strat, model = self._make_strategy(
+            exit_edge_cents=0, partial_exit_edge_cents=5,
+        )
+        # First: trigger partial exit (edge=3, in zone 0..5)
+        model.predict_full.return_value = {"probability": 0.53, "confidence": 0.7}
+        pos = Position(
+            contract_id="KXBTC-260220-T95000", side=Side.YES,
+            quantity=10, avg_entry_cents=50,
+        )
+        md, ob = self._md_and_ob(market_price=50)
+        signals1 = await strat.on_market_data(
+            "KXBTC-260220-T95000", md, ob, positions=[pos],
+        )
+        assert len(signals1) == 1
+        assert signals1[0].metadata.get("partial_exit") is True
+        assert "KXBTC-260220-T95000" in strat._partial_exits
+
+        # Second: trigger full exit (edge drops to 0)
+        model.predict_full.return_value = {"probability": 0.50, "confidence": 0.7}
+        strat._prediction_cache.clear()  # Clear cache so new mock value is used
+        pos2 = Position(
+            contract_id="KXBTC-260220-T95000", side=Side.YES,
+            quantity=5, avg_entry_cents=50,
+        )
+        signals2 = await strat.on_market_data(
+            "KXBTC-260220-T95000", md, ob, positions=[pos2],
+        )
+        assert len(signals2) == 1
+        assert signals2[0].metadata.get("partial_exit") is not True
+        # Partial tracking should be cleared
+        assert "KXBTC-260220-T95000" not in strat._partial_exits
+
+        # Third: re-enter and trigger partial exit again
+        model.predict_full.return_value = {"probability": 0.53, "confidence": 0.7}
+        strat._prediction_cache.clear()  # Clear cache so new mock value is used
+        pos3 = Position(
+            contract_id="KXBTC-260220-T95000", side=Side.YES,
+            quantity=10, avg_entry_cents=50,
+        )
+        signals3 = await strat.on_market_data(
+            "KXBTC-260220-T95000", md, ob, positions=[pos3],
+        )
+        assert len(signals3) == 1
+        assert signals3[0].metadata.get("partial_exit") is True
+
+    async def test_partial_exit_single_contract_no_split(self):
+        """Position of quantity=1 does NOT partial exit (can't split 1 contract)."""
+        strat, model = self._make_strategy(
+            exit_edge_cents=0, partial_exit_edge_cents=5,
+        )
+        model.predict_full.return_value = {"probability": 0.53, "confidence": 0.7}
+        pos = Position(
+            contract_id="KXBTC-260220-T95000", side=Side.YES,
+            quantity=1, avg_entry_cents=50,
+        )
+        md, ob = self._md_and_ob(market_price=50)
+        signals = await strat.on_market_data(
+            "KXBTC-260220-T95000", md, ob, positions=[pos],
+        )
+        # No partial exit for quantity=1
+        for sig in signals:
+            assert sig.metadata.get("partial_exit") is not True
+
+
+# ============================================================
+# Dynamic exit thresholds (time-decay exits)
+# ============================================================
+
+
+class TestDynamicExitThresholds:
+    """Dynamic exit threshold ramps up near contract expiry."""
+
+    def _make_strategy(self, **overrides):
+        defaults = dict(
+            min_edge_cents=5,
+            bankroll_cents=100_000,
+            use_meta_labeling=False,
+            kelly_fraction_cap=0.25,
+            enable_exits=True,
+            exit_edge_cents=0,
+            dynamic_exit_enabled=True,
+            dynamic_exit_ramp_hours=24.0,
+        )
+        defaults.update(overrides)
+        config = DirectionalConfig(**defaults)
+        reg = MagicMock()
+        from sibyl.domains.base import ContractMetadata
+
+        reg.parse_contract.return_value = ContractMetadata(
+            domain="crypto", contract_type="price_above",
+            raw_id="KXBTC-260220-T95000",
+            extra={"asset": "BTC", "strike": 95000},
+        )
+        model = MagicMock()
+        reg.get_model_for_contract.return_value = model
+        reg.get_plugin.return_value = MagicMock(
+            get_prediction_context=MagicMock(return_value={}),
+        )
+        return DirectionalStrategy(config=config, registry=reg), model
+
+    def _md_and_ob(self, market_price: int = 50, expiration=None):
+        md = MarketData(
+            contract_id="KXBTC-260220-T95000",
+            last_price_cents=market_price,
+            yes_bid_cents=market_price - 1,
+            yes_ask_cents=market_price + 1,
+            volume_24h=100,
+            open_interest=0,
+            expiration=expiration,
+        )
+        ob = OrderBook(
+            contract_id="KXBTC-260220-T95000",
+            yes_bids=[OrderBookLevel(price_cents=market_price - 1, quantity=50)],
+            yes_asks=[OrderBookLevel(price_cents=market_price + 1, quantity=50)],
+        )
+        return md, ob
+
+    async def test_dynamic_exit_raises_threshold_near_expiry(self):
+        """Within ramp window (12h left of 24h), exit threshold increases.
+
+        exit_edge_cents=0, min_edge_cents=5, 12h left → ramp_pct=0.5
+        threshold = 0 + round((5 - 0) * 0.5) = 2
+        YES position with edge=2 (at threshold) → triggers full exit.
+        """
+
+        strat, model = self._make_strategy(
+            exit_edge_cents=0, min_edge_cents=5,
+            dynamic_exit_enabled=True, dynamic_exit_ramp_hours=24.0,
+        )
+        # Model 52%, market 50 → edge = 2. With dynamic threshold of ~2, exit fires.
+        model.predict_full.return_value = {"probability": 0.52, "confidence": 0.7}
+        pos = Position(
+            contract_id="KXBTC-260220-T95000", side=Side.YES,
+            quantity=10, avg_entry_cents=50,
+        )
+        expiry = datetime.now(UTC) + timedelta(hours=12)
+        md, ob = self._md_and_ob(market_price=50, expiration=expiry)
+        signals = await strat.on_market_data(
+            "KXBTC-260220-T95000", md, ob, positions=[pos],
+        )
+        assert len(signals) == 1
+        sig = signals[0]
+        assert sig.side == Side.NO  # Selling YES
+        assert sig.quantity == 10
+
+    async def test_dynamic_exit_no_effect_far_from_expiry(self):
+        """Beyond ramp window (48h to expiry, ramp=24h), normal exit_edge_cents applies.
+
+        exit_edge_cents=0, 48h left → threshold stays at 0.
+        YES position with edge=2 should NOT trigger exit.
+        """
+
+        strat, model = self._make_strategy(
+            exit_edge_cents=0, min_edge_cents=5,
+            dynamic_exit_enabled=True, dynamic_exit_ramp_hours=24.0,
+        )
+        model.predict_full.return_value = {"probability": 0.52, "confidence": 0.7}
+        pos = Position(
+            contract_id="KXBTC-260220-T95000", side=Side.YES,
+            quantity=10, avg_entry_cents=50,
+        )
+        expiry = datetime.now(UTC) + timedelta(hours=48)
+        md, ob = self._md_and_ob(market_price=50, expiration=expiry)
+        signals = await strat.on_market_data(
+            "KXBTC-260220-T95000", md, ob, positions=[pos],
+        )
+        # Edge=2 > exit_edge_cents=0, no exit. May produce entry (but unlikely
+        # since edge=2 < min_edge=5). No exit signal either way.
+        for sig in signals:
+            # Ensure no exit signal was generated (exit would be Side.NO for YES position)
+            if sig.side == Side.NO and sig.quantity == 10:
+                pytest.fail("Should not exit far from expiry with edge=2")
+
+    async def test_dynamic_exit_disabled_uses_static(self):
+        """dynamic_exit_enabled=False uses static exit_edge_cents threshold."""
+
+        strat, model = self._make_strategy(
+            exit_edge_cents=0, min_edge_cents=5,
+            dynamic_exit_enabled=False, dynamic_exit_ramp_hours=24.0,
+        )
+        # Edge=2, even though 12h from expiry, should NOT exit because
+        # dynamic exit is disabled and static threshold is 0
+        model.predict_full.return_value = {"probability": 0.52, "confidence": 0.7}
+        pos = Position(
+            contract_id="KXBTC-260220-T95000", side=Side.YES,
+            quantity=10, avg_entry_cents=50,
+        )
+        expiry = datetime.now(UTC) + timedelta(hours=12)
+        md, ob = self._md_and_ob(market_price=50, expiration=expiry)
+        signals = await strat.on_market_data(
+            "KXBTC-260220-T95000", md, ob, positions=[pos],
+        )
+        for sig in signals:
+            if sig.side == Side.NO and sig.quantity == 10:
+                pytest.fail("Should not exit with dynamic exit disabled and edge=2 > 0")
+
+    async def test_dynamic_exit_no_expiration_uses_static(self):
+        """MarketData with no expiration uses static exit_edge_cents."""
+        strat, model = self._make_strategy(
+            exit_edge_cents=0, min_edge_cents=5,
+            dynamic_exit_enabled=True, dynamic_exit_ramp_hours=24.0,
+        )
+        # Edge=2, no expiration → static threshold (0), no exit
+        model.predict_full.return_value = {"probability": 0.52, "confidence": 0.7}
+        pos = Position(
+            contract_id="KXBTC-260220-T95000", side=Side.YES,
+            quantity=10, avg_entry_cents=50,
+        )
+        md, ob = self._md_and_ob(market_price=50, expiration=None)
+        signals = await strat.on_market_data(
+            "KXBTC-260220-T95000", md, ob, positions=[pos],
+        )
+        for sig in signals:
+            if sig.side == Side.NO and sig.quantity == 10:
+                pytest.fail("Should not exit with no expiration and edge=2 > 0")
+
+    async def test_dynamic_exit_at_zero_hours_uses_max(self):
+        """At T=0 (past expiry), threshold equals min_edge_cents (maximum urgency).
+
+        exit_edge_cents=0, min_edge_cents=5, hours_left<=0 → threshold=5.
+        YES position with edge=4 (< 5) → triggers exit.
+        """
+
+        strat, model = self._make_strategy(
+            exit_edge_cents=0, min_edge_cents=5,
+            dynamic_exit_enabled=True, dynamic_exit_ramp_hours=24.0,
+        )
+        # Model 54%, market 50 → edge = 4, which is < min_edge_cents=5
+        model.predict_full.return_value = {"probability": 0.54, "confidence": 0.7}
+        pos = Position(
+            contract_id="KXBTC-260220-T95000", side=Side.YES,
+            quantity=10, avg_entry_cents=50,
+        )
+        # Expiry in the past
+        expiry = datetime.now(UTC) - timedelta(minutes=5)
+        md, ob = self._md_and_ob(market_price=50, expiration=expiry)
+        signals = await strat.on_market_data(
+            "KXBTC-260220-T95000", md, ob, positions=[pos],
+        )
+        assert len(signals) == 1
+        sig = signals[0]
+        assert sig.side == Side.NO  # Selling YES
+        assert sig.quantity == 10
+
+
+# ============================================================
+# Sentiment contra-signal filter (G9)
+# ============================================================
+
+
+class TestSentimentFilter:
+    """Tests for sentiment contra-signal filter in DirectionalStrategy."""
+
+    def _make_strategy(self, **overrides):
+        """Create a DirectionalStrategy with a mock registry, sentiment enabled."""
+        from sibyl.domains.base import ContractMetadata
+
+        registry = MagicMock()
+        registry.parse_contract.return_value = ContractMetadata(
+            domain="crypto",
+            contract_type="binary",
+            raw_id="KXBTC-260220-T95000",
+            extra={"asset": "BTC"},
+        )
+        model = MagicMock()
+        model.predict_full.return_value = {
+            "probability": 0.70,
+            "confidence": 0.8,
+            "asset": "BTC",
+        }
+        registry.get_model_for_contract.return_value = model
+        registry.get_plugin.return_value = None
+
+        defaults = dict(
+            min_edge_cents=5,
+            bankroll_cents=100_000,
+            use_meta_labeling=False,
+            kelly_fraction_cap=0.25,
+            use_sentiment_filter=True,
+            sentiment_contra_scale=0.5,
+            maker_enabled=False,
+        )
+        defaults.update(overrides)
+        config = DirectionalConfig(**defaults)
+        strategy = DirectionalStrategy(config=config, registry=registry)
+        return strategy, registry
+
+    def _md_and_ob(self, market_price: int = 50):
+        """Create MarketData + OrderBook at a given price."""
+        md = MarketData(
+            contract_id="KXBTC-260220-T95000",
+            last_price_cents=market_price,
+            yes_bid_cents=market_price - 1,
+            yes_ask_cents=market_price + 1,
+            volume_24h=100,
+            open_interest=0,
+        )
+        ob = OrderBook(
+            contract_id="KXBTC-260220-T95000",
+            yes_bids=[OrderBookLevel(price_cents=market_price - 1, quantity=50)],
+            yes_asks=[OrderBookLevel(price_cents=market_price + 1, quantity=50)],
+        )
+        return md, ob
+
+    async def test_sentiment_filter_disabled_no_effect(self):
+        """When use_sentiment_filter=False, no sentiment scaling applied."""
+        strategy, registry = self._make_strategy(use_sentiment_filter=False)
+        md, ob = self._md_and_ob(market_price=50)
+
+        # Model 70%, market 50% -> 20 cent edge -> YES signal
+        signals = await strategy.on_market_data("KXBTC-260220-T95000", md, ob)
+        assert len(signals) == 1
+        # No sentiment_scale in metadata
+        assert "sentiment_scale" not in signals[0].metadata
+
+    async def test_sentiment_contra_scales_kelly(self):
+        """Bearish sentiment + YES signal -> quantity scaled down by contra_scale."""
+        strategy, registry = self._make_strategy(sentiment_contra_scale=0.5)
+
+        # Inject a mock sentiment fetcher that returns bearish sentiment
+        from sibyl.domains.crypto.data.sentiment_fetcher import SentimentSnapshot
+
+        mock_fetcher = MagicMock()
+        mock_fetcher.fetch.return_value = SentimentSnapshot(
+            social_volume=0.5,
+            reddit_subscribers=5000,
+            reddit_active_users=10,  # Low activity -> bearish
+            twitter_followers=50000,
+            overall_sentiment=-0.5,  # Bearish
+        )
+        strategy._sentiment_fetcher = mock_fetcher
+
+        md, ob = self._md_and_ob(market_price=50)
+
+        # First call WITHOUT sentiment to get baseline quantity
+        strategy_baseline, _ = self._make_strategy(use_sentiment_filter=False)
+        baseline_signals = await strategy_baseline.on_market_data(
+            "KXBTC-260220-T95000", md, ob,
+        )
+        assert len(baseline_signals) == 1
+        baseline_qty = baseline_signals[0].quantity
+
+        # Now call WITH sentiment contra-filter
+        signals = await strategy.on_market_data("KXBTC-260220-T95000", md, ob)
+        assert len(signals) == 1
+        sig = signals[0]
+        assert sig.side == Side.YES  # Model says YES (70% > 50%)
+
+        # Quantity should be scaled down (approx baseline * 0.5, rounded)
+        expected_qty = max(1, round(baseline_qty * 0.5))
+        assert sig.quantity == expected_qty
+        assert sig.metadata["sentiment_scale"] == 0.5
+
+    async def test_sentiment_agrees_no_scaling(self):
+        """Bullish sentiment + YES signal -> no quantity scaling (1.0x)."""
+        strategy, registry = self._make_strategy(sentiment_contra_scale=0.5)
+
+        from sibyl.domains.crypto.data.sentiment_fetcher import SentimentSnapshot
+
+        mock_fetcher = MagicMock()
+        mock_fetcher.fetch.return_value = SentimentSnapshot(
+            social_volume=0.5,
+            reddit_subscribers=1000,
+            reddit_active_users=100,  # High activity
+            twitter_followers=50000,
+            overall_sentiment=0.7,  # Bullish
+        )
+        strategy._sentiment_fetcher = mock_fetcher
+
+        md, ob = self._md_and_ob(market_price=50)
+        signals = await strategy.on_market_data("KXBTC-260220-T95000", md, ob)
+        assert len(signals) == 1
+        sig = signals[0]
+        assert sig.side == Side.YES
+        assert sig.metadata["sentiment_scale"] == 1.0
+        # No pre_sentiment_qty because no scaling happened
+        assert "pre_sentiment_qty" not in sig.metadata
+
+    async def test_sentiment_default_snapshot_no_penalty(self):
+        """Default (all-zeros) sentiment snapshot -> no scaling."""
+        strategy, registry = self._make_strategy(sentiment_contra_scale=0.5)
+
+        from sibyl.domains.crypto.data.sentiment_fetcher import SentimentSnapshot
+
+        mock_fetcher = MagicMock()
+        mock_fetcher.fetch.return_value = SentimentSnapshot()  # All defaults
+        strategy._sentiment_fetcher = mock_fetcher
+
+        md, ob = self._md_and_ob(market_price=50)
+        signals = await strategy.on_market_data("KXBTC-260220-T95000", md, ob)
+        assert len(signals) == 1
+        assert signals[0].metadata["sentiment_scale"] == 1.0
+
+    async def test_sentiment_neutral_no_penalty(self):
+        """Neutral sentiment (overall_sentiment=0.0) -> no scaling."""
+        strategy, registry = self._make_strategy(sentiment_contra_scale=0.5)
+
+        from sibyl.domains.crypto.data.sentiment_fetcher import SentimentSnapshot
+
+        mock_fetcher = MagicMock()
+        mock_fetcher.fetch.return_value = SentimentSnapshot(
+            social_volume=0.5,
+            reddit_subscribers=5000,
+            reddit_active_users=100,
+            twitter_followers=50000,
+            overall_sentiment=0.0,  # Neutral
+        )
+        strategy._sentiment_fetcher = mock_fetcher
+
+        md, ob = self._md_and_ob(market_price=50)
+        signals = await strategy.on_market_data("KXBTC-260220-T95000", md, ob)
+        assert len(signals) == 1
+        assert signals[0].metadata["sentiment_scale"] == 1.0
+
+    async def test_sentiment_cached_per_cycle(self):
+        """Sentiment is fetched once per asset per cycle, not per contract."""
+        strategy, registry = self._make_strategy(sentiment_contra_scale=0.5)
+
+        from sibyl.domains.crypto.data.sentiment_fetcher import SentimentSnapshot
+
+        mock_fetcher = MagicMock()
+        mock_fetcher.fetch.return_value = SentimentSnapshot(
+            social_volume=0.5,
+            overall_sentiment=0.3,
+            reddit_subscribers=1000,
+            reddit_active_users=50,
+        )
+        strategy._sentiment_fetcher = mock_fetcher
+
+        md, ob = self._md_and_ob(market_price=50)
+        await strategy.on_market_data("KXBTC-260220-T95000", md, ob)
+
+        # Clear cooldown for second call
+        strategy._last_signal_time.clear()
+        strategy._prediction_cache.clear()
+
+        await strategy.on_market_data("KXBTC-260220-T95000", md, ob)
+
+        # Should have fetched only once (cached for the cycle)
+        assert mock_fetcher.fetch.call_count == 1
+
+    async def test_sentiment_cache_cleared_on_cycle_start(self):
+        """on_cycle_start clears the sentiment cache."""
+        strategy, _ = self._make_strategy()
+        strategy._sentiment_cache["BTC"] = "cached_value"
+        await strategy.on_cycle_start()
+        assert len(strategy._sentiment_cache) == 0
+
+    async def test_no_side_contra_with_bullish_sentiment(self):
+        """Bullish sentiment + NO signal -> scales down (contra)."""
+        strategy, registry = self._make_strategy(sentiment_contra_scale=0.5)
+
+        # Model says price should be 30% -> market at 50% -> 20 cent NO edge
+        registry.get_model_for_contract.return_value.predict_full.return_value = {
+            "probability": 0.30,
+            "confidence": 0.8,
+            "asset": "BTC",
+        }
+
+        from sibyl.domains.crypto.data.sentiment_fetcher import SentimentSnapshot
+
+        mock_fetcher = MagicMock()
+        mock_fetcher.fetch.return_value = SentimentSnapshot(
+            social_volume=0.5,
+            reddit_subscribers=1000,
+            reddit_active_users=100,
+            twitter_followers=50000,
+            overall_sentiment=0.7,  # Bullish -> contradicts NO signal
+        )
+        strategy._sentiment_fetcher = mock_fetcher
+
+        md, ob = self._md_and_ob(market_price=50)
+        signals = await strategy.on_market_data("KXBTC-260220-T95000", md, ob)
+        assert len(signals) == 1
+        assert signals[0].side == Side.NO
+        assert signals[0].metadata["sentiment_scale"] == 0.5

@@ -271,10 +271,82 @@ def create_domain_registry(
     return registry
 
 
+def _create_mean_reversion_strategy(config: SibylConfig) -> TradingStrategy:
+    """Create a MeanReversionStrategy from config.
+
+    Shared helper used by both the standalone ``mean_reversion`` path and
+    the auto-wrap ensemble path, eliminating config-mapping duplication.
+    """
+    from sibyl.trading.mean_reversion import MeanReversionConfig, MeanReversionStrategy
+
+    mr_cfg = config.strategies.mean_reversion
+    return MeanReversionStrategy(
+        config=MeanReversionConfig(
+            entry_z_threshold=mr_cfg.entry_z_threshold,
+            exit_z_threshold=mr_cfg.exit_z_threshold,
+            lookback_window=mr_cfg.lookback_window,
+            velocity_lookback=mr_cfg.velocity_lookback,
+            min_observations=mr_cfg.min_observations,
+            min_days_to_expiry=mr_cfg.min_days_to_expiry,
+            reversion_confidence=mr_cfg.reversion_confidence,
+            kelly_fraction_cap=mr_cfg.kelly_fraction_cap,
+            max_contracts_per_signal=mr_cfg.max_contracts_per_signal,
+            cooldown_seconds=mr_cfg.cooldown_seconds,
+            bankroll_cents=config.risk.bankroll_cents,
+        ),
+    )
+
+
+def _wrap_with_mean_reversion(
+    directional: TradingStrategy,
+    config: SibylConfig,
+) -> TradingStrategy:
+    """Wrap a DirectionalStrategy with a MeanReversionStrategy in an ensemble.
+
+    When both ``[strategy.directional]`` and ``[strategy.mean_reversion]``
+    are enabled, this creates a ``SignalEnsembleStrategy`` that runs both
+    strategies on every market data event.  This doubles signal diversity:
+    directional captures ML-predicted edge while mean-reversion captures
+    Bollinger-band dislocations.
+
+    Uses ``min_agreement=0.4`` so that a single strategy's signal (50%
+    agreement with 2 strategies) passes the ``> min_agreement`` filter.
+    Sets ``require_unanimous_edge=False`` since mean-reversion signals
+    use a different edge model than directional.
+
+    Args:
+        directional: The already-constructed DirectionalStrategy.
+        config: Sibyl configuration (used for mean-reversion params).
+
+    Returns:
+        A SignalEnsembleStrategy wrapping both strategies.
+    """
+    from sibyl.trading.signal_ensemble import EnsembleConfig, SignalEnsembleStrategy
+
+    mr_strategy = _create_mean_reversion_strategy(config)
+
+    ensemble = SignalEnsembleStrategy(
+        strategies=[directional, mr_strategy],
+        config=EnsembleConfig(
+            min_agreement=0.4,
+            combination_method="confidence_weighted",
+            require_unanimous_edge=False,
+        ),
+    )
+
+    logger.info(
+        "Wrapped directional + mean_reversion in SignalEnsembleStrategy "
+        "(min_agreement=0.4, require_unanimous_edge=False)",
+    )
+    return ensemble
+
+
 def create_strategy(
     name: str,
     config: SibylConfig,
     registry: DomainRegistry | None = None,
+    *,
+    _skip_ensemble_wrap: bool = False,
 ) -> TradingStrategy:
     """Create a trading strategy from config.
 
@@ -282,6 +354,8 @@ def create_strategy(
         name: Strategy name ("directional", "market_maker", "arbitrage", "stat_arb").
         config: Sibyl configuration.
         registry: DomainRegistry for contract routing (required for directional/hybrid).
+        _skip_ensemble_wrap: Internal flag to prevent nested ensemble wrapping
+            when called recursively from the ``ensemble`` path.
 
     Returns:
         A TradingStrategy instance.
@@ -334,6 +408,11 @@ def create_strategy(
             portfolio_kelly_cap=strat_cfg.portfolio_kelly_cap,
             cross_group_correlation=strat_cfg.cross_group_correlation,
             vol_target=strat_cfg.vol_target,
+            stop_loss_cents=strat_cfg.stop_loss_cents,
+            partial_exit_enabled=strat_cfg.partial_exit_enabled,
+            partial_exit_edge_cents=strat_cfg.partial_exit_edge_cents,
+            dynamic_exit_enabled=strat_cfg.dynamic_exit_enabled,
+            dynamic_exit_ramp_hours=strat_cfg.dynamic_exit_ramp_hours,
             cost_model=cost_model,
             # Base strategy fields
             min_confidence=strat_cfg.min_confidence,
@@ -393,6 +472,18 @@ def create_strategy(
             event_cooldown_hours=strat_cfg.event_cooldown_hours,
             event_approach_boost=strat_cfg.event_approach_boost,
             event_approach_hours=strat_cfg.event_approach_hours,
+            # CUSUM structural break detection
+            use_cusum=strat_cfg.use_cusum,
+            cusum_threshold=strat_cfg.cusum_threshold,
+            cusum_drift=strat_cfg.cusum_drift,
+            cusum_cooldown_seconds=strat_cfg.cusum_cooldown_seconds,
+            # LaSCal label-shift recalibration
+            use_lascal=strat_cfg.use_lascal,
+            lascal_source_prior=strat_cfg.lascal_source_prior,
+            lascal_ema_alpha=strat_cfg.lascal_ema_alpha,
+            # Sentiment contra-signal filter
+            use_sentiment_filter=strat_cfg.use_sentiment_filter,
+            sentiment_contra_scale=strat_cfg.sentiment_contra_scale,
         )
 
         # Create Black-Litterman allocator if enabled
@@ -441,10 +532,19 @@ def create_strategy(
                         )
                         break
 
-        return DirectionalStrategy(
+        directional = DirectionalStrategy(
             config=dc, registry=registry, allocator=allocator,
             event_calendar=event_calendar, meta_classifier=meta_classifier,
         )
+
+        # Auto-wrap: when mean_reversion is also enabled, combine both
+        # strategies in a SignalEnsembleStrategy for signal diversity.
+        # Skip when called from the explicit "ensemble" path to prevent nesting.
+        mr_cfg = config.strategies.mean_reversion
+        if mr_cfg.enabled and not _skip_ensemble_wrap:
+            directional = _wrap_with_mean_reversion(directional, config)
+
+        return directional
 
     if name == "market_maker":
         from sibyl.trading.market_maker import MarketMaker, MarketMakerConfig
@@ -517,30 +617,17 @@ def create_strategy(
         return LongshotFaderStrategy(config=lf_cfg)
 
     if name == "mean_reversion":
-        from sibyl.trading.mean_reversion import MeanReversionConfig, MeanReversionStrategy
-
-        mr_cfg = config.strategies.mean_reversion
-        mr_config = MeanReversionConfig(
-            entry_z_threshold=mr_cfg.entry_z_threshold,
-            exit_z_threshold=mr_cfg.exit_z_threshold,
-            lookback_window=mr_cfg.lookback_window,
-            velocity_lookback=mr_cfg.velocity_lookback,
-            min_observations=mr_cfg.min_observations,
-            min_days_to_expiry=mr_cfg.min_days_to_expiry,
-            reversion_confidence=mr_cfg.reversion_confidence,
-            kelly_fraction_cap=mr_cfg.kelly_fraction_cap,
-            max_contracts_per_signal=mr_cfg.max_contracts_per_signal,
-            cooldown_seconds=mr_cfg.cooldown_seconds,
-            bankroll_cents=config.risk.bankroll_cents,
-        )
-        return MeanReversionStrategy(config=mr_config)
+        return _create_mean_reversion_strategy(config)
 
     if name == "ensemble":
         from sibyl.trading.signal_ensemble import EnsembleConfig, SignalEnsembleStrategy
 
         ens_cfg = config.strategies.ensemble
         child_strategies = [
-            create_strategy(child_name, config, registry=registry)
+            create_strategy(
+                child_name, config, registry=registry,
+                _skip_ensemble_wrap=True,
+            )
             for child_name in ens_cfg.strategies
         ]
         return SignalEnsembleStrategy(
@@ -568,7 +655,7 @@ def create_risk_manager(
     pca_feature_names: list[str] | None = None,
     autoencoder_detector: Any | None = None,
     autoencoder_feature_names: list[str] | None = None,
-) -> RiskManager:
+) -> tuple[RiskManager, Any]:
     """Create a risk manager from config.
 
     Args:
@@ -582,7 +669,7 @@ def create_risk_manager(
         autoencoder_feature_names: Feature names for autoencoder drift detection.
 
     Returns:
-        A configured RiskManager.
+        Tuple of (RiskManager, VPINEstimator | None).
     """
     risk = config.risk
     # Per-contract position limit: use explicit config or default to
@@ -591,6 +678,25 @@ def create_risk_manager(
     if position_pct <= 0:
         n_contracts = len(config.trader.contract_ids) or 10
         position_pct = max(0.05, risk.max_total_exposure_pct / n_contracts)
+
+    # VPIN toxicity gate (opt-in)
+    vpin_estimator = None
+    if risk.enforce_vpin_gate:
+        from sibyl.risk.vpin_gate import VPINConfig, VPINEstimator
+
+        vpin_config = VPINConfig(
+            bucket_volume=risk.vpin_bucket_volume,
+            n_buckets=risk.vpin_n_buckets,
+            toxicity_threshold=risk.vpin_toxicity_threshold,
+            scale_threshold=risk.vpin_scale_threshold,
+            min_scale=risk.vpin_min_scale,
+        )
+        vpin_estimator = VPINEstimator(config=vpin_config)
+        logger.info(
+            "VPIN gate enabled (bucket=%d, n=%d, threshold=%.2f)",
+            risk.vpin_bucket_volume, risk.vpin_n_buckets, risk.vpin_toxicity_threshold,
+        )
+
     rm_config = RiskManagerConfig(
         limit_config=LimitConfig(
             max_position_pct=position_pct,
@@ -605,8 +711,9 @@ def create_risk_manager(
         enforce_kill_switch=risk.enforce_kill_switch,
         enforce_position_limits=risk.enforce_position_limits,
         enforce_cvar_gate=risk.enforce_cvar_gate,
+        enforce_vpin_gate=risk.enforce_vpin_gate,
     )
-    return RiskManager(
+    rm = RiskManager(
         bankroll_cents=risk.bankroll_cents,
         config=rm_config,
         feature_groups=feature_groups,
@@ -616,7 +723,9 @@ def create_risk_manager(
         autoencoder_detector=autoencoder_detector,
         autoencoder_feature_names=autoencoder_feature_names,
         cvar_gate=cvar_gate,
+        vpin_estimator=vpin_estimator,
     )
+    return rm, vpin_estimator
 
 
 def create_live_trader(
@@ -884,7 +993,7 @@ def create_live_trader(
                 )
 
     # Risk
-    risk_mgr = create_risk_manager(
+    risk_mgr, vpin_estimator = create_risk_manager(
         config, feature_groups, drift_gate=drift_gate, cvar_gate=cvar_gate,
         pca_detector=pca_detector, pca_feature_names=pca_feature_names,
         autoencoder_detector=ae_detector, autoencoder_feature_names=ae_feature_names,
@@ -1133,6 +1242,7 @@ def create_live_trader(
         price_history=price_tracker,
         signal_registry=signal_registry,
         settlement_bus=settlement_bus,
+        vpin_estimator=vpin_estimator,
     )
 
     if strategy_selector is not None:
@@ -1271,6 +1381,92 @@ def create_arb_trader(
     )
 
     return trader, orchestrator
+
+
+def create_streaming_trader(
+    config: SibylConfig,
+    *,
+    strategy: str = "directional",
+    domain: str = "nfl",
+    exchange: str = "kalshi",
+    paper: bool = True,
+) -> Any:
+    """Create a StreamingTrader wrapping a LiveTrader.
+
+    Builds a normal LiveTrader via :func:`create_live_trader`, then wraps it
+    in a :class:`StreamingTrader` with a ``KalshiWebSocket`` (when not in
+    paper mode and exchange is Kalshi).
+
+    In paper mode the StreamingTrader operates in REST-only mode
+    (``ws_client=None``) since there is no real WebSocket endpoint.
+
+    Args:
+        config: Sibyl configuration (must include ``streaming`` section).
+        strategy: Strategy name.
+        domain: Domain plugin name.
+        exchange: Exchange name.
+        paper: Paper trading mode.
+
+    Returns:
+        A StreamingTrader ready for start() -> run() -> stop().
+    """
+    from sibyl.execution.streaming_trader import StreamingConfig as _StreamingConfig
+    from sibyl.execution.streaming_trader import StreamingTrader
+
+    trader = create_live_trader(
+        config,
+        strategy=strategy,
+        domain=domain,
+        exchange=exchange,
+        paper=paper,
+    )
+
+    # Build StreamingConfig from schema
+    scfg = config.streaming
+    streaming_config = _StreamingConfig(
+        enabled=scfg.enabled,
+        poll_slowdown_factor=scfg.poll_slowdown_factor,
+        max_signals_per_second=scfg.max_signals_per_second,
+        subscribe_orderbook=scfg.subscribe_orderbook,
+        reconnect_delay_seconds=scfg.reconnect_delay_seconds,
+        max_reconnect_attempts=scfg.max_reconnect_attempts,
+    )
+
+    # Create WebSocket client for live Kalshi trading
+    ws_client = None
+    if not paper and exchange == "kalshi":
+        try:
+            from sibyl.exchanges.kalshi.auth import KalshiAuth
+            from sibyl.exchanges.kalshi.websocket import KalshiWebSocket
+
+            auth = KalshiAuth.from_env()
+            ws_client = KalshiWebSocket(
+                auth=auth,
+                reconnect_delay_seconds=scfg.reconnect_delay_seconds,
+                max_reconnect_attempts=scfg.max_reconnect_attempts,
+            )
+            logger.info("Created KalshiWebSocket for streaming trader")
+        except Exception:
+            logger.warning(
+                "Failed to create KalshiWebSocket, streaming in REST-only mode",
+                exc_info=True,
+            )
+
+    # Get price history tracker from the LiveTrader (if wired)
+    price_history = getattr(trader, "_price_history", None)
+
+    streaming_trader = StreamingTrader(
+        live_trader=trader,
+        ws_client=ws_client,
+        config=streaming_config,
+        price_history=price_history,
+    )
+    logger.info(
+        "Created streaming trader (ws=%s, slowdown=%.1fx)",
+        "active" if ws_client is not None else "REST-only",
+        streaming_config.poll_slowdown_factor,
+    )
+    return streaming_trader
 
 
 def _wire_economics_macro(
