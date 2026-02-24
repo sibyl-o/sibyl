@@ -327,6 +327,7 @@ def create_strategy(
             min_meta_prob=strat_cfg.min_meta_prob,
             prediction_cache_seconds=strat_cfg.prediction_cache_seconds,
             cooldown_seconds=strat_cfg.cooldown_seconds,
+            exit_edge_cents=strat_cfg.exit_edge_cents,
             model_dir=model_dir,
             bankroll_cents=config.risk.bankroll_cents,
             group_kelly_cap=strat_cfg.group_kelly_cap,
@@ -334,14 +335,59 @@ def create_strategy(
             cross_group_correlation=strat_cfg.cross_group_correlation,
             vol_target=strat_cfg.vol_target,
             cost_model=cost_model,
+            # Base strategy fields
+            min_confidence=strat_cfg.min_confidence,
+            enabled_sports=strat_cfg.enabled_sports,
+            use_kelly_sizing=strat_cfg.use_kelly_sizing,
+            enable_exits=strat_cfg.enable_exits,
+            # Baker-McHale shrinkage
+            default_n_effective=strat_cfg.default_n_effective,
+            # Correlation scaling
+            correlation_scale_threshold=strat_cfg.correlation_scale_threshold,
+            correlation_min_scale=strat_cfg.correlation_min_scale,
+            # Favorite-longshot bias correction
+            longshot_threshold_cents=strat_cfg.longshot_threshold_cents,
+            longshot_edge_multiplier=strat_cfg.longshot_edge_multiplier,
+            favorite_threshold_cents=strat_cfg.favorite_threshold_cents,
+            favorite_edge_multiplier=strat_cfg.favorite_edge_multiplier,
+            # YES/NO asymmetry correction
+            yes_lowprice_threshold_cents=strat_cfg.yes_lowprice_threshold_cents,
+            yes_lowprice_edge_multiplier=strat_cfg.yes_lowprice_edge_multiplier,
+            no_highprice_threshold_cents=strat_cfg.no_highprice_threshold_cents,
+            no_highprice_edge_multiplier=strat_cfg.no_highprice_edge_multiplier,
+            # Maker positioning
+            maker_enabled=strat_cfg.maker_enabled,
+            maker_spread_threshold_cents=strat_cfg.maker_spread_threshold_cents,
+            maker_offset_cents=strat_cfg.maker_offset_cents,
+            maker_max_wait_seconds=strat_cfg.maker_max_wait_seconds,
+            maker_requote_aggression_cents=strat_cfg.maker_requote_aggression_cents,
+            maker_max_requotes=strat_cfg.maker_max_requotes,
+            # Calibration regime gate
+            calibration_regime_filter=strat_cfg.calibration_regime_filter,
+            calibration_audit_path=strat_cfg.calibration_audit_path,
+            overconfident_scale=strat_cfg.overconfident_scale,
+            underconfident_scale=strat_cfg.underconfident_scale,
+            # Wasserstein-Kelly DRO sizing
+            use_wasserstein_kelly=strat_cfg.use_wasserstein_kelly,
+            wasserstein_default_radius=strat_cfg.wasserstein_default_radius,
+            wasserstein_min_radius=strat_cfg.wasserstein_min_radius,
+            # Options-divergence signal
             use_options_divergence=strat_cfg.use_options_divergence,
             min_options_divergence_pct=strat_cfg.min_options_divergence_pct,
             options_divergence_weight=strat_cfg.options_divergence_weight,
+            # Settlement zone boost
             use_settlement_boost=strat_cfg.use_settlement_boost,
             settlement_zone_hours=strat_cfg.settlement_zone_hours,
             settlement_edge_boost=strat_cfg.settlement_edge_boost,
+            # Regime Kelly caps
             regime_kelly_caps=regime_kelly_caps,
             regime_radius_multipliers=regime_radius_multipliers,
+            # Expiry gamma scaling
+            use_expiry_gamma_scaler=strat_cfg.use_expiry_gamma_scaler,
+            expiry_min_tte_hours=strat_cfg.expiry_min_tte_hours,
+            expiry_ramp_start_hours=strat_cfg.expiry_ramp_start_hours,
+            expiry_min_scale=strat_cfg.expiry_min_scale,
+            # Event-driven calendar
             use_event_scaling=strat_cfg.use_event_scaling,
             event_edge_multipliers=strat_cfg.event_edge_multipliers,
             event_cooldown_hours=strat_cfg.event_cooldown_hours,
