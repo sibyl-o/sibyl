@@ -3213,5 +3213,58 @@
     "implemented_in_session": "G9",
     "benchmark": null,
     "session": "G9 (Crypto sentiment pipeline: CryptoCompare social fetcher + sentiment contra-signal Kelly filter)"
+  },
+  "websocket-streaming": {
+    "title": "WebSocket Streaming Integration",
+    "category": "execution",
+    "status": "implemented",
+    "priority": 2,
+    "effort": "moderate",
+    "ev_impact": "moderate",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "src/sibyl/execution/streaming_trader.py",
+        "symbol": "StreamingTrader",
+        "action": "new",
+        "notes": "Wraps LiveTrader with KalshiWebSocket for real-time ticker/fill data, exponential backoff reconnect, poll interval management"
+      },
+      {
+        "file": "src/sibyl/config/schema.py",
+        "symbol": "StreamingConfig",
+        "action": "new",
+        "notes": "WebSocket streaming config: enabled, poll_slowdown_factor, max_signals_per_second, subscribe_orderbook, reconnect settings"
+      },
+      {
+        "file": "src/sibyl/cli/factory.py",
+        "symbol": "create_streaming_trader",
+        "action": "new",
+        "notes": "Factory: creates LiveTrader + KalshiWebSocket + StreamingTrader wrapper"
+      },
+      {
+        "file": "src/sibyl/cli/__init__.py",
+        "symbol": "run",
+        "action": "extend",
+        "notes": "--streaming flag to enable WebSocket streaming mode"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "nfl",
+      "economics",
+      "mlb",
+      "nhl",
+      "weather"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-23T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": "2026-02-23",
+    "implemented_in_session": "G10",
+    "benchmark": null,
+    "session": "G10 (WebSocket streaming: StreamingTrader wrapper, dual-mode REST/WS, exponential backoff reconnect, poll interval management)"
   }
 }

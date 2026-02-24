@@ -315,6 +315,18 @@ class IntegrationsConfig:
 
 
 @dataclass
+class StreamingConfig:
+    """WebSocket streaming configuration (maps to [streaming] in TOML)."""
+
+    enabled: bool = False
+    poll_slowdown_factor: float = 3.0
+    max_signals_per_second: float = 10.0
+    subscribe_orderbook: bool = False
+    reconnect_delay_seconds: float = 5.0
+    max_reconnect_attempts: int = 10
+
+
+@dataclass
 class MonitorConfig:
     """Autonomous paper trading monitor configuration (maps to [monitor] in TOML)."""
 
@@ -365,4 +377,5 @@ class SibylConfig:
     integrations: IntegrationsConfig = field(default_factory=IntegrationsConfig)
     trader: TraderConfig = field(default_factory=TraderConfig)
     monitor: MonitorConfig = field(default_factory=MonitorConfig)
+    streaming: StreamingConfig = field(default_factory=StreamingConfig)
     paper_mode: bool = True  # Default to paper trading (safe)

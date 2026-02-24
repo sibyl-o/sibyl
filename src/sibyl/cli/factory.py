@@ -1319,6 +1319,92 @@ def create_arb_trader(
     return trader, orchestrator
 
 
+def create_streaming_trader(
+    config: SibylConfig,
+    *,
+    strategy: str = "directional",
+    domain: str = "nfl",
+    exchange: str = "kalshi",
+    paper: bool = True,
+) -> Any:
+    """Create a StreamingTrader wrapping a LiveTrader.
+
+    Builds a normal LiveTrader via :func:`create_live_trader`, then wraps it
+    in a :class:`StreamingTrader` with a ``KalshiWebSocket`` (when not in
+    paper mode and exchange is Kalshi).
+
+    In paper mode the StreamingTrader operates in REST-only mode
+    (``ws_client=None``) since there is no real WebSocket endpoint.
+
+    Args:
+        config: Sibyl configuration (must include ``streaming`` section).
+        strategy: Strategy name.
+        domain: Domain plugin name.
+        exchange: Exchange name.
+        paper: Paper trading mode.
+
+    Returns:
+        A StreamingTrader ready for start() -> run() -> stop().
+    """
+    from sibyl.execution.streaming_trader import StreamingConfig as _StreamingConfig
+    from sibyl.execution.streaming_trader import StreamingTrader
+
+    trader = create_live_trader(
+        config,
+        strategy=strategy,
+        domain=domain,
+        exchange=exchange,
+        paper=paper,
+    )
+
+    # Build StreamingConfig from schema
+    scfg = config.streaming
+    streaming_config = _StreamingConfig(
+        enabled=scfg.enabled,
+        poll_slowdown_factor=scfg.poll_slowdown_factor,
+        max_signals_per_second=scfg.max_signals_per_second,
+        subscribe_orderbook=scfg.subscribe_orderbook,
+        reconnect_delay_seconds=scfg.reconnect_delay_seconds,
+        max_reconnect_attempts=scfg.max_reconnect_attempts,
+    )
+
+    # Create WebSocket client for live Kalshi trading
+    ws_client = None
+    if not paper and exchange == "kalshi":
+        try:
+            from sibyl.exchanges.kalshi.auth import KalshiAuth
+            from sibyl.exchanges.kalshi.websocket import KalshiWebSocket
+
+            auth = KalshiAuth.from_env()
+            ws_client = KalshiWebSocket(
+                auth=auth,
+                reconnect_delay_seconds=scfg.reconnect_delay_seconds,
+                max_reconnect_attempts=scfg.max_reconnect_attempts,
+            )
+            logger.info("Created KalshiWebSocket for streaming trader")
+        except Exception:
+            logger.warning(
+                "Failed to create KalshiWebSocket, streaming in REST-only mode",
+                exc_info=True,
+            )
+
+    # Get price history tracker from the LiveTrader (if wired)
+    price_history = getattr(trader, "_price_history", None)
+
+    streaming_trader = StreamingTrader(
+        live_trader=trader,
+        ws_client=ws_client,
+        config=streaming_config,
+        price_history=price_history,
+    )
+    logger.info(
+        "Created streaming trader (ws=%s, slowdown=%.1fx)",
+        "active" if ws_client is not None else "REST-only",
+        streaming_config.poll_slowdown_factor,
+    )
+    return streaming_trader
+
+
 def _wire_economics_macro(
     registry: DomainRegistry, config: SibylConfig,
 ) -> None:
