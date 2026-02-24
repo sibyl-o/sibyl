@@ -217,18 +217,24 @@ def _build_config(raw: dict[str, Any]) -> SibylConfig:
         arbitrage=_build_dataclass(ArbitrageStrategyConfig, strat_raw.get("arbitrage", {})),
         stat_arb=_build_dataclass(StatArbStrategyConfig, strat_raw.get("stat_arb", {})),
         market_maker=_build_dataclass(MarketMakerStrategyConfig, strat_raw.get("market_maker", {})),
-        cross_exchange_arb=_build_dataclass(CrossExchangeArbStrategyConfig, strat_raw.get("cross_exchange_arb", {})),
+        cross_exchange_arb=_build_dataclass(
+            CrossExchangeArbStrategyConfig, strat_raw.get("cross_exchange_arb", {}),
+        ),
         ensemble=_build_dataclass(EnsembleStrategyConfig, strat_raw.get("ensemble", {})),
-        contextual_bandit=_build_dataclass(ContextualBanditStrategyConfig, strat_raw.get("contextual_bandit", {})),
+        contextual_bandit=_build_dataclass(
+            ContextualBanditStrategyConfig, strat_raw.get("contextual_bandit", {}),
+        ),
         portfolio=_build_dataclass(PortfolioAllocatorConfig, strat_raw.get("portfolio", {})),
-        mean_reversion=_build_dataclass(MeanReversionStrategyConfig, strat_raw.get("mean_reversion", {})),
+        mean_reversion=_build_dataclass(
+            MeanReversionStrategyConfig, strat_raw.get("mean_reversion", {}),
+        ),
     )
 
-    # Domains
+    # Domains — unknown keys go into DomainConfig.extra (not warnings)
     domains: dict[str, DomainConfig] = {}
     for name, domain_raw in raw.get("domains", {}).items():
         if isinstance(domain_raw, dict):
-            domains[name] = _build_dataclass(DomainConfig, domain_raw)
+            domains[name] = _build_domain_config(domain_raw)
 
     return SibylConfig(
         exchange_kalshi=exchange_kalshi,
@@ -242,6 +248,15 @@ def _build_config(raw: dict[str, Any]) -> SibylConfig:
         trader=trader,
         monitor=monitor,
         paper_mode=raw.get("paper_mode", True),
+    )
+
+
+def _build_domain_config(data: dict[str, Any]) -> DomainConfig:
+    """Build DomainConfig, routing unknown keys into the ``extra`` dict."""
+    return DomainConfig(
+        enabled=data.get("enabled", True),
+        model_dir=data.get("model_dir", ""),
+        extra={k: v for k, v in data.items() if k not in ("enabled", "model_dir", "extra")},
     )
 
 
