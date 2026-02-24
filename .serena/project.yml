@@ -117,9 +117,21 @@ default_modes:
 
 # initial prompt for the project. It will always be given to the LLM upon activating the project
 # (contrary to the memories, which are loaded on demand).
-initial_prompt: "Sibyl: prediction market trading system (Kalshi/Polymarket). 5 domains: NFL (XGBoost, PostgreSQL), Crypto (XGBoost+BS+DirichletStacker, parquet, cross-exchange matching), Economics (rule-based, FRED), MLB (XGBoost, PostgreSQL), NHL (XGBoost, PostgreSQL). Production models: NFL v3 (418 features, 61.8% acc, 0.661 AUC), Crypto v6 (36 features, 80.78% acc, 0.893 AUC). Python 3.13, src layout, 194 source files, 3110+ unit tests + 58 integration. Entry: src/sibyl/cli/, Factory: src/sibyl/cli/factory.py."
+initial_prompt: "Sibyl: prediction market trading system (Kalshi/Polymarket). 5 domains:
+  NFL (XGBoost, PostgreSQL), Crypto (XGBoost+BS+DirichletStacker, parquet, cross-exchange
+  matching), Economics (rule-based, FRED), MLB (XGBoost, PostgreSQL), NHL (XGBoost,
+  PostgreSQL). Production models: NFL v3 (418 features, 61.8% acc, 0.661 AUC), Crypto
+  v6 (36 features, 80.78% acc, 0.893 AUC). Python 3.13, src layout, 194 source files,
+  3110+ unit tests + 58 integration. Entry: src/sibyl/cli/, Factory: src/sibyl/cli/factory.py."
 
 # override of the corresponding setting in serena_config.yml, see the documentation there.
 # Time budget (seconds) for symbol info requests. Global default is 10s.
 # Increased for Sibyl's 194-file, 5-domain codebase to avoid truncated results.
-symbol_info_budget: 30
+symbol_info_budget: 30.0
+
+# The language backend to use for this project.
+# If not set, the global setting from serena_config.yml is used.
+# Valid values: LSP, JetBrains
+# Note: the backend is fixed at startup. If a project with a different backend
+# is activated post-init, an error will be returned.
+language_backend:

@@ -65,7 +65,7 @@ Honest assessment: "Can the Sibyl crypto prediction market trading system genera
 - Key section: Full strategy signal generation and sizing logic
 
 #### research/registry.json - Crypto-Specific Items
-- Need to scan: All 60 items for crypto domain entries and their implementation status
+- Need to scan: All 66 items for crypto domain entries and their implementation status
 - Key question: Which ML enhancements are actually implemented vs proposed?
 - Expected: Items like "meta-labeling", "options-implied", "meta-stacker", "diverse-ensemble", etc.
 

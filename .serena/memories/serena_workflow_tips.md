@@ -23,6 +23,6 @@ Usage: `switch_modes` with `["editing", "interactive", "testing"]`
 - **Checking completeness**: Use `think_about_collected_information` before proposing changes to risk params or training configs
 
 ## Configuration
-- `symbol_info_budget: 30` in project.yml (30s time budget for 194-file codebase)
+- `symbol_info_budget: 30` in project.yml (30s time budget for 256-file codebase)
 - `initial_prompt` in project.yml reflects current stats (update after sessions that change stats)
 - Memories are committed to git — update after significant sessions

@@ -6,16 +6,17 @@ Cross-domain utilities used by multiple domain plugins. No domain-specific logic
 
 ```
 shared/
-├── calendar.py        ◀── crypto, economics (event proximity features)
+├── calendar.py        ◀── crypto, economics (event proximity features, FOMC/CPI/JOBS/GDP)
+├── event_engine.py    ◀── LiveTrader, DirectionalStrategy (event triggers + surprise detection)
 ├── glicko2.py         ◀── any sport domain (dynamic ratings with uncertainty)
 ├── cpcv.py            ◀── crypto trainer (backtest overfit detection)
 ├── becker_loader.py   ◀── longshot fader (historical trade analysis)
 └── feature_testing.py ◀── crypto trainer (feature significance testing)
 ```
 
-## FOMC/CPI Calendar (calendar.py)
+## FOMC/CPI/JOBS/GDP Calendar (calendar.py)
 
-Static FOMC and CPI release dates for 2024-2027, sourced from the Federal Reserve and BLS.
+Static FOMC, CPI, JOBS (non-farm payrolls), and GDP release dates for 2024-2027, sourced from the Federal Reserve and BLS.
 
 | Function | Returns |
 |----------|---------|
@@ -111,5 +112,6 @@ Simpler and faster than BorutaSHAPSelector. No SHAP dependency. Wired into crypt
 | `glicko2.py` | `Glicko2System`, `Glicko2Rating` -- sport-agnostic dynamic ratings |
 | `cpcv.py` | `CPCVSplitter` -- CPCV, PBO, Deflated Sharpe (De Prado AFML Ch. 12) |
 | `becker_loader.py` | Kalshi historical trades parquet loader (optional 33GB dataset) |
+| `event_engine.py` | `EventEngine`, `EventCalendar`, `MacroSurpriseDetector` -- event triggers + post-event surprise detection |
 | `feature_testing.py` | `target_permutation_test()` -- p-value per feature via null distribution |
 | `__init__.py` | Package init |

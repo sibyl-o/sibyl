@@ -6,6 +6,8 @@ Documentation and planning artifacts for Sibyl.
 
 | Path | Purpose |
 |------|---------|
+| `KEY_CLASSES.md` | Full class catalog with descriptions (extracted from CLAUDE.md) |
+| `SESSION_LOG.md` | Implementation history and per-session changelog (S1-H8) |
 | `POLYMARKET_SETUP.md` | Production deployment guide for Polymarket integration (credentials, wallet, config) |
 | `plans/` | Session design and implementation plans (archived) |
 
@@ -21,6 +23,12 @@ Historical design documents from major implementation sessions:
 | `2026-02-20-mlb-domain-implementation.md` | S33 | MLB module implementation details |
 | `2026-02-20-bayesian-learning-b1-design.md` | B1 | Online learning system design |
 | `2026-02-20-bayesian-learning-b1-implementation.md` | B1 | SettlementBus + calibration tracker |
+| `2026-02-23-regime-kelly.md` | E1 | Regime-dependent Kelly sizing design |
+| `2026-02-23-roi-improvement-roadmap.md` | G1-G10 | ROI improvement 10-phase roadmap |
+| `2026-02-23-p3-quick-wins-design.md` | E5 | P3 quick wins design (8 registry items) |
+| `2026-02-23-p3-quick-wins.md` | E5 | P3 quick wins implementation plan |
+| `2026-02-23-h-series-design.md` | H1-H8 | H-series 8-phase design (advanced infrastructure) |
+| `2026-02-23-h-series-plan.md` | H1-H8 | H-series implementation plan |
 
 ## Documentation Map
 
@@ -32,8 +40,10 @@ Primary documentation lives across multiple locations in the repository:
   ├── CLAUDE.md              Module map, key classes, domain plugin guide, stats
   │
   ├── docs/
-  │   ├── POLYMARKET_SETUP.md    Polymarket credential + wallet setup
-  │   └── plans/                 Archived design documents
+  │   ├── KEY_CLASSES.md           Full class catalog with descriptions
+  │   ├── SESSION_LOG.md           Per-session changelog (S1-H8)
+  │   ├── POLYMARKET_SETUP.md      Polymarket credential + wallet setup
+  │   └── plans/                   Archived design documents
   │
   ├── research/
   │   └── README.md          Research registry: 66 ML items, category maps, Mermaid graphs

@@ -256,6 +256,7 @@ async def submit_signal(self, signal: Signal) -> Order:
 Two cost models available:
 - **CostModel**: Static slippage + fees
 - **DynamicCostModel**: Order-book-aware half_spread + linear market impact
+- **PropagatorCostModel** (H8): Extends DynamicCostModel with Bouchaud power-law transient impact G(v,t)
 
 **Pre-configured Models**:
 ```python
@@ -921,8 +922,10 @@ def _load_checkpoint(self) -> None:
      b. PositionLimits: block if net exposure > limit
      c. LiquidityGate: block or scale on spread/depth
      d. FeatureHealth: block on staleness/drift
-     e. CVaRGate: block or scale on tail risk
+     e. CVaRGate: block or scale on tail risk (H4: dynamic POT-EVT refit)
      f. DriftGate: scale on calibration drift
+   - DrawdownPredictor (H3): XGB kelly_scale() defensive sizing wired into factory
+   - ImplementationShortfallTracker (H7): execution cost decomposition logged by TradeLogger
    - Short-circuits on first block (unless audit_mode=True)
    - Returns RiskCheckResult(approved, signal, layer, reason, sub_results)
    
@@ -971,4 +974,7 @@ def _load_checkpoint(self) -> None:
 5. **Observability**: trace_id, metadata, and sub_results enable full audit trail
 6. **Exchange Failure Detection**: Consecutive scanner failures pause arb scanning with alerts
 7. **Checkpoint Recovery**: Kill switch + peak equity restored on restart to prevent double-loss
+8. **StreamingTrader** (G10): WebSocket + REST dual-mode alternative to polling LiveTrader
+9. **DrawdownPredictor** (H3): XGBClassifier on 9 daily metrics, kelly_scale() for defensive sizing
+10. **Dynamic POT-EVT** (H4): EWMA-weighted GPD refit with refit_interval_trades gating in CVaRGate
 

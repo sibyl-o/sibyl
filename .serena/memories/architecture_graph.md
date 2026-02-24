@@ -15,7 +15,8 @@
 ```
 LiveTrader (execution/live_trader.py)
 ├── TradeExecutor (execution/trade_executor.py)
-│   └── MarketClient (markets/base.py)
+│   ├── MarketClient (markets/base.py)
+│   └── PropagatorCostModel [optional] (execution/propagator_model.py) [H8: power-law impact]
 ├── TradingStrategy (trading/strategy.py)
 │   └── DomainRegistry (domains/registry.py)
 │       └── DomainPlugin[] (domains/base.py)
@@ -29,18 +30,23 @@ LiveTrader (execution/live_trader.py)
 │   ├── LiquidityGate (risk/liquidity_gate.py) [linear scaling D1, Polymarket wash discount E5]
 │   ├── FeatureHealthChecker (risk/feature_health.py)
 │   │   └── PCADriftDetector [optional] (learning/feature_drift.py)
-│   ├── CVaRGate (risk/tail_risk.py) [infinite-mean block D1]
+│   ├── CVaRGate (risk/tail_risk.py) [infinite-mean block D1, dynamic POT-EVT refit H4]
 │   └── DriftGate [optional] (risk/drift_gate.py)
 │       └── CalibrationDriftDetector (learning/drift_detector.py)
 ├── SettlementBus (learning/settlement_bus.py) [B3 wired]
 │   ├── PerModelTracker (learning/model_tracker.py)
 │   ├── CalibrationDriftDetector (learning/drift_detector.py)
 │   ├── RefitTriggers (Bayesian/Elo/Economics per domain)
-│   └── DirichletStacker [crypto only] (learning/dirichlet_stacker.py)
+│   ├── DirichletStacker [crypto only] (learning/dirichlet_stacker.py)
+│   ├── TabPFNExpert [crypto, optional] (learning/tabpfn_expert.py) [H5: 4th expert]
+│   └── LaSCalRecalibrator [optional] (learning/lascal.py) [G7: label-shift recalibration]
 ├── PnLTracker (monitoring/pnl_tracker.py)
 ├── TradeLogger (monitoring/trade_logger.py)
 ├── AlertManager (monitoring/alert_manager.py)
+├── PriceHistoryTracker (execution/price_history.py) [F3: shared ring buffer]
+├── DrawdownPredictor [optional] (risk/drawdown_predictor.py) [H3: XGB kelly_scale()]
 ├── PaperPriceFeed (execution/price_feed.py) [paper mode only]
+├── ImplementationShortfallTracker (monitoring/implementation_shortfall.py) [H7: execution cost decomposition]
 └── Callbacks (wired by factory.py):
     ├── _contract_refresher → contract auto-rotation
     └── _contract_settler → domain-specific settlement
@@ -119,6 +125,8 @@ SibylConfig (config/schema.py)
 5. **Feature core/supplementary split**: `core_feature_names()` = OHLCV-derived (always available), supplementary = external data (IV, derivatives, F&G) — `dropna` only checks core
 6. **Cents everywhere**: All prices/monetary values in integer cents (1-99 = 1-99% implied prob)
 7. **Paper mode**: `PaperMarketClient` + `PaperPriceFeed` (BS-derived prices) — exchange-agnostic simulation
+8a. **StreamingTrader**: Alternative to LiveTrader with WebSocket + REST dual-mode (G10), exponential backoff reconnect
+8b. **Propagator impact**: `PropagatorModel` (H8) provides Bouchaud power-law transient impact for `PropagatorCostModel`
 8. **Signal metadata**: `Signal.metadata` carries model context (spot, strike, vol, tte, top_features) for JSONL audit trail
 9. **DuckDB fast path**: `CryptoDataStore.query_engine` lazy property → trainer dispatches `_generate_samples_duckdb()` vs `_generate_samples_pandas()`
 10. **Deferred imports**: Prefect/MLflow/DuckDB imported at runtime only — modules importable without optional deps

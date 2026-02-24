@@ -8,7 +8,7 @@ Quick-reference for navigating the Sibyl codebase. All paths relative to `src/si
 |--------|------|-------|
 | `NFLDomainPlugin` | `domains/nfl/plugin.py` | Season/week context, DB-backed |
 | `NFLContractParser` | `domains/nfl/parser.py` | 10 regex patterns (game, spread, total, futures) |
-| `NFLPredictionModel` | `domains/nfl/model.py` | XGBoost game-level (v4: 92 features) |
+| `NFLPredictionModel` | `domains/nfl/model.py` | XGBoost game-level (v3: 418 features, production) |
 | `NFLFuturesModel` | `domains/nfl/futures/model.py` | Elo + Monte Carlo |
 | `EloRatings` | `domains/nfl/futures/ratings.py` | Power ratings with HFA, regression |
 | `SeasonSimulator` | `domains/nfl/futures/simulator.py` | MC season sim (playoffs, SB probs) |
@@ -27,7 +27,7 @@ Quick-reference for navigating the Sibyl codebase. All paths relative to `src/si
 | `CryptoDomainPlugin` | `domains/crypto/plugin.py` | Spot price context, price service |
 | `CryptoContractParser` | `domains/crypto/parser.py` | KXBTC/KXETH patterns (numeric + alpha formats) |
 | `CryptoPredictionModel` | `domains/crypto/model.py` | XGBoost ML + BS fallback + Platt calibration + DirichletStacker (ML+BS combination) |
-| `CryptoFeatureExtractor` | `domains/crypto/features/extractor.py` | ~80 features: momentum, vol, volume, regime, calendar, microstructure, derivatives, IV, macro, VRP, event calendar, cross-asset, S/R, contrarian, fear & greed, on-chain, DeFi, funding, liquidation, FOMC, GEX, IV skew, options expiry, HMM regime |
+| `CryptoFeatureExtractor` | `domains/crypto/features/extractor.py` | ~88 features: momentum, vol, volume, regime, calendar, microstructure, derivatives, IV, macro, VRP, event calendar, cross-asset, S/R, contrarian, fear & greed, on-chain, DeFi, funding, liquidation, FOMC, GEX, IV skew, options expiry, HMM regime, SVI vol surface, entropy, sentiment |
 | `CryptoModelTrainer` | `domains/crypto/trainer.py` | Early stopping, pruning, tuning, DuckDB fast path, 3-way val split, DirichletStacker fitting |
 | `CryptoBacktester` | `domains/crypto/backtest.py` | Walk-forward backtesting |
 | `generate_paper_contracts()` | `domains/crypto/contract_generator.py` | Pure function for contract auto-rotation |
@@ -45,6 +45,12 @@ Quick-reference for navigating the Sibyl codebase. All paths relative to `src/si
 | `SettlementRuleEngine` | `domains/crypto/settlement_rules.py` | Timezone-aware settlement zone detection, edge boost |
 | `FractionalDifferentiator` | `domains/crypto/features/frac_diff.py` | De Prado AFML Ch.5, ADF grid search (training-time) |
 | `OptionsImpliedCalculator` | `domains/crypto/options_implied.py` | Vertical spread + Z-score + touch prob (3rd DirichletStacker expert) |
+| `OnChainFetcher` | `domains/crypto/data/onchain_fetcher.py` | Glassnode on-chain metrics |
+| `DeFiFetcher` | `domains/crypto/data/defi_fetcher.py` | DeFi TVL, funding, liquidation |
+| `CryptoSentimentFetcher` | `domains/crypto/data/sentiment_fetcher.py` | CryptoCompare social stats |
+| `DollarBarAggregator` | `domains/crypto/features/bar_aggregators.py` | Dollar-volume bars (De Prado AFML Ch.2) |
+| `VolumeBarAggregator` | `domains/crypto/features/bar_aggregators.py` | Volume bars |
+| `SVIFitter` | `domains/crypto/features/vol_surface.py` | SVI vol surface parameterization |
 
 ## Economics Domain (`domains/economics/`)
 
@@ -90,7 +96,9 @@ Quick-reference for navigating the Sibyl codebase. All paths relative to `src/si
 
 | Symbol | File | Notes |
 |--------|------|-------|
-| `days_to_next_fomc()`, `days_to_next_cpi()`, etc. | `domains/shared/calendar.py` | FOMC (8/yr) + CPI (12/yr), 2024-2027 |
+| `days_to_next_fomc()`, `days_to_next_cpi()`, etc. | `domains/shared/calendar.py` | FOMC/CPI/JOBS/GDP (2024-2027) |
+| `EventEngine`, `EventCalendar` | `domains/shared/event_engine.py` | Event triggers + approach/pass windows |
+| `MacroSurpriseDetector` | `domains/shared/event_engine.py` | Post-event surprise detection via PriceHistoryTracker |
 | `Glicko2System` | `domains/shared/glicko2.py` | Sport-agnostic Glicko-2 ratings (mu/phi/sigma, volatility, Glickman Algo 5.1) |
 | `Glicko2Rating` | `domains/shared/glicko2.py` | Dataclass: mu, phi, sigma; elo/rd properties for Elo-scale conversion |
 | `target_permutation_test` | `domains/shared/feature_testing.py` | Null-distribution feature importance p-values via permuted targets |
@@ -129,6 +137,9 @@ Quick-reference for navigating the Sibyl codebase. All paths relative to `src/si
 | `BorutaSHAPSelector` | `learning/boruta_shap.py` | Shadow feature permutation selection |
 | `BetaCalibrator` | `learning/beta_calibrator.py` | 3-param Kull et al. 2017 calibration |
 | `compute_uniqueness` | `learning/sample_weights.py` | De Prado AFML Ch.4 uniqueness + sequential bootstrap |
+| `TabPFNExpert` | `learning/tabpfn_expert.py` | TabPFN zero-shot probabilistic classifier (4th DirichletStacker expert) |
+| `LaSCalRecalibrator` | `learning/lascal.py` | Bayesian label-shift recalibration (P_t/P_s ratio) |
+| `MarchenkoPasturDenoiser` | `trading/covariance_denoising.py` | RMT eigenvalue clipping for covariance matrices |
 
 ## Trading (`trading/`) — Additional
 
@@ -188,6 +199,7 @@ Quick-reference for navigating the Sibyl codebase. All paths relative to `src/si
 | `DriftGate` | `risk/drift_gate.py` | Calibration drift gate (Layer 6) |
 | `VPINEstimator` + `VPINGate` | `risk/vpin_gate.py` | Order flow toxicity (Layer 2.5, opt-in) |
 | `ExpiryGammaScaler` | `risk/expiry_scaler.py` | Linear ramp near expiry |
+| `DrawdownPredictor` | `risk/drawdown_predictor.py` | XGBClassifier on 9 daily metrics, kelly_scale() defensive sizing |
 
 ## Execution (`execution/`)
 
@@ -201,6 +213,12 @@ Quick-reference for navigating the Sibyl codebase. All paths relative to `src/si
 | `DualExchangeExecutor` | `execution/dual_executor.py` | Routes signals to Kalshi/Polymarket TradeExecutor by target_exchange metadata |
 | `ArbOrchestrator` | `execution/arb_orchestrator.py` | Async scan→execute→monitor loop for cross-exchange arb |
 | `ArbOrchestratorConfig` | `execution/arb_orchestrator.py` | Config: scan_interval_seconds, enable_unwind |
+| `PriceHistoryTracker` | `execution/price_history.py` | Shared per-contract ring buffer (PriceStats, z_score, velocity) |
+| `StreamingTrader` | `execution/streaming_trader.py` | WebSocket + REST dual-mode trader with exponential backoff |
+| `PropagatorModel` | `execution/propagator_model.py` | Bouchaud power-law transient impact G(v,t) |
+| `PropagatorCostModel` | `execution/propagator_model.py` | DynamicCostModel extension with propagator-based impact |
+| `ImplementationShortfallTracker` | `monitoring/implementation_shortfall.py` | Perold/Bacidore execution cost decomposition |
+| `CUSUMDetector` | `monitoring/cusum_detector.py` | Page's two-sided CUSUM with Welford online mean |
 
 ## Markets & Exchanges (`markets/`, `exchanges/`)
 
@@ -245,7 +263,7 @@ Quick-reference for navigating the Sibyl codebase. All paths relative to `src/si
 |--------|------|
 | `ModelRegistry`, `ModelEntry` | `models/registry.py` |
 | Registry data | `models/registry.json` |
-| NFL v4 artifacts | `models/nfl_v4/` |
+| NFL v3 artifacts | `models/nfl_v3/` |
 | Crypto v6 artifacts | `models/crypto_v6/` |
 
 ## Integrations (`integrations/`)
