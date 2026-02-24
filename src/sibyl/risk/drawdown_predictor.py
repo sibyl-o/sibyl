@@ -150,7 +150,11 @@ class DrawdownPredictor:
         if self._model is None or len(self._history) < self._config.min_training_days:
             return 0.0
         X = self._metrics_to_array(self._history[-1])
-        return float(self._model.predict_proba(X)[0, 1])
+        proba = self._model.predict_proba(X)
+        # Single-class model returns (n, 1) shape — treat as 0.0 drawdown risk
+        if proba.shape[1] < 2:
+            return 0.0
+        return float(proba[0, 1])
 
     def kelly_scale(self) -> float:
         """Scaling factor for Kelly fraction. 1.0 = no adjustment.
@@ -230,7 +234,6 @@ class DrawdownPredictor:
             n_estimators=50,
             max_depth=3,
             scale_pos_weight=scale_pos_weight,
-            use_label_encoder=False,
             eval_metric="logloss",
             verbosity=0,
         )
