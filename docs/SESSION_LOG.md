@@ -4,7 +4,7 @@
 
 ## Summary Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D9 + E1-E5 + F1-F4 + G1-G10)
 
-- 249 source files (239 Python + 7 R + 3 SQL) + 25 deploy files, ~66K LOC src, ~71K LOC tests
+- 249 source files (239 Python + 7 R + 3 SQL) + 27 deploy files, ~66K LOC src, ~71K LOC tests
 - 4808 unit tests + 50 integration tests (all passing, 50 deselected)
 - Integration tests excluded by default (`addopts`), opt-in via `uv run pytest -m integration`
 - ruff src/ tests/: 0 errors
