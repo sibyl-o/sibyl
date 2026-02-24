@@ -61,6 +61,8 @@ class RiskConfig:
     cvar_min_observations: int = 30
     cvar_elevated_cents: int = 5000
     cvar_extreme_cents: int = 10000
+    cvar_refit_interval: int = 50
+    cvar_ewma_halflife_days: float = 30.0
     # VPIN toxicity gate (opt-in)
     enforce_vpin_gate: bool = False
     vpin_bucket_volume: int = 50

@@ -942,6 +942,8 @@ def create_live_trader(
             elevated_cvar_cents=config.risk.cvar_elevated_cents,
             extreme_cvar_cents=config.risk.cvar_extreme_cents,
             equity_cents=config.risk.bankroll_cents,
+            refit_interval_trades=config.risk.cvar_refit_interval,
+            ewma_halflife_days=config.risk.cvar_ewma_halflife_days,
         )
         cvar_gate = CVaRGate(config=cvar_config)
 

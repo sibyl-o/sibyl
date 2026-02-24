@@ -2559,7 +2559,7 @@
   "dynamic-pot-evt": {
     "title": "Dynamic POT-EVT (regime-conditional tail risk)",
     "category": "risk",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 3,
     "effort": "medium",
     "ev_impact": "significant",

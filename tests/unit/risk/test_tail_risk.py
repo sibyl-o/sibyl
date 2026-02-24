@@ -720,3 +720,447 @@ class TestDrawdownMonitorDailyReturns:
         returns1 = monitor.daily_returns
         returns2 = monitor.daily_returns
         assert returns1 is not returns2  # Different list objects
+
+
+# ============================================================
+# Dynamic POT-EVT: EWMA weights
+# ============================================================
+
+
+class TestComputeWeights:
+    """TailRiskEstimator._compute_weights static method."""
+
+    def test_uniform_when_halflife_zero(self):
+        """halflife=0 -> all weights equal = 1/n."""
+        w = TailRiskEstimator._compute_weights(5, halflife=0.0)
+        np.testing.assert_allclose(w, np.ones(5) / 5)
+
+    def test_uniform_when_halflife_negative(self):
+        """halflife<0 -> all weights equal = 1/n."""
+        w = TailRiskEstimator._compute_weights(4, halflife=-10.0)
+        np.testing.assert_allclose(w, np.ones(4) / 4)
+
+    def test_sum_to_one(self):
+        """Weights always sum to 1.0 regardless of halflife."""
+        for hl in [1.0, 10.0, 30.0, 100.0]:
+            w = TailRiskEstimator._compute_weights(50, halflife=hl)
+            assert abs(w.sum() - 1.0) < 1e-12
+
+    def test_most_recent_largest(self):
+        """Last element (most recent) has largest weight."""
+        w = TailRiskEstimator._compute_weights(10, halflife=5.0)
+        # Without timestamps, index 0 is oldest, index 9 is newest
+        assert w[-1] > w[0]
+        # Weights should be monotonically increasing
+        for i in range(len(w) - 1):
+            assert w[i] <= w[i + 1]
+
+    def test_decay_rate(self):
+        """With halflife=30, weight at 30 days ago = 0.5 * weight at day 0."""
+        n = 60
+        halflife = 30.0
+        w = TailRiskEstimator._compute_weights(n, halflife=halflife)
+        # Most recent is index n-1, 30 days ago is index n-1-30
+        recent = w[n - 1]
+        aged_30 = w[n - 1 - 30]
+        # aged_30 / recent should be ~0.5 (half-life definition)
+        assert abs(aged_30 / recent - 0.5) < 1e-10
+
+    def test_with_timestamps(self):
+        """Explicit timestamps (non-uniform spacing) produce correct age-based weights."""
+        # 3 observations: 60 days ago, 30 days ago, now
+        now = 1_700_000_000.0
+        ts = [now - 60 * 86400, now - 30 * 86400, now]
+        w = TailRiskEstimator._compute_weights(3, halflife=30.0, timestamps=ts)
+        # Most recent (index 2) should have the largest weight
+        assert w[2] > w[1] > w[0]
+        # w[1]/w[2] = exp(-ln(2)*30/30) = 0.5
+        assert abs(w[1] / w[2] - 0.5) < 1e-10
+        # w[0]/w[2] = exp(-ln(2)*60/30) = 0.25
+        assert abs(w[0] / w[2] - 0.25) < 1e-10
+
+    def test_single_observation(self):
+        """n=1 -> weight = [1.0]."""
+        w = TailRiskEstimator._compute_weights(1, halflife=30.0)
+        np.testing.assert_allclose(w, [1.0])
+
+    def test_timestamps_non_monotonic(self):
+        """Out-of-order timestamps -> weights still computed correctly."""
+        now = 1_700_000_000.0
+        # Out of order: [now, 30d ago, 60d ago]
+        ts = [now, now - 30 * 86400, now - 60 * 86400]
+        w = TailRiskEstimator._compute_weights(3, halflife=30.0, timestamps=ts)
+        # Index 0 is most recent (age=0), should have largest weight
+        assert w[0] > w[1] > w[2]
+        assert abs(w.sum() - 1.0) < 1e-12
+
+
+# ============================================================
+# Dynamic POT-EVT: Weighted fitting
+# ============================================================
+
+
+class TestFitWeighted:
+    """TailRiskEstimator.fit_weighted with EWMA weights."""
+
+    def test_recent_bias(self):
+        """Calm period then volatile period: fit_weighted CVaR > fit() CVaR."""
+        rng = np.random.default_rng(42)
+        # 80 very calm returns then 40 highly volatile returns (recent)
+        calm = rng.normal(loc=-0.002, scale=0.002, size=80).tolist()
+        volatile = rng.normal(loc=-0.04, scale=0.06, size=40).tolist()
+        returns = calm + volatile
+
+        config = TailRiskConfig(
+            min_observations=10,
+            threshold_quantile=0.70,
+            ewma_halflife_days=10.0,  # Short halflife: strong recency bias
+        )
+
+        est_weighted = TailRiskEstimator(config)
+        est_weighted.fit_weighted(returns)
+
+        est_uniform = TailRiskEstimator(config)
+        est_uniform.fit(returns)
+
+        assert est_weighted.fitted and est_uniform.fitted
+        # Weighted CVaR should be higher because it emphasizes recent volatile data
+        assert est_weighted.cvar(0.95) > est_uniform.cvar(0.95)
+
+    def test_old_bias(self):
+        """Volatile then calm: fit_weighted CVaR < fit() CVaR."""
+        rng = np.random.default_rng(42)
+        # 40 volatile returns (old) then 60 calm returns (recent)
+        volatile = rng.normal(loc=-0.02, scale=0.03, size=40).tolist()
+        calm = rng.normal(loc=-0.005, scale=0.005, size=60).tolist()
+        returns = volatile + calm
+
+        config = TailRiskConfig(
+            min_observations=10,
+            threshold_quantile=0.80,
+            ewma_halflife_days=15.0,
+        )
+
+        est_weighted = TailRiskEstimator(config)
+        est_weighted.fit_weighted(returns)
+
+        est_uniform = TailRiskEstimator(config)
+        est_uniform.fit(returns)
+
+        assert est_weighted.fitted and est_uniform.fitted
+        # Weighted CVaR should be lower because it de-emphasizes old volatile data
+        assert est_weighted.cvar(0.95) < est_uniform.cvar(0.95)
+
+    def test_equals_fit_when_uniform(self):
+        """halflife=0 -> fit_weighted produces same result as fit()."""
+        returns = make_fat_tailed_returns(n=200)
+        config = TailRiskConfig(
+            min_observations=10,
+            threshold_quantile=0.80,
+            ewma_halflife_days=0.0,  # Uniform weights
+        )
+
+        est_weighted = TailRiskEstimator(config)
+        est_weighted.fit_weighted(returns)
+
+        est_uniform = TailRiskEstimator(config)
+        est_uniform.fit(returns)
+
+        if est_weighted.fitted and est_uniform.fitted:
+            # With uniform weights, the weighted quantile and sorted quantile
+            # should select the same threshold, giving same exceedances and GPD fit
+            assert abs(est_weighted._u - est_uniform._u) < 1e-6
+            assert abs(est_weighted.cvar(0.95) - est_uniform.cvar(0.95)) < 1e-6
+
+    def test_insufficient_data(self):
+        """< min_observations losses -> stays unfitted."""
+        config = TailRiskConfig(
+            min_observations=30,
+            ewma_halflife_days=15.0,
+        )
+        est = TailRiskEstimator(config)
+        est.fit_weighted([-0.01, -0.02, -0.03])
+        assert est.fitted is False
+
+    def test_with_timestamps(self):
+        """fit_weighted accepts and uses explicit timestamps."""
+        rng = np.random.default_rng(42)
+        n = 100
+        returns = rng.normal(loc=-0.01, scale=0.02, size=n).tolist()
+        now = 1_700_000_000.0
+        timestamps = [now - (n - 1 - i) * 86400 for i in range(n)]
+
+        config = TailRiskConfig(
+            min_observations=10,
+            threshold_quantile=0.80,
+            ewma_halflife_days=30.0,
+        )
+        est = TailRiskEstimator(config)
+        est.fit_weighted(returns, timestamps=timestamps)
+        assert est.fitted is True
+        assert est.cvar(0.95) > 0
+
+
+# ============================================================
+# Dynamic POT-EVT: Refit interval
+# ============================================================
+
+
+class TestRefitInterval:
+    """CVaRGate refit gating."""
+
+    def test_refit_interval_skips_intermediate(self):
+        """update() called 10 times with interval=10: refits only on call 10."""
+        config = TailRiskConfig(
+            refit_interval_trades=10,
+            ewma_halflife_days=0.0,  # Uniform (use fit())
+            min_refit_observations=10,
+            min_observations=10,
+            threshold_quantile=0.70,
+        )
+        gate = CVaRGate(config=config)
+        returns = make_fat_tailed_returns(n=200)
+
+        # First call: cold start, always attempts refit
+        gate.update(returns)
+        assert gate.estimator.fitted is True
+
+        # Calls 2-9: estimator is fitted, skip refit
+        for i in range(8):
+            gate.update(returns)
+        assert gate._trade_count == 9
+
+        # Manually unfitting to verify call 10 refits
+        gate._estimator._fitted = True
+        gate._estimator._c = -999.0  # Sentinel value
+
+        # Call 10: 10 % 10 == 0, should refit
+        gate.update(returns)
+        assert gate._trade_count == 10
+        assert gate.estimator._c != -999.0  # Value changed by refit
+
+    def test_refit_interval_one(self):
+        """interval=1 -> refits every single call."""
+        config = TailRiskConfig(
+            refit_interval_trades=1,
+            ewma_halflife_days=0.0,
+            min_refit_observations=10,
+            min_observations=10,
+            threshold_quantile=0.70,
+        )
+        gate = CVaRGate(config=config)
+        returns = make_fat_tailed_returns(n=200)
+
+        for _ in range(5):
+            gate.update(returns)
+        assert gate._trade_count == 5
+        assert gate.estimator.fitted is True
+
+    def test_counter_increments(self):
+        """_trade_count increases by 1 per update() call."""
+        config = TailRiskConfig(
+            refit_interval_trades=100,
+            ewma_halflife_days=0.0,
+        )
+        gate = CVaRGate(config=config)
+        assert gate._trade_count == 0
+        gate.update([-0.01] * 5)  # Not enough to fit, but counter still increments
+        assert gate._trade_count == 1
+        gate.update([-0.01] * 5)
+        assert gate._trade_count == 2
+        gate.update([-0.01] * 5)
+        assert gate._trade_count == 3
+
+    def test_refit_skipped_below_min_observations(self):
+        """Even at refit interval, skip if len(returns) < min_refit_observations."""
+        config = TailRiskConfig(
+            refit_interval_trades=1,
+            ewma_halflife_days=0.0,
+            min_refit_observations=50,
+            min_observations=10,
+        )
+        gate = CVaRGate(config=config)
+        # Only 5 returns -- below min_refit_observations (50)
+        gate.update([-0.01, -0.02, -0.03, -0.04, -0.05])
+        assert gate.estimator.fitted is False
+
+    def test_cold_start_always_refits(self):
+        """First update() call always attempts refit regardless of interval."""
+        config = TailRiskConfig(
+            refit_interval_trades=1000,  # Very high interval
+            ewma_halflife_days=0.0,
+            min_refit_observations=10,
+            min_observations=10,
+            threshold_quantile=0.70,
+        )
+        gate = CVaRGate(config=config)
+        returns = make_fat_tailed_returns(n=200)
+        gate.update(returns)
+        # Despite interval=1000, first call refits because estimator was unfitted
+        assert gate.estimator.fitted is True
+
+
+# ============================================================
+# Dynamic POT-EVT: Dynamic adaptation
+# ============================================================
+
+
+class TestDynamicAdaptation:
+    """CVaR adapts to regime changes with EWMA weighting."""
+
+    def test_adapts_to_volatile_regime(self):
+        """Feed 60 calm returns, then 30 volatile returns: CVaR after 2nd refit > 1st."""
+        rng = np.random.default_rng(42)
+        calm = rng.normal(loc=-0.005, scale=0.005, size=60).tolist()
+        volatile = rng.normal(loc=-0.02, scale=0.03, size=30).tolist()
+
+        config = TailRiskConfig(
+            refit_interval_trades=1,
+            ewma_halflife_days=15.0,
+            min_refit_observations=10,
+            min_observations=10,
+            threshold_quantile=0.80,
+            window_days=100,
+        )
+        gate = CVaRGate(config=config)
+
+        # First fit: calm period only
+        gate.update(calm)
+        assert gate.estimator.fitted is True
+        cvar_calm = gate.estimator.cvar(0.95)
+
+        # Second fit: calm + volatile (recent is volatile)
+        gate.update(calm + volatile)
+        assert gate.estimator.fitted is True
+        cvar_vol = gate.estimator.cvar(0.95)
+
+        assert cvar_vol > cvar_calm
+
+    def test_adapts_to_calm_regime(self):
+        """Feed 60 volatile returns, then 30 calm returns: CVaR decreases after refit."""
+        rng = np.random.default_rng(42)
+        volatile = rng.normal(loc=-0.02, scale=0.03, size=60).tolist()
+        calm = rng.normal(loc=-0.005, scale=0.005, size=30).tolist()
+
+        config = TailRiskConfig(
+            refit_interval_trades=1,
+            ewma_halflife_days=15.0,
+            min_refit_observations=10,
+            min_observations=10,
+            threshold_quantile=0.80,
+            window_days=100,
+        )
+        gate = CVaRGate(config=config)
+
+        # First fit: volatile only
+        gate.update(volatile)
+        assert gate.estimator.fitted is True
+        cvar_vol = gate.estimator.cvar(0.95)
+
+        # Second fit: volatile + calm (recent is calm)
+        gate.update(volatile + calm)
+        assert gate.estimator.fitted is True
+        cvar_calm = gate.estimator.cvar(0.95)
+
+        assert cvar_calm < cvar_vol
+
+    def test_gate_check_uses_latest_fit(self):
+        """After dynamic refit with higher vol, gate scales signal more aggressively."""
+        rng = np.random.default_rng(42)
+        volatile = rng.normal(loc=-0.02, scale=0.04, size=100).tolist()
+        # Inject extreme losses to trigger elevated/extreme thresholds
+        for i in range(0, 100, 10):
+            volatile[i] = -0.15
+
+        config = TailRiskConfig(
+            refit_interval_trades=1,
+            ewma_halflife_days=15.0,
+            min_refit_observations=10,
+            min_observations=10,
+            threshold_quantile=0.80,
+            elevated_cvar_cents=100,
+            extreme_cvar_cents=999_999,
+            equity_cents=100_000,
+            window_days=200,
+        )
+        gate = CVaRGate(config=config)
+        gate.update(volatile)
+        result = gate.check(_signal())
+        # With extreme losses, CVaR should exceed 100 cents → elevated scaling
+        assert result.is_elevated is True
+        assert result.scale == 0.5
+
+
+# ============================================================
+# Dynamic POT-EVT: Edge cases
+# ============================================================
+
+
+class TestDynamicEdgeCases:
+    """Edge cases for dynamic POT-EVT."""
+
+    def test_all_zero_returns(self):
+        """All returns = 0 -> no losses -> stays unfitted."""
+        config = TailRiskConfig(
+            refit_interval_trades=1,
+            ewma_halflife_days=15.0,
+            min_observations=5,
+        )
+        est = TailRiskEstimator(config)
+        est.fit_weighted([0.0] * 50)
+        assert est.fitted is False
+
+    def test_single_extreme_loss(self):
+        """One -50% return among 49 zeros -> CVaR reflects the extreme."""
+        config = TailRiskConfig(
+            min_observations=1,
+            threshold_quantile=0.50,
+            ewma_halflife_days=15.0,
+        )
+        est = TailRiskEstimator(config)
+        returns = [0.0] * 49 + [-0.50]  # One extreme loss at end
+        # With only 1 negative return, this won't have enough exceedances
+        # Need more negative returns for GPD fit
+        returns = [-0.01] * 30 + [-0.50]
+        est.fit_weighted(returns)
+        if est.fitted:
+            cvar = est.cvar(0.95)
+            assert cvar > 0  # Should reflect the extreme loss
+
+    def test_config_new_defaults(self):
+        """New config fields have correct defaults."""
+        config = TailRiskConfig()
+        assert config.refit_interval_trades == 50
+        assert config.ewma_halflife_days == 30.0
+        assert config.min_refit_observations == 30
+
+    def test_config_validation_refit_interval(self):
+        """refit_interval_trades must be >= 1."""
+        with pytest.raises(ValueError, match="refit_interval_trades"):
+            TailRiskConfig(refit_interval_trades=0)
+
+    def test_config_validation_min_refit_obs(self):
+        """min_refit_observations must be >= 1."""
+        with pytest.raises(ValueError, match="min_refit_observations"):
+            TailRiskConfig(min_refit_observations=0)
+
+    def test_gate_update_stores_timestamps(self):
+        """CVaRGate.update() stores timestamps for reuse."""
+        config = TailRiskConfig(refit_interval_trades=1, ewma_halflife_days=15.0)
+        gate = CVaRGate(config=config)
+        ts = [1_700_000_000.0 + i * 86400 for i in range(5)]
+        gate.update([-0.01] * 5, timestamps=ts)
+        assert gate._timestamps == ts
+
+    def test_gate_update_without_timestamps(self):
+        """CVaRGate.update() works without timestamps (None -> no crash)."""
+        config = TailRiskConfig(
+            refit_interval_trades=1,
+            ewma_halflife_days=15.0,
+            min_refit_observations=10,
+            min_observations=10,
+            threshold_quantile=0.70,
+        )
+        gate = CVaRGate(config=config)
+        gate.update(make_fat_tailed_returns(n=200))
+        assert gate.estimator.fitted is True

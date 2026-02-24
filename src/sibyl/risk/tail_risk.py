@@ -28,6 +28,7 @@ import logging
 import math
 from dataclasses import dataclass
 
+import numpy as np
 from scipy.stats import genpareto
 
 from sibyl.trading.signal import Signal
@@ -47,6 +48,11 @@ class TailRiskConfig:
     equity_cents: int = 100_000  # Portfolio size for CVaR cents conversion
     window_days: int = 60  # Rolling window for GPD fitting
 
+    # Dynamic refit parameters
+    refit_interval_trades: int = 50  # Only refit every N update() calls
+    ewma_halflife_days: float = 30.0  # Exponential decay halflife (0 = uniform)
+    min_refit_observations: int = 30  # Skip refit if fewer obs than this
+
     def __post_init__(self) -> None:
         if not (0 < self.cvar_confidence < 1):
             raise ValueError(f"cvar_confidence must be in (0, 1), got {self.cvar_confidence}")
@@ -63,6 +69,14 @@ class TailRiskConfig:
             raise ValueError(f"equity_cents must be > 0, got {self.equity_cents}")
         if self.window_days < 1:
             raise ValueError(f"window_days must be >= 1, got {self.window_days}")
+        if self.refit_interval_trades < 1:
+            raise ValueError(
+                f"refit_interval_trades must be >= 1, got {self.refit_interval_trades}"
+            )
+        if self.min_refit_observations < 1:
+            raise ValueError(
+                f"min_refit_observations must be >= 1, got {self.min_refit_observations}"
+            )
 
 
 @dataclass
@@ -168,6 +182,131 @@ class TailRiskEstimator:
             self._u,
             self._n_exceed,
             self._n_total,
+        )
+
+    @staticmethod
+    def _compute_weights(
+        n: int,
+        halflife: float,
+        timestamps: list[float] | None = None,
+    ) -> np.ndarray:
+        """Exponential decay weights, most recent = largest.
+
+        Args:
+            n: Number of observations.
+            halflife: EWMA half-life in days.  ``<= 0`` → uniform weights.
+            timestamps: Optional POSIX timestamps (seconds since epoch).
+                If *None*, assumes uniform 1-day spacing with the last
+                element being the most recent.
+
+        Returns:
+            Array of length *n* summing to 1.0.
+        """
+        if halflife <= 0 or n <= 1:
+            return np.ones(n) / n
+        if timestamps is not None:
+            ts = np.array(timestamps, dtype=float)
+            age_days = (ts.max() - ts) / 86400.0
+        else:
+            age_days = np.arange(n - 1, -1, -1, dtype=float)
+        raw = np.exp(-np.log(2) * age_days / halflife)
+        total = raw.sum()
+        if total == 0:
+            return np.ones(n) / n
+        return raw / total
+
+    def fit_weighted(
+        self,
+        daily_returns: list[float],
+        timestamps: list[float] | None = None,
+    ) -> None:
+        """GPD fit with EWMA sample weights.
+
+        Weights: ``w_i = exp(-ln(2) * age_days / halflife)``
+        where ``age_days = (max_timestamp - timestamp_i) / 86400``.
+
+        Falls back to uniform weights if ``halflife <= 0``.
+
+        Pragmatic approach: use weights only for threshold selection
+        (weighted quantile), then fit GPD on the (unweighted) exceedances
+        above the weighted threshold.
+
+        Args:
+            daily_returns: List of daily return fractions (e.g. -0.02 = -2%).
+            timestamps: Optional POSIX timestamps aligned 1:1 with *daily_returns*.
+        """
+        # Convert to losses (positive values), preserving index alignment
+        loss_indices = [i for i, r in enumerate(daily_returns) if r < 0]
+        losses = [-daily_returns[i] for i in loss_indices]
+
+        if len(losses) < self.config.min_observations:
+            self._fitted = False
+            logger.debug(
+                "fit_weighted: insufficient losses (%d < %d), skipping",
+                len(losses),
+                self.config.min_observations,
+            )
+            return
+
+        halflife = self.config.ewma_halflife_days
+
+        # Compute weights for losses only (aligned with loss timestamps)
+        if timestamps is not None:
+            loss_ts = [timestamps[i] for i in loss_indices]
+        else:
+            loss_ts = None
+
+        weights = self._compute_weights(len(losses), halflife, loss_ts)
+
+        # Weighted quantile for threshold selection
+        sorted_idx = np.argsort(losses)
+        sorted_losses = np.array(losses)[sorted_idx]
+        sorted_weights = weights[sorted_idx]
+        cumw = np.cumsum(sorted_weights)
+        threshold_idx = int(np.searchsorted(cumw, self.config.threshold_quantile))
+        threshold_idx = min(threshold_idx, len(sorted_losses) - 2)
+        self._u = float(sorted_losses[threshold_idx])
+
+        # Exceedances above weighted threshold (unweighted for GPD MLE)
+        exceedances = [float(loss - self._u) for loss in sorted_losses if loss > self._u]
+
+        if len(exceedances) < 3:
+            self._fitted = False
+            logger.debug(
+                "fit_weighted: insufficient exceedances (%d), skipping",
+                len(exceedances),
+            )
+            return
+
+        try:
+            c, _loc, sigma = genpareto.fit(exceedances, floc=0)
+        except Exception:
+            self._fitted = False
+            logger.warning("GPD weighted fit failed", exc_info=True)
+            return
+
+        self._c = c
+        self._sigma = sigma
+        self._n_exceed = len(exceedances)
+        self._n_total = len(losses)
+        self._fitted = True
+
+        if self._c >= 1.0:
+            logger.warning(
+                "GPD shape parameter >= 1.0 (%.4f) in weighted fit: "
+                "distribution has infinite mean.",
+                self._c,
+            )
+
+        logger.debug(
+            "GPD weighted fit: shape=%.4f, scale=%.4f, threshold=%.6f, "
+            "exceedances=%d/%d, halflife=%.1fd",
+            self._c,
+            self._sigma,
+            self._u,
+            self._n_exceed,
+            self._n_total,
+            halflife,
         )
 
     def var(self, confidence: float = 0.95) -> float:
@@ -291,17 +430,52 @@ class CVaRGate:
     def __init__(self, config: TailRiskConfig | None = None) -> None:
         self.config = config or TailRiskConfig()
         self._estimator = TailRiskEstimator(self.config)
+        self._refit_interval = self.config.refit_interval_trades
+        self._ewma_halflife = self.config.ewma_halflife_days
+        self._min_refit_obs = self.config.min_refit_observations
+        self._trade_count: int = 0
+        self._timestamps: list[float] = []
+        self._daily_returns: list[float] = []
 
     @property
     def estimator(self) -> TailRiskEstimator:
         """Direct access to the underlying estimator."""
         return self._estimator
 
-    def update(self, daily_returns: list[float]) -> None:
-        """Refit GPD with latest daily returns. Call daily."""
+    def update(
+        self,
+        daily_returns: list[float],
+        timestamps: list[float] | None = None,
+    ) -> None:
+        """Store returns, refit only every ``refit_interval`` calls.
+
+        When EWMA halflife is enabled (> 0), uses :meth:`TailRiskEstimator.fit_weighted`
+        so that the POT threshold adapts to recent volatility regime changes.
+
+        Args:
+            daily_returns: Full history of daily returns (will be windowed internally).
+            timestamps: Optional POSIX timestamps aligned 1:1 with *daily_returns*.
+        """
+        self._daily_returns = daily_returns
+        if timestamps is not None:
+            self._timestamps = timestamps
+        self._trade_count += 1
+
+        # Always attempt refit on first call (cold start), otherwise gate by interval
+        if self._estimator.fitted and self._trade_count % self._refit_interval != 0:
+            return  # Skip refit this cycle
+
         # Trim to rolling window
         window = daily_returns[-self.config.window_days :]
-        self._estimator.fit(window)
+
+        if len(window) < self._min_refit_obs:
+            return  # Not enough data to refit
+
+        if self._ewma_halflife > 0:
+            ts_window = self._timestamps[-self.config.window_days :] if self._timestamps else None
+            self._estimator.fit_weighted(window, ts_window)
+        else:
+            self._estimator.fit(window)
 
     def check(self, signal: Signal) -> CVaRCheckResult:
         """Check if signal should be scaled/blocked due to tail risk.
