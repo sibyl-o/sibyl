@@ -10,3 +10,19 @@ build/
 .mcp.json
 .worktrees/
 research/benchmarks/
+
+# Runtime artifacts
+*.tar.gz
+*.log
+*.jsonl
+catboost_info/
+logs/
+.flagged
+
+# Paper trading state (regenerated at runtime)
+data/paper_state*.json
+data/signal_registry.json
+data/monitor_experiment*.jsonl
+
+# Large binary files
+*.pdf
