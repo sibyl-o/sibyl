@@ -98,7 +98,7 @@ class StreamingTrader:
     @property
     def stats(self) -> dict[str, Any]:
         """Proxy to LiveTrader.stats with streaming info appended."""
-        base = self._trader.stats
+        base: dict[str, Any] = dict(self._trader.stats)
         base["ws_connected"] = self._ws_connected
         base["ws_reconnect_count"] = self._reconnect_count
         return base
@@ -137,6 +137,7 @@ class StreamingTrader:
 
     async def _ws_loop(self) -> None:
         """WebSocket connection loop with reconnect."""
+        assert self._ws is not None  # caller checks before starting loop
         while True:
             try:
                 await self._connect_ws()
@@ -171,6 +172,7 @@ class StreamingTrader:
 
     async def _connect_ws(self) -> None:
         """Connect WebSocket and set up callbacks."""
+        assert self._ws is not None  # guaranteed by _ws_loop
         # Register callbacks
         self._ws.on_ticker = self._on_ws_ticker
         self._ws.on_fill = self._on_ws_fill

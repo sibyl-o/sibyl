@@ -532,7 +532,7 @@ def create_strategy(
                         )
                         break
 
-        directional = DirectionalStrategy(
+        strategy: TradingStrategy = DirectionalStrategy(
             config=dc, registry=registry, allocator=allocator,
             event_calendar=event_calendar, meta_classifier=meta_classifier,
         )
@@ -542,9 +542,9 @@ def create_strategy(
         # Skip when called from the explicit "ensemble" path to prevent nesting.
         mr_cfg = config.strategies.mean_reversion
         if mr_cfg.enabled and not _skip_ensemble_wrap:
-            directional = _wrap_with_mean_reversion(directional, config)
+            strategy = _wrap_with_mean_reversion(strategy, config)
 
-        return directional
+        return strategy
 
     if name == "market_maker":
         from sibyl.trading.market_maker import MarketMaker, MarketMakerConfig
