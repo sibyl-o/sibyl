@@ -992,6 +992,26 @@ def create_live_trader(
                     "Failed to load autoencoder drift detector from %s", ae_path,
                 )
 
+    # Drawdown predictor (opt-in, scales Kelly via strategy — NOT a risk layer)
+    dd_predictor = None
+    if config.risk.enable_drawdown_predictor:
+        from sibyl.risk.drawdown_predictor import DrawdownPredictor, DrawdownPredictorConfig
+
+        dd_predictor = DrawdownPredictor(
+            DrawdownPredictorConfig(
+                enabled=True,
+                target_drawdown_pct=config.risk.drawdown_target_pct,
+                forecast_horizon_days=config.risk.drawdown_forecast_days,
+                min_kelly_scale=config.risk.drawdown_kelly_min_scale,
+            ),
+        )
+        logger.info(
+            "Drawdown predictor enabled (target=%.1f%%, horizon=%dd, min_scale=%.2f)",
+            config.risk.drawdown_target_pct * 100,
+            config.risk.drawdown_forecast_days,
+            config.risk.drawdown_kelly_min_scale,
+        )
+
     # Risk
     risk_mgr, vpin_estimator = create_risk_manager(
         config, feature_groups, drift_gate=drift_gate, cvar_gate=cvar_gate,
@@ -1247,6 +1267,9 @@ def create_live_trader(
 
     if strategy_selector is not None:
         trader._strategy_selector = strategy_selector
+
+    if dd_predictor is not None:
+        trader._drawdown_predictor = dd_predictor
 
     if contract_refresher is not None:
         trader._contract_refresher = contract_refresher

@@ -743,7 +743,7 @@
   "drawdown-prediction": {
     "title": "ML Proactive Drawdown Prediction",
     "category": "risk",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 3,
     "effort": "medium",
     "ev_impact": "moderate",
@@ -757,16 +757,22 @@
     ],
     "code_targets": [
       {
-        "file": "src/sibyl/monitoring/drawdown_predictor.py",
+        "file": "src/sibyl/risk/drawdown_predictor.py",
         "symbol": "DrawdownPredictor",
         "action": "new",
-        "notes": "Classifier trained on P&L features: recent win rate, volatility, streak length, time-of-day"
+        "notes": "XGBClassifier trained on 9 daily P&L features with look-ahead drawdown labels"
       },
       {
-        "file": "src/sibyl/risk/kill_switch.py",
-        "symbol": "KillSwitch",
+        "file": "src/sibyl/config/schema.py",
+        "symbol": "RiskConfig",
         "action": "extend",
-        "notes": "Proactive trigger from drawdown predictor alongside reactive drawdown monitoring"
+        "notes": "Added enable_drawdown_predictor, drawdown_target_pct, drawdown_forecast_days, drawdown_kelly_min_scale"
+      },
+      {
+        "file": "src/sibyl/cli/factory.py",
+        "symbol": "create_live_trader",
+        "action": "extend",
+        "notes": "Creates DrawdownPredictor when enabled, stashes on trader for future strategy integration"
       }
     ],
     "depends_on": [],
@@ -781,9 +787,9 @@
     ],
     "notes_file": "research/papers/drawdown-prediction.md",
     "proposed_at": "2026-02-20T00:00:00+00:00",
-    "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "evaluated_at": "2026-02-24T00:00:00+00:00",
+    "implemented_at": "2026-02-24T00:00:00+00:00",
+    "implemented_in_session": "H3",
     "benchmark": null
   },
   "drift-detection": {

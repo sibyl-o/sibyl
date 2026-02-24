@@ -68,6 +68,11 @@ class RiskConfig:
     vpin_toxicity_threshold: float = 0.7
     vpin_scale_threshold: float = 0.5
     vpin_min_scale: float = 0.3
+    # Drawdown predictor (opt-in, NOT a risk layer — scales Kelly via strategy)
+    enable_drawdown_predictor: bool = False
+    drawdown_target_pct: float = 0.05
+    drawdown_forecast_days: int = 7
+    drawdown_kelly_min_scale: float = 0.3
 
 
 @dataclass
