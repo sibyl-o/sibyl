@@ -17,8 +17,8 @@ Sibyl is a domain-agnostic prediction market trading system supporting multiple 
 │                           SIBYL TRADING SYSTEM                      │
 │                                                                     │
 │  ┌──────────┐   ┌──────────────┐   ┌──────────┐   ┌──────────────┐  │
-│  │  Market  │──▶│   Domain     │──▶│ Strategy │──▶│    Risk    |  |
-│  │  Scanner │   │  Registry    │   │  Layer   │   │   Manager    │  |
+│  │  Market  │──▶│   Domain     │──▶│ Strategy │──▶│    Risk      │  │
+│  │  Scanner │   │  Registry    │   │  Layer   │   │   Manager    │  │
 │  └──────────┘   └──────────────┘   └──────────┘   └──────┬───────┘  │
 │                        │                                  │         │
 │                        ▼                                  ▼         │
@@ -29,7 +29,7 @@ Sibyl is a domain-agnostic prediction market trading system supporting multiple 
 │                                                         │           │
 │                                                         ▼           │
 │  ┌──────────┐   ┌──────────────┐   ┌──────────┐   ┌─────────────┐   │
-│  │   PnL    │◀──│   Trade      │◀──│ Drawdown │◀──│  Exchange |   |
+│  │   PnL    │◀──│   Trade      │◀──│ Drawdown │◀──│  Exchange   │   │
 │  │ Tracker  │   │   Logger     │   │ Monitor  │   │  Client     │   │
 │  └──────────┘   └──────────────┘   └──────────┘   └─────────────┘   │
 │                                                                     │
@@ -104,13 +104,13 @@ Six domains route through a shared plugin architecture. Each domain implements `
      │     (Beta posterior bandit switching)        │
      └──────────────────┬───────────────────────────┘
                         │ selects
-        ┌───────────┬───┴───┬───────────┬───────────┐
-        ▼           ▼       ▼           ▼           ▼
-   Directional   Hybrid  Market     Arbitrage   Longshot
-   Strategy      Strat   Maker     (Stat/X-Exch) Fader
-        │                                           │
-        │  ┌───────────────────────────────────┐    │
-        └──│  SignalEnsembleStrategy           │────┘
+        ┌───────────┬───┴───┬───────────┬──────────┬─────────┐
+        ▼           ▼       ▼           ▼          ▼         ▼
+   Directional   Hybrid  Market     Arbitrage  Longshot  MeanRev
+   Strategy      Strat   Maker    (Stat/X-Exch) Fader   Strategy
+        │                                          │
+        │  ┌───────────────────────────────────┐   │
+        └──│  SignalEnsembleStrategy           │───┘
            │  (multi-strategy voting wrapper,  │
            │   confidence-weighted majority)   │
            └───────────────────────────────────┘
@@ -294,6 +294,7 @@ sibyl calibrate nfl --output audit.json                    # Save audit for regi
 
 ```bash
 sibyl fetch-data --assets BTC,ETH --start 2020-01-01       # OHLCV + derivatives + IV + macro
+sibyl fetch-data --assets BTC --onchain --defi --options    # On-chain + DeFi + options data
 sibyl ingest nfl pbp --season 2024
 sibyl ingest nfl bulk --seasons 2022,2023,2024
 sibyl ingest crypto prices
@@ -302,6 +303,9 @@ sibyl ingest nhl all --seasons 2023,2024
 sibyl train nfl --seasons 2022,2023,2024 --val-season 2025
 sibyl train crypto --data-dir data/crypto --val-season 2025
 sibyl train crypto --tune --mlflow --experiment my-exp
+sibyl train crypto --regime-moe --regime-conformal            # Per-regime CatBoost + conformal
+sibyl train crypto --boruta --denoise --pbo --target-perm     # Feature selection + validation
+sibyl train crypto --frac-diff --sample-uniqueness            # Fractional differencing + De Prado weights
 sibyl train mlb --seasons 2022,2023,2024 --val-season 2025
 sibyl train nhl --seasons 2022,2023,2024 --val-season 2025
 sibyl backtest crypto --start-year 2022 --end-year 2025
@@ -354,6 +358,16 @@ sibyl logs fills --since 2026-02-20            # Fills since date
 sibyl logs trace <trace_id>                    # Full lifecycle for a trace ID
 sibyl logs latency                             # Poll cycle latency percentiles
 sibyl logs query "SELECT * FROM logs WHERE ..."  # Raw DuckDB SQL on JSONL
+```
+
+### Monitoring & Diagnostics
+
+```bash
+sibyl monitor check --config configs/paper_crypto.toml     # Run PaperMonitorEngine evaluation
+sibyl monitor status --state-file data/paper_state.json     # Show monitor state
+sibyl monitor reset --state-file data/paper_state.json      # Reset monitor state
+sibyl monitor history --state-file data/paper_state.json    # Show adjustment history
+sibyl prices --contract KXBTC-26FEB21 --polls 5             # Live price history diagnostics
 ```
 
 ### System
