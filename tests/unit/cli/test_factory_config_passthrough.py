@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+from unittest.mock import MagicMock
 
 from sibyl.cli.factory import create_strategy
 from sibyl.config.schema import (
@@ -13,6 +14,7 @@ from sibyl.config.schema import (
     StrategyConfigs,
     TraderConfig,
 )
+from sibyl.domains.registry import DomainRegistry
 
 
 def _cfg(**strat_overrides) -> SibylConfig:
@@ -98,3 +100,45 @@ class TestFactoryConfigPassthrough:
             assert config_val == schema_val, (
                 f"Field {f.name!r}: schema={schema_val!r} != config={config_val!r}"
             )
+
+
+class TestMetaLabelerInjection:
+    """Verify factory extracts meta-labeler from domain model."""
+
+    def test_meta_labeler_injected_from_registry(self):
+        """Factory should extract meta_labeler from domain model and pass to strategy."""
+        cfg = _cfg()
+
+        # Create a mock registry with a plugin that has a meta_labeler
+        mock_meta_labeler = MagicMock()
+        mock_model = MagicMock()
+        mock_model.meta_labeler = mock_meta_labeler
+
+        mock_plugin = MagicMock()
+        mock_plugin._model = mock_model
+
+        registry = DomainRegistry()
+        registry._plugins["crypto"] = mock_plugin
+
+        strategy = create_strategy("directional", cfg, registry=registry)
+        assert strategy._meta_classifier is mock_meta_labeler
+
+    def test_no_meta_labeler_when_model_lacks_it(self):
+        """When model has no meta_labeler attribute, strategy gets None."""
+        cfg = _cfg()
+
+        mock_model = MagicMock(spec=[])  # No attributes
+        mock_plugin = MagicMock()
+        mock_plugin._model = mock_model
+
+        registry = DomainRegistry()
+        registry._plugins["nfl"] = mock_plugin
+
+        strategy = create_strategy("directional", cfg, registry=registry)
+        assert strategy._meta_classifier is None
+
+    def test_no_meta_labeler_without_registry(self):
+        """When no registry provided, strategy gets None meta_classifier."""
+        cfg = _cfg()
+        strategy = create_strategy("directional", cfg, registry=None)
+        assert strategy._meta_classifier is None

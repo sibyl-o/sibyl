@@ -426,9 +426,24 @@ def create_strategy(
             except Exception:
                 logger.warning("Failed to create EventCalendar", exc_info=True)
 
+        # Meta-labeler injection: extract from domain model if available
+        meta_classifier = None
+        if registry is not None:
+            for plugin in registry._plugins.values():
+                model = getattr(plugin, "_model", None)
+                if model is not None:
+                    ml = getattr(model, "meta_labeler", None)
+                    if ml is not None:
+                        meta_classifier = ml
+                        logger.info(
+                            "Meta-labeler injected from %s model",
+                            type(model).__name__,
+                        )
+                        break
+
         return DirectionalStrategy(
             config=dc, registry=registry, allocator=allocator,
-            event_calendar=event_calendar,
+            event_calendar=event_calendar, meta_classifier=meta_classifier,
         )
 
     if name == "market_maker":
