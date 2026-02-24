@@ -184,13 +184,13 @@ class RegimeMOEStacker:
                 regime_feats = {
                     k: meta_features.get(k, float("nan")) for k in _REGIME_FEATURES
                 }
-                return self._regime_stackers[regime_id].predict(regime_feats)
+                return float(self._regime_stackers[regime_id].predict(regime_feats))
 
         # Fallback to global stacker
         global_feats = {
             k: meta_features.get(k, float("nan")) for k in _GLOBAL_FEATURES
         }
-        return self._global_stacker.predict(global_feats)
+        return float(self._global_stacker.predict(global_feats))
 
     # -- Persistence ----------------------------------------------------------
 

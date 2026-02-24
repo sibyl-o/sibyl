@@ -520,7 +520,7 @@ def create_strategy(
         from sibyl.trading.mean_reversion import MeanReversionConfig, MeanReversionStrategy
 
         mr_cfg = config.strategies.mean_reversion
-        mc = MeanReversionConfig(
+        mr_config = MeanReversionConfig(
             entry_z_threshold=mr_cfg.entry_z_threshold,
             exit_z_threshold=mr_cfg.exit_z_threshold,
             lookback_window=mr_cfg.lookback_window,
@@ -533,7 +533,7 @@ def create_strategy(
             cooldown_seconds=mr_cfg.cooldown_seconds,
             bankroll_cents=config.risk.bankroll_cents,
         )
-        return MeanReversionStrategy(config=mc)
+        return MeanReversionStrategy(config=mr_config)
 
     if name == "ensemble":
         from sibyl.trading.signal_ensemble import EnsembleConfig, SignalEnsembleStrategy
