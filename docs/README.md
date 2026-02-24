@@ -36,7 +36,7 @@ Primary documentation lives across multiple locations in the repository:
   │   └── plans/                 Archived design documents
   │
   ├── research/
-  │   └── README.md          Research registry: 60 ML items, category maps, Mermaid graphs
+  │   └── README.md          Research registry: 66 ML items, category maps, Mermaid graphs
   │
   ├── models/
   │   └── README.md          Model registry: version lineage, metrics, feature importance

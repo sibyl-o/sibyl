@@ -1,19 +1,19 @@
 # Research Registry Summary
 
-High-level overview of Sibyl's ML research registry: 62 tracked enhancement items across 13 categories, backed by academic papers and mapped to specific code targets.
+High-level overview of Sibyl's ML research registry: 66 tracked enhancement items across 13 categories, backed by academic papers and mapped to specific code targets.
 
 ## Status at a Glance
 
 ```
-  48 Implemented  ████████████████████████████████░░░░░░░  77%
-  14 Proposed     ██████████░░░░░░░░░░░░░░░░░░░░░░░░░░░░  23%
+  61 Implemented  ████████████████████████████████████████  92%
+   5 Proposed     ████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   8%
   ─────────────────────────────────────────────────────────
-  62 Total Items   across 13 categories, 4 priority phases
+  66 Total Items   across 13 categories, 4 priority phases
 ```
 
 ## How It All Fits Together
 
-The 12 research categories map onto the production trading pipeline. Each category addresses a different layer of the system:
+The 13 research categories map onto the production trading pipeline. Each category addresses a different layer of the system:
 
 ```
                               RESEARCH CATEGORY MAP
@@ -176,7 +176,7 @@ Items with explicit `depends_on` / `blocks` relationships. Arrows point from dep
 
 ### Full Research Item Graph
 
-All 60 items grouped by category, with dependency edges and status coloring. Green = implemented, orange = proposed.
+All 66 items grouped by category, with dependency edges and status coloring. Green = implemented, orange = proposed.
 
 ```mermaid
 graph TB
