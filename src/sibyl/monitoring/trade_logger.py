@@ -259,6 +259,29 @@ class TradeLogger:
             data["metadata"] = metadata
         self._log(logging.INFO, "settlement", data)
 
+    def log_benchmark(
+        self,
+        contract_id: str,
+        side: str,
+        mid_price_cents: int,
+        best_bid_cents: int,
+        best_ask_cents: int,
+        spread_cents: int,
+        signal_time: float | None = None,
+    ) -> None:
+        """Log a benchmark snapshot at signal time (for implementation shortfall)."""
+        data: dict = {
+            "contract_id": contract_id,
+            "side": side,
+            "mid_price_cents": mid_price_cents,
+            "best_bid_cents": best_bid_cents,
+            "best_ask_cents": best_ask_cents,
+            "spread_cents": spread_cents,
+        }
+        if signal_time is not None:
+            data["signal_time"] = signal_time
+        self._log(logging.INFO, "benchmark", data)
+
     def log_equity_snapshot(
         self,
         equity_cents: int,

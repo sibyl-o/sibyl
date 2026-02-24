@@ -1250,6 +1250,13 @@ def create_live_trader(
 
     price_tracker = PriceHistoryTracker()
 
+    # Implementation shortfall tracker (always-on execution monitoring)
+    from sibyl.monitoring.implementation_shortfall import (
+        ImplementationShortfallTracker,
+    )
+
+    shortfall_tracker = ImplementationShortfallTracker()
+
     trader = LiveTrader(
         config=trader_config,
         client=client,
@@ -1267,6 +1274,8 @@ def create_live_trader(
         settlement_bus=settlement_bus,
         vpin_estimator=vpin_estimator,
     )
+
+    trader._shortfall_tracker = shortfall_tracker
 
     if strategy_selector is not None:
         trader._strategy_selector = strategy_selector

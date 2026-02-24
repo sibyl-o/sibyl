@@ -2856,7 +2856,7 @@
   "implementation-shortfall": {
     "title": "Implementation Shortfall Decomposition",
     "category": "execution",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 4,
     "effort": "medium-high",
     "ev_impact": "moderate",
@@ -2876,16 +2876,16 @@
     ],
     "code_targets": [
       {
-        "file": "src/sibyl/execution/trade_executor.py",
-        "symbol": "TradeExecutor",
-        "action": "extend",
-        "notes": "Decision-price capture + benchmark tracking for IS decomposition"
+        "file": "src/sibyl/monitoring/implementation_shortfall.py",
+        "symbol": "ImplementationShortfallTracker",
+        "action": "new",
+        "notes": "Benchmark→Fill→ShortfallResult pipeline, delay+impact decomposition, JSON persistence"
       },
       {
         "file": "src/sibyl/monitoring/trade_logger.py",
-        "symbol": "TradeLogger",
+        "symbol": "TradeLogger.log_benchmark",
         "action": "extend",
-        "notes": "Post-trade attribution: delay cost + market impact + opportunity cost + timing cost"
+        "notes": "JSONL benchmark event for implementation shortfall tracking"
       }
     ],
     "depends_on": [],
@@ -2900,9 +2900,9 @@
     ],
     "notes_file": null,
     "proposed_at": "2026-02-22T00:00:00+00:00",
-    "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "evaluated_at": "2026-02-24T00:00:00+00:00",
+    "implemented_at": "2026-02-24T00:00:00+00:00",
+    "implemented_in_session": "H7",
     "benchmark": null
   },
   "propagator-impact-model": {

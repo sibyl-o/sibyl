@@ -3140,6 +3140,63 @@ def prices(
         console.print("\n[yellow]Interrupted[/]")
 
 
+@app.command("execution-report")
+def execution_report(
+    shortfall_path: str = typer.Option(
+        "data/shortfall.json",
+        "--shortfall",
+        help="Path to shortfall history JSON file",
+    ),
+) -> None:
+    """Show implementation shortfall report (execution quality)."""
+    from sibyl.monitoring.implementation_shortfall import (
+        ImplementationShortfallTracker,
+    )
+
+    tracker = ImplementationShortfallTracker()
+    tracker.load(shortfall_path)
+
+    history = tracker.get_history()
+    stats = tracker.get_stats()
+
+    if stats.n_fills == 0:
+        console.print("[yellow]No shortfall data found.[/]")
+        return
+
+    # Summary table
+    summary = Table(title="Implementation Shortfall Summary")
+    summary.add_column("Metric", style="cyan")
+    summary.add_column("Value", style="green")
+    summary.add_row("Total fills", str(stats.n_fills))
+    summary.add_row("Mean total shortfall", f"{stats.mean_total_bps:.1f} bps")
+    summary.add_row("Mean delay cost", f"{stats.mean_total_bps - stats.mean_impact_bps:.1f} bps")
+    summary.add_row("Mean impact cost", f"{stats.mean_impact_bps:.1f} bps")
+    summary.add_row("Mean delay", f"{stats.mean_delay_seconds:.2f}s")
+    console.print(summary)
+
+    # Per-fill detail table (last 20 fills)
+    detail = Table(title="Recent Fills (last 20)")
+    detail.add_column("Contract", style="cyan")
+    detail.add_column("Side")
+    detail.add_column("Total (bps)", justify="right")
+    detail.add_column("Delay (bps)", justify="right")
+    detail.add_column("Impact (bps)", justify="right")
+    detail.add_column("Latency (s)", justify="right")
+
+    for r in history[-20:]:
+        total_style = "red" if r.total_bps > 0 else "green"
+        detail.add_row(
+            r.contract_id,
+            r.side,
+            f"[{total_style}]{r.total_bps:.1f}[/]",
+            f"{r.delay_bps:.1f}",
+            f"{r.impact_bps:.1f}",
+            f"{r.delay_seconds:.2f}",
+        )
+
+    console.print(detail)
+
+
 @app.command()
 def version() -> None:
     """Show version information."""
