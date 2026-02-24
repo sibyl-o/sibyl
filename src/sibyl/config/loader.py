@@ -246,9 +246,15 @@ def _build_config(raw: dict[str, Any]) -> SibylConfig:
 
 
 def _build_dataclass(cls: type, data: dict[str, Any]) -> Any:
-    """Build a dataclass from a dict, ignoring unknown keys."""
+    """Build a dataclass from a dict, warning on unknown keys."""
     import dataclasses
 
     field_names = {f.name for f in dataclasses.fields(cls)}
+    unknown = set(data.keys()) - field_names
+    if unknown:
+        logger.warning(
+            "Config %s: unknown keys ignored: %s",
+            cls.__name__, ", ".join(sorted(unknown)),
+        )
     filtered = {k: v for k, v in data.items() if k in field_names}
     return cls(**filtered)

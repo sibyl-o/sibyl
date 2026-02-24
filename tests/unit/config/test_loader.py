@@ -181,6 +181,40 @@ api_key = "${MY_SECRET}"
         config = load_config(config_path)
         assert config.exchange_kalshi.api_key == "s3cr3t"
 
+    def test_loader_warns_on_unknown_keys(self, tmp_path, caplog):
+        """Loader should warn when TOML keys don't match schema fields."""
+        import logging
+
+        toml_content = b"""
+[strategy.directional]
+min_edge_cents = 5
+totally_bogus_key = 42
+another_fake = "oops"
+"""
+        config_path = tmp_path / "test.toml"
+        config_path.write_bytes(toml_content)
+        with caplog.at_level(logging.WARNING):
+            config = load_config(config_path)
+        assert config.strategies.directional.min_edge_cents == 5
+        assert "totally_bogus_key" in caplog.text
+        assert "another_fake" in caplog.text
+
+    def test_no_warning_for_valid_keys(self, tmp_path, caplog):
+        """No warnings should appear when all TOML keys are valid."""
+        import logging
+
+        toml_content = b"""
+[strategy.directional]
+min_edge_cents = 8
+use_wasserstein_kelly = true
+"""
+        config_path = tmp_path / "test.toml"
+        config_path.write_bytes(toml_content)
+        with caplog.at_level(logging.WARNING):
+            load_config(config_path)
+        # No "unknown keys" warnings
+        assert "unknown keys" not in caplog.text.lower()
+
     def test_all_strategy_configs_parsed(self, tmp_path):
         """All 9 strategy config types should be parsed from TOML."""
         toml_content = b"""
