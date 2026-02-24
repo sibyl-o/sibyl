@@ -43,6 +43,7 @@ class PortfolioConfig:
         min_weight: Minimum weight per domain.
         max_weight: Maximum weight per domain.
         equilibrium_method: How to compute equilibrium ("equal" or "tracker").
+        denoise_covariance: Apply Marchenko-Pastur RMT denoising to covariance.
     """
 
     domains: list[str] = field(default_factory=lambda: list(_DOMAINS))
@@ -51,6 +52,7 @@ class PortfolioConfig:
     min_weight: float = 0.05
     max_weight: float = 0.60
     equilibrium_method: str = "equal"
+    denoise_covariance: bool = True
 
 
 @dataclass(frozen=True)
@@ -143,13 +145,28 @@ class BlackLittermanAllocator:
                     domain_pnls.get(d, np.zeros(min_len))[:min_len]
                     for d in self._domains
                 ])
-                self._cov = np.cov(pnl_matrix, rowvar=False)
+                raw_cov = np.cov(pnl_matrix, rowvar=False)
                 # Regularize
-                self._cov += np.eye(self._n) * 1e-6
-                logger.info(
-                    "Updated BL covariance from tracker (%d domains, %d observations)",
-                    len(domain_pnls), min_len,
-                )
+                raw_cov += np.eye(self._n) * 1e-6
+
+                # Marchenko-Pastur denoising (requires n > p)
+                if self._config.denoise_covariance and min_len > self._n:
+                    from sibyl.trading.covariance_denoising import (
+                        denoise_covariance,
+                    )
+
+                    self._cov = denoise_covariance(raw_cov, min_len)
+                    logger.info(
+                        "Updated BL covariance from tracker "
+                        "(%d domains, %d observations, denoised)",
+                        len(domain_pnls), min_len,
+                    )
+                else:
+                    self._cov = raw_cov
+                    logger.info(
+                        "Updated BL covariance from tracker (%d domains, %d observations)",
+                        len(domain_pnls), min_len,
+                    )
         except Exception:
             logger.debug("Failed to update from tracker", exc_info=True)
 
@@ -256,6 +273,7 @@ class BlackLittermanAllocator:
                 "min_weight": self._config.min_weight,
                 "max_weight": self._config.max_weight,
                 "equilibrium_method": self._config.equilibrium_method,
+                "denoise_covariance": self._config.denoise_covariance,
             },
         }
         path.write_text(json.dumps(data, indent=2))
@@ -271,6 +289,7 @@ class BlackLittermanAllocator:
             min_weight=cfg_data.get("min_weight", 0.05),
             max_weight=cfg_data.get("max_weight", 0.60),
             equilibrium_method=cfg_data.get("equilibrium_method", "equal"),
+            denoise_covariance=cfg_data.get("denoise_covariance", True),
         )
         allocator = cls(config=config)
         allocator._weights = data.get("weights", allocator._weights)

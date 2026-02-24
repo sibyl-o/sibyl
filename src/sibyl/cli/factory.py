@@ -502,6 +502,7 @@ def create_strategy(
                     min_weight=portfolio_cfg.min_weight,
                     max_weight=portfolio_cfg.max_weight,
                     equilibrium_method=portfolio_cfg.equilibrium_method,
+                    denoise_covariance=portfolio_cfg.denoise_covariance,
                 ),
             )
             logger.info("Black-Litterman allocator created for directional strategy")

@@ -263,6 +263,7 @@ class PortfolioAllocatorConfig:
     min_weight: float = 0.05
     max_weight: float = 0.60
     equilibrium_method: str = "equal"  # "equal" or "tracker"
+    denoise_covariance: bool = True  # Marchenko-Pastur RMT denoising
 
 
 @dataclass

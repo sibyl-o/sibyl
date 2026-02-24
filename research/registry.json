@@ -2712,7 +2712,7 @@
   "covariance-denoising": {
     "title": "Covariance Denoising (Marcenko-Pastur RMT)",
     "category": "portfolio",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 3,
     "effort": "medium",
     "ev_impact": "moderate",
@@ -2725,6 +2725,18 @@
       }
     ],
     "code_targets": [
+      {
+        "file": "src/sibyl/trading/covariance_denoising.py",
+        "symbol": "denoise_covariance",
+        "action": "create",
+        "notes": "Marchenko-Pastur RMT denoising: noise eigenvalue averaging below lambda+"
+      },
+      {
+        "file": "src/sibyl/trading/covariance_denoising.py",
+        "symbol": "detone_covariance",
+        "action": "create",
+        "notes": "Remove top eigenvalue(s) to isolate idiosyncratic structure"
+      },
       {
         "file": "src/sibyl/trading/portfolio_allocator.py",
         "symbol": "BlackLittermanAllocator",
@@ -2747,8 +2759,8 @@
     "notes_file": null,
     "proposed_at": "2026-02-22T00:00:00+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-02-24T00:00:00+00:00",
+    "implemented_in_session": "H6",
     "benchmark": null
   },
   "vol-surface-fitting": {
