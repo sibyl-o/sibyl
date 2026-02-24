@@ -26,6 +26,7 @@ import json
 import logging
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 
@@ -112,7 +113,7 @@ class DrawdownPredictor:
     def __init__(self, config: DrawdownPredictorConfig | None = None) -> None:
         self._config = config or DrawdownPredictorConfig()
         self._history: list[DrawdownMetrics] = []
-        self._model = None  # XGBClassifier, lazily imported
+        self._model: Any = None  # XGBClassifier, lazily imported
         self._last_train_day: int = 0
 
     @property

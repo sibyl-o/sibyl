@@ -113,7 +113,7 @@ class PropagatorModel:
             time_horizon_seconds ** (-self._gamma)
         )
 
-        return max(_MIN_IMPACT_BPS, min(_MAX_IMPACT_BPS, impact))
+        return float(max(_MIN_IMPACT_BPS, min(_MAX_IMPACT_BPS, impact)))
 
     # ---- calibration -------------------------------------------------------
 

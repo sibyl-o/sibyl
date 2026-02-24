@@ -212,8 +212,8 @@ class TailRiskEstimator:
         raw = np.exp(-np.log(2) * age_days / halflife)
         total = raw.sum()
         if total == 0:
-            return np.ones(n) / n
-        return raw / total
+            return np.asarray(np.ones(n) / n)
+        return np.asarray(raw / total)
 
     def fit_weighted(
         self,

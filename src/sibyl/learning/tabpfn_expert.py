@@ -81,7 +81,8 @@ class TabPFNExpert:
             raise ValueError("TabPFNExpert has not been fitted yet")
         X = np.asarray(X, dtype=np.float64)
         proba = self._model.predict_proba(X)
-        return proba[:, 1] if proba.ndim == 2 else proba
+        result = proba[:, 1] if proba.ndim == 2 else proba
+        return np.asarray(result)
 
     def predict_single(
         self, features: dict[str, float], feature_names: list[str]
@@ -119,6 +120,7 @@ class TabPFNExpert:
             raise ValueError("Cannot save unfitted TabPFNExpert")
         p = Path(path)
         p.mkdir(parents=True, exist_ok=True)
+        assert self._X_train is not None and self._y_train is not None
         np.save(p / "X_train.npy", self._X_train)
         np.save(p / "y_train.npy", self._y_train)
         with open(p / "config.json", "w") as f:

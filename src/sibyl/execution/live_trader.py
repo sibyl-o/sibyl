@@ -114,6 +114,8 @@ class LiveTrader:
         # expired contracts.  Returns (contract_id, favorable) pairs.
         self._contract_settler: Any = None
         self._strategy_selector: Any = None  # Optional strategy selector (bandit)
+        self._shortfall_tracker: Any = None  # Optional ImplementationShortfallTracker
+        self._drawdown_predictor: Any = None  # Optional DrawdownPredictor
 
         self._settlement_bus = settlement_bus
         self._vpin_estimator = vpin_estimator

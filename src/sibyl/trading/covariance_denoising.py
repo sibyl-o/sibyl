@@ -38,7 +38,7 @@ def _mp_upper_bound(n_features: int, n_observations: int, sigma_sq: float) -> fl
         Upper bound λ+.
     """
     q = n_features / n_observations
-    return sigma_sq * (1.0 + np.sqrt(q)) ** 2
+    return float(sigma_sq * (1.0 + np.sqrt(q)) ** 2)
 
 
 def denoise_covariance(cov: np.ndarray, n_observations: int) -> np.ndarray:
@@ -123,7 +123,7 @@ def denoise_covariance(cov: np.ndarray, n_observations: int) -> np.ndarray:
     # Enforce exact symmetry (numerical round-off)
     result = (result + result.T) / 2.0
 
-    return result
+    return np.asarray(result)
 
 
 def detone_covariance(cov: np.ndarray, n_remove: int = 1) -> np.ndarray:
@@ -165,4 +165,4 @@ def detone_covariance(cov: np.ndarray, n_remove: int = 1) -> np.ndarray:
     result = (result + result.T) / 2.0
 
     logger.debug("Detoned covariance: removed top %d eigenvalues", n_remove)
-    return result
+    return np.asarray(result)
