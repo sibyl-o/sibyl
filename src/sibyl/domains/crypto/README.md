@@ -4,18 +4,18 @@ BTC/ETH binary price contracts on Kalshi and Polymarket. The most complex domain
 
 ## Model Performance
 
-| Metric | v6 (production) | v7 (experimental) |
-|--------|:---------------:|:-----------------:|
-| Accuracy | **80.78%** | 76.66% |
-| AUC | **0.893** | 0.890 |
-| Total features | 93 | 93 |
-| Surviving features | 36 | 44 |
-| PBO | -- | 0.857 |
-| Calibration | Platt + Beta + Venn-ABERS | Platt + Beta + Venn-ABERS |
-| Ensemble | XGBoost x3 + LightGBM + CatBoost | XGBoost x3 + LightGBM + CatBoost |
-| Stacking | DirichletStacker (ML + BS + options-implied + TabPFN) | DirichletStacker + CatBoostMetaStacker |
-| Meta-labeler | 2nd-level XGBoost (12 meta-features) | 2nd-level XGBoost (12 meta-features) |
-| Status | Production | A/B testing vs v6 |
+| Metric | v6 (production) | v7 (experimental) | v8 (experimental) |
+|--------|:---------------:|:-----------------:|:-----------------:|
+| Accuracy | **80.78%** | 76.66% | 74.77% |
+| AUC | **0.893** | 0.890 | 0.872 |
+| Total features | 93 | 93 | 93 |
+| Surviving features | 36 | 44 | 50 |
+| PBO | -- | 0.857 | 0.762 |
+| Calibration | Platt + Beta + Venn-ABERS | Platt + Beta + Venn-ABERS | Platt + Beta + Venn-ABERS |
+| Ensemble | XGBoost x3 + LightGBM + CatBoost | XGBoost x3 + LightGBM + CatBoost | XGBoost x3 + LightGBM + CatBoost |
+| Stacking | DirichletStacker (ML + BS + options-implied + TabPFN) | DirichletStacker + CatBoostMetaStacker | DirichletStacker |
+| Meta-labeler | 2nd-level XGBoost (12 meta-features) | 2nd-level XGBoost (12 meta-features) | 2nd-level XGBoost (12 meta-features) |
+| Status | Production | A/B testing vs v6 | A/B testing (CUSUM enabled) |
 
 ### Prediction Pipeline
 

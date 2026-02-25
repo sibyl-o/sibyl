@@ -116,13 +116,13 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 - Directory READMEs (20 files) — component tables, architecture diagrams, thresholds
 
 ## Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D9 + E1-E5 + F1-F4 + G1-G10 + H1-H8 + I1-I3)
-- 256 source files (246 Python + 7 R + 3 SQL) + 25 deploy files (in deploy/)
-- ~71K LOC src, ~75K LOC tests
-- 5105 unit tests + 50 integration tests (all passing, 50 deselected)
+- 259 source files (249 Python + 7 R + 3 SQL) + 25 deploy files (in deploy/)
+- ~72K LOC src, ~76K LOC tests
+- 5118 unit tests + 50 integration tests (all passing, 50 deselected)
 - ruff: 0 errors
 - 6 domains: NFL (19 tables + 1 view, XGBoost), Crypto (BS + diverse ensemble [XGB+LGB+CB] + Platt + Beta + DirichletStacker + MetaLabeler + HMM regime + options-implied 3rd expert + TabPFN, parquet), Economics (rule-based, FRED), MLB (6 tables, XGBoost, ~80 features), NHL (5 tables, XGBoost, ~80+ features), Weather (bias-corrected GFS, normal CDF, Open-Meteo + NWS)
-- Research registry: 66 ML enhancement items (61 implemented, 5 proposed) across 4 priority phases and 13 categories, `sibyl research` CLI
-- Trained models: NFL v3 (418 features, 61.8% win acc, 0.661 AUC), Crypto v6 (36 features, 80.78% acc, 0.893 AUC) — production; Crypto v7 (44 features, 76.7% acc, 0.890 AUC) — experimental A/B
+- Research registry: 66 ML enhancement items (64 implemented, 1 proposed, 1 superseded) across 4 priority phases and 13 categories, `sibyl research` CLI
+- Trained models: NFL v3 (418 features, 61.8% win acc, 0.661 AUC), Crypto v6 (36 features, 80.78% acc, 0.893 AUC) — production; Crypto v7 (44 features, 76.7% acc, 0.890 AUC), Crypto v8 (50 features, 74.77% acc, 0.872 AUC, PBO 0.762) — experimental
 - Correlation-aware Kelly sizing, FIFO mark-to-market P&L, signal immutability
 - Production deploy infra: 13 systemd units, post-receive hook, bootstraps (full + crypto-only + Debian), PG tuning
 - Crypto deploy: service decoupled from PG, config.paper-crypto.toml, bootstrap-crypto.sh (no PG/R/NFL)

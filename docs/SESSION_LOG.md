@@ -5,11 +5,11 @@
 ## Summary Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D9 + E1-E5 + F1-F4 + G1-G10 + H1-H8 + I1-I3)
 
 - 259 source files (249 Python + 7 R + 3 SQL) + 25 deploy files, ~72K LOC src, ~76K LOC tests
-- 5153 unit tests + 50 integration tests (all passing, 50 deselected)
+- 5118 unit tests + 50 integration tests (all passing, 50 deselected)
 - Integration tests excluded by default (`addopts`), opt-in via `uv run pytest -m integration`
 - ruff src/ tests/: 0 errors
 - 6 domains: NFL (19 DB tables + 1 view, XGBoost + 5-seed ensemble), Crypto (BS baseline + XGBoost + diverse ensemble (XGB+LGB+CB) + beta calibration + DirichletStacker + MetaLabeler + options-implied 3rd expert, parquet store, EWMA correlation tracker), Economics (rule-based, FRED), MLB (6 DB tables, XGBoost win/spread/total + beta calibration, ~80 features), NHL (5 DB tables, XGBoost win/puck_line/total + beta calibration, ~80+ features, 7 sub-extractors), Weather (bias-corrected GFS, normal CDF, Open-Meteo + NWS APIs)
-- Trained models: NFL v3 (418 features, 61.8% win acc, 0.661 AUC), Crypto v6 (36 features, 80.78% acc, 0.893 AUC) — production; Crypto v7 (44 features, 76.7% acc, 0.890 AUC) — experimental A/B
+- Trained models: NFL v3 (418 features, 61.8% win acc, 0.661 AUC), Crypto v6 (36 features, 80.78% acc, 0.893 AUC) — production; Crypto v7 (44 features, 76.7% acc, 0.890 AUC), Crypto v8 (50 features, 74.77% acc, 0.872 AUC, PBO 0.762) — experimental
 - Production infra: 13 systemd units, deploy hook, 3 bootstrap scripts (full + crypto-only + Debian), PG tuning
 - Strategy layer: domain-agnostic via DomainRegistry routing + domain context injection
 - Observability: signal metadata (JSONL), settlement-outcome pairing, calibration analysis (ECE), per-asset/daily P&L
@@ -100,15 +100,18 @@
 - H7: Implementation shortfall — ImplementationShortfallTracker (Perold/Bacidore decomposition: delay + impact), TradeLogger.log_benchmark(), `sibyl execution-report` CLI (+36 tests)
 - H8: Propagator impact — PropagatorModel (Bouchaud power-law transient decay), PropagatorCostModel (extends DynamicCostModel), OLS calibration from shortfall data, schema/factory wiring (+37 tests)
 
-<<<<<<< HEAD
 ### I-Series: Research Deploy (CUSUM, TailGAN, TFT)
-### I-Series: Research Deploy
 - I1: CUSUM structural break features — 5 batch CUSUM features as model inputs (cusum_pos, cusum_neg, break_count, time_since_break_pct, max_stat) in CryptoFeatureExtractor (88→93 features), trainer `use_cusum_features` flag, `--cusum-features` CLI, `stacking-ensemble` marked superseded, `superseded` added to registry valid statuses (+12 tests)
 - I2: Tail-GAN stress scenarios — TailGAN (WGAN-GP) in `domains/shared/tail_gan.py` for synthetic tail-risk training augmentation (extreme-quantile rows), trainer `use_tail_augmentation` flag, `--tail-augment` CLI, `deep = ["torch>=2.0"]` optional dep (+16 tests)
 - I3: TFT ensemble member — TFTCryptoModel (LSTM→MultiheadAttention→sigmoid, ~500K params) + TFTTrainer (sliding-window sequences, temporal val split, early stopping), integrated as 5th DirichletStacker expert, trainer `use_tft` flag, `--tft` CLI (+20 tests)
 
 ### Risk Audit Fix
 - Risk audit: Wire correlation group resolver into Layer 3 (dynamic group_resolver callable in PositionLimitChecker + factory, max_correlation_pct in RiskConfig), position-aware group Kelly seeding (on_cycle_start seeds _group_kelly_used from positions), val_year auto-detection (crypto trainer defaults to current year) (+17 tests)
+
+### Post I-Series
+- Crypto v8 training: 50 features (CUSUM enabled), 74.77% acc, 0.872 AUC, PBO 0.762, 5-seed ensemble
+- OKX derivatives endpoint fixes: correct OI path + rubik array format, refresh all parquet data
+- Fix 4 mypy errors: None-narrowing asserts in TailGAN, return type in TFTCryptoModel
 
 ## Implementation Detail Notes
 

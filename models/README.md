@@ -44,6 +44,7 @@ graph LR
     v3 --> v5["v5\n33 features\n80.8% acc\n(pruned)"]:::dep
     v5 --> v6["v6\n36 features\n80.8% acc"]:::prod
     v6 --> v7["v7\n44 features\n76.7% acc\n(A/B testing)"]:::exp
+    v6 --> v8["v8\n50 features\n74.8% acc\n(CUSUM enabled)"]:::exp
 
     classDef prod fill:#2d6a4f,stroke:#1b4332,color:#d8f3dc
     classDef exp fill:#92400e,stroke:#78350f,color:#fde68a
@@ -55,7 +56,8 @@ graph LR
   v1 ──▶ v2 ──▶ v3 ──▶ v4 (dead end: Fear & Greed was noisy)
                   │
                   └──▶ v5 ──▶ v6 [PRODUCTION] ──▶ v7 [EXPERIMENTAL]
-                       (pruned)  (+ microstructure)    (+ on-chain/DeFi/options, A/B test)
+                       (pruned)  (+ microstructure)  ──▶ v8 [EXPERIMENTAL]
+                                                        (CUSUM features enabled)
 ```
 
 | Version | Features | Accuracy | AUC | Brier | What Changed |
@@ -67,6 +69,7 @@ graph LR
 | v5 | 33 | 80.78% | 0.892 | 0.134 | Tuned + pruned (depth=5, gamma=0.5) |
 | **v6** | **36** | **80.78%** | **0.893** | **0.133** | + IBS, skewness, SMA cross |
 | v7 | 44 | 76.66% | 0.890 | 0.159 | + on-chain/DeFi/options data, diverse ensemble, PBO=0.857 |
+| v8 | 50 | 74.77% | 0.872 | -- | + CUSUM structural break features, PBO=0.762 |
 
 ### NFL Model Lineage
 
