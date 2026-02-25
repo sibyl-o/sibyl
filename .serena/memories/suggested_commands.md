@@ -97,6 +97,8 @@ uv run sibyl model promote crypto_v6      # Promote to production
 uv run sibyl model scan                   # Re-scan models directory
 uv run sibyl research list                # List all ML research items
 uv run sibyl research list --domain crypto # Filter by domain
+uv run sibyl research list --phase p5      # Filter by priority phase (p1, p2, p3, p4, p5, p1_p4)
+uv run sibyl research categories           # Category table with status counts
 uv run sibyl research show venn-abers      # Full details + papers + code targets
 uv run sibyl research roadmap              # Phase-grouped view with dependencies
 uv run sibyl research status venn-abers evaluating  # Update status

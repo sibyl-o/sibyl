@@ -2,10 +2,10 @@
 
 > Extracted from CLAUDE.md. Full implementation history by session.
 
-## Summary Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D9 + E1-E5 + F1-F4 + G1-G10 + H1-H8 + I1-I4 + J1 + K1)
+## Summary Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D9 + E1-E5 + F1-F4 + G1-G10 + H1-H8 + I1-I4 + J1-J2 + K1)
 
 - 260 source files (250 Python + 7 R + 3 SQL) + 26 deploy files, ~73K LOC src, ~77K LOC tests
-- 5213 unit tests + 50 integration tests (all passing, 50 deselected)
+- 5228 unit tests + 50 integration tests (all passing, 50 deselected)
 - Integration tests excluded by default (`addopts`), opt-in via `uv run pytest -m integration`
 - ruff src/ tests/: 0 errors
 - 6 domains: NFL (19 DB tables + 1 view, XGBoost + 5-seed ensemble), Crypto (BS baseline + XGBoost + diverse ensemble (XGB+LGB+CB) + beta calibration + DirichletStacker + MetaLabeler + options-implied 3rd expert, parquet store, EWMA correlation tracker), Economics (rule-based, FRED), MLB (6 DB tables, XGBoost win/spread/total + beta calibration, ~80 features), NHL (5 DB tables, XGBoost win/puck_line/total + beta calibration, ~80+ features, 7 sub-extractors), Weather (bias-corrected GFS, normal CDF, Open-Meteo + NWS APIs)
@@ -117,6 +117,8 @@
 
 ### J-Series: Audit Fixes
 - J1: External audit — 3 fixes from 6-claim code review: (1) dynamic bankroll in Kelly sizing (`update_bankroll()` on TradingStrategy ABC, overrides in DirectionalStrategy/HybridStrategy, forwarding in SignalEnsembleStrategy, LiveTrader propagates equity at mark-to-market + on-fill), (2) cross-asset correlation propagation through `predict_full()` (one-liner: `result["cross_asset_correlation"] = context[...]`), (3) frequency-aware feature extraction (CryptoFeatureExtractor gains `interval` param + `_bars()` multiplier, all lookbacks scaled by bars-per-day, wired through trainer/model/plugin/backtest). 2 claims confirmed FALSE (regime blindness, bootstrap deadlock). (+18 tests)
+
+- J2: P5 research registry expansion — Refactored registry from single `registry.json` to 16 per-category files under `research/categories/` with `index.json` manifest (dirty-tracking saves, backwards-compat fallback). Added 60 new P5 items across 4 themes: deep_learning (15), microstructure (14), llm_signals (12), execution (+10), cross-cutting (+9). CLI: `--phase` filter, `sibyl research categories` subcommand. Registry 78→138 items (65 implemented, 72 proposed, 1 superseded). (+15 tests)
 
 ### K-Series: Training & Deployment
 - K1: v9 training + paper validation + P5 research — Crypto v9 trained (51 features, 77.47% acc, 0.879 AUC, PBO 0.800; flags: CUSUM+sample-uniqueness+denoise+tune), v9_rmoe variant (PBO 0.829), walk-forward backtest (0.919 AUC, consistent 80%+ accuracy across 48 monthly periods 2022-2026). Paper trading configs (paper_crypto_v9.toml, live_crypto.toml with $100 bankroll / conservative risk), systemd unit (sibyl-paper-crypto-v9.service), P5 research scoping (12 proposed items filling gaps in monitoring/portfolio/strategy/execution/ensemble/feature_selection/risk), registry 66→78.
