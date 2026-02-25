@@ -1,0 +1,83 @@
+# Sibyl -- Crypto Paper Trading: v8 (I-series: CUSUM + TailGAN + TFT)
+# Usage: uv run sibyl run --paper --config configs/paper_crypto_v8.toml --domain crypto
+
+paper_mode = true
+
+[risk]
+bankroll_cents = 1_000_000      # $10,000 paper bankroll
+max_daily_loss_pct = 0.10
+max_drawdown_pct = 0.10
+max_consecutive_errors = 10
+max_total_exposure_pct = 0.50
+max_position_pct = 0.10
+enforce_feature_health = false     # Disabled: features don't reach risk manager in paper mode
+enforce_kill_switch = true
+enforce_position_limits = true
+enforce_vpin_gate = true
+vpin_bucket_volume = 50
+vpin_n_buckets = 50
+vpin_toxicity_threshold = 0.7
+vpin_scale_threshold = 0.5
+vpin_min_scale = 0.3
+
+[strategy.directional]
+enabled = true
+min_edge_cents = 8
+max_contracts_per_signal = 100
+kelly_fraction_cap = 0.15
+use_meta_labeling = true
+min_meta_prob = 0.40
+prediction_cache_seconds = 60
+cooldown_seconds = 30
+group_kelly_cap = 0.12
+portfolio_kelly_cap = 0.20
+cross_group_correlation = 0.70
+stop_loss_cents = 8
+partial_exit_enabled = true
+partial_exit_edge_cents = 5
+dynamic_exit_enabled = true
+dynamic_exit_ramp_hours = 24.0
+use_wasserstein_kelly = true
+wasserstein_default_radius = 0.05
+wasserstein_min_radius = 0.01
+
+[strategy.mean_reversion]
+enabled = true
+entry_z_threshold = 2.0
+exit_z_threshold = 0.5
+lookback_window = 50
+velocity_lookback = 5
+min_observations = 20
+min_days_to_expiry = 1.0
+reversion_confidence = 0.6
+kelly_fraction_cap = 0.10
+max_contracts_per_signal = 50
+cooldown_seconds = 120
+
+[monitoring]
+log_trades = true
+log_dir = "logs/trading_v8"
+
+[domains.crypto]
+enabled = true
+model_dir = "models/crypto_v8"
+price_interval = "1h"
+
+[trader]
+mode = "paper"
+poll_interval_seconds = 30.0
+auto_generate_contracts = true
+contract_refresh_interval_seconds = 3600.0
+checkpoint_path = "data/paper_state_v8.json"
+empty_cycle_warn_threshold = 10
+
+[monitor]
+enabled = true
+check_interval_seconds = 1800
+overrides_path = "data/monitor_overrides_v8.json"
+experiment_log_path = "data/monitor_experiment_v8.jsonl"
+min_edge_floor = 3
+min_edge_ceiling = 15
+kelly_cap_floor = 0.02
+kelly_cap_ceiling = 0.25
+cooldown_cycles = 2
