@@ -45,6 +45,7 @@ from sibyl.config.schema import (
     MonitoringConfig,
     PolymarketExchangeConfig,
     PortfolioAllocatorConfig,
+    PPOTunerConfig,
     RiskConfig,
     SibylConfig,
     StatArbStrategyConfig,
@@ -209,6 +210,7 @@ def _build_config(raw: dict[str, Any]) -> SibylConfig:
     claude = _build_dataclass(ClaudeValidatorConfig, raw.get("claude_validator", {}))
     trader = _build_dataclass(TraderConfig, raw.get("trader", {}))
     monitor = _build_dataclass(MonitorConfig, raw.get("monitor", {}))
+    ppo_tuner = _build_dataclass(PPOTunerConfig, raw.get("ppo_tuner", {}))
 
     # Strategies
     strat_raw = raw.get("strategy", {})
@@ -247,6 +249,7 @@ def _build_config(raw: dict[str, Any]) -> SibylConfig:
         claude_validator=claude,
         trader=trader,
         monitor=monitor,
+        ppo_tuner=ppo_tuner,
         paper_mode=raw.get("paper_mode", True),
     )
 

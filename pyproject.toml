@@ -38,6 +38,7 @@ duckdb = ["duckdb>=1.1"]
 mlb = ["pybaseball>=2.2"]
 crypto-ml = ["hmmlearn>=0.3", "lightgbm>=4.0", "catboost>=1.2", "shap>=0.43"]
 deep = ["torch>=2.0"]
+rl = ["stable-baselines3>=2.0", "gymnasium>=0.28"]
 prod = [
     "sibyl[nfl,claude]",
 ]

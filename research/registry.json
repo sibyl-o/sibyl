@@ -1247,7 +1247,7 @@
   "ppo-strategy-tuning": {
     "title": "PPO Dynamic Config Tuning",
     "category": "execution",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 4,
     "effort": "high",
     "ev_impact": "significant",
@@ -1289,9 +1289,9 @@
     ],
     "notes_file": "research/papers/ppo-strategy-tuning.md",
     "proposed_at": "2026-02-20T00:00:00+00:00",
-    "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "evaluated_at": "2026-02-25T00:00:00+00:00",
+    "implemented_at": "2026-02-25T00:00:00+00:00",
+    "implemented_in_session": "I4",
     "benchmark": null
   },
   "regime-moe": {
