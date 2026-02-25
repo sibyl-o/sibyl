@@ -2,10 +2,10 @@
 
 > Extracted from CLAUDE.md. Full implementation history by session.
 
-## Summary Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D9 + E1-E5 + F1-F4 + G1-G10 + H1-H8 + I1-I4 + J1-J2 + K1 + L1)
+## Summary Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D9 + E1-E5 + F1-F4 + G1-G10 + H1-H8 + I1-I4 + J1-J2 + K1 + L1-L2)
 
-- 264 source files (254 Python + 7 R + 3 SQL) + 26 deploy files, ~73K LOC src, ~77K LOC tests
-- 5352 unit tests + 50 integration tests (all passing, 50 deselected)
+- 268 source files (258 Python + 7 R + 3 SQL) + 26 deploy files, ~73K LOC src, ~77K LOC tests
+- 5531 unit tests + 50 integration tests (all passing, 50 deselected)
 - Integration tests excluded by default (`addopts`), opt-in via `uv run pytest -m integration`
 - ruff src/ tests/: 0 errors
 - 6 domains: NFL (19 DB tables + 1 view, XGBoost + 5-seed ensemble), Crypto (BS baseline + XGBoost + diverse ensemble (XGB+LGB+CB) + beta calibration + DirichletStacker + MetaLabeler + options-implied 3rd expert, parquet store, EWMA correlation tracker), Economics (rule-based, FRED), MLB (6 DB tables, XGBoost win/spread/total + beta calibration, ~80 features), NHL (5 DB tables, XGBoost win/puck_line/total + beta calibration, ~80+ features, 7 sub-extractors), Weather (bias-corrected GFS, normal CDF, Open-Meteo + NWS APIs)
@@ -125,6 +125,7 @@
 
 ### L-Series: Research Roadmap
 - L1: Microstructure + calibration + execution foundations — 5 research items implemented across 3 categories: (1) LiquidityFeatureExtractor (Amihud 2002 illiquidity + Roll 1984 spread, 4 features wired into CryptoFeatureExtractor, 93→97 features), (2) KyleLambda (Kyle 1985 rolling OLS price impact estimator, ridge-regularized, ring buffer via deque, standalone), (3) TemperatureScaler + FocalLoss (Guo 2017 temperature scaling + Lin 2017 focal loss, torch-optional with pure-math inference, tail_gan.py import guard pattern), (4) AlmgrenChrissScheduler (Almgren-Chriss 2001 optimal execution, sinh closed-form, TWAP fallback for risk-neutral, integer rounding). Registry 65→70 implemented. (+124 tests, 4 new source files, 4 new test files, 6 existing test files updated for feature count bump)
+- L2: Observability & measurement — 5 research items (data-quality-monitoring, live-pnl-attribution, slippage-attribution, post-trade-tca, latency-aware-execution). 4 new modules: (1) DataQualityMonitor (parquet inspector: staleness via mtime+max_timestamp, completeness via pd.date_range expected bars, Z-score anomalies, NaN ratio, config __post_init__ validation, future-timestamp clamping), (2) LatencyTracker (per-exchange deque ring buffers, mean/median/p95/p99 stats, estimated_cost_bps, load() sanitization, high-latency warning), (3) PnLAttributor (strategy-level decomposition: gross_edge=|predicted-market|, timing_cost=|mid_at_fill-market|, exec_cost=|fill-mid_at_fill|, net_edge=gross-timing-exec, settlement deduplication per contract_id, daily UTC grouping), (4) TransactionCostAnalyzer (Perold/Bacidore 3-way slippage: spread_bps=half-spread/mid, timing_bps=|fill_mid-signal_mid|/mid, impact_bps=(fill-fill_mid)/mid signed, per-exchange reporting via extracted _build_report static method). All modules: frozen dataclasses, JSON persistence, logging. slippage-attribution + post-trade-tca merged into single TransactionCostAnalyzer. Registry 70→75 implemented. (+179 tests, 4 new source files, 4 new test files)
 
 ## Implementation Detail Notes
 
