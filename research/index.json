@@ -1,0 +1,20 @@
+{
+  "categories": {
+    "backtesting": "backtesting.json",
+    "calibration": "calibration.json",
+    "deep_learning": "deep_learning.json",
+    "drift": "drift.json",
+    "ensemble": "ensemble.json",
+    "execution": "execution.json",
+    "feature_engineering": "feature_engineering.json",
+    "feature_selection": "feature_selection.json",
+    "llm_signals": "llm_signals.json",
+    "microstructure": "microstructure.json",
+    "monitoring": "monitoring.json",
+    "portfolio": "portfolio.json",
+    "regime": "regime.json",
+    "risk": "risk.json",
+    "sizing": "sizing.json",
+    "strategy": "strategy.json"
+  }
+}

@@ -1,0 +1,150 @@
+{
+  "correlation-shock-stress": {
+    "title": "Correlation Shock Stress Testing",
+    "category": "portfolio",
+    "status": "proposed",
+    "priority": 5,
+    "effort": "high",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Modelling Extremal Events for Insurance and Finance",
+        "authors": "Embrechts, P., Kl\u00fcppelberg, C., & Mikosch, T.",
+        "year": "1997",
+        "url": "https://doi.org/10.1007/978-3-642-33483-2"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/risk/correlation_stress.py",
+        "symbol": "CorrelationShockTester",
+        "action": "new",
+        "notes": "Copula-based stress testing: simulate correlated tail events across domains"
+      },
+      {
+        "file": "src/sibyl/risk/manager.py",
+        "symbol": "RiskManager",
+        "action": "extend",
+        "notes": "Integrate correlation shock results into position limit stress scenarios"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "nfl",
+      "mlb",
+      "nhl",
+      "economics"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-24T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "covariance-denoising": {
+    "title": "Covariance Denoising (Marcenko-Pastur RMT)",
+    "category": "portfolio",
+    "status": "implemented",
+    "priority": 3,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "papers": [
+      {
+        "title": "Machine Learning for Asset Managers (Ch. 2)",
+        "authors": "Lopez de Prado, M.",
+        "year": "2020",
+        "url": "https://doi.org/10.1017/9781108883658"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/trading/covariance_denoising.py",
+        "symbol": "denoise_covariance",
+        "action": "create",
+        "notes": "Marchenko-Pastur RMT denoising: noise eigenvalue averaging below lambda+"
+      },
+      {
+        "file": "src/sibyl/trading/covariance_denoising.py",
+        "symbol": "detone_covariance",
+        "action": "create",
+        "notes": "Remove top eigenvalue(s) to isolate idiosyncratic structure"
+      },
+      {
+        "file": "src/sibyl/trading/portfolio_allocator.py",
+        "symbol": "BlackLittermanAllocator",
+        "action": "extend",
+        "notes": "Denoise 6x6 domain covariance via Marcenko-Pastur RMT threshold + noise eigenvalue shrinkage"
+      }
+    ],
+    "depends_on": [
+      "black-litterman"
+    ],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "economics",
+      "mlb",
+      "nfl",
+      "nhl"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-22T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": "2026-02-24T00:00:00+00:00",
+    "implemented_in_session": "H6",
+    "benchmark": null
+  },
+  "dynamic-portfolio-rebalancing": {
+    "title": "Dynamic Portfolio Rebalancing",
+    "category": "portfolio",
+    "status": "proposed",
+    "priority": 5,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "papers": [
+      {
+        "title": "Optimal Versus Naive Diversification: How Inefficient is the 1/N Portfolio Strategy?",
+        "authors": "DeMiguel, V., Garlappi, L., & Uppal, R.",
+        "year": "2009",
+        "url": "https://doi.org/10.1093/rfs/hhm075"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/trading/portfolio_allocator.py",
+        "symbol": "BlackLittermanAllocator",
+        "action": "extend",
+        "notes": "Online rebalancing based on rolling Sharpe ratios and correlation shifts"
+      },
+      {
+        "file": "src/sibyl/trading/rebalancing_engine.py",
+        "symbol": "RebalancingEngine",
+        "action": "new",
+        "notes": "Time-varying cross-domain allocation with transaction cost awareness"
+      }
+    ],
+    "depends_on": [
+      "black-litterman"
+    ],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "nfl",
+      "mlb",
+      "nhl",
+      "economics"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-24T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  }
+}

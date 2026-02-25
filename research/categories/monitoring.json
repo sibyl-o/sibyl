@@ -1,0 +1,101 @@
+{
+  "alpha-decay-monitor": {
+    "title": "Alpha Decay Monitor (signal half-life tracking)",
+    "category": "monitoring",
+    "status": "implemented",
+    "priority": 3,
+    "effort": "low",
+    "ev_impact": "moderate",
+    "papers": [
+      {
+        "title": "Inside the Black Box: A Simple Guide to Quantitative and High Frequency Trading",
+        "authors": "Narang, R.K.",
+        "year": "2013",
+        "url": "https://doi.org/10.1002/9781118662717"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/monitoring/alpha_decay.py",
+        "symbol": "AlphaDecayAnalyzer",
+        "action": "new",
+        "notes": "Exponential decay fit via linearized OLS (numpy polyfit): ln(edge_ratio) = -lambda * t, half_life = ln(2)/lambda. Min 5 observations, positive-lambda guard."
+      },
+      {
+        "file": "src/sibyl/monitoring/alpha_decay.py",
+        "symbol": "_fit_half_life",
+        "action": "new",
+        "notes": "Standalone helper: timestamp delta computation, valid-mask filtering, numpy polyfit degree 1, sanity checks"
+      },
+      {
+        "file": "src/sibyl/learning/model_tracker.py",
+        "symbol": "PerModelTracker",
+        "action": "extend",
+        "notes": "Track alpha decay rate alongside accuracy and Brier score"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "economics",
+      "mlb",
+      "nfl",
+      "nhl"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-22T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": "2026-02-23",
+    "implemented_in_session": "G8",
+    "benchmark": null
+  },
+  "live-pnl-attribution": {
+    "title": "Live P&L Attribution",
+    "category": "monitoring",
+    "status": "proposed",
+    "priority": 5,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Active Portfolio Management: A Quantitative Approach for Producing Superior Returns and Controlling Risk",
+        "authors": "Grinold, R. & Kahn, R.",
+        "year": "1999",
+        "url": "https://doi.org/10.1036/0070248826"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/monitoring/pnl_attribution.py",
+        "symbol": "PnLAttributor",
+        "action": "new",
+        "notes": "Decompose realized P&L into model edge + cost + timing + slippage components"
+      },
+      {
+        "file": "src/sibyl/monitoring/pnl_tracker.py",
+        "symbol": "PnLTracker",
+        "action": "extend",
+        "notes": "Feed attribution data from fills and settlements"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "nfl",
+      "mlb",
+      "nhl",
+      "economics",
+      "weather"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-24T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  }
+}

@@ -1,0 +1,178 @@
+{
+  "active-learning-query": {
+    "title": "Active Learning Query Strategy",
+    "category": "feature_selection",
+    "status": "proposed",
+    "priority": 5,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "papers": [
+      {
+        "title": "Active Learning Literature Survey",
+        "authors": "Settles, B.",
+        "year": "2009",
+        "url": "https://minds.wisconsin.edu/handle/1793/60660"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/learning/active_learning.py",
+        "symbol": "ActiveLearner",
+        "action": "new",
+        "notes": "Uncertainty sampling to prioritize unlabeled contracts for model improvement"
+      },
+      {
+        "file": "src/sibyl/domains/crypto/trainer.py",
+        "symbol": "CryptoModelTrainer.train",
+        "action": "extend",
+        "notes": "Integrate active learning query loop into training pipeline"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "nfl",
+      "mlb",
+      "nhl"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-24T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "boruta-shap": {
+    "title": "Boruta-SHAP Feature Selection",
+    "category": "feature_selection",
+    "status": "implemented",
+    "priority": 1,
+    "effort": "low",
+    "ev_impact": "moderate",
+    "papers": [
+      {
+        "title": "BorutaShap: wrapper feature selection combining Boruta with SHAP",
+        "authors": "Keany, E.",
+        "year": "2020",
+        "url": "https://github.com/Ekeany/Boruta-Shap"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/learning/boruta_shap.py",
+        "symbol": "BorutaSHAPSelector",
+        "action": "new",
+        "notes": "Shadow feature permutation, SHAP/gain importance, confirmed/rejected/tentative classification"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [
+      "shap>=0.43"
+    ],
+    "domains": [
+      "crypto",
+      "mlb",
+      "nfl",
+      "nhl"
+    ],
+    "notes_file": "research/papers/boruta-shap.md",
+    "proposed_at": "2026-02-20T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": "2026-02-21T00:00:00+00:00",
+    "implemented_in_session": "C5",
+    "benchmark": null
+  },
+  "rfe-stability-selection": {
+    "title": "RFE Stability Selection",
+    "category": "feature_selection",
+    "status": "proposed",
+    "priority": 5,
+    "effort": "low",
+    "ev_impact": "moderate",
+    "papers": [
+      {
+        "title": "Stability Selection",
+        "authors": "Meinshausen, N. & B\u00fchlmann, P.",
+        "year": "2010",
+        "url": "https://doi.org/10.1111/j.1467-9868.2010.00740.x"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/learning/rfe_stability.py",
+        "symbol": "RFEStabilitySelector",
+        "action": "new",
+        "notes": "Recursive feature elimination with stability selection for robust feature ranking"
+      },
+      {
+        "file": "src/sibyl/domains/crypto/trainer.py",
+        "symbol": "CryptoModelTrainer.train",
+        "action": "extend",
+        "notes": "Optional RFE stability selection as alternative to Boruta-SHAP"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "nfl",
+      "mlb",
+      "nhl"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-24T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "target-permutation": {
+    "title": "Target Permutation Feature Test",
+    "category": "feature_selection",
+    "status": "implemented",
+    "priority": 3,
+    "effort": "low",
+    "ev_impact": "moderate",
+    "papers": [
+      {
+        "title": "Target Permutation Test for Statistical Significance of Feature Importance",
+        "authors": "Various",
+        "year": "2025",
+        "url": "https://doi.org/10.3390/electronics14020000"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/shared/feature_testing.py",
+        "symbol": "target_permutation_test",
+        "action": "new",
+        "notes": "P-value per feature via permuted-target importance comparison"
+      },
+      {
+        "file": "src/sibyl/domains/crypto/trainer.py",
+        "symbol": "CryptoModelTrainer._prune_features",
+        "action": "extend",
+        "notes": "Use p-values alongside importance for feature pruning"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "mlb",
+      "nfl",
+      "nhl"
+    ],
+    "notes_file": "research/papers/target-permutation.md",
+    "proposed_at": "2026-02-20T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": "2026-02-22",
+    "implemented_in_session": "D8",
+    "benchmark": null
+  }
+}

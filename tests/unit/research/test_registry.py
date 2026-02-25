@@ -649,14 +649,26 @@ class TestMultiFileRegistry:
 
 
 class TestRealRegistry:
-    def test_load_production_registry(self):
-        """Verify the actual research/registry.json is well-formed."""
-        path = Path("research/registry.json")
-        if not path.exists():
-            pytest.skip("research/registry.json not found (running from non-project root)")
+    """Tests against the production research registry (multi-file mode)."""
 
-        registry = ResearchRegistry(path=path)
-        items = registry.list_items()
+    @staticmethod
+    def _load_production_registry() -> ResearchRegistry | None:
+        """Load the production registry, skipping if not available."""
+        index = Path("research/index.json")
+        single = Path("research/registry.json")
+        if index.exists():
+            return ResearchRegistry(registry_dir="research")
+        if single.exists():
+            return ResearchRegistry(path=single)
+        return None
+
+    def test_load_production_registry(self):
+        """Verify the actual research registry is well-formed."""
+        reg = self._load_production_registry()
+        if reg is None:
+            pytest.skip("research registry not found (running from non-project root)")
+
+        items = reg.list_items()
         assert len(items) >= 33  # 12 original + 21 new items (session 35)
 
         # Verify all statuses are valid
@@ -672,41 +684,38 @@ class TestRealRegistry:
 
     def test_production_registry_new_categories_present(self):
         """Verify new categories are populated in the production registry."""
-        path = Path("research/registry.json")
-        if not path.exists():
-            pytest.skip("research/registry.json not found (running from non-project root)")
+        reg = self._load_production_registry()
+        if reg is None:
+            pytest.skip("research registry not found (running from non-project root)")
 
-        registry = ResearchRegistry(path=path)
-        risk_items = registry.list_items(category="risk")
+        risk_items = reg.list_items(category="risk")
         assert len(risk_items) >= 2  # evt-cvar, liquidity-scoring, drawdown-prediction
 
-        fs_items = registry.list_items(category="feature_selection")
+        fs_items = reg.list_items(category="feature_selection")
         assert len(fs_items) >= 2  # boruta-shap, target-permutation
 
-        bt_items = registry.list_items(category="backtesting")
+        bt_items = reg.list_items(category="backtesting")
         assert len(bt_items) >= 2  # cpcv-backtest, tail-gan
 
     def test_production_registry_cross_domain_coverage(self):
         """Verify items span all 5 domains."""
-        path = Path("research/registry.json")
-        if not path.exists():
-            pytest.skip("research/registry.json not found (running from non-project root)")
+        reg = self._load_production_registry()
+        if reg is None:
+            pytest.skip("research registry not found (running from non-project root)")
 
-        registry = ResearchRegistry(path=path)
         all_domains = set()
-        for item in registry.list_items():
+        for item in reg.list_items():
             all_domains.update(item.domains)
         assert all_domains >= {"crypto", "nfl", "mlb", "nhl", "economics"}
 
     def test_production_registry_blocks_consistency(self):
         """Verify that blocks references point to existing items."""
-        path = Path("research/registry.json")
-        if not path.exists():
-            pytest.skip("research/registry.json not found (running from non-project root)")
+        reg = self._load_production_registry()
+        if reg is None:
+            pytest.skip("research registry not found (running from non-project root)")
 
-        registry = ResearchRegistry(path=path)
-        all_ids = {e.item_id for e in registry.list_items()}
-        for item in registry.list_items():
+        all_ids = {e.item_id for e in reg.list_items()}
+        for item in reg.list_items():
             for blocked in item.blocks:
                 assert blocked in all_ids, f"{item.item_id} blocks unknown '{blocked}'"
 

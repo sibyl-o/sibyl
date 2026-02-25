@@ -1,0 +1,459 @@
+{
+  "catboost-stacking": {
+    "title": "CatBoost as Stacking Member",
+    "category": "ensemble",
+    "status": "implemented",
+    "priority": 2,
+    "effort": "low",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "CatBoost: unbiased boosting with categorical features",
+        "authors": "Prokhorenkova, L. et al.",
+        "year": "2018",
+        "url": "https://proceedings.neurips.cc/paper/2018/hash/14491b756b3a51daac41c24863285549-Abstract.html"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/crypto/trainer.py",
+        "symbol": "CryptoModelTrainer.train",
+        "action": "extend",
+        "notes": "Train CatBoost alongside XGBoost, OOF predictions for meta-learner"
+      },
+      {
+        "file": "src/sibyl/domains/crypto/model.py",
+        "symbol": "CryptoPredictionModel",
+        "action": "extend",
+        "notes": "Load both models, weighted average at inference"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [
+      "stacking-ensemble"
+    ],
+    "new_deps": [
+      "catboost"
+    ],
+    "domains": [
+      "crypto",
+      "mlb",
+      "nfl",
+      "nhl"
+    ],
+    "notes_file": "research/papers/catboost-stacking.md",
+    "proposed_at": "2026-02-20T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "deep-ensemble": {
+    "title": "Deep Ensemble (seed variance uncertainty)",
+    "category": "ensemble",
+    "status": "implemented",
+    "priority": 1,
+    "effort": "low",
+    "ev_impact": "moderate",
+    "papers": [
+      {
+        "title": "Simple and Scalable Predictive Uncertainty Estimation using Deep Ensembles",
+        "authors": "Lakshminarayanan, B. et al.",
+        "year": "2017",
+        "url": "https://arxiv.org/abs/1612.01474"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/crypto/trainer.py",
+        "symbol": "CryptoModelTrainer.train",
+        "action": "extend",
+        "notes": "Trains 5 models with seeds 42-46, saves as ensemble"
+      },
+      {
+        "file": "src/sibyl/domains/crypto/model.py",
+        "symbol": "CryptoPredictionModel",
+        "action": "extend",
+        "notes": "Loads ensemble, predicts with mean+std; ensemble_std feeds Baker-McHale shrinkage"
+      },
+      {
+        "file": "src/sibyl/domains/nfl/trainer.py",
+        "symbol": "NFLModelTrainer.train",
+        "action": "extend",
+        "notes": "Identical 5-seed ensemble pattern for win_prob model"
+      },
+      {
+        "file": "src/sibyl/domains/nfl/model.py",
+        "symbol": "NFLPredictionModel",
+        "action": "extend",
+        "notes": "Loads ensemble, computes ensemble_std for epistemic uncertainty"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "nfl"
+    ],
+    "notes_file": "research/papers/deep-ensemble.md",
+    "proposed_at": "2026-02-20T00:00:00+00:00",
+    "evaluated_at": "2026-02-20T00:00:00+00:00",
+    "implemented_at": "2026-02-20T00:00:00+00:00",
+    "implemented_in_session": "B7",
+    "benchmark": null
+  },
+  "dirichlet-stacking": {
+    "title": "Dirichlet Stacking (ML+BS Expert Combination)",
+    "category": "ensemble",
+    "status": "implemented",
+    "priority": 2,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Online Learning with Dirichlet Priors for Expert Combination",
+        "authors": "Various",
+        "year": "2024",
+        "url": ""
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/learning/dirichlet_stacker.py",
+        "symbol": "DirichletStacker",
+        "action": "new",
+        "notes": "Responsibility-weighted combination of ML and Black-Scholes expert predictions"
+      },
+      {
+        "file": "src/sibyl/domains/crypto/trainer.py",
+        "symbol": "CryptoModelTrainer._fit_dirichlet_stacker",
+        "action": "new",
+        "notes": "Fits stacker on val_cal alongside Platt and Venn-ABERS, saves dirichlet_stacker.json"
+      },
+      {
+        "file": "src/sibyl/domains/crypto/model.py",
+        "symbol": "CryptoPredictionModel.predict_full",
+        "action": "extend",
+        "notes": "Loads stacker, combines ML+BS predictions, model_type becomes crypto_ml_stacked"
+      },
+      {
+        "file": "src/sibyl/cli/factory.py",
+        "symbol": "create_settlement_subscribers",
+        "action": "extend",
+        "notes": "Subscribes stacker to settlement bus for online weight updates"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-20T00:00:00+00:00",
+    "evaluated_at": "2026-02-20T00:00:00+00:00",
+    "implemented_at": "2026-02-20T00:00:00+00:00",
+    "implemented_in_session": "B5",
+    "benchmark": null
+  },
+  "multi-task-domain-learning": {
+    "title": "Multi-Task Domain Learning",
+    "category": "ensemble",
+    "status": "proposed",
+    "priority": 5,
+    "effort": "high",
+    "ev_impact": "moderate",
+    "papers": [
+      {
+        "title": "Multitask Learning",
+        "authors": "Caruana, R.",
+        "year": "1997",
+        "url": "https://doi.org/10.1023/A:1007379606734"
+      },
+      {
+        "title": "An Overview of Multi-Task Learning in Deep Neural Networks",
+        "authors": "Ruder, S.",
+        "year": "2017",
+        "url": "https://arxiv.org/abs/1706.05098"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/learning/multi_task.py",
+        "symbol": "MultiTaskModel",
+        "action": "new",
+        "notes": "Shared backbone with domain-specific heads for cross-domain transfer learning"
+      },
+      {
+        "file": "src/sibyl/cli/factory.py",
+        "symbol": "create_domain_plugin",
+        "action": "extend",
+        "notes": "Wire multi-task model as alternative ensemble member"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [
+      "torch>=2.0"
+    ],
+    "domains": [
+      "crypto",
+      "nfl",
+      "mlb",
+      "nhl"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-24T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "signal-ensemble": {
+    "title": "Multi-Strategy Signal Voting",
+    "category": "ensemble",
+    "status": "implemented",
+    "priority": 1,
+    "effort": "low",
+    "ev_impact": "moderate",
+    "papers": [
+      {
+        "title": "Revisiting Ensemble Methods for Stock and Crypto Trading",
+        "authors": "Various (FinRL)",
+        "year": "2025",
+        "url": "https://arxiv.org/html/2501.10709v1"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/trading/signal_ensemble.py",
+        "symbol": "SignalEnsembleStrategy",
+        "action": "new",
+        "notes": "Wrapper strategy: N children, majority voting, confidence-weighted combination (C10)"
+      },
+      {
+        "file": "src/sibyl/config/schema.py",
+        "symbol": "EnsembleStrategyConfig",
+        "action": "new",
+        "notes": "Config for strategy list, min_agreement, combination_method (C10)"
+      },
+      {
+        "file": "src/sibyl/cli/factory.py",
+        "symbol": "create_strategy",
+        "action": "extend",
+        "notes": "Recursive child strategy creation for ensemble (C10)"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "economics",
+      "mlb",
+      "nfl",
+      "nhl"
+    ],
+    "notes_file": "research/papers/signal-ensemble.md",
+    "proposed_at": "2026-02-20T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": "2026-02-21T00:00:00+00:00",
+    "implemented_in_session": "C10",
+    "benchmark": null
+  },
+  "stacking-ensemble": {
+    "title": "Stacking Ensemble (XGBoost + LightGBM + CatBoost)",
+    "category": "ensemble",
+    "status": "superseded",
+    "priority": 3,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "papers": [
+      {
+        "title": "Stacked Generalization",
+        "authors": "Wolpert, D.H.",
+        "year": "1992",
+        "url": "https://doi.org/10.1016/S0893-6080(05)80023-1"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/crypto/trainer.py",
+        "symbol": "CryptoModelTrainer.train",
+        "action": "extend",
+        "notes": "Train 3 base models (XGB, LGB, CatBoost) + logistic meta-learner on OOF predictions"
+      },
+      {
+        "file": "src/sibyl/domains/crypto/model.py",
+        "symbol": "CryptoPredictionModel.predict",
+        "action": "extend",
+        "notes": "Load and run stacking ensemble at inference"
+      }
+    ],
+    "depends_on": [
+      "catboost-stacking"
+    ],
+    "blocks": [],
+    "new_deps": [
+      "lightgbm",
+      "catboost"
+    ],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": "research/papers/stacking-ensemble.md",
+    "proposed_at": "2026-02-20T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "tabpfn-ensemble": {
+    "title": "TabPFN v2 Ensemble Member",
+    "category": "ensemble",
+    "status": "implemented",
+    "priority": 3,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "papers": [
+      {
+        "title": "Accurate predictions on small data with a tabular foundation model",
+        "authors": "Hollmann, N. et al.",
+        "year": "2025",
+        "url": "https://doi.org/10.1038/s41586-024-08328-6"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/learning/tabpfn_expert.py",
+        "symbol": "TabPFNExpert",
+        "action": "new",
+        "notes": "TabPFN wrapper for in-context learning, stores training data, save/load via .npy"
+      },
+      {
+        "file": "src/sibyl/domains/crypto/model.py",
+        "symbol": "CryptoPredictionModel",
+        "action": "extend",
+        "notes": "Loads TabPFN expert, adds tabpfn prob to DirichletStacker expert_probs"
+      },
+      {
+        "file": "src/sibyl/domains/crypto/trainer.py",
+        "symbol": "CryptoModelTrainer.train",
+        "action": "extend",
+        "notes": "Fits TabPFN on val_cal split, saves to tabpfn/ subdir"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [
+      "tabpfn"
+    ],
+    "domains": [
+      "crypto",
+      "mlb",
+      "nfl"
+    ],
+    "notes_file": "research/papers/tabpfn-ensemble.md",
+    "proposed_at": "2026-02-20T00:00:00+00:00",
+    "evaluated_at": "2026-02-24T00:00:00+00:00",
+    "implemented_at": "2026-02-24T00:00:00+00:00",
+    "implemented_in_session": "H5",
+    "benchmark": null
+  },
+  "tft-crypto": {
+    "title": "Temporal Fusion Transformer (ensemble member)",
+    "category": "ensemble",
+    "status": "implemented",
+    "priority": 4,
+    "effort": "high",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Temporal Fusion Transformers for Interpretable Multi-horizon Time Series Forecasting",
+        "authors": "Lim, B. et al.",
+        "year": "2021",
+        "url": "https://doi.org/10.1016/j.ijforecast.2021.03.012"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/crypto/tft_model.py",
+        "symbol": "TFTCryptoModel",
+        "action": "new",
+        "notes": "TFT model with attention-based temporal encoding; PyTorch Lightning trainer"
+      },
+      {
+        "file": "src/sibyl/domains/crypto/tft_trainer.py",
+        "symbol": "TFTTrainer",
+        "action": "new",
+        "notes": "Sequence dataset construction, training loop, checkpoint management"
+      },
+      {
+        "file": "src/sibyl/domains/crypto/model.py",
+        "symbol": "CryptoPredictionModel.predict",
+        "action": "extend",
+        "notes": "Ensemble XGBoost + TFT predictions"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [
+      "torch",
+      "pytorch-lightning"
+    ],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": "research/papers/tft-crypto.md",
+    "proposed_at": "2026-02-20T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": "2026-02-24T00:00:00+00:00",
+    "implemented_in_session": "H3",
+    "benchmark": null
+  },
+  "transformer-xl-expert": {
+    "title": "Transformer-XL Ensemble Expert",
+    "category": "ensemble",
+    "status": "proposed",
+    "priority": 5,
+    "effort": "high",
+    "ev_impact": "moderate",
+    "papers": [
+      {
+        "title": "Transformer-XL: Attentive Language Models Beyond a Fixed-Length Context",
+        "authors": "Dai, Z., Yang, Z., Yang, Y., Carbonell, J., Le, Q., & Salakhutdinov, R.",
+        "year": "2019",
+        "url": "https://doi.org/10.18653/v1/P19-1285"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/learning/transformer_expert.py",
+        "symbol": "TransformerXLExpert",
+        "action": "new",
+        "notes": "Transformer-XL as 6th DirichletStacker expert for long-range temporal dependencies"
+      },
+      {
+        "file": "src/sibyl/learning/dirichlet_stacker.py",
+        "symbol": "DirichletStacker",
+        "action": "extend",
+        "notes": "Register Transformer-XL as additional expert with recurrence mechanism"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [
+      "torch>=2.0"
+    ],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-24T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  }
+}

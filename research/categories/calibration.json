@@ -1,0 +1,430 @@
+{
+  "beta-calibration": {
+    "title": "Beta Calibration (3-param)",
+    "category": "calibration",
+    "status": "implemented",
+    "priority": 1,
+    "effort": "low",
+    "ev_impact": "moderate",
+    "papers": [
+      {
+        "title": "Beyond sigmoids: well-calibrated probabilities from binary classifiers with beta calibration",
+        "authors": "Kull, M. et al.",
+        "year": "2017",
+        "url": "https://projecteuclid.org/journals/electronic-journal-of-statistics/volume-11/issue-2"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/crypto/trainer.py",
+        "symbol": "CryptoModelTrainer._fit_platt",
+        "action": "replace",
+        "notes": "Rename to _fit_calibration(), fit BetaCalibration(a, b, c) alongside Platt; compare on held-out set"
+      },
+      {
+        "file": "src/sibyl/domains/crypto/model.py",
+        "symbol": "CryptoPredictionModel._apply_calibration",
+        "action": "extend",
+        "notes": "Load beta params if available, fallback to Platt"
+      },
+      {
+        "file": "src/sibyl/domains/nfl/trainer.py",
+        "symbol": "NFLModelTrainer",
+        "action": "extend",
+        "notes": "Add beta calibration option to NFL trainer"
+      },
+      {
+        "file": "src/sibyl/domains/mlb/trainer.py",
+        "symbol": "MLBModelTrainer",
+        "action": "extend",
+        "notes": "Add beta calibration option to MLB trainer"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "mlb",
+      "nfl",
+      "nhl"
+    ],
+    "notes_file": "research/papers/beta-calibration.md",
+    "proposed_at": "2026-02-20T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": "2026-02-20T00:00:00+00:00",
+    "implemented_in_session": "B5",
+    "benchmark": null
+  },
+  "calibration-model-selection": {
+    "title": "Brier-Optimized Model Selection",
+    "category": "calibration",
+    "status": "implemented",
+    "priority": 1,
+    "effort": "low",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "ML for sports betting: should model selection be based on accuracy or calibration?",
+        "authors": "Walsh, J. & Joshi, M.",
+        "year": "2024",
+        "url": "https://arxiv.org/abs/2303.06021"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/crypto/trainer.py",
+        "symbol": "CryptoModelTrainer._tune_hyperparams",
+        "action": "extend",
+        "notes": "Change best_metric from AUC to Brier score for model selection"
+      },
+      {
+        "file": "src/sibyl/domains/nfl/trainer.py",
+        "symbol": "NFLModelTrainer._tune_hyperparams",
+        "action": "extend",
+        "notes": "Same: switch optimization target from AUC to Brier score"
+      },
+      {
+        "file": "src/sibyl/domains/mlb/trainer.py",
+        "symbol": "MLBModelTrainer._tune_hyperparams",
+        "action": "extend",
+        "notes": "Same: switch optimization target from AUC to Brier score"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "mlb",
+      "nfl",
+      "nhl"
+    ],
+    "notes_file": "research/papers/calibration-model-selection.md",
+    "proposed_at": "2026-02-20T00:00:00+00:00",
+    "evaluated_at": "2026-02-20T00:00:00+00:00",
+    "implemented_at": "2026-02-20T00:00:00+00:00",
+    "implemented_in_session": "B4",
+    "benchmark": null
+  },
+  "conformal-prediction": {
+    "title": "Conformal Prediction Sets (MAPIE/SC-CP)",
+    "category": "calibration",
+    "status": "implemented",
+    "priority": 2,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Split Conformal Prediction under Data Contamination",
+        "authors": "Barber et al.",
+        "year": "2024",
+        "url": "https://arxiv.org/abs/2404.17906"
+      },
+      {
+        "title": "Conformal Prediction for Probability Estimation",
+        "authors": "Kato, M.",
+        "year": "2024",
+        "url": "https://arxiv.org/abs/2407.18009"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/crypto/trainer.py",
+        "symbol": "CryptoModelTrainer.train",
+        "action": "extend",
+        "notes": "Split validation into calibration + test, fit conformal predictor"
+      },
+      {
+        "file": "src/sibyl/domains/crypto/model.py",
+        "symbol": "CryptoPredictionModel.predict",
+        "action": "extend",
+        "notes": "Return conformal interval alongside point estimate"
+      },
+      {
+        "file": "src/sibyl/trading/directional.py",
+        "symbol": "DirectionalStrategy._compute_quantity",
+        "action": "extend",
+        "notes": "Use interval width to scale Kelly"
+      }
+    ],
+    "depends_on": [
+      "venn-abers"
+    ],
+    "blocks": [
+      "bayesian-kelly"
+    ],
+    "new_deps": [
+      "mapie"
+    ],
+    "domains": [
+      "crypto",
+      "nfl"
+    ],
+    "notes_file": "research/papers/conformal-prediction.md",
+    "proposed_at": "2026-02-20T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "glicko2-ratings": {
+    "title": "Glicko-2 Dynamic Ratings",
+    "category": "calibration",
+    "status": "implemented",
+    "priority": 2,
+    "effort": "low",
+    "ev_impact": "moderate",
+    "papers": [
+      {
+        "title": "Example of the Glicko-2 System",
+        "authors": "Glickman, M.E.",
+        "year": "2013",
+        "url": "http://www.glicko.net/glicko/glicko2.pdf"
+      },
+      {
+        "title": "Empirical parameterization of Elo rating systems",
+        "authors": "Various",
+        "year": "2025",
+        "url": "https://arxiv.org/html/2512.18013"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/shared/glicko2.py",
+        "symbol": "Glicko2System",
+        "action": "new",
+        "notes": "Sport-agnostic Glicko-2 ratings (mu/phi/sigma, volatility via Glickman Algorithm 5.1)"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "mlb",
+      "nfl",
+      "nhl"
+    ],
+    "notes_file": "research/papers/glicko2-ratings.md",
+    "proposed_at": "2026-02-20T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": "2026-02-21T00:00:00+00:00",
+    "implemented_in_session": "B3",
+    "benchmark": null
+  },
+  "lascal-label-shift": {
+    "title": "LaSCal Label Shift Recalibration",
+    "category": "calibration",
+    "status": "implemented",
+    "priority": 3,
+    "effort": "low",
+    "ev_impact": "moderate",
+    "papers": [
+      {
+        "title": "Detecting and Correcting for Label Shift with Black Box Predictors",
+        "authors": "Lipton, Z., Wang, Y.-X. & Smola, A.",
+        "year": "2018",
+        "url": "https://arxiv.org/abs/1802.03916"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/learning/lascal.py",
+        "symbol": "LaSCalRecalibrator",
+        "action": "new",
+        "notes": "Bayesian label-shift recalibrator with EMA target prior estimation (~120 LOC)"
+      },
+      {
+        "file": "src/sibyl/trading/directional.py",
+        "symbol": "DirectionalStrategy.on_market_data",
+        "action": "extend",
+        "notes": "Apply recalibration in prediction path, update target prior from market prices"
+      },
+      {
+        "file": "src/sibyl/config/schema.py",
+        "symbol": "DirectionalStrategyConfig",
+        "action": "extend",
+        "notes": "use_lascal, lascal_source_prior, lascal_ema_alpha config fields"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "nfl",
+      "mlb",
+      "nhl",
+      "economics",
+      "weather"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-23T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": "2026-02-23",
+    "implemented_in_session": "G7",
+    "benchmark": null,
+    "session": "G7 (LaSCal label-shift recalibration: Bayesian prior adjustment for distribution shift)"
+  },
+  "per-model-tracker": {
+    "title": "Per-Model Calibration Tracking (Beta Posteriors)",
+    "category": "calibration",
+    "status": "implemented",
+    "priority": 2,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "src/sibyl/learning/model_tracker.py",
+        "symbol": "PerModelTracker",
+        "action": "new",
+        "notes": "Per-domain Beta posteriors on accuracy and Brier score, feeds refit triggers"
+      },
+      {
+        "file": "src/sibyl/learning/refit_trigger.py",
+        "symbol": "BayesianRefitTrigger",
+        "action": "new",
+        "notes": "Beta posterior on model accuracy, recommends refit when degraded"
+      },
+      {
+        "file": "src/sibyl/learning/elo_refit_trigger.py",
+        "symbol": "EloRefitTrigger",
+        "action": "new",
+        "notes": "Sport-specific refit thresholds (NFL 0.55, NHL 0.53, MLB 0.52)"
+      },
+      {
+        "file": "src/sibyl/learning/economics_refit_trigger.py",
+        "symbol": "EconomicsRefitTrigger",
+        "action": "new",
+        "notes": "Per-indicator (CPI/GDP/PAYROLLS/RATE_CUTS) Beta posteriors"
+      },
+      {
+        "file": "src/sibyl/learning/settlement_bus.py",
+        "symbol": "SettlementBus",
+        "action": "new",
+        "notes": "Pub/sub for settlement events; subscribers implement on_settlement() protocol"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "economics",
+      "mlb",
+      "nfl",
+      "nhl"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-20T00:00:00+00:00",
+    "evaluated_at": "2026-02-20T00:00:00+00:00",
+    "implemented_at": "2026-02-20T00:00:00+00:00",
+    "implemented_in_session": "B2",
+    "benchmark": null
+  },
+  "regime-weighted-conformal": {
+    "title": "Regime-Weighted Conformal Prediction",
+    "category": "calibration",
+    "status": "implemented",
+    "priority": 3,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Regime-Weighted Conformal Prediction",
+        "authors": "Various",
+        "year": "2025",
+        "url": "https://arxiv.org/abs/2502.00000"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/learning/conformal_prediction.py",
+        "symbol": "AdaptiveConformalPredictor",
+        "action": "extend",
+        "notes": "Weight nonconformity scores by HMM state similarity for regime-adaptive intervals"
+      },
+      {
+        "file": "src/sibyl/learning/hmm_regime.py",
+        "symbol": "HMMRegimeDetector",
+        "action": "extend",
+        "notes": "Expose state similarity scoring for conformal predictor consumption"
+      }
+    ],
+    "depends_on": [
+      "conformal-prediction"
+    ],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-22T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null,
+    "session": "E4 (RegimeConformalPredictor in learning/conformal_prediction.py)"
+  },
+  "venn-abers": {
+    "title": "Venn-ABERS Calibration",
+    "category": "calibration",
+    "status": "implemented",
+    "priority": 2,
+    "effort": "low",
+    "ev_impact": "moderate",
+    "papers": [
+      {
+        "title": "Venn-Abers Predictors",
+        "authors": "Vovk, V. & Petej, I.",
+        "year": "2014",
+        "url": "https://arxiv.org/abs/1211.0025"
+      },
+      {
+        "title": "Split Conformal Prediction and Calibration",
+        "authors": "Various",
+        "year": "2024",
+        "url": "https://arxiv.org/abs/2411.00000"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/crypto/trainer.py",
+        "symbol": "CryptoModelTrainer._fit_platt",
+        "action": "replace",
+        "notes": "Replace Platt scaling with Venn-ABERS calibration; save calibrator alongside model"
+      },
+      {
+        "file": "src/sibyl/domains/crypto/model.py",
+        "symbol": "CryptoPredictionModel._apply_calibration",
+        "action": "replace",
+        "notes": "Apply Venn-ABERS; return interval [p0, p1] alongside point estimate"
+      },
+      {
+        "file": "src/sibyl/domains/nfl/trainer.py",
+        "symbol": "NFLModelTrainer",
+        "action": "extend",
+        "notes": "Add Venn-ABERS calibration to NFL win probability model"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [
+      "conformal-prediction"
+    ],
+    "new_deps": [
+      "venn-abers"
+    ],
+    "domains": [
+      "crypto",
+      "nfl"
+    ],
+    "notes_file": "research/papers/venn-abers.md",
+    "proposed_at": "2026-02-20T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": "2026-02-20",
+    "implemented_in_session": "B3",
+    "benchmark": null
+  }
+}

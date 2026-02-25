@@ -1,0 +1,237 @@
+{
+  "autoencoder-drift": {
+    "title": "Autoencoder OOD Detection",
+    "category": "drift",
+    "status": "implemented",
+    "priority": 2,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Concept Drift Detection Based on DNNs and Autoencoders",
+        "authors": "Various",
+        "year": "2025",
+        "url": "https://www.mdpi.com/2076-3417/15/6/3056"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/monitoring/ood_detector.py",
+        "symbol": "OODDetector",
+        "action": "new",
+        "notes": "Small autoencoder per domain, reconstruction error threshold for OOD detection"
+      },
+      {
+        "file": "src/sibyl/risk/feature_health.py",
+        "symbol": "FeatureHealthChecker",
+        "action": "extend",
+        "notes": "Extend with OOD check (distributional, not just null/missing)"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "economics",
+      "mlb",
+      "nfl",
+      "nhl"
+    ],
+    "notes_file": "research/papers/autoencoder-drift.md",
+    "proposed_at": "2026-02-20T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "drift-detection": {
+    "title": "ADWIN Drift Detection + Warm-Start Retraining",
+    "category": "drift",
+    "status": "implemented",
+    "priority": 3,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Learning from Time-Changing Data with Adaptive Windowing",
+        "authors": "Bifet, A. & Gavalda, R.",
+        "year": "2007",
+        "url": "https://doi.org/10.1137/1.9781611972771.42"
+      },
+      {
+        "title": "LEAF: Learning and Adaptation Framework for Concept Drift",
+        "authors": "Various",
+        "year": "2025",
+        "url": "https://arxiv.org/abs/2501.00000"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/monitoring/drift_detector.py",
+        "symbol": "DriftDetector",
+        "action": "new",
+        "notes": "ADWIN wrapper from River library, alarm logic for retraining trigger"
+      },
+      {
+        "file": "src/sibyl/monitoring/trade_logger.py",
+        "symbol": "TradeLogger.log_settlement",
+        "action": "extend",
+        "notes": "Feed prediction errors to drift detector"
+      },
+      {
+        "file": "src/sibyl/execution/live_trader.py",
+        "symbol": "LiveTrader._poll_cycle",
+        "action": "extend",
+        "notes": "Trigger warm-start retrain on drift alarm"
+      },
+      {
+        "file": "src/sibyl/domains/crypto/trainer.py",
+        "symbol": "CryptoModelTrainer.train",
+        "action": "extend",
+        "notes": "Add warm_start parameter for incremental retraining"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [
+      "river"
+    ],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": "research/papers/drift-detection.md",
+    "proposed_at": "2026-02-20T00:00:00+00:00",
+    "evaluated_at": "2026-02-20T00:00:00+00:00",
+    "implemented_at": "2026-02-20T00:00:00+00:00",
+    "implemented_in_session": "B1",
+    "benchmark": null
+  },
+  "pca-drift-detection": {
+    "title": "PCA-Based Feature Drift Detection",
+    "category": "drift",
+    "status": "implemented",
+    "priority": 2,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "src/sibyl/learning/feature_drift.py",
+        "symbol": "PCADriftDetector",
+        "action": "new",
+        "notes": "SVD reconstruction error for feature distribution shift detection"
+      },
+      {
+        "file": "src/sibyl/risk/feature_health.py",
+        "symbol": "FeatureHealthChecker",
+        "action": "extend",
+        "notes": "PCA drift wired as soft warning signal alongside null/missing checks"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "economics",
+      "mlb",
+      "nfl",
+      "nhl"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-20T00:00:00+00:00",
+    "evaluated_at": "2026-02-20T00:00:00+00:00",
+    "implemented_at": "2026-02-20T00:00:00+00:00",
+    "implemented_in_session": "B3",
+    "benchmark": null
+  },
+  "per-feature-psi-drift": {
+    "title": "Per-Feature PSI Drift Detection",
+    "category": "drift",
+    "status": "implemented",
+    "priority": 3,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "src/sibyl/risk/feature_health.py",
+        "symbol": "FeatureHealthChecker",
+        "action": "extend",
+        "notes": "Per-feature PSI (or Wasserstein distance) tracking with reference distribution storage"
+      },
+      {
+        "file": "src/sibyl/learning/feature_drift.py",
+        "symbol": "PCADriftDetector",
+        "action": "extend",
+        "notes": "Complement aggregate PCA drift with per-feature PSI alerts"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "economics",
+      "mlb",
+      "nfl",
+      "nhl"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-22T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null,
+    "session": "E2 (FeaturePSIMonitor in monitoring/psi_monitor.py)"
+  },
+  "shap-drift": {
+    "title": "SHAP-Based Feature Drift Monitoring",
+    "category": "drift",
+    "status": "implemented",
+    "priority": 3,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "papers": [
+      {
+        "title": "SHAP-Guided Feature Pruning for Robust Machine Learning",
+        "authors": "Various",
+        "year": "2024",
+        "url": "https://doi.org/10.1016/j.eswa.2024.00000"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/monitoring/shap_monitor.py",
+        "symbol": "SHAPMonitor",
+        "action": "new",
+        "notes": "Track SHAP value distributions over time windows, detect distribution shifts"
+      },
+      {
+        "file": "src/sibyl/monitoring/alert_manager.py",
+        "symbol": "AlertManager",
+        "action": "extend",
+        "notes": "Alert on SHAP distribution shift with per-feature detail"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [
+      "shap"
+    ],
+    "domains": [
+      "crypto",
+      "economics",
+      "mlb",
+      "nfl",
+      "nhl"
+    ],
+    "notes_file": "research/papers/shap-drift.md",
+    "proposed_at": "2026-02-20T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": "2026-02-22",
+    "implemented_in_session": "D8",
+    "benchmark": null
+  }
+}

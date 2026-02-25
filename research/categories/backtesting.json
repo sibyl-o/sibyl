@@ -1,0 +1,110 @@
+{
+  "cpcv-backtest": {
+    "title": "Combinatorial Purged Cross-Validation",
+    "category": "backtesting",
+    "status": "implemented",
+    "priority": 2,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Backtest Overfitting in the Machine Learning Era",
+        "authors": "Various",
+        "year": "2024",
+        "url": "https://doi.org/10.1016/j.knosys.2024.111000"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/shared/cpcv.py",
+        "symbol": "CPCVSplitter",
+        "action": "new",
+        "notes": "Temporal-aware combinatorial splits with purging and embargo periods"
+      },
+      {
+        "file": "src/sibyl/domains/crypto/trainer.py",
+        "symbol": "CryptoModelTrainer._tune_hyperparams",
+        "action": "extend",
+        "notes": "Add CPCV mode alongside expanding-window CV"
+      },
+      {
+        "file": "src/sibyl/domains/nfl/trainer.py",
+        "symbol": "NFLModelTrainer._tune_hyperparams",
+        "action": "extend",
+        "notes": "Add CPCV mode for NFL temporal validation"
+      },
+      {
+        "file": "src/sibyl/domains/mlb/trainer.py",
+        "symbol": "MLBModelTrainer._tune_hyperparams",
+        "action": "extend",
+        "notes": "Add CPCV mode for MLB temporal validation"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "mlb",
+      "nfl",
+      "nhl"
+    ],
+    "notes_file": "research/papers/cpcv-backtest.md",
+    "proposed_at": "2026-02-20T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "tail-gan": {
+    "title": "Tail-GAN Stress Scenarios",
+    "category": "backtesting",
+    "status": "implemented",
+    "priority": 3,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "papers": [
+      {
+        "title": "Tail-GAN: Learning to Simulate Tail Risk Scenarios",
+        "authors": "Cont, R. et al.",
+        "year": "2023",
+        "url": "https://doi.org/10.2139/ssrn.4543840"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/shared/tail_gan.py",
+        "symbol": "TailGAN",
+        "action": "new",
+        "notes": "Generate synthetic extreme scenarios matching historical tail distribution"
+      },
+      {
+        "file": "src/sibyl/domains/crypto/trainer.py",
+        "symbol": "CryptoModelTrainer.train",
+        "action": "extend",
+        "notes": "Augment training set with tail scenarios for robustness"
+      },
+      {
+        "file": "src/sibyl/domains/economics/model.py",
+        "symbol": "EconomicsPredictionModel",
+        "action": "extend",
+        "notes": "Multiply effective sample size for rare macro events (8-12/year)"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [
+      "torch"
+    ],
+    "domains": [
+      "crypto",
+      "economics"
+    ],
+    "notes_file": "research/papers/tail-gan.md",
+    "proposed_at": "2026-02-20T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": "2026-02-24T00:00:00+00:00",
+    "implemented_in_session": "H2",
+    "benchmark": null
+  }
+}

@@ -1,0 +1,312 @@
+{
+  "adaptive-correlation": {
+    "title": "Adaptive Correlation (EWMA cross-asset)",
+    "category": "sizing",
+    "status": "implemented",
+    "priority": 1,
+    "effort": "low",
+    "ev_impact": "moderate",
+    "papers": [
+      {
+        "title": "Dynamic Conditional Correlation",
+        "authors": "Engle, R.",
+        "year": "2002",
+        "url": "https://doi.org/10.1198/073500102288618487"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/crypto/correlation.py",
+        "symbol": "EWMACorrelationTracker",
+        "action": "new",
+        "notes": "RiskMetrics EWMA with lambda=0.94, BTC<>ETH cross-asset correlation"
+      },
+      {
+        "file": "src/sibyl/domains/crypto/plugin.py",
+        "symbol": "CryptoDomainPlugin.get_prediction_context",
+        "action": "extend",
+        "notes": "Supplies cross_asset_correlation in prediction context"
+      },
+      {
+        "file": "src/sibyl/trading/directional.py",
+        "symbol": "DirectionalStrategy._compute_quantity",
+        "action": "extend",
+        "notes": "Kelly sizing scaled when |corr| > 0.85 threshold"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": "research/papers/adaptive-correlation.md",
+    "proposed_at": "2026-02-20T00:00:00+00:00",
+    "evaluated_at": "2026-02-20T00:00:00+00:00",
+    "implemented_at": "2026-02-20T00:00:00+00:00",
+    "implemented_in_session": "B7",
+    "benchmark": null
+  },
+  "baker-mchale-kelly": {
+    "title": "Baker-McHale Kelly Shrinkage",
+    "category": "sizing",
+    "status": "implemented",
+    "priority": 1,
+    "effort": "low",
+    "ev_impact": "moderate",
+    "papers": [
+      {
+        "title": "Optimal Betting Under Parameter Uncertainty",
+        "authors": "Baker, R.D. & McHale, I.G.",
+        "year": "2013",
+        "url": "https://doi.org/10.1287/deca.2013.0271"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/trading/directional.py",
+        "symbol": "DirectionalStrategy._compute_quantity",
+        "action": "extend",
+        "notes": "Apply shrinkage: kelly * (1 - 1/(n * edge^2)) using ensemble variance as proxy for n"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [
+      "bayesian-kelly"
+    ],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "nfl"
+    ],
+    "notes_file": "research/papers/baker-mchale-kelly.md",
+    "proposed_at": "2026-02-20T00:00:00+00:00",
+    "evaluated_at": "2026-02-20T00:00:00+00:00",
+    "implemented_at": "2026-02-20T00:00:00+00:00",
+    "implemented_in_session": "B4",
+    "benchmark": null
+  },
+  "bayesian-kelly": {
+    "title": "Bayesian Kelly (interval integration)",
+    "category": "sizing",
+    "status": "implemented",
+    "priority": 2,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Application of Kelly Criterion to Prediction Markets",
+        "authors": "Meister, M.",
+        "year": "2024",
+        "url": "https://arxiv.org/abs/2412.02944"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/trading/directional.py",
+        "symbol": "DirectionalStrategy._compute_quantity",
+        "action": "replace",
+        "notes": "Replace point-estimate Kelly with integral over posterior from Venn-ABERS/conformal interval"
+      }
+    ],
+    "depends_on": [
+      "venn-abers",
+      "conformal-prediction"
+    ],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "nfl"
+    ],
+    "notes_file": "research/papers/bayesian-kelly.md",
+    "proposed_at": "2026-02-20T00:00:00+00:00",
+    "evaluated_at": "2026-02-20T00:00:00+00:00",
+    "implemented_at": "2026-02-20T00:00:00+00:00",
+    "implemented_in_session": "B4",
+    "benchmark": null
+  },
+  "black-litterman": {
+    "title": "Cross-Domain Capital Allocation (Black-Litterman)",
+    "category": "sizing",
+    "status": "implemented",
+    "priority": 2,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Global Portfolio Optimization",
+        "authors": "Black, F. & Litterman, R.",
+        "year": "1992",
+        "url": "https://doi.org/10.2469/faj.v48.n5.28"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/trading/portfolio_allocator.py",
+        "symbol": "BlackLittermanAllocator",
+        "action": "new",
+        "notes": "Domain predictions as 'views', covariance from historical cross-domain returns"
+      },
+      {
+        "file": "src/sibyl/execution/live_trader.py",
+        "symbol": "LiveTrader._poll_cycle",
+        "action": "extend",
+        "notes": "Allocator distributes capital across domains before per-contract sizing"
+      },
+      {
+        "file": "src/sibyl/config/schema.py",
+        "symbol": "PortfolioConfig",
+        "action": "new",
+        "notes": "Allocation parameters: equilibrium weights, tau, confidence per domain"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "economics",
+      "mlb",
+      "nfl",
+      "nhl"
+    ],
+    "notes_file": "research/papers/black-litterman.md",
+    "proposed_at": "2026-02-20T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "bounded-kelly": {
+    "title": "Kelly for Bounded [0,1] Markets",
+    "category": "sizing",
+    "status": "implemented",
+    "priority": 1,
+    "effort": "low",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Application of Kelly Criterion to Prediction Markets",
+        "authors": "Meister, M.",
+        "year": "2024",
+        "url": "https://arxiv.org/abs/2412.14144"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/trading/directional.py",
+        "symbol": "DirectionalStrategy._compute_quantity",
+        "action": "replace",
+        "notes": "Replace edge/odds with KL-divergence bounded-market formula for [0,1] payoffs"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "economics",
+      "mlb",
+      "nfl",
+      "nhl"
+    ],
+    "notes_file": "research/papers/bounded-kelly.md",
+    "proposed_at": "2026-02-20T00:00:00+00:00",
+    "evaluated_at": "2026-02-20T00:00:00+00:00",
+    "implemented_at": "2026-02-20T00:00:00+00:00",
+    "implemented_in_session": "B4",
+    "benchmark": null
+  },
+  "regime-kelly-fraction": {
+    "title": "Regime-Gated Kelly Fraction (HMM-conditional sizing)",
+    "category": "sizing",
+    "status": "implemented",
+    "priority": 3,
+    "effort": "low",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Optimal Betting Under Regime Switching",
+        "authors": "Hsieh, F. et al.",
+        "year": "2025",
+        "url": ""
+      },
+      {
+        "title": "Dynamic Kelly Criterion with Regime Detection",
+        "authors": "Mulvey, J.M. & Sun, Y.",
+        "year": "2025",
+        "url": ""
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/trading/directional.py",
+        "symbol": "DirectionalStrategy._compute_quantity",
+        "action": "extend",
+        "notes": "Regime-conditional Kelly multiplier: full in trending, half in mean-reverting, quarter in high-vol"
+      },
+      {
+        "file": "src/sibyl/learning/hmm_regime.py",
+        "symbol": "HMMRegimeDetector",
+        "action": "extend",
+        "notes": "Expose regime\u2192Kelly-multiplier lookup for strategy consumption"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-22T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null,
+    "session": "E1 (regime_kelly_caps in DirectionalStrategy+HybridStrategy)"
+  },
+  "wasserstein-kelly": {
+    "title": "Distributionally Robust Kelly (Wasserstein)",
+    "category": "sizing",
+    "status": "implemented",
+    "priority": 3,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Data-driven distributionally robust Kelly portfolio optimization",
+        "authors": "Sun, Y. & Zou, J.",
+        "year": "2025",
+        "url": "https://doi.org/10.1007/s11432-024-4000-0"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/trading/directional.py",
+        "symbol": "DirectionalStrategy._compute_quantity",
+        "action": "extend",
+        "notes": "Wasserstein ball around probability estimate; replaces ad-hoc kelly_fraction_cap"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [
+      "cvxpy"
+    ],
+    "domains": [
+      "crypto",
+      "economics",
+      "mlb",
+      "nfl",
+      "nhl"
+    ],
+    "notes_file": "research/papers/wasserstein-kelly.md",
+    "proposed_at": "2026-02-20T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": "2026-02-22",
+    "implemented_in_session": "D8",
+    "benchmark": null
+  }
+}

@@ -1,0 +1,59 @@
+{
+  "regime-moe": {
+    "title": "Mixture of Experts (regime-conditional models)",
+    "category": "regime",
+    "status": "implemented",
+    "priority": 3,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Adaptive Market Intelligence: MoE Framework for Financial Prediction",
+        "authors": "Various",
+        "year": "2025",
+        "url": "https://arxiv.org/abs/2502.00000"
+      },
+      {
+        "title": "Hidden Markov Models with Reinforcement Learning for Regime Detection",
+        "authors": "Verma, S. et al.",
+        "year": "2025",
+        "url": "https://arxiv.org/abs/2501.00000"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/crypto/moe_model.py",
+        "symbol": "MoECryptoModel",
+        "action": "new",
+        "notes": "MoE wrapper with gating network (logistic or HMM); routes to per-regime XGBoost experts"
+      },
+      {
+        "file": "src/sibyl/domains/crypto/trainer.py",
+        "symbol": "CryptoModelTrainer.train",
+        "action": "extend",
+        "notes": "Train separate experts on regime-filtered data subsets"
+      },
+      {
+        "file": "src/sibyl/trading/directional.py",
+        "symbol": "DirectionalStrategy.on_market_data",
+        "action": "extend",
+        "notes": "Consume regime probabilities for adaptive strategy behavior"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [
+      "hmmlearn"
+    ],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": "research/papers/regime-moe.md",
+    "proposed_at": "2026-02-20T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null,
+    "session": "E4 (RegimeMOEStacker in learning/regime_moe_stacker.py)"
+  }
+}

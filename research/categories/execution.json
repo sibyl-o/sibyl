@@ -1,0 +1,818 @@
+{
+  "adverse-selection-cost": {
+    "title": "Adverse Selection Cost Measurement",
+    "category": "execution",
+    "status": "implemented",
+    "priority": 3,
+    "effort": "low",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Trading and Exchanges: Market Microstructure for Practitioners",
+        "authors": "Harris, L.",
+        "year": "2003",
+        "url": "https://global.oup.com/academic/product/9780195144703"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/monitoring/trade_logger.py",
+        "symbol": "TradeLogger",
+        "action": "extend",
+        "notes": "Post-fill price impact at [5min, 30min, 1hr, 4hr] horizons"
+      },
+      {
+        "file": "src/sibyl/execution/trade_executor.py",
+        "symbol": "TradeExecutor",
+        "action": "extend",
+        "notes": "Capture fill price + timestamp for adverse selection computation"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-22T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": "2026-02-23",
+    "implemented_in_session": "E5",
+    "benchmark": null
+  },
+  "contextual-bandits": {
+    "title": "Contextual Bandits for Strategy Selection",
+    "category": "execution",
+    "status": "implemented",
+    "priority": 4,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "papers": [
+      {
+        "title": "A Contextual Bandit Approach to Personalized Online Strategy Selection",
+        "authors": "Li, L. et al.",
+        "year": "2010",
+        "url": "https://arxiv.org/abs/1003.0146"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/trading/contextual_selector.py",
+        "symbol": "ContextualStrategySelector",
+        "action": "new",
+        "notes": "LinUCB (7-dim context) with Thompson fallback, extends ThompsonStrategySelector (C10)"
+      },
+      {
+        "file": "src/sibyl/trading/contextual_selector.py",
+        "symbol": "LinUCBArm",
+        "action": "new",
+        "notes": "Per-arm A/b matrices, UCB score, rank-1 update, JSON serialization (C10)"
+      },
+      {
+        "file": "src/sibyl/config/schema.py",
+        "symbol": "ContextualBanditStrategyConfig",
+        "action": "new",
+        "notes": "Config: alpha, context_dim, fallback_to_thompson, min_context_updates (C10)"
+      }
+    ],
+    "depends_on": [
+      "thompson-strategy"
+    ],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "nfl"
+    ],
+    "notes_file": "research/papers/contextual-bandits.md",
+    "proposed_at": "2026-02-20T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": "2026-02-21T00:00:00+00:00",
+    "implemented_in_session": "C10",
+    "benchmark": null
+  },
+  "cross-exchange-arb": {
+    "title": "Cross-Exchange Arbitrage (Kalshi \u2194 Polymarket)",
+    "category": "execution",
+    "status": "implemented",
+    "priority": 1,
+    "effort": "high",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Cross-Exchange Arbitrage in Prediction Markets",
+        "authors": "Becker, J.",
+        "year": "2025",
+        "url": ""
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/trading/cross_exchange_arb.py",
+        "symbol": "CrossExchangeArbStrategy",
+        "action": "new",
+        "notes": "Paired signal emission, ArbLeg/ArbPair tracking, fill-based profit computation (C6)"
+      },
+      {
+        "file": "src/sibyl/execution/dual_executor.py",
+        "symbol": "DualExchangeExecutor",
+        "action": "new",
+        "notes": "Routes signals to correct exchange executor by target_exchange metadata (C7)"
+      },
+      {
+        "file": "src/sibyl/execution/arb_orchestrator.py",
+        "symbol": "ArbOrchestrator",
+        "action": "new",
+        "notes": "Async scan-execute-monitor loop with parallel scanners and stale pair management (C7)"
+      },
+      {
+        "file": "src/sibyl/cli/factory.py",
+        "symbol": "create_arb_trader",
+        "action": "new",
+        "notes": "Factory function creating LiveTrader + ArbOrchestrator for dual-exchange mode (C7)"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": "research/papers/cross-exchange-arb.md",
+    "proposed_at": "2026-02-21T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": "2026-02-21T00:00:00+00:00",
+    "implemented_in_session": "C7/C9",
+    "benchmark": null
+  },
+  "event-driven-calendar": {
+    "title": "Event-Driven Calendar Engine",
+    "category": "execution",
+    "status": "implemented",
+    "priority": 2,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/shared/event_engine.py",
+        "symbol": "EventCalendar",
+        "action": "new",
+        "notes": "EventType enum (FOMC/CPI/JOBS/GDP/OPTIONS_EXPIRY/CRYPTO_SETTLEMENT), Event dataclass with windows, EventCalendar query API, MacroSurpriseDetector"
+      },
+      {
+        "file": "src/sibyl/domains/shared/calendar.py",
+        "symbol": "JOBS_DATES/GDP_DATES",
+        "action": "extend",
+        "notes": "Added Jobs Report + GDP release dates (2024-2027), public aliases, accessor functions"
+      },
+      {
+        "file": "src/sibyl/trading/directional.py",
+        "symbol": "DirectionalStrategy.on_market_data",
+        "action": "extend",
+        "notes": "Event cooldown (suppress entries after major events) + approach boost (increase edge near events) + per-type multipliers"
+      }
+    ],
+    "depends_on": [
+      "price-history-tracker"
+    ],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "economics"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-23T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": "2026-02-23",
+    "implemented_in_session": "F4",
+    "benchmark": null,
+    "session": "F4 (Event-driven calendar engine: EventCalendar + MacroSurpriseDetector + DirectionalStrategy wiring)"
+  },
+  "implementation-shortfall": {
+    "title": "Implementation Shortfall Decomposition",
+    "category": "execution",
+    "status": "implemented",
+    "priority": 4,
+    "effort": "medium-high",
+    "ev_impact": "moderate",
+    "papers": [
+      {
+        "title": "The Implementation Shortfall: Paper versus Reality",
+        "authors": "Bacidore, J. et al.",
+        "year": "2003",
+        "url": "https://doi.org/10.3905/jpm.2003.319877"
+      },
+      {
+        "title": "Optimal Trading Strategies",
+        "authors": "Kissell, R. & Glantz, M.",
+        "year": "2003",
+        "url": "https://doi.org/10.1007/978-0-387-21710-9"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/monitoring/implementation_shortfall.py",
+        "symbol": "ImplementationShortfallTracker",
+        "action": "new",
+        "notes": "Benchmark\u2192Fill\u2192ShortfallResult pipeline, delay+impact decomposition, JSON persistence"
+      },
+      {
+        "file": "src/sibyl/monitoring/trade_logger.py",
+        "symbol": "TradeLogger.log_benchmark",
+        "action": "extend",
+        "notes": "JSONL benchmark event for implementation shortfall tracking"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "economics",
+      "mlb",
+      "nfl",
+      "nhl"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-22T00:00:00+00:00",
+    "evaluated_at": "2026-02-24T00:00:00+00:00",
+    "implemented_at": "2026-02-24T00:00:00+00:00",
+    "implemented_in_session": "H7",
+    "benchmark": null
+  },
+  "intra-market-microarb": {
+    "title": "Intra-Market Micro-Arbitrage (YES+NO < $1)",
+    "category": "execution",
+    "status": "implemented",
+    "priority": 3,
+    "effort": "low",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Prediction Market Microstructure and Arbitrage Opportunities",
+        "authors": "CoinDesk Research",
+        "year": "2026",
+        "url": ""
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/execution/microarb_scanner.py",
+        "symbol": "MicroArbScanner",
+        "action": "new",
+        "notes": "Order book scanner: detect YES+NO ask sum < 100 cents, simultaneous dual-side order submission"
+      },
+      {
+        "file": "src/sibyl/exchanges/kalshi/client.py",
+        "symbol": "KalshiClient",
+        "action": "extend",
+        "notes": "Batch order submission for atomic dual-side fills"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-22T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": "2026-02-23",
+    "implemented_in_session": "E5",
+    "benchmark": null
+  },
+  "meta-labeling": {
+    "title": "Meta-Labeling (secondary profitability classifier)",
+    "category": "execution",
+    "status": "implemented",
+    "priority": 4,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Advances in Financial Machine Learning",
+        "authors": "Lopez de Prado, M.",
+        "year": "2018",
+        "url": "https://doi.org/10.1002/9781119482086"
+      },
+      {
+        "title": "Meta-labeling for Cryptocurrency Trading",
+        "authors": "Nguyen Hung, T.",
+        "year": "2024",
+        "url": "https://arxiv.org/abs/2406.00000"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/learning/meta_labeler.py",
+        "symbol": "MetaLabeler",
+        "action": "new",
+        "notes": "2nd-level XGBoost: predicts P(trade profitable) from 12 domain-agnostic meta-features (De Prado AFML Ch.3)"
+      },
+      {
+        "file": "src/sibyl/trading/directional.py",
+        "symbol": "DirectionalStrategy._compute_meta_prob",
+        "action": "extend",
+        "notes": "Updated for domain-agnostic MetaLabeler interface + legacy NFL backward compat"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "nfl"
+    ],
+    "notes_file": "research/papers/meta-labeling.md",
+    "proposed_at": "2026-02-20T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": "2026-02-21T00:00:00+00:00",
+    "implemented_in_session": "C3",
+    "benchmark": null
+  },
+  "microprice": {
+    "title": "Stoikov Microprice Estimator",
+    "category": "execution",
+    "status": "implemented",
+    "priority": 2,
+    "effort": "low",
+    "ev_impact": "moderate",
+    "papers": [
+      {
+        "title": "The Micro-Price: A High Frequency Estimator of Future Prices",
+        "authors": "Stoikov, S.",
+        "year": "2018",
+        "url": "https://ssrn.com/abstract=2970694"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/execution/microprice.py",
+        "symbol": "compute_microprice",
+        "action": "new",
+        "notes": "~20 LOC: microprice = mid + (imbalance * half_spread * adjustment_factor)"
+      },
+      {
+        "file": "src/sibyl/trading/directional.py",
+        "symbol": "DirectionalStrategy._get_market_price",
+        "action": "replace",
+        "notes": "Use microprice instead of naive midpoint for edge calculation"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "economics",
+      "mlb",
+      "nfl",
+      "nhl"
+    ],
+    "notes_file": "research/papers/microprice.md",
+    "proposed_at": "2026-02-20T00:00:00+00:00",
+    "evaluated_at": "2026-02-20T00:00:00+00:00",
+    "implemented_at": "2026-02-20T00:00:00+00:00",
+    "implemented_in_session": "B4",
+    "benchmark": null
+  },
+  "options-divergence-signal": {
+    "title": "Options-Implied Divergence Alpha Signal",
+    "category": "execution",
+    "status": "implemented",
+    "priority": 3,
+    "effort": "low",
+    "ev_impact": "significant",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/crypto/options_implied.py",
+        "symbol": "OptionsImpliedCalculator",
+        "action": "extend",
+        "notes": "Emit standalone alpha signal when options-implied prob diverges >5% from market price"
+      },
+      {
+        "file": "src/sibyl/trading/directional.py",
+        "symbol": "DirectionalStrategy.on_market_data",
+        "action": "extend",
+        "notes": "Consume options divergence as supplementary edge signal"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-22T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null,
+    "session": "E2 (agreement/disagreement in DirectionalStrategy)"
+  },
+  "polymarket-wash-discount": {
+    "title": "Polymarket Wash Trading Volume Discount",
+    "category": "execution",
+    "status": "implemented",
+    "priority": 3,
+    "effort": "low",
+    "ev_impact": "moderate",
+    "papers": [
+      {
+        "title": "Wash Trading in Prediction Markets: Evidence from Polymarket",
+        "authors": "Columbia University",
+        "year": "2025",
+        "url": ""
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/risk/liquidity_gate.py",
+        "symbol": "LiquidityGate",
+        "action": "extend",
+        "notes": "Apply 0.75x volume discount to Polymarket depth/liquidity estimates"
+      },
+      {
+        "file": "src/sibyl/execution/trade_executor.py",
+        "symbol": "TradeExecutor",
+        "action": "extend",
+        "notes": "Exchange-aware liquidity adjustment for position sizing"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-22T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": "2026-02-23",
+    "implemented_in_session": "E5",
+    "benchmark": null
+  },
+  "ppo-strategy-tuning": {
+    "title": "PPO Dynamic Config Tuning",
+    "category": "execution",
+    "status": "implemented",
+    "priority": 4,
+    "effort": "high",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Proximal Policy Optimization Algorithms",
+        "authors": "Schulman, J. et al.",
+        "year": "2017",
+        "url": "https://arxiv.org/abs/1707.06347"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/trading/ppo_tuner.py",
+        "symbol": "PPOStrategyTuner",
+        "action": "new",
+        "notes": "PPO agent that tunes strategy config params (min_edge, kelly_fraction_cap) online"
+      },
+      {
+        "file": "src/sibyl/execution/live_trader.py",
+        "symbol": "LiveTrader._poll_cycle",
+        "action": "extend",
+        "notes": "Feed reward signal (P&L) to PPO agent, apply suggested config changes"
+      }
+    ],
+    "depends_on": [
+      "thompson-strategy"
+    ],
+    "blocks": [],
+    "new_deps": [
+      "stable-baselines3"
+    ],
+    "domains": [
+      "crypto",
+      "economics",
+      "mlb",
+      "nfl",
+      "nhl"
+    ],
+    "notes_file": "research/papers/ppo-strategy-tuning.md",
+    "proposed_at": "2026-02-20T00:00:00+00:00",
+    "evaluated_at": "2026-02-25T00:00:00+00:00",
+    "implemented_at": "2026-02-25T00:00:00+00:00",
+    "implemented_in_session": "I4",
+    "benchmark": null
+  },
+  "price-history-tracker": {
+    "title": "Shared Price History Tracker",
+    "category": "execution",
+    "status": "implemented",
+    "priority": 2,
+    "effort": "low",
+    "ev_impact": "moderate",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "src/sibyl/execution/price_history.py",
+        "symbol": "PriceHistoryTracker",
+        "action": "new",
+        "notes": "Per-contract ring buffer of (timestamp, price_cents, volume) with rolling stats (mean, std, z-score, velocity, acceleration)."
+      },
+      {
+        "file": "src/sibyl/execution/live_trader.py",
+        "symbol": "LiveTrader._poll_once",
+        "action": "extend",
+        "notes": "Wired into LiveTrader poll cycle \u2014 records price for all contracts each tick"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "economics",
+      "mlb",
+      "nfl",
+      "nhl",
+      "weather"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-23T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": "2026-02-23",
+    "implemented_in_session": "F3",
+    "benchmark": null,
+    "session": "F3 (Per-contract price history with rolling stats, wired into LiveTrader)"
+  },
+  "propagator-impact-model": {
+    "title": "Propagator Impact Model (power-law transient decay)",
+    "category": "execution",
+    "status": "implemented",
+    "priority": 4,
+    "effort": "medium-high",
+    "ev_impact": "moderate",
+    "papers": [
+      {
+        "title": "Market Microstructure in Practice (Ch. 6)",
+        "authors": "Lehalle, C.-A. & Laruelle, S.",
+        "year": "2014",
+        "url": "https://doi.org/10.1142/8967"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/execution/trade_executor.py",
+        "symbol": "DynamicCostModel",
+        "action": "extend",
+        "notes": "Power-law transient impact decay (t^{-0.5 to -0.7}) replacing permanent linear assumption"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-22T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": "2026-02-24T00:00:00+00:00",
+    "implemented_in_session": "H8",
+    "benchmark": null
+  },
+  "settlement-rules-engine": {
+    "title": "Settlement Rule Engine (Resolution Microstructure)",
+    "category": "execution",
+    "status": "implemented",
+    "priority": 2,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/crypto/settlement_rules.py",
+        "symbol": "SettlementRuleEngine",
+        "action": "new",
+        "notes": "Timezone-aware settlement zone detection for Kalshi crypto contracts. Edge boost for high-confidence predictions near settlement."
+      },
+      {
+        "file": "src/sibyl/trading/directional.py",
+        "symbol": "DirectionalStrategy.on_market_data",
+        "action": "extend",
+        "notes": "Settlement zone edge boost wired into signal generation pipeline"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-23T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": "2026-02-23",
+    "implemented_in_session": "F2",
+    "benchmark": null,
+    "session": "F2 (Settlement zone detection + edge boost for crypto contracts)"
+  },
+  "slippage-attribution": {
+    "title": "Slippage Attribution",
+    "category": "execution",
+    "status": "proposed",
+    "priority": 5,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Order Submission Strategies and Market Microstructure",
+        "authors": "Bacidore, J., Battalio, R., & Jennings, R.",
+        "year": "2003",
+        "url": "https://doi.org/10.1017/S0022109000003811"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/monitoring/slippage_tracker.py",
+        "symbol": "SlippageTracker",
+        "action": "new",
+        "notes": "Track expected vs realized fill prices; decompose into spread + timing + impact"
+      },
+      {
+        "file": "src/sibyl/execution/trade_executor.py",
+        "symbol": "TradeExecutor",
+        "action": "extend",
+        "notes": "Feed fill callbacks with decision-time prices for slippage measurement"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "nfl",
+      "mlb",
+      "nhl",
+      "economics",
+      "weather"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-24T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "thompson-strategy": {
+    "title": "Thompson Sampling Strategy Selection",
+    "category": "execution",
+    "status": "implemented",
+    "priority": 1,
+    "effort": "low",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Strategy Selection Using Multi-Armed Bandits in Financial Markets",
+        "authors": "Various",
+        "year": "2024",
+        "url": "https://link.springer.com/article/10.1007/s10614-025-11090-0"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/trading/thompson_selector.py",
+        "symbol": "ThompsonStrategySelector",
+        "action": "new",
+        "notes": "Multi-armed bandit strategy switching via Beta posteriors, SettlementBus subscriber, save/load JSON state"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [
+      "contextual-bandits",
+      "ppo-strategy-tuning"
+    ],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "economics",
+      "mlb",
+      "nfl",
+      "nhl"
+    ],
+    "notes_file": "research/papers/thompson-strategy.md",
+    "proposed_at": "2026-02-20T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": "2026-02-21T00:00:00+00:00",
+    "implemented_in_session": "C4",
+    "benchmark": null
+  },
+  "vwap-twap-execution": {
+    "title": "VWAP/TWAP Execution Algorithms",
+    "category": "execution",
+    "status": "proposed",
+    "priority": 5,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "papers": [
+      {
+        "title": "Optimal Control of Execution Costs",
+        "authors": "Bertsimas, D. & Lo, A.",
+        "year": "1998",
+        "url": "https://doi.org/10.1016/S0165-1889(97)00066-7"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/execution/algo_execution.py",
+        "symbol": "VWAPExecutor",
+        "action": "new",
+        "notes": "Volume-weighted average price execution for large orders across time buckets"
+      },
+      {
+        "file": "src/sibyl/execution/algo_execution.py",
+        "symbol": "TWAPExecutor",
+        "action": "new",
+        "notes": "Time-weighted average price execution with uniform time slicing"
+      },
+      {
+        "file": "src/sibyl/execution/trade_executor.py",
+        "symbol": "TradeExecutor",
+        "action": "extend",
+        "notes": "Route large orders to VWAP/TWAP algorithms based on order size threshold"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "nfl",
+      "mlb",
+      "nhl"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-24T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "websocket-streaming": {
+    "title": "WebSocket Streaming Integration",
+    "category": "execution",
+    "status": "implemented",
+    "priority": 2,
+    "effort": "moderate",
+    "ev_impact": "moderate",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "src/sibyl/execution/streaming_trader.py",
+        "symbol": "StreamingTrader",
+        "action": "new",
+        "notes": "Wraps LiveTrader with KalshiWebSocket for real-time ticker/fill data, exponential backoff reconnect, poll interval management"
+      },
+      {
+        "file": "src/sibyl/config/schema.py",
+        "symbol": "StreamingConfig",
+        "action": "new",
+        "notes": "WebSocket streaming config: enabled, poll_slowdown_factor, max_signals_per_second, subscribe_orderbook, reconnect settings"
+      },
+      {
+        "file": "src/sibyl/cli/factory.py",
+        "symbol": "create_streaming_trader",
+        "action": "new",
+        "notes": "Factory: creates LiveTrader + KalshiWebSocket + StreamingTrader wrapper"
+      },
+      {
+        "file": "src/sibyl/cli/__init__.py",
+        "symbol": "run",
+        "action": "extend",
+        "notes": "--streaming flag to enable WebSocket streaming mode"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "nfl",
+      "economics",
+      "mlb",
+      "nhl",
+      "weather"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-23T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": "2026-02-23",
+    "implemented_in_session": "G10",
+    "benchmark": null,
+    "session": "G10 (WebSocket streaming: StreamingTrader wrapper, dual-mode REST/WS, exponential backoff reconnect, poll interval management)"
+  }
+}

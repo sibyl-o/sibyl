@@ -1,0 +1,437 @@
+{
+  "crypto-sentiment-pipeline": {
+    "title": "Crypto Sentiment Pipeline",
+    "category": "feature_engineering",
+    "status": "implemented",
+    "priority": 3,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/crypto/data/sentiment_fetcher.py",
+        "symbol": "CryptoSentimentFetcher",
+        "action": "new",
+        "notes": "CryptoCompare Social Stats fetcher with SentimentSnapshot dataclass, graceful degradation, log-normalized social volume, Reddit activity sentiment proxy"
+      },
+      {
+        "file": "src/sibyl/trading/directional.py",
+        "symbol": "DirectionalStrategy._get_sentiment_scale",
+        "action": "extend",
+        "notes": "Sentiment contra-signal filter: scale Kelly by sentiment_contra_scale when social sentiment contradicts model direction, cached per cycle"
+      },
+      {
+        "file": "src/sibyl/config/schema.py",
+        "symbol": "DirectionalStrategyConfig",
+        "action": "extend",
+        "notes": "use_sentiment_filter + sentiment_contra_scale config fields"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-23T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": "2026-02-23",
+    "implemented_in_session": "G9",
+    "benchmark": null,
+    "session": "G9 (Crypto sentiment pipeline: CryptoCompare social fetcher + sentiment contra-signal Kelly filter)"
+  },
+  "cusum-structural-breaks": {
+    "title": "CUSUM Structural Break Detection",
+    "category": "feature_engineering",
+    "status": "implemented",
+    "priority": 4,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "papers": [
+      {
+        "title": "Advances in Financial Machine Learning (Ch. 17)",
+        "authors": "Lopez de Prado, M.",
+        "year": "2018",
+        "url": "https://doi.org/10.1002/9781119482086"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/learning/hmm_regime.py",
+        "symbol": "HMMRegimeDetector",
+        "action": "extend",
+        "notes": "CUSUM filter for hard structural breaks, complementing HMM soft regime classification"
+      },
+      {
+        "file": "src/sibyl/domains/crypto/features/extractor.py",
+        "symbol": "CryptoFeatureExtractor",
+        "action": "extend",
+        "notes": "CUSUM break events as input features"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-22T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": "2026-02-24T00:00:00+00:00",
+    "implemented_in_session": "H1",
+    "benchmark": null
+  },
+  "entropy-features": {
+    "title": "Entropy Features (Shannon + Lempel-Ziv predictability)",
+    "category": "feature_engineering",
+    "status": "implemented",
+    "priority": 4,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "papers": [
+      {
+        "title": "Advances in Financial Machine Learning (Ch. 18)",
+        "authors": "Lopez de Prado, M.",
+        "year": "2018",
+        "url": "https://doi.org/10.1002/9781119482086"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/crypto/features/extractor.py",
+        "symbol": "CryptoFeatureExtractor",
+        "action": "extend",
+        "notes": "Rolling Shannon entropy on returns + LZ complexity on discretized price series"
+      },
+      {
+        "file": "src/sibyl/trading/directional.py",
+        "symbol": "DirectionalStrategy._compute_quantity",
+        "action": "extend",
+        "notes": "High entropy\u2192reduce position, low entropy\u2192increase confidence (meta-signal)"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-22T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null,
+    "session": "E2 (Shannon+Renyi entropy in crypto feature extractor)"
+  },
+  "fractional-differentiation": {
+    "title": "Fractional Differentiation (memory-preserving stationarity)",
+    "category": "feature_engineering",
+    "status": "implemented",
+    "priority": 3,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Advances in Financial Machine Learning (Ch. 5)",
+        "authors": "Lopez de Prado, M.",
+        "year": "2018",
+        "url": "https://doi.org/10.1002/9781119482086"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/crypto/features/extractor.py",
+        "symbol": "CryptoFeatureExtractor",
+        "action": "extend",
+        "notes": "Apply minimum-d fractional differencing to momentum/volatility features (d~0.3-0.5)"
+      },
+      {
+        "file": "src/sibyl/domains/shared/fracdiff.py",
+        "symbol": "frac_diff_ffd",
+        "action": "new",
+        "notes": "Fixed-width window fractional differencing + optimal d estimation via ADF test"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [
+      "fracdiff"
+    ],
+    "domains": [
+      "crypto",
+      "mlb",
+      "nfl",
+      "nhl"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-22T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null,
+    "session": "E2 (FractionalDifferentiator in crypto/features/frac_diff.py)"
+  },
+  "market-microstructure-features": {
+    "title": "Market Microstructure Features",
+    "category": "feature_engineering",
+    "status": "proposed",
+    "priority": 5,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "papers": [
+      {
+        "title": "Continuous Auctions and Insider Trading",
+        "authors": "Kyle, A.",
+        "year": "1985",
+        "url": "https://doi.org/10.2307/1913210"
+      },
+      {
+        "title": "Illiquidity and Stock Returns: Cross-Section and Time-Series Effects",
+        "authors": "Amihud, Y.",
+        "year": "2002",
+        "url": "https://doi.org/10.1016/S1386-4181(01)00024-6"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/crypto/features/extractor.py",
+        "symbol": "CryptoFeatureExtractor",
+        "action": "extend",
+        "notes": "Add Kyle lambda, Amihud illiquidity ratio, Roll spread estimator as features"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-24T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "sample-uniqueness-weights": {
+    "title": "Sample Uniqueness Weights (concurrency-based)",
+    "category": "feature_engineering",
+    "status": "implemented",
+    "priority": 3,
+    "effort": "low",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Advances in Financial Machine Learning (Ch. 4)",
+        "authors": "Lopez de Prado, M.",
+        "year": "2018",
+        "url": "https://doi.org/10.1002/9781119482086"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/crypto/trainer.py",
+        "symbol": "CryptoModelTrainer._compute_sample_weights",
+        "action": "extend",
+        "notes": "Multiply uniqueness(i) = mean(1/c_t) with existing exponential decay weights"
+      },
+      {
+        "file": "src/sibyl/domains/nfl/trainer.py",
+        "symbol": "NFLModelTrainer._compute_sample_weights",
+        "action": "extend",
+        "notes": "Same: concurrency-based uniqueness weighting"
+      },
+      {
+        "file": "src/sibyl/domains/mlb/trainer.py",
+        "symbol": "MLBModelTrainer._compute_sample_weights",
+        "action": "extend",
+        "notes": "Same: concurrency-based uniqueness weighting"
+      },
+      {
+        "file": "src/sibyl/domains/nhl/trainer.py",
+        "symbol": "NHLModelTrainer._compute_sample_weights",
+        "action": "extend",
+        "notes": "Same: concurrency-based uniqueness weighting"
+      }
+    ],
+    "depends_on": [
+      "sequential-bootstrap"
+    ],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "mlb",
+      "nfl",
+      "nhl"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-22T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": "2026-02-23",
+    "implemented_in_session": "E5",
+    "benchmark": null
+  },
+  "sequential-bootstrap": {
+    "title": "Sequential Bootstrap (uniqueness-weighted sampling)",
+    "category": "feature_engineering",
+    "status": "implemented",
+    "priority": 3,
+    "effort": "low",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Advances in Financial Machine Learning (Ch. 4)",
+        "authors": "Lopez de Prado, M.",
+        "year": "2018",
+        "url": "https://doi.org/10.1002/9781119482086"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/crypto/trainer.py",
+        "symbol": "CryptoModelTrainer.train",
+        "action": "extend",
+        "notes": "Add sample_weight from sequential bootstrap to XGBoost .fit() calls"
+      },
+      {
+        "file": "src/sibyl/domains/nfl/trainer.py",
+        "symbol": "NFLModelTrainer.train",
+        "action": "extend",
+        "notes": "Same: uniqueness-weighted bootstrap sampling for overlapping labels"
+      },
+      {
+        "file": "src/sibyl/domains/mlb/trainer.py",
+        "symbol": "MLBModelTrainer.train",
+        "action": "extend",
+        "notes": "Same: sequential bootstrap for temporal label overlap"
+      },
+      {
+        "file": "src/sibyl/domains/nhl/trainer.py",
+        "symbol": "NHLModelTrainer.train",
+        "action": "extend",
+        "notes": "Same: sequential bootstrap for temporal label overlap"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "mlb",
+      "nfl",
+      "nhl"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-22T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": "2026-02-23",
+    "implemented_in_session": "E5",
+    "benchmark": null
+  },
+  "vol-surface-fitting": {
+    "title": "Volatility Surface Fitting (SVI parameterization)",
+    "category": "feature_engineering",
+    "status": "implemented",
+    "priority": 3,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Option Volatility and Pricing",
+        "authors": "Natenberg, S.",
+        "year": "2014",
+        "url": ""
+      },
+      {
+        "title": "Arbitrage-Free SVI Volatility Surfaces",
+        "authors": "Gatheral, J. & Jacquier, A.",
+        "year": "2014",
+        "url": "https://doi.org/10.1080/14697688.2013.819986"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/crypto/vol_surface.py",
+        "symbol": "VolSurfaceFitter",
+        "action": "new",
+        "notes": "SVI parametric fit (5 params), feature extraction, vol interpolation"
+      },
+      {
+        "file": "src/sibyl/domains/crypto/features/extractor.py",
+        "symbol": "CryptoFeatureExtractor._extract_vol_surface_features",
+        "action": "extend",
+        "notes": "5 vol_surface_* features from SVI fit to options chain"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-22T00:00:00+00:00",
+    "evaluated_at": "2026-02-24T00:00:00+00:00",
+    "implemented_at": "2026-02-24T00:00:00+00:00",
+    "implemented_in_session": "H1",
+    "benchmark": null
+  },
+  "volume-dollar-bars": {
+    "title": "Volume/Dollar Bars (information-driven sampling)",
+    "category": "feature_engineering",
+    "status": "implemented",
+    "priority": 3,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Advances in Financial Machine Learning (Ch. 2)",
+        "authors": "Lopez de Prado, M.",
+        "year": "2018",
+        "url": "https://doi.org/10.1002/9781119482086"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/crypto/data/bar_aggregators.py",
+        "symbol": "DollarBarAggregator",
+        "action": "new",
+        "notes": "Emit bar every $X volume traded, streaming-friendly buffer"
+      },
+      {
+        "file": "src/sibyl/domains/crypto/data/bar_aggregators.py",
+        "symbol": "VolumeBarAggregator",
+        "action": "new",
+        "notes": "Emit bar every N contracts traded, same pattern as DollarBarAggregator"
+      },
+      {
+        "file": "src/sibyl/domains/crypto/data/store.py",
+        "symbol": "CryptoDataStore",
+        "action": "extend",
+        "notes": "save/load_trades + save/load_dollar_bars parquet methods"
+      },
+      {
+        "file": "src/sibyl/domains/crypto/trainer.py",
+        "symbol": "CryptoModelTrainer",
+        "action": "extend",
+        "notes": "4 dollar bar features merged into training samples when data exists"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-22T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": "2026-02-24T00:00:00+00:00",
+    "implemented_in_session": "H2 (DollarBarAggregator + VolumeBarAggregator in data/bar_aggregators.py)",
+    "benchmark": null
+  }
+}

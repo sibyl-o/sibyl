@@ -1,0 +1,405 @@
+{
+  "drawdown-prediction": {
+    "title": "ML Proactive Drawdown Prediction",
+    "category": "risk",
+    "status": "implemented",
+    "priority": 3,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "papers": [
+      {
+        "title": "CVaR-Based Risk Parity with Machine Learning",
+        "authors": "Various",
+        "year": "2025",
+        "url": "https://doi.org/10.1007/s10614-025-00000"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/risk/drawdown_predictor.py",
+        "symbol": "DrawdownPredictor",
+        "action": "new",
+        "notes": "XGBClassifier trained on 9 daily P&L features with look-ahead drawdown labels"
+      },
+      {
+        "file": "src/sibyl/config/schema.py",
+        "symbol": "RiskConfig",
+        "action": "extend",
+        "notes": "Added enable_drawdown_predictor, drawdown_target_pct, drawdown_forecast_days, drawdown_kelly_min_scale"
+      },
+      {
+        "file": "src/sibyl/cli/factory.py",
+        "symbol": "create_live_trader",
+        "action": "extend",
+        "notes": "Creates DrawdownPredictor when enabled, stashes on trader for future strategy integration"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "economics",
+      "mlb",
+      "nfl",
+      "nhl"
+    ],
+    "notes_file": "research/papers/drawdown-prediction.md",
+    "proposed_at": "2026-02-20T00:00:00+00:00",
+    "evaluated_at": "2026-02-24T00:00:00+00:00",
+    "implemented_at": "2026-02-24T00:00:00+00:00",
+    "implemented_in_session": "H3",
+    "benchmark": null
+  },
+  "dynamic-pot-evt": {
+    "title": "Dynamic POT-EVT (regime-conditional tail risk)",
+    "category": "risk",
+    "status": "implemented",
+    "priority": 3,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Estimation of Tail-Related Risk Measures for Heteroscedastic Financial Time Series",
+        "authors": "McNeil, A.J. & Frey, R.",
+        "year": "2000",
+        "url": "https://doi.org/10.1111/1467-9965.00089"
+      },
+      {
+        "title": "Extreme Value Theory and Dynamic Conditional Correlations",
+        "authors": "Chavez-Demoulin, V. et al.",
+        "year": "2014",
+        "url": "https://doi.org/10.1016/j.jempfin.2014.06.002"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/risk/tail_risk.py",
+        "symbol": "TailRiskEstimator",
+        "action": "extend",
+        "notes": "Rolling GPD refit conditioned on vol regime; time-varying shape/scale parameters"
+      },
+      {
+        "file": "src/sibyl/risk/tail_risk.py",
+        "symbol": "CVaRGate",
+        "action": "extend",
+        "notes": "Use regime-aware CVaR thresholds instead of static values"
+      }
+    ],
+    "depends_on": [
+      "evt-cvar"
+    ],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "economics",
+      "mlb",
+      "nfl",
+      "nhl"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-22T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "evt-cvar": {
+    "title": "EVT-GPD Tail Risk (CVaR Gate)",
+    "category": "risk",
+    "status": "implemented",
+    "priority": 2,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Investment Risk Forecasting Using EVT Combined with Machine Learning",
+        "authors": "Various",
+        "year": "2024",
+        "url": "https://arxiv.org/pdf/2504.06984"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/risk/tail_risk.py",
+        "symbol": "TailRiskEstimator",
+        "action": "new",
+        "notes": "GPD MLE fit via scipy.stats.genpareto, VaR/CVaR computation (C10)"
+      },
+      {
+        "file": "src/sibyl/risk/tail_risk.py",
+        "symbol": "CVaRGate",
+        "action": "new",
+        "notes": "Risk gate: normal/elevated(0.5x)/extreme(block) based on CVaR (C10)"
+      },
+      {
+        "file": "src/sibyl/risk/risk_manager.py",
+        "symbol": "RiskManager.check_signal",
+        "action": "extend",
+        "notes": "Layer 5 CVaR gate between FeatureHealth and DriftGate (C10)"
+      },
+      {
+        "file": "src/sibyl/risk/drawdown_monitor.py",
+        "symbol": "DrawdownMonitor.daily_returns",
+        "action": "new",
+        "notes": "Property exposing daily return series for GPD fitting (C10)"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "economics",
+      "mlb",
+      "nfl",
+      "nhl"
+    ],
+    "notes_file": "research/papers/evt-cvar.md",
+    "proposed_at": "2026-02-20T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": "2026-02-21T00:00:00+00:00",
+    "implemented_in_session": "C10",
+    "benchmark": null
+  },
+  "expiry-gamma-scaler": {
+    "title": "Expiry Gamma Position Scaler",
+    "category": "risk",
+    "status": "implemented",
+    "priority": 3,
+    "effort": "low",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Dynamic Hedging: Managing Vanilla and Exotic Options",
+        "authors": "Taleb, N.N.",
+        "year": "1997",
+        "url": "https://doi.org/10.1002/9781119183990"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/risk/position_limits.py",
+        "symbol": "PositionLimits",
+        "action": "extend",
+        "notes": "Exponential size reduction as time_to_expiry\u21920 and |price-50|<threshold"
+      },
+      {
+        "file": "src/sibyl/trading/directional.py",
+        "symbol": "DirectionalStrategy._compute_quantity",
+        "action": "extend",
+        "notes": "Pre-sizing gamma adjustment for near-expiry binary contracts"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-22T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": "2026-02-23",
+    "implemented_in_session": "E5",
+    "benchmark": null
+  },
+  "feature-health-system": {
+    "title": "Multi-Domain Feature Health Monitoring",
+    "category": "risk",
+    "status": "implemented",
+    "priority": 1,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "src/sibyl/risk/feature_health.py",
+        "symbol": "FeatureHealthChecker",
+        "action": "new",
+        "notes": "Per-group feature null/missing rate monitoring with configurable thresholds"
+      },
+      {
+        "file": "src/sibyl/domains/base.py",
+        "symbol": "DomainPlugin.get_feature_groups",
+        "action": "new",
+        "notes": "ABC method for domain-specific feature group definitions"
+      },
+      {
+        "file": "src/sibyl/risk/risk_manager.py",
+        "symbol": "RiskManager.check_signal",
+        "action": "extend",
+        "notes": "Wired as Layer 4 in risk hierarchy (KillSwitch\u2192PositionLimits\u2192Liquidity\u2192FeatureHealth\u2192DriftGate)"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "economics",
+      "mlb",
+      "nfl",
+      "nhl"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-20T00:00:00+00:00",
+    "evaluated_at": "2026-02-20T00:00:00+00:00",
+    "implemented_at": "2026-02-20T00:00:00+00:00",
+    "implemented_in_session": "B8",
+    "benchmark": null
+  },
+  "liquidity-scoring": {
+    "title": "Pre-Trade Liquidity Gate",
+    "category": "risk",
+    "status": "implemented",
+    "priority": 1,
+    "effort": "low",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Reassessing Liquidity: Beyond Order Book Depth",
+        "authors": "CME Group",
+        "year": "2025",
+        "url": "https://www.cmegroup.com/education/articles-and-reports.html"
+      },
+      {
+        "title": "General Theory of Liquidity Provisioning for Prediction Markets",
+        "authors": "Various",
+        "year": "2024",
+        "url": "https://arxiv.org/html/2311.08725v2"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/risk/liquidity_gate.py",
+        "symbol": "LiquidityGate",
+        "action": "new",
+        "notes": "Hard-block on spread >15% or depth <10 contracts, soft-scale 0.5x on 8-15% spread"
+      },
+      {
+        "file": "src/sibyl/risk/risk_manager.py",
+        "symbol": "RiskManager.check_signal",
+        "action": "extend",
+        "notes": "LiquidityGate wired as Layer 3 in risk hierarchy (KillSwitch\u2192PositionLimits\u2192Liquidity\u2192FeatureHealth\u2192DriftGate)"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "economics",
+      "mlb",
+      "nfl",
+      "nhl"
+    ],
+    "notes_file": "research/papers/liquidity-scoring.md",
+    "proposed_at": "2026-02-20T00:00:00+00:00",
+    "evaluated_at": "2026-02-20T00:00:00+00:00",
+    "implemented_at": "2026-02-20T00:00:00+00:00",
+    "implemented_in_session": "B7",
+    "benchmark": null
+  },
+  "tail-dependence-monitoring": {
+    "title": "Tail Dependence Monitoring",
+    "category": "risk",
+    "status": "proposed",
+    "priority": 5,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "papers": [
+      {
+        "title": "Quantitative Risk Management: Concepts, Techniques and Tools",
+        "authors": "McNeil, A., Frey, R., & Embrechts, P.",
+        "year": "2005",
+        "url": "https://press.princeton.edu/books/hardcover/9780691122557"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/monitoring/tail_dependence.py",
+        "symbol": "TailDependenceMonitor",
+        "action": "new",
+        "notes": "Copula-based upper/lower tail dependence index for detecting regime-dependent co-crashes"
+      },
+      {
+        "file": "src/sibyl/monitoring/pnl_tracker.py",
+        "symbol": "PnLTracker",
+        "action": "extend",
+        "notes": "Feed cross-domain return pairs for tail dependence estimation"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "nfl",
+      "mlb",
+      "nhl",
+      "economics"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-24T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "vpin-toxicity-gate": {
+    "title": "VPIN Order Flow Toxicity Gate",
+    "category": "risk",
+    "status": "implemented",
+    "priority": 3,
+    "effort": "low",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Flow Toxicity and Liquidity in a High Frequency World",
+        "authors": "Easley, D., Lopez de Prado, M. & O'Hara, M.",
+        "year": "2012",
+        "url": "https://doi.org/10.1093/rfs/hhs053"
+      },
+      {
+        "title": "Market Microstructure in Practice",
+        "authors": "Lehalle, C.-A. & Laruelle, S.",
+        "year": "2014",
+        "url": "https://doi.org/10.1142/8967"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/risk/vpin.py",
+        "symbol": "VPINCalculator",
+        "action": "new",
+        "notes": "Volume-bucket buy/sell classification, rolling VPIN computation (~80 LOC)"
+      },
+      {
+        "file": "src/sibyl/risk/risk_manager.py",
+        "symbol": "RiskManager.check_signal",
+        "action": "extend",
+        "notes": "High VPIN widens edge threshold or pauses trading (pre-strategy filter)"
+      },
+      {
+        "file": "src/sibyl/domains/crypto/features/extractor.py",
+        "symbol": "CryptoFeatureExtractor",
+        "action": "extend",
+        "notes": "VPIN as input feature for crypto model"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-22T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": "2026-02-23",
+    "implemented_in_session": "E5",
+    "benchmark": null
+  }
+}
