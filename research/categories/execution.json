@@ -476,17 +476,17 @@
   "latency-aware-execution": {
     "title": "Latency Measurement and Compensation",
     "category": "execution",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 5,
     "effort": "low",
     "ev_impact": "moderate",
     "papers": [],
     "code_targets": [
       {
-        "file": "src/sibyl/execution/trade_executor.py",
-        "symbol": "TradeExecutor",
-        "action": "extend",
-        "notes": "Measure per-exchange latency, adjust timing and pricing accordingly"
+        "file": "src/sibyl/execution/latency_tracker.py",
+        "symbol": "LatencyTracker",
+        "action": "new",
+        "notes": "Per-exchange rolling latency stats with cost estimation in bps"
       }
     ],
     "depends_on": [],
@@ -498,8 +498,8 @@
     "notes_file": null,
     "proposed_at": "2026-02-25T00:00:00+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-02-25",
+    "implemented_in_session": "L2",
     "benchmark": null
   },
   "market-making-v2": {
@@ -714,7 +714,7 @@
   "post-trade-tca": {
     "title": "Automated Post-Trade Transaction Cost Analysis",
     "category": "execution",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 5,
     "effort": "medium",
     "ev_impact": "moderate",
@@ -728,10 +728,10 @@
     ],
     "code_targets": [
       {
-        "file": "src/sibyl/monitoring/tca.py",
-        "symbol": "PostTradeTCA",
+        "file": "src/sibyl/monitoring/transaction_cost.py",
+        "symbol": "TransactionCostAnalyzer",
         "action": "new",
-        "notes": "Attribute costs to timing, spread, impact, opportunity; extends ImplementationShortfallTracker"
+        "notes": "3-way slippage decomposition (spread + timing + impact) extending Perold/Bacidore"
       }
     ],
     "depends_on": [],
@@ -743,8 +743,8 @@
     "notes_file": null,
     "proposed_at": "2026-02-25T00:00:00+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-02-25",
+    "implemented_in_session": "L2",
     "benchmark": null
   },
   "ppo-strategy-tuning": {
@@ -913,7 +913,7 @@
   "slippage-attribution": {
     "title": "Slippage Attribution",
     "category": "execution",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 5,
     "effort": "medium",
     "ev_impact": "significant",
@@ -927,16 +927,10 @@
     ],
     "code_targets": [
       {
-        "file": "src/sibyl/monitoring/slippage_tracker.py",
-        "symbol": "SlippageTracker",
+        "file": "src/sibyl/monitoring/transaction_cost.py",
+        "symbol": "TransactionCostAnalyzer",
         "action": "new",
-        "notes": "Track expected vs realized fill prices; decompose into spread + timing + impact"
-      },
-      {
-        "file": "src/sibyl/execution/trade_executor.py",
-        "symbol": "TradeExecutor",
-        "action": "extend",
-        "notes": "Feed fill callbacks with decision-time prices for slippage measurement"
+        "notes": "3-way slippage decomposition (spread + timing + impact) merged with post-trade-tca"
       }
     ],
     "depends_on": [],
@@ -953,8 +947,8 @@
     "notes_file": null,
     "proposed_at": "2026-02-24T00:00:00+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-02-25",
+    "implemented_in_session": "L2",
     "benchmark": null
   },
   "smart-order-routing": {
