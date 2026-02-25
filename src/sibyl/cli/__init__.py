@@ -132,6 +132,9 @@ def run(
     streaming: bool = typer.Option(
         False, "--streaming", help="Enable WebSocket streaming (real-time ticks, reduced polling)",
     ),
+    ppo_tuner: bool = typer.Option(
+        False, "--ppo-tuner", help="Enable PPO strategy tuner (RL parameter adjustment)",
+    ),
     yes: bool = typer.Option(
         False, "--yes", "-y", help="Skip confirmation prompt (for headless/systemd)",
     ),
@@ -180,6 +183,10 @@ def run(
     # Override streaming config from CLI flag
     if streaming:
         cfg.streaming.enabled = True
+
+    # Override PPO tuner from CLI flag
+    if ppo_tuner:
+        cfg.ppo_tuner.enabled = True
 
     try:
         if cfg.streaming.enabled:
@@ -3222,6 +3229,42 @@ def execution_report(
         )
 
     console.print(detail)
+
+
+@app.command("train-ppo")
+def train_ppo(
+    log_dir: str = typer.Option("logs/trading", help="JSONL trade log directory"),
+    output: str = typer.Option("models/ppo_tuner.zip", help="Output model path"),
+    timesteps: int = typer.Option(10_000, help="Training timesteps"),
+) -> None:
+    """Train PPO strategy tuner offline from trade logs."""
+    try:
+        from sibyl.trading.ppo_tuner import PPOStrategyTuner, PPOTunerConfig
+    except ImportError:
+        console.print("[red]stable-baselines3 not installed. Run: pip install 'sibyl[rl]'[/]")
+        raise typer.Exit(1)
+
+    console.print(f"[bold green]Training PPO tuner[/] from {log_dir}")
+    console.print(f"  Timesteps: {timesteps}")
+    console.print(f"  Output:    {output}")
+
+    tuner = PPOStrategyTuner(
+        config=PPOTunerConfig(
+            enabled=True,
+            offline_log_dir=log_dir,
+            offline_training_steps=timesteps,
+        ),
+    )
+    try:
+        metrics = tuner.train_offline()
+    except ValueError as e:
+        console.print(f"[red]{e}[/]")
+        raise typer.Exit(1) from e
+
+    tuner.save(output)
+    console.print(f"\n[green]PPO model saved to {output}[/]")
+    for k, v in metrics.items():
+        console.print(f"  {k}: {v}")
 
 
 @app.command()

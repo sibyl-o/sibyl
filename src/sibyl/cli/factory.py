@@ -670,6 +670,28 @@ def _build_group_resolver(registry: DomainRegistry | None) -> Any:
     return resolve
 
 
+def _find_directional_config(strategy: Any) -> Any:
+    """Extract DirectionalConfig from a strategy (possibly wrapped in ensemble).
+
+    Recursively searches through ``_strategies`` for ensemble wrappers
+    so the PPO tuner can mutate the config object in-place.
+
+    Returns:
+        DirectionalConfig reference, or None if not found.
+    """
+    if hasattr(strategy, "_config"):
+        from sibyl.trading.directional import DirectionalConfig
+
+        if isinstance(strategy._config, DirectionalConfig):
+            return strategy._config
+    if hasattr(strategy, "_strategies"):
+        for child in strategy._strategies:
+            result = _find_directional_config(child)
+            if result is not None:
+                return result
+    return None
+
+
 def create_risk_manager(
     config: SibylConfig,
     feature_groups: dict[str, dict] | None = None,
@@ -1353,6 +1375,38 @@ def create_live_trader(
 
     if contract_refresher is not None:
         trader._contract_refresher = contract_refresher
+
+    # PPO strategy tuner (opt-in)
+    if config.ppo_tuner.enabled:
+        try:
+            from sibyl.trading.ppo_tuner import PPOStrategyTuner
+            from sibyl.trading.ppo_tuner import PPOTunerConfig as _PPOCfg
+
+            dir_config = _find_directional_config(strat)
+            ppo_cfg = _PPOCfg(
+                enabled=True,
+                update_every_n_cycles=config.ppo_tuner.update_every_n_cycles,
+                min_edge_floor=config.ppo_tuner.min_edge_floor,
+                min_edge_ceiling=config.ppo_tuner.min_edge_ceiling,
+                kelly_cap_floor=config.ppo_tuner.kelly_cap_floor,
+                kelly_cap_ceiling=config.ppo_tuner.kelly_cap_ceiling,
+                edge_step_cents=config.ppo_tuner.edge_step_cents,
+                kelly_step=config.ppo_tuner.kelly_step,
+                model_path=config.ppo_tuner.model_path,
+                sharpe_window_hours=config.ppo_tuner.sharpe_window_hours,
+            )
+            ppo_tuner = PPOStrategyTuner(config=ppo_cfg, strategy_config=dir_config)
+            if ppo_cfg.model_path:
+                try:
+                    ppo_tuner.load(ppo_cfg.model_path)
+                    logger.info("PPO tuner model loaded from %s", ppo_cfg.model_path)
+                except FileNotFoundError:
+                    logger.info("No PPO model at %s — tuner inactive", ppo_cfg.model_path)
+            trader._ppo_tuner = ppo_tuner
+        except ImportError:
+            logger.warning("PPO tuner enabled but stable-baselines3 not installed")
+        except Exception:
+            logger.warning("Failed to create PPO tuner", exc_info=True)
 
     # Wire contract settler for auto-settling expired paper contracts
     if paper and "crypto" in domain_names and crypto_price_service is not None:

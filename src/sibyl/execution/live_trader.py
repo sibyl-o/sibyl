@@ -116,6 +116,7 @@ class LiveTrader:
         self._strategy_selector: Any = None  # Optional strategy selector (bandit)
         self._shortfall_tracker: Any = None  # Optional ImplementationShortfallTracker
         self._drawdown_predictor: Any = None  # Optional DrawdownPredictor
+        self._ppo_tuner: Any = None  # Optional PPOStrategyTuner
 
         self._settlement_bus = settlement_bus
         self._vpin_estimator = vpin_estimator
@@ -361,6 +362,28 @@ class LiveTrader:
                 logger.info("Requoted %d stale maker orders", len(replacements))
         except Exception:
             logger.warning("Stale order sweep error", exc_info=True)
+
+        # PPO tuner: periodically adjust strategy parameters
+        if self._ppo_tuner is not None:
+            try:
+                regime = self._get_regime_state()
+                avg_edge = self._get_avg_edge_cents()
+                result = self._ppo_tuner.update(
+                    cycle=self._cycles,
+                    pnl_tracker=self._pnl_tracker,
+                    drawdown_monitor=self._drawdown_monitor,
+                    regime_state=regime,
+                    avg_edge_cents=avg_edge,
+                )
+                if result is not None:
+                    logger.info(
+                        "PPO tuner action=%d: min_edge=%d kelly_cap=%.3f",
+                        result.get("action", -1),
+                        result.get("min_edge_cents", 0),
+                        result.get("kelly_fraction_cap", 0),
+                    )
+            except Exception:
+                logger.warning("PPO tuner update error", exc_info=True)
 
         # Notify observer
         if self._on_cycle is not None:
@@ -755,6 +778,27 @@ class LiveTrader:
         except Exception:
             logger.warning("Failed to cancel all orders on kill switch", exc_info=True)
         self._running = False
+
+    # ------------------------------------------------------------------
+    # PPO tuner helpers
+    # ------------------------------------------------------------------
+
+    def _get_regime_state(self) -> int:
+        """Extract regime state from the most recent cycle signals."""
+        for sig in self._cycle_signals:
+            regime = sig.get("regime")
+            if regime is not None:
+                return int(regime)
+        return 1  # default: neutral
+
+    def _get_avg_edge_cents(self) -> float:
+        """Compute average edge (cents) from approved signals this cycle."""
+        edges = [
+            s.get("edge_cents", 0)
+            for s in self._cycle_signals
+            if s.get("approved")
+        ]
+        return sum(edges) / len(edges) if edges else 0.0
 
     # ------------------------------------------------------------------
     # Properties

@@ -406,6 +406,24 @@ class MonitorConfig:
 
 
 @dataclass
+class PPOTunerConfig:
+    """PPO strategy tuner configuration (maps to [ppo_tuner] in TOML)."""
+
+    enabled: bool = False
+    update_every_n_cycles: int = 50
+    min_edge_floor: int = 3
+    min_edge_ceiling: int = 15
+    kelly_cap_floor: float = 0.05
+    kelly_cap_ceiling: float = 0.25
+    edge_step_cents: int = 1
+    kelly_step: float = 0.02
+    model_path: str = ""
+    offline_log_dir: str = ""
+    offline_training_steps: int = 10_000
+    sharpe_window_hours: float = 24.0
+
+
+@dataclass
 class TraderConfig:
     """Live trader runtime configuration (maps to [trader] in TOML)."""
 
@@ -441,4 +459,5 @@ class SibylConfig:
     trader: TraderConfig = field(default_factory=TraderConfig)
     monitor: MonitorConfig = field(default_factory=MonitorConfig)
     streaming: StreamingConfig = field(default_factory=StreamingConfig)
+    ppo_tuner: PPOTunerConfig = field(default_factory=PPOTunerConfig)
     paper_mode: bool = True  # Default to paper trading (safe)
