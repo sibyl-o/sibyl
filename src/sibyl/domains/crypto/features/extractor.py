@@ -861,7 +861,8 @@ class CryptoFeatureExtractor:
 
         # VRP momentum: compare current VRP ratio to 5d-ago VRP ratio
         if len(log_returns) >= min_vrp_bars:
-            rv_5d_ago = float(np.std(log_returns[-(b30 + b5) : -b5])) if len(log_returns) >= min_vrp_bars else 0
+            has_enough = len(log_returns) >= min_vrp_bars
+            rv_5d_ago = float(np.std(log_returns[-(b30 + b5) : -b5])) if has_enough else 0
             if rv_5d_ago > 0:
                 vrp_5d_ago = implied_vol / rv_5d_ago
                 features["vrp_momentum"] = vrp_ratio - vrp_5d_ago
