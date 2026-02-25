@@ -20,18 +20,18 @@ Sibyl is a domain-agnostic prediction market trading system supporting multiple 
 │  │  Market  │──▶│   Domain     │──▶│ Strategy │──▶│    Risk      │  │
 │  │  Scanner │   │  Registry    │   │  Layer   │   │   Manager    │  │
 │  └──────────┘   └──────────────┘   └──────────┘   └──────┬───────┘  │
-│                        │                                  │         │
-│                        ▼                                  ▼         │
+│                        │                                 │          │
+│                        ▼                                 ▼          │
 │               ┌──────────────┐                   ┌──────────────┐   │
 │               │  Prediction  │                   │  Trade       │   │
 │               │  Model       │                   │  Executor    │   │
 │               └──────────────┘                   └──────┬───────┘   │
 │                                                         │           │
 │                                                         ▼           │
-│  ┌──────────┐   ┌──────────────┐   ┌──────────┐   ┌─────────────┐   │
-│  │   PnL    │◀──│   Trade      │◀──│ Drawdown │◀──│  Exchange   │   │
-│  │ Tracker  │   │   Logger     │   │ Monitor  │   │  Client     │   │
-│  └──────────┘   └──────────────┘   └──────────┘   └─────────────┘   │
+│  ┌──────────┐   ┌──────────────┐   ┌──────────┐   ┌──────────────┐  │
+│  │   PnL    │◀──│   Trade      │◀──│ Drawdown │◀──│  Exchange    │  │
+│  │ Tracker  │   │   Logger     │   │ Monitor  │   │  Client      │  │
+│  └──────────┘   └──────────────┘   └──────────┘   └──────────────┘  │
 │                                                                     │
 │  ┌──────────────────────────────────────────────────────────────┐   │
 │  │                    Online Learning (SettlementBus)           │   │
