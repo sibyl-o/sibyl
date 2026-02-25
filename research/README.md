@@ -5,8 +5,7 @@ High-level overview of Sibyl's ML research registry: 66 tracked enhancement item
 ## Status at a Glance
 
 ```
-  64 Implemented  ████████████████████████████████████████  97%
-   1 Proposed     █░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   2%
+  65 Implemented  ████████████████████████████████████████  98%
    1 Superseded   █░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   2%
   ─────────────────────────────────────────────────────────
   66 Total Items   across 14 categories, 4 priority phases
@@ -113,7 +112,7 @@ Items are organized into 4 priority phases. Higher priority = foundational infra
                                    │
                                    ▼
   ┌─────────────────────────────────────────────────────────────────────┐
-  │ P3: EXTENDED CAPABILITIES (28 items)       26 impl / 2 proposed     │
+  │ P3: EXTENDED CAPABILITIES (28 items)       27 impl / 1 superseded    │
   │─────────────────────────────────────────────────────────────────────│
   │ IMPLEMENTED:                                                        │
   │   drift-detection        wasserstein-kelly     target-permutation   │
@@ -124,21 +123,18 @@ Items are organized into 4 priority phases. Higher priority = foundational infra
   │   fractional-diff        per-feature-psi-drift regime-moe           │
   │   volume-dollar-bars     dynamic-pot-evt       lascal-label-shift   │
   │   covariance-denoising   vol-surface-fitting   tabpfn-ensemble      │
-  │   drawdown-prediction    regime-weighted-conf                       │
-  │ PROPOSED (remaining):                                               │
-  │   stacking-ensemble      tail-gan                                   │
+  │   drawdown-prediction    regime-weighted-conf  tail-gan             │
+  │ SUPERSEDED:                                                         │
+  │   stacking-ensemble                                                 │
   └─────────────────────────────────────────────────────────────────────┘
                                    │
                                    ▼
   ┌─────────────────────────────────────────────────────────────────────┐
-  │ P4: FRONTIER RESEARCH (8 items)            5 impl / 3 proposed      │
+  │ P4: FRONTIER RESEARCH (8 items)                    ALL IMPLEMENTED   │
   │─────────────────────────────────────────────────────────────────────│
-  │ IMPLEMENTED:                                                        │
-  │   meta-labeling          contextual-bandits                         │
-  │   entropy-features       implementation-shortfall                   │
-  │   propagator-impact-model                                           │
-  │ PROPOSED:                                                           │
-  │   ppo-strategy-tuning    tft-crypto          cusum-structural-break │
+  │   meta-labeling          contextual-bandits    entropy-features     │
+  │   implementation-shortfall propagator-impact   ppo-strategy-tuning  │
+  │   tft-crypto             cusum-structural-break                     │
   └─────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -187,7 +183,7 @@ graph TB
         fracdiff["fractional-diff"]:::done
         dollarbars["volume-dollar-bars"]:::done
         volsurf["vol-surface-fitting"]:::done
-        cusum["cusum-structural"]:::todo
+        cusum["cusum-structural"]:::done
         entropy["entropy-features"]:::done
         sentiment["crypto-sentiment"]:::done
     end
@@ -242,7 +238,7 @@ graph TB
         ctxban["contextual-bandits"]:::done
         metalab["meta-labeling"]:::done
         xarb["cross-exchange-arb"]:::done
-        ppo["ppo-strategy-tuning"]:::todo
+        ppo["ppo-strategy-tuning"]:::done
         advsel["adverse-selection"]:::done
         optdiv["options-divergence"]:::done
         microarb["intra-market-arb"]:::done
@@ -344,7 +340,7 @@ graph LR
 
     subgraph execution_chain ["Execution Chain"]
         TS["thompson-strategy\n(C4)"]:::done --> CB["contextual-bandits\n(C10)"]:::done
-        TS -.->|blocks| PPO["ppo-strategy-tuning\n(proposed)"]:::todo
+        TS -.->|blocks| PPO["ppo-strategy-tuning\n(I4)"]:::done
     end
 
     subgraph new_chains ["New P3+ Chains"]
@@ -634,13 +630,17 @@ When each item was implemented, grouped by development session:
   H6         covariance-denoising                            1
   H7         implementation-shortfall                        1
   H8         propagator-impact-model                         1
+  I1         cusum-structural-breaks                         1
+  I2         tail-gan                                        1
+  I3         tft-crypto                                      1
+  I4         ppo-strategy-tuning                             1
   ───────────────────────────────────────────────────────────────
-  Total                                                      61
+  Total                                                      65
 ```
 
 ## Category Summaries
 
-### Feature Engineering (8 items, 7 implemented / 1 proposed)
+### Feature Engineering (8 items, all implemented)
 
 Transforming raw data into better model inputs via information-theoretic and financial-specific techniques.
 
@@ -670,7 +670,7 @@ Ensuring model probabilities are honest and well-calibrated for profitable Kelly
   Venn-ABERS ──────── conformal intervals [p_lo, p_hi]
        │
        ├──▶ ConformalPredictor ── finite-sample coverage
-       │         └──▶ RegimeWeightedConformal (proposed)
+       │         └──▶ RegimeWeightedConformal (E4)
        │
        ▼
   PerModelTracker ─── Beta posteriors per domain
@@ -691,7 +691,7 @@ Ensuring model probabilities are honest and well-calibrated for profitable Kelly
 | regime-weighted-conformal | impl | arXiv 2025 | HMM-weighted nonconformity scores |
 | lascal-label-shift | impl | NeurIPS 2024 | Unsupervised recalibration under label shift |
 
-### Ensemble (7 items, 5 implemented / 2 proposed)
+### Ensemble (7 items, 6 implemented / 1 superseded)
 
 Combining multiple model predictions for robust probability estimates.
 
@@ -750,7 +750,7 @@ Position sizing: from raw edge to final bet size.
       ├──▶ Wasserstein-Kelly ─ DRO worst-case via L1 ball (alt. to Bayesian)
       │         │
       │         ▼
-      ├──▶ Regime-Kelly ────── HMM-gated fraction (proposed)
+      ├──▶ Regime-Kelly ────── HMM-gated fraction (E1)
       │         │
       │         ▼
       └──▶ Black-Litterman ── cross-domain capital allocation (6x6 cov)
@@ -769,7 +769,7 @@ Position sizing: from raw edge to final bet size.
 | wasserstein-kelly | impl | Sun & Zou 2025 | Distributionally robust via Wasserstein ball |
 | regime-kelly-fraction | impl | Hsieh et al. 2025 | Full/half/quarter Kelly gated by HMM regime |
 
-### Execution (16 items, 15 implemented / 1 proposed)
+### Execution (16 items, all implemented)
 
 Trade execution: strategy selection, microstructure alpha, cross-exchange arbitrage, and execution quality measurement.
 
@@ -812,7 +812,7 @@ Trade execution: strategy selection, microstructure alpha, cross-exchange arbitr
 | price-history-tracker | impl | -- | Shared per-contract ring buffer for strategies |
 | event-driven-calendar | impl | -- | FOMC/CPI/JOBS/GDP event triggers + surprise detector |
 | websocket-streaming | impl | -- | Dual-mode WS+REST trader with exponential backoff |
-| ppo-strategy-tuning | **proposed** | Schulman 2017 | RL-based dynamic config tuning |
+| ppo-strategy-tuning | impl | Schulman 2017 | PPO RL agent for online min_edge + kelly_cap tuning (I4) |
 
 ### Risk (7 items, all implemented)
 
@@ -898,14 +898,14 @@ Tracking signal quality and alpha persistence over time.
 |------|--------|-------|----------|
 | alpha-decay-monitor | impl | Narang 2013 | Signal half-life via autocorrelation at multiple lags |
 
-### Backtesting (2 items, 1 implemented / 1 proposed)
+### Backtesting (2 items, all implemented)
 
 Validating that observed alpha is real, not overfit.
 
 | Item | Status | Paper | Key Idea |
 |------|--------|-------|----------|
 | cpcv-backtest | impl | Various 2024 | CPCV + PBO + Deflated Sharpe (De Prado) |
-| tail-gan | **implemented** | Cont et al. 2023 | WGAN-GP tail-risk training augmentation (I2) |
+| tail-gan | impl | Cont et al. 2023 | WGAN-GP tail-risk training augmentation (I2) |
 
 ### Regime (1 item, implemented)
 
@@ -923,17 +923,9 @@ Standalone trading strategies beyond directional.
 |------|--------|-------|----------|
 | mean-reversion-strategy | impl | -- | Bollinger-band Z-score mean-reversion with velocity filter |
 
-## Proposed Items (Future Work)
+## Registry Status
 
-5 items remain in the pipeline:
-
-| Item | Priority | Category | Effort | Impact | New Deps |
-|------|----------|----------|:------:|:------:|----------|
-| stacking-ensemble | P3 | ensemble | medium | moderate | lightgbm, catboost |
-| tail-gan | P3 | backtesting | medium | moderate | torch |
-| cusum-structural-breaks | P4 | feature_engineering | medium | moderate | -- |
-| ppo-strategy-tuning | P4 | execution | high | significant | stable-baselines3 |
-| tft-crypto | P4 | ensemble | high | significant | torch, pytorch-lightning |
+All 66 items are either implemented (65) or superseded (1: stacking-ensemble, replaced by CatBoostMetaStacker + RegimeMOEStacker + DirichletStacker). No remaining proposed items.
 
 ## Academic References
 

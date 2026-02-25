@@ -1,28 +1,29 @@
 # Session Handoff
 
-## Last Completed: Crypto v8 Training + Mypy Fixes (2026-02-25)
+## Last Completed: I4 PPO Strategy Tuner (2026-02-25)
 
 ### What was built
 
-**Crypto v8**: Trained with CUSUM features enabled (50 features, 74.77% acc, 0.872 AUC, PBO 0.762, 5-seed ensemble). OKX derivatives endpoint fixes (correct OI path + rubik array format), all parquet data refreshed.
+**PPO Strategy Tuner** (src/sibyl/trading/ppo_tuner.py, ~320 LOC): PPOStrategyTuner wraps a Gymnasium TradingEnv and SB3 PPO model. 7-dim observation space (win_rate, pnl_pct, drawdown, positions, regime, edge, consecutive_losses), Discrete(5) action space (hold, inc/dec edge, inc/dec kelly), delta-Sharpe reward. Safety clamping with configurable floor/ceiling bounds. Offline training from JSONL trade logs, online inference-only in LiveTrader poll cycle.
 
-**Mypy fixes**: 4 errors fixed — None-narrowing asserts in TailGAN (_feature_dim, _discriminator), return type widened in TFTCryptoModel.predict_proba.
+**Config + wiring**: PPOTunerConfig in schema.py + loader.py, LiveTrader._ppo_tuner attribute + _poll_cycle integration, factory wiring with recursive _find_directional_config, `--ppo-tuner` CLI flag + `train-ppo` subcommand, `rl = ["stable-baselines3>=2.0", "gymnasium>=0.28"]` optional dep.
 
-**README diagram fix**: System Overview connector alignment (┬/│/▼ column mismatch), Exchange Client box width (15→16 chars).
+**Registry**: ppo-strategy-tuning status → implemented (I4). All 66 items now either implemented (65) or superseded (1).
 
 ### Verification
-- 5118 unit tests pass, 50 deselected (integration)
-- mypy: 0 errors (249 source files)
+- 5213 unit tests pass, 50 deselected (integration)
+- 42 new tests in tests/unit/trading/test_ppo_tuner.py
 - ruff: 0 errors
 
 ### Current state
 - Branch: `main` (all merged and pushed)
-- 5118 unit tests + 50 integration (all passing)
-- Research registry: 66 items (64 implemented, 1 proposed, 1 superseded)
-- Source: 259 files (249 Python + 7 R + 3 SQL) + 25 deploy
-- ~72K LOC src, ~76K LOC tests
+- 5213 unit tests + 50 integration (all passing)
+- Research registry: 66 items (65 implemented, 1 superseded) — ALL proposed items now implemented
+- Source: 260 files (250 Python + 7 R + 3 SQL) + 25 deploy
+- ~73K LOC src, ~77K LOC tests
 
 ### Natural next steps
-- **Remaining proposed items**: PPO strategy tuning (2 proposed items left after I-series)
 - **Live trading readiness**: End-to-end paper test with I-series features enabled
-- **Model retraining**: Crypto v8 with 93 features (88+5 CUSUM) + dollar bar features + TabPFN + TFT experts
+- **Model retraining**: Crypto v9 with all I-series features (CUSUM, TailGAN augmentation, TFT expert, PPO tuner online)
+- **PPO tuner training**: Generate trade logs from paper trading → `sibyl train-ppo` → deploy with `--ppo-tuner`
+- **New research directions**: All 66 registry items exhausted — scope next research phase

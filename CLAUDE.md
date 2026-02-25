@@ -36,7 +36,7 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | Module | Purpose |
 |--------|---------|
 | `src/sibyl/markets/` | MarketClient ABC, Order, Position, OrderBook, paper client |
-| `src/sibyl/trading/` | Strategies (directional, market maker, hybrid, arb, stat arb, cross-exchange arb, longshot fader, microarb, mean reversion), SignalEnsemble, Thompson/Contextual strategy selectors, BlackLitterman allocator, Marchenko-Pastur covariance denoising |
+| `src/sibyl/trading/` | Strategies (directional, market maker, hybrid, arb, stat arb, cross-exchange arb, longshot fader, microarb, mean reversion), SignalEnsemble, Thompson/Contextual strategy selectors, BlackLitterman allocator, Marchenko-Pastur covariance denoising, PPOStrategyTuner (RL parameter tuning) |
 | `src/sibyl/risk/` | 6-layer risk hierarchy: KillSwitch → PositionLimits → (VPIN) → LiquidityGate → FeatureHealth → CVaRGate → DriftGate, ExpiryGammaScaler, DrawdownPredictor |
 | `src/sibyl/execution/` | TradeExecutor (CostModel/DynamicCostModel/PropagatorCostModel, maker positioning, stale sweep), LiveTrader, StreamingTrader (WS+REST dual-mode), DualExchangeExecutor, ArbOrchestrator, PropagatorModel, reconciliation, price feed, microprice |
 | `src/sibyl/monitoring/` | PnL tracker, trade logger, alert manager, calibration audit, performance report, LogQueryEngine (DuckDB), PaperMonitorEngine, ConfigAdjuster, FeaturePSIMonitor, SHAPMonitor, AdverseSelectionAnalyzer, AlphaDecayAnalyzer, CUSUMDetector, ImplementationShortfallTracker |
@@ -52,7 +52,7 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | `src/sibyl/models/` | Local model registry (JSON-backed catalog, lifecycle, CLI) |
 | `src/sibyl/cli/` | Typer CLI: `sibyl markets/model/research/compare/arb/calibrate/logs/monitor/execution-report` |
 | `src/sibyl/research/` | Research registry (66 items, 14 categories, CLI) |
-| `src/sibyl/config/` | TOML config loader, schema (TraderConfig, MonitorConfig) |
+| `src/sibyl/config/` | TOML config loader, schema (TraderConfig, MonitorConfig, PPOTunerConfig) |
 | `src/sibyl/agents/` | Trading validator, portfolio monitor, execution auditor |
 | `src/sibyl/integrations/` | Optional: MLflow, DuckDB analytics, Prefect workflows |
 | `src/sibyl/cache.py` | TTLCache (monotonic-clock, lazy eviction) |
@@ -152,12 +152,12 @@ Dev: pytest, ruff, mypy
 
 ## Stats
 
-- 259 source files (249 Python + 7 R + 3 SQL) + 25 deploy files, ~72K LOC src, ~76K LOC tests
-- 5118 unit tests + 50 integration tests (all passing)
+- 260 source files (250 Python + 7 R + 3 SQL) + 25 deploy files, ~73K LOC src, ~77K LOC tests
+- 5213 unit tests + 50 integration tests (all passing)
 - 6 domains: NFL, Crypto, Economics, MLB, NHL, Weather
 - Trained models: NFL v3 (418 features, 61.8% acc, 0.661 AUC), Crypto v6 (36 features, 80.78% acc, 0.893 AUC) — production; Crypto v7 (44 features, 76.7% acc, 0.890 AUC), Crypto v8 (50 features, 74.77% acc, 0.872 AUC, PBO 0.762) — experimental
 - Production infra: 13 systemd units, deploy hook, 3 bootstraps
-- Research registry: 66 items (64 implemented, 1 proposed, 1 superseded)
+- Research registry: 66 items (65 implemented, 1 superseded)
 
 > Full session-by-session changelog: `docs/SESSION_LOG.md`
 

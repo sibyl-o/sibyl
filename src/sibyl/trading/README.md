@@ -194,4 +194,5 @@ Cost is deducted from edge before sizing: `effective_edge = edge - cost_model.pe
 | `microarb.py` | `IntraMarketMicroArbStrategy`: YES+NO < $1 mispricing detection |
 | `claude_signal_validator.py` | Claude-powered signal validation (optional, uses anthropic API) |
 | `covariance_denoising.py` | `denoise_covariance()`, `detone_covariance()`: Marchenko-Pastur RMT covariance denoising |
+| `ppo_tuner.py` | `PPOStrategyTuner`, `TradingEnv`: PPO RL agent for online tuning of min_edge_cents + kelly_fraction_cap |
 | `_legacy_parsing.py` | Extracted NFL regex parsing for backwards compatibility |

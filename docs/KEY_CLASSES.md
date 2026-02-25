@@ -18,6 +18,9 @@
 - `MeanReversionStrategy` — Bollinger-band Z-score mean-reversion: per-contract deque ring buffer (lookback=50), Z-score entry/exit (|z|>2.0 entry, |z|<0.5 exit), velocity deceleration filter, time decay, cold-start protection (min_observations=20)
 - `MeanReversionConfig` — lookback_periods, z_entry_threshold, z_exit_threshold, min_observations, use_velocity_filter, use_time_decay
 - `IntraMarketMicroArbStrategy` — detects YES+NO < $1 mispricing within single contracts, emits paired buy signals
+- `PPOStrategyTuner` — PPO reinforcement learning agent for online tuning of DirectionalStrategy parameters (min_edge_cents, kelly_fraction_cap): Gymnasium TradingEnv (7-dim obs, Discrete(5) actions, delta-Sharpe reward), offline training from JSONL trade logs, online inference-only in LiveTrader poll cycle, safety clamping with configurable floor/ceiling bounds
+- `PPOTunerConfig` — RL tuner config: update_every_n_cycles=50, edge floor/ceiling [3,15], kelly floor/ceiling [0.05,0.25], edge_step_cents=1, kelly_step=0.02, model_path, offline_log_dir, training_steps
+- `TradingEnv(gymnasium.Env)` — Gymnasium environment for PPO training: 7-dim observation (win_rate, pnl_pct, drawdown, positions, regime, edge, consecutive_losses), Discrete(5) actions (hold, inc/dec edge, inc/dec kelly), delta-Sharpe reward, replay from trade log snapshots
 
 ## Exchange & Execution
 

@@ -110,6 +110,8 @@ uv run sibyl ingest nhl all --seasons 2024,2025,2026  # Ingest NHL data
 uv run sibyl execution-report                           # Implementation shortfall summary + per-fill detail
 uv run sibyl prices                                      # Price history tracker state
 uv run sibyl run --config configs/paper_crypto_v6.toml --streaming  # WebSocket streaming mode
+uv run sibyl run --config configs/paper_crypto_v6.toml --ppo-tuner  # Enable PPO RL parameter tuning
+uv run sibyl train-ppo --log-dir logs/trading --output models/ppo_tuner.zip --timesteps 10000  # Offline PPO training
 uv run sibyl version
 ```
 

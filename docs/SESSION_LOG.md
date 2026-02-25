@@ -2,10 +2,10 @@
 
 > Extracted from CLAUDE.md. Full implementation history by session.
 
-## Summary Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D9 + E1-E5 + F1-F4 + G1-G10 + H1-H8 + I1-I3)
+## Summary Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D9 + E1-E5 + F1-F4 + G1-G10 + H1-H8 + I1-I4)
 
-- 259 source files (249 Python + 7 R + 3 SQL) + 25 deploy files, ~72K LOC src, ~76K LOC tests
-- 5118 unit tests + 50 integration tests (all passing, 50 deselected)
+- 260 source files (250 Python + 7 R + 3 SQL) + 25 deploy files, ~73K LOC src, ~77K LOC tests
+- 5213 unit tests + 50 integration tests (all passing, 50 deselected)
 - Integration tests excluded by default (`addopts`), opt-in via `uv run pytest -m integration`
 - ruff src/ tests/: 0 errors
 - 6 domains: NFL (19 DB tables + 1 view, XGBoost + 5-seed ensemble), Crypto (BS baseline + XGBoost + diverse ensemble (XGB+LGB+CB) + beta calibration + DirichletStacker + MetaLabeler + options-implied 3rd expert, parquet store, EWMA correlation tracker), Economics (rule-based, FRED), MLB (6 DB tables, XGBoost win/spread/total + beta calibration, ~80 features), NHL (5 DB tables, XGBoost win/puck_line/total + beta calibration, ~80+ features, 7 sub-extractors), Weather (bias-corrected GFS, normal CDF, Open-Meteo + NWS APIs)
@@ -15,7 +15,7 @@
 - Observability: signal metadata (JSONL), settlement-outcome pairing, calibration analysis (ECE), per-asset/daily P&L
 - Online learning wired: SettlementBus → PerModelTracker + refit triggers + CalibrationDriftDetector → DriftGate in RiskManager; PCA drift in FeatureHealthChecker; Venn-ABERS prediction intervals in all 4 XGBoost domain models; DirichletStacker for crypto ML+BS combination
 - Integrations: MLflow experiment tracking, DuckDB query engine, Prefect workflow orchestration (all optional)
-- Research registry: 66 ML enhancement items tracked (64 implemented, 1 proposed, 1 superseded) across 4 priority phases and 13 categories, `sibyl research` CLI
+- Research registry: 66 ML enhancement items tracked (65 implemented, 1 superseded) across 4 priority phases and 13 categories, `sibyl research` CLI
 
 ## Per-Session Changelog
 
@@ -104,6 +104,8 @@
 - I1: CUSUM structural break features — 5 batch CUSUM features as model inputs (cusum_pos, cusum_neg, break_count, time_since_break_pct, max_stat) in CryptoFeatureExtractor (88→93 features), trainer `use_cusum_features` flag, `--cusum-features` CLI, `stacking-ensemble` marked superseded, `superseded` added to registry valid statuses (+12 tests)
 - I2: Tail-GAN stress scenarios — TailGAN (WGAN-GP) in `domains/shared/tail_gan.py` for synthetic tail-risk training augmentation (extreme-quantile rows), trainer `use_tail_augmentation` flag, `--tail-augment` CLI, `deep = ["torch>=2.0"]` optional dep (+16 tests)
 - I3: TFT ensemble member — TFTCryptoModel (LSTM→MultiheadAttention→sigmoid, ~500K params) + TFTTrainer (sliding-window sequences, temporal val split, early stopping), integrated as 5th DirichletStacker expert, trainer `use_tft` flag, `--tft` CLI (+20 tests)
+
+- I4: PPO strategy tuner — PPOStrategyTuner (Gymnasium env + SB3 PPO for online tuning of min_edge_cents and kelly_fraction_cap), TradingEnv (7-dim observation, Discrete(5) actions, delta-Sharpe reward), offline training from JSONL trade logs, online inference in LiveTrader poll cycle, safety clamping (floor/ceiling bounds), PPOTunerConfig schema + TOML loader, factory wiring with recursive _find_directional_config, `--ppo-tuner` CLI flag + `train-ppo` subcommand, `rl` optional dep (stable-baselines3, gymnasium). Registry 65 implemented (+42 tests)
 
 ### Risk Audit Fix
 - Risk audit: Wire correlation group resolver into Layer 3 (dynamic group_resolver callable in PositionLimitChecker + factory, max_correlation_pct in RiskConfig), position-aware group Kelly seeding (on_cycle_start seeds _group_kelly_used from positions), val_year auto-detection (crypto trainer defaults to current year) (+17 tests)
