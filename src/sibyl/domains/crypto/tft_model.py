@@ -123,7 +123,7 @@ class TFTCryptoModel:
     def is_fitted(self) -> bool:
         return self._fitted
 
-    def predict_proba(self, X_seq: np.ndarray) -> np.ndarray:
+    def predict_proba(self, X_seq: np.ndarray) -> np.ndarray | float:
         """Predict probabilities from feature sequences.
 
         Args:

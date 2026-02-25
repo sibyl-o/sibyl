@@ -266,6 +266,7 @@ class TailGAN:
 
     def _build_generator(self) -> nn.Module:
         """3-layer MLP: noise_dim → hidden → hidden → (feature_dim + 1)."""
+        assert self._feature_dim is not None
         data_dim = self._feature_dim + 1  # features + label
         return nn.Sequential(
             nn.Linear(self.noise_dim, self.hidden_dim),
@@ -277,6 +278,7 @@ class TailGAN:
 
     def _build_discriminator(self) -> nn.Module:
         """3-layer MLP: (feature_dim + 1) → hidden → hidden → 1."""
+        assert self._feature_dim is not None
         data_dim = self._feature_dim + 1
         return nn.Sequential(
             nn.Linear(data_dim, self.hidden_dim),
@@ -290,6 +292,7 @@ class TailGAN:
         self, real: torch.Tensor, fake: torch.Tensor,
     ) -> torch.Tensor:
         """Compute gradient penalty for WGAN-GP."""
+        assert self._discriminator is not None
         batch_size = real.shape[0]
         alpha = torch.rand(batch_size, 1)
         interpolated = (alpha * real + (1 - alpha) * fake).requires_grad_(True)
