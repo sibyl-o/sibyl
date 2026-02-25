@@ -140,7 +140,7 @@ class TestWinRate:
         for i in range(12):
             cid = f"C-{i}"
             pnl.record_fill(cid, Side.YES, 50, 5)
-            pnl.record_fill(cid, Side.NO, 40, 5)  # Loss
+            pnl.record_fill(cid, Side.NO, 60, 5)  # Loss: exit=40 < entry=50
 
         config = MonitorConfig(min_win_rate=0.40, min_trades_for_win_rate=10)
         monitor = PortfolioMonitor(pnl_tracker=pnl, config=config)
@@ -151,7 +151,7 @@ class TestWinRate:
         """Win rate not checked when below min_trades_for_win_rate."""
         pnl = _tracker(100_000)
         pnl.record_fill("C-1", Side.YES, 50, 5)
-        pnl.record_fill("C-1", Side.NO, 40, 5)  # 1 losing trade
+        pnl.record_fill("C-1", Side.NO, 60, 5)  # 1 losing trade: exit=40 < entry=50
 
         config = MonitorConfig(min_trades_for_win_rate=10)
         monitor = PortfolioMonitor(pnl_tracker=pnl, config=config)

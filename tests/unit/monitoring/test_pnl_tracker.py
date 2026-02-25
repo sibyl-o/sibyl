@@ -42,10 +42,13 @@ class TestFillProcessing:
         assert tracker._cash_cents == 99_400
 
     def test_round_trip_profit(self):
-        """Buy YES at 60, close (opposite side) at 70 → +10¢/contract profit."""
+        """Buy YES at 60, YES rises to 70 → close via NO@30 → +10¢/contract profit.
+
+        On binary contracts YES+NO=100¢, so NO@30 means YES=70.
+        """
         tracker = PnLTracker(initial_equity_cents=100_000)
-        tracker.record_fill("KXNFL-KC", Side.YES, 60, 10)  # Buy
-        tracker.record_fill("KXNFL-KC", Side.NO, 70, 10)   # Close
+        tracker.record_fill("KXNFL-KC", Side.YES, 60, 10)  # Buy YES@60
+        tracker.record_fill("KXNFL-KC", Side.NO, 30, 10)   # Close: NO@30 → YES=70
         assert tracker.realized_pnl_cents == 100  # (70-60)*10
         assert tracker.trade_count == 1
         assert tracker.win_rate == 1.0
@@ -60,13 +63,13 @@ class TestFillProcessing:
         assert tracker.win_rate == 0.0
 
     def test_multiple_fills(self):
-        """FIFO: buy 5@60 then 5@65, close 10 — matches oldest first."""
+        """FIFO: buy 5@60 then 5@65, close 10 via NO@25 (YES=75) — oldest first."""
         tracker = PnLTracker(initial_equity_cents=100_000)
         tracker.record_fill("KXNFL-KC", Side.YES, 60, 5)
         tracker.record_fill("KXNFL-KC", Side.YES, 65, 5)
-        tracker.record_fill("KXNFL-KC", Side.NO, 70, 10)
-        # FIFO: 5@(70-60) + 5@(70-65) = 50 + 25 = 75
-        assert tracker.realized_pnl_cents == 75
+        tracker.record_fill("KXNFL-KC", Side.NO, 25, 10)  # NO@25 → YES=75
+        # FIFO: 5@(75-60) + 5@(75-65) = 75 + 50 = 125
+        assert tracker.realized_pnl_cents == 125
         assert tracker.trade_count == 2  # Two FIFO lots matched
 
     def test_independent_contracts(self):
@@ -271,17 +274,17 @@ class TestWinRate:
     def test_all_winners(self):
         tracker = PnLTracker(initial_equity_cents=100_000)
         tracker.record_fill("A", Side.YES, 50, 5)
-        tracker.record_fill("A", Side.NO, 60, 5)  # +50¢
+        tracker.record_fill("A", Side.NO, 40, 5)  # exit=60, pnl=(60-50)*5=+50
         tracker.record_fill("B", Side.YES, 40, 5)
-        tracker.record_fill("B", Side.NO, 55, 5)  # +75¢
+        tracker.record_fill("B", Side.NO, 25, 5)  # exit=75, pnl=(75-40)*5=+175
         assert tracker.win_rate == 1.0
 
     def test_mixed(self):
         tracker = PnLTracker(initial_equity_cents=100_000)
         tracker.record_fill("A", Side.YES, 50, 5)
-        tracker.record_fill("A", Side.NO, 60, 5)   # Win
+        tracker.record_fill("A", Side.NO, 60, 5)   # exit=40, loss (40<50)
         tracker.record_fill("B", Side.YES, 40, 5)
-        tracker.record_fill("B", Side.NO, 30, 5)   # Loss
+        tracker.record_fill("B", Side.NO, 30, 5)   # exit=70, win (70>40)
         assert tracker.win_rate == pytest.approx(0.5)
 
 

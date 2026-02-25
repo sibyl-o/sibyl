@@ -11,8 +11,8 @@ Usage:
 
     tracker = PnLTracker(initial_equity_cents=100_000)
     tracker.record_fill("KXNFL-KC", Side.YES, 62, 10)   # Buy 10 @ 62¢
-    tracker.record_fill("KXNFL-KC", Side.NO, 55, 10)     # Close (sell YES)
-    print(tracker.realized_pnl_cents)  # Profit from round trip
+    tracker.record_fill("KXNFL-KC", Side.NO, 30, 10)     # Close: NO@30 → YES=70¢
+    print(tracker.realized_pnl_cents)  # +80¢ profit (70-62)*10
 """
 
 from __future__ import annotations
@@ -139,13 +139,14 @@ class PnLTracker:
 
             matched = min(remaining, entry_qty)
 
-            # Realized P&L: sell_price - buy_price per contract
-            # If we held YES and are closing: pnl = exit - entry
-            # If we held NO and are closing: pnl = exit - entry
-            # (the "exit price" is what the other side pays us)
-            pnl = (price_cents - entry_price) * matched
+            # Closing via opposite-side fill on a binary contract:
+            # YES + NO = 100¢ always.  Buying the opposite side at
+            # `price_cents` means our held side is worth (100 - price_cents).
+            # E.g. held YES@20¢, buy NO@86¢ → YES now worth 14¢, loss = -6¢.
+            exit_price = 100 - price_cents
+            pnl = (exit_price - entry_price) * matched
             self._realized_pnl_cents += pnl
-            self._cash_cents += price_cents * matched  # Exit proceeds = exit_price × qty
+            self._cash_cents += exit_price * matched  # Proceeds = current value of held side
 
             self._trade_count += 1
             if pnl > 0:

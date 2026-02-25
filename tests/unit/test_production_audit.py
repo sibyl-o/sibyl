@@ -42,34 +42,33 @@ class TestPnLCashArithmetic:
     """Verifies cash balance correctness for matched > 1."""
 
     def test_multi_contract_round_trip(self):
-        """Buy 10 YES @60¢, sell 10 YES @70¢ → cash correct.
+        """Buy 10 YES @60¢, close via NO@30 (exit=70¢) → cash correct.
 
         Expected:
           Start: 10000¢
           After buy:  10000 - 60*10 = 9400¢
-          After sell:  9400 + 70*10 = 10100¢
+          After close: 9400 + 70*10 = 10100¢  (exit = 100-30 = 70)
           Realized PnL: (70-60)*10 = 100¢
         """
         tracker = PnLTracker(initial_equity_cents=10_000)
         tracker.record_fill("TEST", Side.YES, 60, 10)
         assert tracker._cash_cents == 9_400
 
-        tracker.record_fill("TEST", Side.NO, 70, 10)
+        tracker.record_fill("TEST", Side.NO, 30, 10)  # NO@30 → exit=70
         assert tracker._cash_cents == 10_100
         assert tracker.realized_pnl_cents == 100
 
     def test_large_quantity_no_inflation(self):
-        """Bug: old formula inflated cash by matched² when matched > 1.
+        """Large quantity close: exit_price = 100 - NO_price.
 
-        Buy 100 @50¢, sell 100 @60¢:
-          Old (broken): cash += (50 + 1000) * 100 = 105000 (10x too much)
-          New (fixed):  cash += 60 * 100 = 6000
+        Buy 100 @50¢, close via NO@40 (exit=60¢):
+          cash += 60 * 100 = 6000
         """
         tracker = PnLTracker(initial_equity_cents=100_000)
         tracker.record_fill("BIG", Side.YES, 50, 100)
         assert tracker._cash_cents == 95_000  # 100000 - 50*100
 
-        tracker.record_fill("BIG", Side.NO, 60, 100)
+        tracker.record_fill("BIG", Side.NO, 40, 100)  # NO@40 → exit=60
         assert tracker._cash_cents == 101_000  # 95000 + 60*100
         assert tracker.realized_pnl_cents == 1_000  # (60-50)*100
 
@@ -88,7 +87,7 @@ class TestPnLCashArithmetic:
         """Cash + unrealized = initial + realized when mark-to-market."""
         tracker = PnLTracker(initial_equity_cents=50_000)
         tracker.record_fill("A", Side.YES, 60, 50)  # Buy 50 @60
-        tracker.record_fill("A", Side.NO, 65, 30)   # Sell 30 @65
+        tracker.record_fill("A", Side.NO, 35, 30)   # Close 30 via NO@35 → exit=65
 
         # cash = 50000 - 60*50 + 65*30 = 50000 - 3000 + 1950 = 48950
         assert tracker._cash_cents == 48_950
