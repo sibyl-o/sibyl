@@ -4,6 +4,35 @@
   <img src="https://upload.wikimedia.org/wikipedia/commons/1/19/DelphicSibylByMichelangelo.jpg" width="300" alt="Delphic Sibyl by Michelangelo">
 </p>
 
+```
+                            ·  ✦  .    ★    .  ✦  ·
+                     .    ·    .    ·    .    ·    .    ·
+                  ✦     .    ★    .    ✦    .    ★     .
+              ════════════════════════════════════════════
+              ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
+              ▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓
+              ███═══════════════════════════════════════███
+              ███         ▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄           ███
+              ███        ▐  S · I · B · Y · L ▌        ███
+              ███         ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀           ███
+              ███                                      ███
+              ███    ╔══════════════════════════╗       ███
+              ███    ║  Prediction Market       ║       ███
+              ███    ║       Trading System     ║       ███
+              ███    ╚══════════════════════════╝       ███
+              ███                                      ███
+              ███ ┌──┐  ┌──┐  ┌──┐  ┌──┐  ┌──┐  ┌──┐ ███
+              ███ │▓▓│  │▓▓│  │▓▓│  │▓▓│  │▓▓│  │▓▓│ ███
+              ███ │▓▓│  │▓▓│  │▓▓│  │▓▓│  │▓▓│  │▓▓│ ███
+              ███ │▓▓│  │▓▓│  │▓▓│  │▓▓│  │▓▓│  │▓▓│ ███
+              ████████████████████████████████████████████
+              ▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓
+              ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
+              ════════════════════════════════════════════
+                     NFL · Crypto · Economics · Sports
+                         MLB · NHL · Weather
+```
+
 Domain-agnostic prediction market trading system.
 
 ## Architecture
@@ -13,31 +42,33 @@ Sibyl is a domain-agnostic prediction market trading system supporting multiple 
 ### System Overview
 
 ```
-┌─────────────────────────────────────────────────────────────────────┐
-│                           SIBYL TRADING SYSTEM                      │
-│                                                                     │
-│  ┌──────────┐   ┌──────────────┐   ┌──────────┐   ┌──────────────┐  │
-│  │  Market  │──▶│   Domain     │──▶│ Strategy │──▶│    Risk      │  │
-│  │  Scanner │   │  Registry    │   │  Layer   │   │   Manager    │  │
-│  └──────────┘   └──────────────┘   └──────────┘   └──────┬───────┘  │
-│                        │                                 │          │
-│                        ▼                                 ▼          │
-│               ┌──────────────┐                   ┌──────────────┐   │
-│               │  Prediction  │                   │  Trade       │   │
-│               │  Model       │                   │  Executor    │   │
-│               └──────────────┘                   └──────┬───────┘   │
-│                                                         │           │
-│                                                         ▼           │
-│  ┌──────────┐   ┌──────────────┐   ┌──────────┐   ┌──────────────┐  │
-│  │   PnL    │◀──│   Trade      │◀──│ Drawdown │◀──│  Exchange    │  │
-│  │ Tracker  │   │   Logger     │   │ Monitor  │   │  Client      │  │
-│  └──────────┘   └──────────────┘   └──────────┘   └──────────────┘  │
-│                                                                     │
-│  ┌──────────────────────────────────────────────────────────────┐   │
-│  │                    Online Learning (SettlementBus)           │   │
-│  │  CalibrationTracker ← DriftDetector ← PerModelTracker        │   │
-│  └──────────────────────────────────────────────────────────────┘   │
-└─────────────────────────────────────────────────────────────────────┘
+╔══════════════════════════════════════════════════════════════════╗
+║  ░▒▓█  S I B Y L   T R A D I N G   S Y S T E M  █▓▒░             ║
+╠══════════════════════════════════════════════════════════════════╣
+║                                                                  ║
+║  ┌──────────┐  ┌────────────┐  ┌──────────┐  ┌──────────────┐    ║
+║  │  Market  │─▶│  Domain    │─▶│ Strategy │─▶│    Risk      │    ║
+║  │  Scanner │  │  Registry  │  │  Layer   │  │  Manager     │    ║
+║  └──────────┘  └─────┬──────┘  └──────────┘  └──────┬───────┘    ║
+║                      │                              │            ║
+║                      ▼                              ▼            ║
+║              ┌────────────┐                  ┌────────────┐      ║
+║              │ Prediction │                  │   Trade    │      ║
+║              │   Model    │                  │  Executor  │      ║
+║              └────────────┘                  └──────┬─────┘      ║
+║                                                     │            ║
+║                                                     ▼            ║
+║  ┌──────────┐  ┌────────────┐  ┌──────────┐  ┌────────────┐      ║
+║  │   PnL   │◀─│   Trade    │◀─│ Drawdown │◀─│  Exchange  │       ║
+║  │ Tracker  │  │   Logger   │  │ Monitor  │  │   Client   │      ║
+║  └──────────┘  └────────────┘  └──────────┘  └────────────┘      ║
+║                                                                  ║
+║  ╭────────────────────────────────────────────────────────────╮  ║
+║  │            Online Learning  (SettlementBus)                │  ║
+║  │  CalibrationTracker ◀── DriftDetector ◀── PerModelTracker  │  ║
+║  │  ConformalPredictor ◀── ThompsonSelector ◀── RefitTrigger  │  ║
+║  ╰────────────────────────────────────────────────────────────╯  ║
+╚══════════════════════════════════════════════════════════════════╝
 ```
 
 ### Domain Plugin System
@@ -45,26 +76,32 @@ Sibyl is a domain-agnostic prediction market trading system supporting multiple 
 Six domains route through a shared plugin architecture. Each domain implements `ContractParser.can_handle()` for contract routing and `PredictionModel.predict()` for probability estimation.
 
 ```
-                         Contract ID
-                             │
-                             ▼
-                    ┌─────────────────┐
-                    │ DomainRegistry  │
-                    │ (try each       │
-                    │  parser in      │
-                    │  sequence)      │
-                    └────────┬────────┘
-                             │
-          ┌──────┬───────┬───┴──┬──────┬─────────┐
-          ▼      ▼       ▼      ▼      ▼         ▼
-       ┌─────┐┌──────┐┌─────┐┌─────┐┌─────┐┌─────────┐
-       │ NFL ││Crypto││Econ ││ MLB ││ NHL ││ Weather │
-       └──┬──┘└──┬───┘└──┬──┘└──┬──┘└──┬──┘└─────┬───┘
-          │      │       │      │      │         │
-          ▼      ▼       ▼      ▼      ▼         ▼
-       XGBoost  XGB+BS  Rule   XGB    XGB     GFS+Bias
-       ensemble  +Diri  based  3-way  3-way   Corrected
-       5-seed   Stacker        model  model   Normal CDF
+╔════════════════════════════════════════════════════════════════╗
+║  ░▒▓█  DOMAIN PLUGIN SYSTEM  █▓▒░                              ║
+╠════════════════════════════════════════════════════════════════╣
+║                       Contract ID                              ║
+║                           │                                    ║
+║                           ▼                                    ║
+║                  ┌─────────────────┐                           ║
+║                  │ DomainRegistry  │                           ║
+║                  │  try each       │                           ║
+║                  │  parser in seq  │                           ║
+║                  └────────┬────────┘                           ║
+║                           │                                    ║
+║      ┌──────┬──────┬──────┼──────┬──────┬──────┐               ║
+║      ▼      ▼      ▼      ▼      ▼      ▼                      ║
+║   ┌──────┐┌──────┐┌──────┐┌──────┐┌──────┐┌─────────┐          ║
+║   │ NFL  ││Crypto││ Econ ││ MLB  ││ NHL  ││ Weather │          ║
+║   └──┬───┘└──┬───┘└──┬───┘└──┬───┘└──┬───┘└────┬────┘          ║
+║      │       │       │       │       │         │               ║
+║      ▼       ▼       ▼       ▼       ▼         ▼               ║
+║   ╭──────╮╭──────╮╭──────╮╭──────╮╭──────╮╭─────────╮          ║
+║   │XGBst ││XGB+BS││Rule- ││XGB   ││XGB   ││GFS+Bias│           ║
+║   │5-seed││+Diri ││based ││3-way ││3-way ││Correct │           ║
+║   │ensem.││Stack ││17 ft ││w/s/t ││w/p/t ││NormCDF │           ║
+║   ╰──────╯╰──────╯╰──────╯╰──────╯╰──────╯╰─────────╯          ║
+║   418 feat  36 ft   FRED   ~80 ft  ~80 ft   per-city           ║
+╚════════════════════════════════════════════════════════════════╝
 ```
 
 | Domain | Parser Patterns | Model | Data Source |
@@ -79,41 +116,67 @@ Six domains route through a shared plugin architecture. Each domain implements `
 ### Exchange Abstraction
 
 ```
-                    MarketClient (ABC)
-                         │
-            ┌────────────┼────────────┐
-            ▼            ▼            ▼
-     ┌────────────┐┌───────────┐┌───────────┐
-     │   Kalshi   ││Polymarket ││  Paper    │
-     │  Client    ││  Client   ││  Client   │
-     │ (RSA-PSS)  ││(HMAC-256) ││ (in-mem)  │
-     └────────────┘└───────────┘└───────────┘
-
-     DualExchangeExecutor ── routes signals by
-     metadata["target_exchange"] to correct client
+╔═══════════════════════════════════════════════════════════╗
+║  ░▒▓█  EXCHANGE ABSTRACTION  █▓▒░                         ║
+╠═══════════════════════════════════════════════════════════╣
+║                  ┌──────────────────┐                     ║
+║                  │ MarketClient ABC │                     ║
+║                  └────────┬─────────┘                     ║
+║          ┌────────────────┼────────────────┐              ║
+║          ▼                ▼                ▼              ║
+║   ┌────────────┐  ┌─────────────┐  ┌────────────┐         ║
+║   │   Kalshi   │  │ Polymarket  │  │   Paper    │         ║
+║   │   Client   │  │   Client    │  │   Client   │         ║
+║   └──────┬─────┘  └──────┬──────┘  └────────────┘         ║
+║   ╭──────┴─────╮  ╭──────┴──────╮  ╭────────────╮         ║
+║   │  RSA-PSS   │  │ HMAC-SHA256 │  │  in-memory │         ║
+║   │  signing   │  │ base64url   │  │  no auth   │         ║
+║   ╰────────────╯  ╰─────────────╯  ╰────────────╯         ║
+║  ─────────────────────────────────────────────────        ║
+║   ┌──────────────────────────────────────────┐            ║
+║   │ DualExchangeExecutor                     │            ║
+║   │  routes by metadata["target_exchange"]   │            ║
+║   │  asyncio.gather() concurrent dispatch    │            ║
+║   └──────────────────────────────────────────┘            ║
+╚═══════════════════════════════════════════════════════════╝
 ```
 
 ### Strategy Layer
 
 ```
-     ┌──────────────────────────────────────────────┐
-     │          ContextualStrategySelector          │
-     │     (LinUCB contextual bandit, 7-dim ctx)    │
-     │         ↓ falls back to ↓                    │
-     │      ThompsonStrategySelector                │
-     │     (Beta posterior bandit switching)        │
-     └──────────────────┬───────────────────────────┘
-                        │ selects
-        ┌───────────┬───┴───┬───────────┬──────────┬─────────┐
-        ▼           ▼       ▼           ▼          ▼         ▼
-   Directional   Hybrid  Market     Arbitrage  Longshot  MeanRev
-   Strategy      Strat   Maker    (Stat/X-Exch) Fader   Strategy
-        │                                          │
-        │  ┌───────────────────────────────────┐   │
-        └──│  SignalEnsembleStrategy           │───┘
-           │  (multi-strategy voting wrapper,  │
-           │   confidence-weighted majority)   │
-           └───────────────────────────────────┘
+╔══════════════════════════════════════════════════════════════╗
+║  ░▒▓█  STRATEGY LAYER  █▓▒░                                  ║
+╠══════════════════════════════════════════════════════════════╣
+║  ┌────────────────────────────────────────────────────┐      ║
+║  │         ContextualStrategySelector                 │      ║
+║  │     ╭──────────────────────────────────╮           │      ║
+║  │     │ LinUCB bandit, 7-dim context     │           │      ║
+║  │     │ Sherman-Morrison online updates  │           │      ║
+║  │     ╰──────────────────────────────────╯           │      ║
+║  │           ↓ falls back to ↓                        │      ║
+║  │         ThompsonStrategySelector                   │      ║
+║  │     ╭──────────────────────────────────╮           │      ║
+║  │     │ Beta posterior bandit switching  │           │      ║
+║  │     ╰──────────────────────────────────╯           │      ║
+║  └───────────────────────┬────────────────────────────┘      ║
+║                          │ selects                           ║
+║     ┌──────────┬─────────┼─────────┬──────────┐              ║
+║     ▼          ▼         ▼         ▼          ▼              ║
+║  ┌────────┐┌────────┐┌────────┐┌────────┐┌──────────┐        ║
+║  │Direct- ││Hybrid  ││Market  ││Longshot││MeanRev   │        ║
+║  │ional   ││Strategy││Maker   ││Fader   ││Strategy  │        ║
+║  └───┬────┘└────────┘└────────┘└───┬────┘└──────────┘        ║
+║      │    ┌────────────┐┌─────────┐│                         ║
+║      │    │ Arbitrage  ││CrossExch││                         ║
+║      │    │ (StatArb)  ││  Arb    ││                         ║
+║      │    └────────────┘└─────────┘│                         ║
+║  ════╪═════════════════════════════╪════════                 ║
+║  ╭───┴─────────────────────────────┴──────╮                  ║
+║  │  SignalEnsembleStrategy                │                  ║
+║  │  multi-strategy voting wrapper         │                  ║
+║  │  confidence-weighted majority          │                  ║
+║  ╰────────────────────────────────────────╯                  ║
+╚══════════════════════════════════════════════════════════════╝
 ```
 
 ### Risk Hierarchy (6 Layers)
@@ -121,138 +184,383 @@ Six domains route through a shared plugin architecture. Each domain implements `
 Every trade signal passes through 6 sequential risk layers. Layers 1-5 fail-closed on exception (block the trade). Layer 6 (DriftGate) fails open (scale-only, safe to skip).
 
 ```
-  Signal ──▶ ┌─────────────────────────────┐
-             │ Layer 1: KILL SWITCH        │  Emergency shutdown
-             │   (daily loss, peak DD,     │  ── hard block
-             │    manual kill, equity=0)   │
-             └────────────┬────────────────┘
-                          ▼
-             ┌─────────────────────────────┐
-             │ Layer 2: POSITION LIMITS    │  Size enforcement
-             │   L2a: Single position ≤5%  │  ── block or reduce qty
-             │   L2b: Total exposure ≤25%  │
-             │   L2c: Correlation ≤10%     │
-             │   L2d: Cash reserve ≥50%    │
-             └────────────┬────────────────┘
-                          ▼
-             ┌─────────────────────────────┐
-             │ Layer 3: LIQUIDITY GATE     │  Market quality
-             │   Hard block: spread >15%   │  ── block or scale 0.5x
-             │   Soft scale: spread 8-15%  │
-             │   Depth check: <10 contracts│
-             └────────────┬────────────────┘
-                          ▼
-             ┌─────────────────────────────┐
-             │ Layer 4: FEATURE HEALTH     │  Pipeline integrity
-             │   NaN ratio, zero ratio,    │  ── block if features
-             │   feature count checks      │     are degraded
-             └────────────┬────────────────┘
-                          ▼
-             ┌─────────────────────────────┐
-             │ Layer 5: CVaR GATE (EVT)    │  Tail risk
-             │   GPD fit on daily P&L      │  ── scale 0.5x or block
-             │   Elevated: CVaR > $50      │     based on CVaR level
-             │   Extreme:  CVaR > $100     │
-             └────────────┬────────────────┘
-                          ▼
-             ┌─────────────────────────────┐
-             │ Layer 6: DRIFT GATE         │  Model quality
-             │   ADWIN calibration drift   │  ── scale 0.5x only
-             │   detection (fail-open)     │     (never blocks)
-             └────────────┬────────────────┘
-                          ▼
-                      Approved ──▶ TradeExecutor
+╔════════════════════════════════════════════════════════════════╗
+║  ░▒▓█  RISK HIERARCHY  █▓▒░       6 Layers + VPIN opt-in       ║
+╠════════════════════════════════════════════════════════════════╣
+║  Signal ──▶                                                    ║
+║  ┌──────────────────────────────────────────────────────────┐  ║
+║  │ Layer 1: KILL SWITCH                     ██ HARD BLOCK   │  ║
+║  │  ╭────────────────────────────────────────────────────╮  │  ║
+║  │  │ Daily loss > 10%  │  Peak DD > 20%  │  equity = 0  │  │  ║
+║  │  │ Manual kill flag  │  10 API errors  │              │  │  ║
+║  │  ╰────────────────────────────────────────────────────╯  │  ║
+║  └────────────────────────────┬─────────────────────────────┘  ║
+║  ═════════════════════════════╪═══════════════════════════════ ║
+║  ┌────────────────────────────▼─────────────────────────────┐  ║
+║  │ Layer 2: POSITION LIMITS              ██ BLOCK / REDUCE  │  ║
+║  │  ╭────────────────────────────────────────────────────╮  │  ║
+║  │  │ 2a: Single position ≤ 5%   │  2c: Correl ≤ 10%    │  │   ║
+║  │  │ 2b: Total exposure ≤ 25%   │  2d: Cash ≥ 50%      │  │   ║
+║  │  ╰────────────────────────────────────────────────────╯  │  ║
+║  └────────────────────────────┬─────────────────────────────┘  ║
+║  · · · · · · · · · · · · · · ·│· · · · · · · · · · · · · · ·   ║
+║  ┌────────────────────────────▼─────────────────────────────┐  ║
+║  │ Layer 2.5: VPIN GATE (opt-in)        ▒▒ BLOCK / SCALE   │   ║
+║  │  ╭────────────────────────────────────────────────────╮  │  ║
+║  │  │ Order flow toxicity (volume-sync probability)      │  │  ║
+║  │  │ High VPIN = block  │  Elevated = scale down        │  │  ║
+║  │  ╰────────────────────────────────────────────────────╯  │  ║
+║  └────────────────────────────┬─────────────────────────────┘  ║
+║  ═════════════════════════════╪═══════════════════════════════ ║
+║  ┌────────────────────────────▼─────────────────────────────┐  ║
+║  │ Layer 3: LIQUIDITY GATE              ██ BLOCK / SCALE    │  ║
+║  │  ╭────────────────────────────────────────────────────╮  │  ║
+║  │  │ Spread > 15%  = HARD BLOCK                         │  │  ║
+║  │  │ Depth < 10    = HARD BLOCK                         │  │  ║
+║  │  │ Spread 8-15%  = scale 1.0x → 0.5x (linear)        │  │   ║
+║  │  ╰────────────────────────────────────────────────────╯  │  ║
+║  └────────────────────────────┬─────────────────────────────┘  ║
+║  ═════════════════════════════╪═══════════════════════════════ ║
+║  ┌────────────────────────────▼─────────────────────────────┐  ║
+║  │ Layer 4: FEATURE HEALTH              ██ BLOCK on critical│  ║
+║  │  ╭────────────────────────────────────────────────────╮  │  ║
+║  │  │ NaN ratio, zero ratio, feature count checks        │  │  ║
+║  │  │ PCA / Autoencoder drift = WARNING (soft)           │  │  ║
+║  │  │ Critical group missing  = HARD BLOCK               │  │  ║
+║  │  ╰────────────────────────────────────────────────────╯  │  ║
+║  └────────────────────────────┬─────────────────────────────┘  ║
+║  ═════════════════════════════╪═══════════════════════════════ ║
+║  ┌────────────────────────────▼─────────────────────────────┐  ║
+║  │ Layer 5: CVaR GATE (EVT-GPD)         ██ BLOCK / SCALE    │  ║
+║  │  ╭────────────────────────────────────────────────────╮  │  ║
+║  │  │ GPD fit on daily P&L (60-day window)               │  │  ║
+║  │  │ CVaR > $100 = BLOCK   │  GPD shape ≥ 1.0 = BLOCK  │  │   ║
+║  │  │ CVaR > $50  = SCALE 0.5x                          │  │   ║
+║  │  ╰────────────────────────────────────────────────────╯  │  ║
+║  └────────────────────────────┬─────────────────────────────┘  ║
+║  ═════════════════════════════╪═══════════════════════════════ ║
+║  ┌────────────────────────────▼─────────────────────────────┐  ║
+║  │ Layer 6: DRIFT GATE (fail-open)      ░░ SCALE only       │  ║
+║  │  ╭────────────────────────────────────────────────────╮  │  ║
+║  │  │ ADWIN calibration drift detection                  │  │  ║
+║  │  │ Drift detected  = scale 0.5x                       │  │  ║
+║  │  │ No drift / error = pass 1.0x (never blocks)        │  │  ║
+║  │  ╰────────────────────────────────────────────────────╯  │  ║
+║  └────────────────────────────┬─────────────────────────────┘  ║
+║                               ▼                                ║
+║                     ┌──────────────────┐                       ║
+║                     │    Approved ──▶  │                       ║
+║                     │  TradeExecutor   │                       ║
+║                     └──────────────────┘                       ║
+╚════════════════════════════════════════════════════════════════╝
 ```
 
 ### Execution Pipeline
 
 ```
-  Approved Signal
-        │
-        ▼
-  ┌───────────────┐     ┌──────────────┐
-  │ TradeExecutor │────▶│ CostModel    │  Slippage + exchange fees
-  │  - maker pos  │     │ (Dynamic:    │  Market impact estimation
-  │  - stale sweep│     │  half-spread │
-  │  - requote    │     │  + linear)   │
-  └───────┬───────┘     └──────────────┘
-          │
-          ├──── Kalshi (single exchange)
-          │
-          └──── DualExchangeExecutor (cross-exchange arb)
-                  │
-            ┌─────┴──────┐
-            ▼            ▼
-        Kalshi       Polymarket
-        Client        Client
+╔════════════════════════════════════════════════════════════════╗
+║  ░▒▓█  EXECUTION PIPELINE  █▓▒░                                ║
+╠════════════════════════════════════════════════════════════════╣
+║  Approved Signal                                               ║
+║        │                                                       ║
+║        ▼                                                       ║
+║  ┌──────────────────┐    ╭──────────────────────────────────╮  ║
+║  │  TradeExecutor   │───▶│ CostModel variants:              │  ║
+║  │   maker position │    │  Fixed:       1¢ slip + 1¢ fee   │  ║
+║  │   stale sweep    │    │  Dynamic:     half-spread+linear  │ ║
+║  │   requote        │    │  Propagator:  Bouchaud decay      │ ║
+║  │   batch ≤20      │    ╰──────────────────────────────────╯  ║
+║  └────────┬─────────┘                                          ║
+║           │                                                    ║
+║      ┌────┴──────────────────────────────┐                     ║
+║      │                                   │                     ║
+║      ▼                                   ▼                     ║
+║  ┌──────────┐            ┌─────────────────────────────┐       ║
+║  │  Single  │            │  DualExchangeExecutor       │       ║
+║  │ Exchange │            │  asyncio.gather() dispatch   │      ║
+║  └────┬─────┘            └─────────┬──────────┬────────┘       ║
+║       ▼                            ▼          ▼                ║
+║   ┌────────┐               ┌────────┐  ┌───────────┐           ║
+║   │ Kalshi │               │ Kalshi │  │Polymarket │           ║
+║   └────────┘               └────────┘  └───────────┘           ║
+╚════════════════════════════════════════════════════════════════╝
 ```
 
 ### Online Learning Loop
 
 ```
-  Settlement Event
-        │
-        ▼
-  ┌───────────────┐
-  │ SettlementBus │──── pub/sub for settlement outcomes
-  └────────┬──────┘
-           │
-    ┌──────┼────────────┬─────────────┬─────────────┐
-    ▼      ▼            ▼             ▼             ▼
-  Bayes  PerModel   Calibration   Thompson    Adaptive
-  Calib  Tracker    Drift         Strategy    Conformal
-  Track  (per-      Detector      Selector    Predictor
-  (Beta  domain     (ADWIN)       (bandit     (online α
-  post.) metrics)       │         update)     adjust)
-                        │
-                        ▼
-                   DriftGate ── scales positions
-                   when calibration has drifted
+╔════════════════════════════════════════════════════════════════╗
+║  ░▒▓█  ONLINE LEARNING LOOP  █▓▒░                              ║
+╠════════════════════════════════════════════════════════════════╣
+║  Settlement Event (contract resolved)                          ║
+║        │                                                       ║
+║        ▼                                                       ║
+║  ┌──────────────────────────────────────────┐                  ║
+║  │  SettlementBus  (pub/sub dispatcher)     │                  ║
+║  └───┬──────┬──────┬──────┬──────┬──────────┘                  ║
+║      │      │      │      │      │                             ║
+║      ▼      ▼      ▼      ▼      ▼                             ║
+║  ┌──────┐┌──────┐┌──────┐┌──────┐┌──────────┐                  ║
+║  │Bayes ││ Per  ││Calib ││Thomp-││Adaptive  │                  ║
+║  │Calib ││Model ││Drift ││ son  ││Conformal │                  ║
+║  │Track ││Track ││Detect││Select││Predictor │                  ║
+║  └──┬───┘└──┬───┘└──┬───┘└──┬───┘└─────┬────┘                  ║
+║     │       │       │       │          │                       ║
+║     ▼       ▼       ▼       ▼          ▼                       ║
+║  ╭──────╮╭──────╮╭──────╮╭──────╮╭──────────╮                  ║
+║  │ Beta ││Brier ││ADWIN ││bandit││ online α │                  ║
+║  │ post ││ acc  ││error ││ arm  ││ coverage │                  ║
+║  │adjust││ P&L  ││track ││update││ adjust   │                  ║
+║  ╰──────╯╰──────╯╰──┬───╯╰──────╯╰──────────╯                  ║
+║                      │                                         ║
+║                      ▼                                         ║
+║              ┌─────────────────────────────┐                   ║
+║              │ DriftGate (Layer 6)         │                   ║
+║              │ scales positions when       │                   ║
+║              │ calibration has drifted     │                   ║
+║              └─────────────────────────────┘                   ║
+╚════════════════════════════════════════════════════════════════╝
 ```
 
 ### Data Flow
 
 ```
-  External APIs                    Internal Storage
-  ─────────────                    ────────────────
-  nflfastR        ──▶ PostgreSQL (19 NFL tables + 1 view)
-  MLB Stats API   ──▶ PostgreSQL (6 MLB tables)
-  NHL Stats API   ──▶ PostgreSQL (5 NHL tables)
-  Binance/Deribit ──▶ Parquet (OHLCV, derivatives, IV)
-  FRED API        ──▶ In-memory (9 macro series)
-  Open-Meteo/NWS  ──▶ File cache (per city-date)
-  DeFi Llama      ──▶ In-memory (TVL, yields)
-  Blockchain.com  ──▶ In-memory (on-chain metrics)
+╔════════════════════════════════════════════════════════════════╗
+║  ░▒▓█  DATA PIPELINE  █▓▒░                                     ║
+╠════════════════════════════════════════════════════════════════╣
+║                                                                ║
+║   ╭──────────────╮              ┌────────────────────────┐     ║
+║   │  nflfastR    │─────────────▶│ PostgreSQL             │     ║
+║   ╰──────────────╯              │  19 NFL + 1 view       │     ║
+║   ╭──────────────╮              │   6 MLB tables         │     ║
+║   │ MLB Stats API│─────────────▶│   5 NHL tables         │     ║
+║   ╰──────────────╯              └────────────────────────┘     ║
+║   ╭──────────────╮                                             ║
+║   │ NHL Stats API│──────────────────────▲                      ║
+║   ╰──────────────╯                                             ║
+║   ╭──────────────╮              ┌────────────────────────┐     ║
+║   │Binance/Derib.│─────────────▶│ Parquet                │     ║
+║   ╰──────────────╯              │  OHLCV + derivs + IV   │     ║
+║   ╭──────────────╮              └────────────────────────┘     ║
+║   │  FRED API    │──┐                                          ║
+║   ╰──────────────╯  │          ┌────────────────────────┐      ║
+║   ╭──────────────╮  ├─────────▶│ In-memory              │      ║
+║   │ DeFi Llama   │──┤          │  9 macro, TVL, yields  │      ║
+║   ╰──────────────╯  │          │  on-chain, sentiment   │      ║
+║   ╭──────────────╮  │          └────────────────────────┘      ║
+║   │Blockchain.com│──┘                                          ║
+║   ╰──────────────╯              ┌────────────────────────┐     ║
+║   ╭──────────────╮              │ File cache             │     ║
+║   │Open-Meteo/NWS│─────────────▶│  per city-date         │     ║
+║   ╰──────────────╯              └────────────────────────┘     ║
+║                                                                ║
+╚════════════════════════════════════════════════════════════════╝
 ```
 
 ### Kelly Sizing Pipeline
 
 ```
-  Model Probability
-        │
-        ▼
-  BetaCalibrator (Kull et al. 2017)
-        │
-        ▼
-  Venn-ABERS Intervals [p_lower, p_upper]
-        │
-        ▼
-  Bayesian Kelly (integrate over interval)
-        │
-        ▼
-  Baker-McHale Shrinkage (n_eff=2000)
-        │
-        ▼
-  KL-Divergence Bound (max deviation cap)
-        │
-        ▼
-  BlackLitterman Allocator (cross-domain weights)
-        │
-        ▼
-  EWMA Correlation Scaling (BTC↔ETH, λ=0.94)
-        │
-        ▼
-  Final Position Size (cents)
+╔════════════════════════════════════════════════════════════════╗
+║  ░▒▓█  KELLY SIZING PIPELINE  █▓▒░                             ║
+╠════════════════════════════════════════════════════════════════╣
+║                                                                ║
+║  Model Probability                                             ║
+║        │                                                       ║
+║        ▼                                                       ║
+║  ┌────────────────────────┐  ╭──────────────────────────────╮  ║
+║  │ BetaCalibrator         │  │ 3-param (Kull 2017)          │  ║
+║  │                        │  │ cal(p) = 1/(1+1/(e^c·pᵃ·qᵇ))│   ║
+║  └───────────┬────────────┘  ╰──────────────────────────────╯  ║
+║              ▼                                                 ║
+║  ┌────────────────────────┐  ╭──────────────────────────────╮  ║
+║  │ Venn-ABERS Intervals   │  │ [p_lower, p_upper]           │  ║
+║  │                        │  │ isotonic regression (PAVA)   │  ║
+║  └───────────┬────────────┘  ╰──────────────────────────────╯  ║
+║              ▼                                                 ║
+║  ┌────────────────────────┐  ╭──────────────────────────────╮  ║
+║  │ Bayesian Kelly         │  │ integrate f* over interval   │  ║
+║  └───────────┬────────────┘  ╰──────────────────────────────╯  ║
+║              ▼                                                 ║
+║  ┌────────────────────────┐  ╭──────────────────────────────╮  ║
+║  │ Baker-McHale Shrinkage │  │ n_effective = 2000           │  ║
+║  └───────────┬────────────┘  ╰──────────────────────────────╯  ║
+║              ▼                                                 ║
+║  ┌────────────────────────┐  ╭──────────────────────────────╮  ║
+║  │ Wasserstein-Kelly DRO  │  │ L1 ball worst-case sizing    │  ║
+║  │                        │  │ regime-scaled radius          │ ║
+║  └───────────┬────────────┘  ╰──────────────────────────────╯  ║
+║              ▼                                                 ║
+║  ┌────────────────────────┐  ╭──────────────────────────────╮  ║
+║  │ KL-Divergence Bound    │  │ max deviation cap from prior │  ║
+║  └───────────┬────────────┘  ╰──────────────────────────────╯  ║
+║              ▼                                                 ║
+║  ┌────────────────────────┐  ╭──────────────────────────────╮  ║
+║  │ BlackLitterman Alloc.  │  │ cross-domain portfolio wts   │  ║
+║  │                        │  │ Marchenko-Pastur denoised    │  ║
+║  └───────────┬────────────┘  ╰──────────────────────────────╯  ║
+║              ▼                                                 ║
+║  ┌────────────────────────┐  ╭──────────────────────────────╮  ║
+║  │ EWMA Correl. Scaling   │  │ BTC↔ETH, λ=0.94             │   ║
+║  └───────────┬────────────┘  ╰──────────────────────────────╯  ║
+║              ▼                                                 ║
+║      Final Position Size (cents)                               ║
+║                                                                ║
+╚════════════════════════════════════════════════════════════════╝
+```
+
+### Stacking Ensemble
+
+```
+╔════════════════════════════════════════════════════════════════╗
+║  ░▒▓█  STACKING ENSEMBLE  █▓▒░                                 ║
+╠════════════════════════════════════════════════════════════════╣
+║                                                                ║
+║  ┌─────────────── Base Models ──────────────────┐              ║
+║  │ ┌─────┐ ┌─────┐ ┌─────┐ ┌─────┐ ┌────────┐  │               ║
+║  │ │XGB-1│ │XGB-2│ │XGB-3│ │ LGB │ │CatBst  │  │               ║
+║  │ └──┬──┘ └──┬──┘ └──┬──┘ └──┬──┘ └───┬────┘  │               ║
+║  │    └───────┴───────┴───┬───┴────────┘        │              ║
+║  └────────────────────────┼─────────────────────┘              ║
+║                           ▼                                    ║
+║  ─────────── DirichletStacker (up to 5 experts) ────────────   ║
+║  ┌──────────┐┌──────────┐┌──────────┐┌────────┐┌──────────┐    ║
+║  │ML Ensem. ││Black-    ││Options-  ││TabPFN  ││TFT Model │    ║
+║  │(5 models)││Scholes   ││Implied   ││in-ctx  ││LSTM+attn │    ║
+║  │          ││N(d2)     ││3 methods ││learning││~500K par.│    ║
+║  └────┬─────┘└────┬─────┘└────┬─────┘└───┬────┘└────┬─────┘    ║
+║       └──────────┬┴───────────┴──────────┘          │          ║
+║                  ▼  responsibility-weighted          ▼         ║
+║  ═══════════════════════════════════════════════════════════   ║
+║         ┌────────────────────┐  ┌──────────────────────┐       ║
+║         │CatBoostMetaStacker │  │ RegimeMOEStacker     │       ║
+║         │ 8 meta-features    │  │ 3 regime specialists │       ║
+║         │ non-linear combine │  │ + global fallback    │       ║
+║         └─────────┬──────────┘  └──────────┬───────────┘       ║
+║                   └────────┬───────────────┘                   ║
+║                            ▼                                   ║
+║                   ┌─────────────────┐                          ║
+║                   │ BetaCalibrator  │                          ║
+║                   └────────┬────────┘                          ║
+║                            ▼                                   ║
+║                   ┌─────────────────┐  ╭────────────────────╮  ║
+║                   │  MetaLabeler    │  │ P(trade profitable) │ ║
+║                   │  12 meta-feats  │  │ 2nd-level XGBoost   │ ║
+║                   └────────┬────────┘  ╰────────────────────╯  ║
+║                            ▼                                   ║
+║                   Calibrated Probability                       ║
+║                                                                ║
+╚════════════════════════════════════════════════════════════════╝
+```
+
+### Feature Extraction Pipeline
+
+```
+╔════════════════════════════════════════════════════════════════╗
+║  ░▒▓█  FEATURE EXTRACTION  █▓▒░    (Crypto domain)             ║
+╠════════════════════════════════════════════════════════════════╣
+║                                                                ║
+║  ╭──────────╮ ╭──────────╮ ╭──────────╮ ╭──────────╮           ║
+║  │ Binance  │ │ Deribit  │ │  FRED    │ │  F&G     │           ║
+║  │  OHLCV   │ │ IV/GEX   │ │ 9 macro  │ │  index   │           ║
+║  ╰────┬─────╯ ╰────┬─────╯ ╰────┬─────╯ ╰────┬─────╯           ║
+║  ╭────┴─────╮ ╭────┴─────╮ ╭────┴─────╮ ╭────┴─────╮           ║
+║  │ On-chain │ │DeFi Llama│ │ Calendar │ │Sentiment │           ║
+║  │ metrics  │ │ TVL/yield│ │ FOMC/CPI │ │ social   │           ║
+║  ╰────┬─────╯ ╰────┬─────╯ ╰────┬─────╯ ╰────┬─────╯           ║
+║       └──────┬─────┴──────┬─────┴──────┬──────┘                ║
+║              ▼            ▼            ▼                       ║
+║  ┌────────────────────────────────────────────────────────┐    ║
+║  │  CryptoFeatureExtractor  (97 features, 17+ groups)     │    ║
+║  │  ╭────────────────────────────────────────────────╮    │    ║
+║  │  │ momentum(8) volatility(6) volume(4) regime(3)  │    │    ║
+║  │  │ contract(4) calendar(3) micro(3) derivs(7)     │    │    ║
+║  │  │ macro(9) VRP(3) events(6) cross(2) S/R(2)     │    │     ║
+║  │  │ entropy(3) SVI(5) CUSUM(5) options(4) HMM(3)  │    │     ║
+║  │  │ liquidation(2) contrarian(2) F&G(2) IV(4)     │    │     ║
+║  │  ╰────────────────────────────────────────────────╯    │    ║
+║  └─────────────────────────┬──────────────────────────────┘    ║
+║                            ▼                                   ║
+║  ═══════════ Selection Pipeline ══════════════════════         ║
+║  ┌──────────┐ ┌──────────┐ ┌──────────┐ ┌──────────┐           ║
+║  │ Boruta-  │▶│ Target   │▶│ XGBoost  │▶│  Final   │           ║
+║  │ SHAP     │ │ Permute  │ │  Pruning │ │ 36-50 ft │           ║
+║  └──────────┘ └──────────┘ └──────────┘ └──────────┘           ║
+║                                                                ║
+╚════════════════════════════════════════════════════════════════╝
+```
+
+### Regime Detection
+
+```
+╔════════════════════════════════════════════════════════════════╗
+║  ░▒▓█  REGIME DETECTION  █▓▒░                                  ║
+╠════════════════════════════════════════════════════════════════╣
+║                                                                ║
+║         ┌─────────────────────────────────┐                    ║
+║         │  HMMRegimeDetector              │                    ║
+║         │  3-state Gaussian HMM           │                    ║
+║         │  input: log returns + rolling σ │                    ║
+║         └────────┬───────────┬────────────┘                    ║
+║                  │           │                                 ║
+║     ┌────────────┼───────────┼────────────────┐                ║
+║     ▼            ▼           ▼                                 ║
+║  ╭────────╮  ╭────────╮  ╭────────╮                            ║
+║  │State 0 │  │State 1 │  │State 2 │                            ║
+║  │  BULL  │  │NEUTRAL │  │  BEAR  │                            ║
+║  │────────│  │────────│  │────────│                            ║
+║  │+μ, low │  │~0μ, med│  │-μ, high│                            ║
+║  │  vol   │  │  vol   │  │  vol   │                            ║
+║  ╰───┬────╯  ╰───┬────╯  ╰───┬────╯                            ║
+║      │           │           │                                 ║
+║  ════╪═══════════╪═══════════╪══ Regime-Dependent Outputs ═══  ║
+║      ▼           ▼           ▼                                 ║
+║  ┌──────────────────────────────────────────────────────────┐  ║
+║  │ Kelly caps       │ 0.25 (bull) │ 0.15 (neut) │ 0.08 (bear)  ║
+║  │ DRO radius mult  │ 0.5x       │ 1.0x        │ 2.0x          ║
+║  │ Conformal alpha  │ 0.05       │ 0.10        │ 0.15          ║
+║  │ MOE specialist   │ bull-CatB  │ neut-CatB   │ bear-CatB     ║
+║  └──────────────────────────────────────────────────────────┘  ║
+║                                                                ║
+╚════════════════════════════════════════════════════════════════╝
+```
+
+### Paper Monitor Loop
+
+```
+╔════════════════════════════════════════════════════════════════╗
+║  ░▒▓█  PAPER MONITOR LOOP  █▓▒░                                ║
+╠════════════════════════════════════════════════════════════════╣
+║                                                                ║
+║      ╭─────────────╮  systemd timer (30 min)                   ║
+║      │  TRIGGER     │──────────────────────────╮               ║
+║      ╰──────┬──────╯                           │               ║
+║             ▼                                  │               ║
+║  ┌──────────────────┐                          │               ║
+║  │ 1. COLLECT       │  DuckDB on JSONL logs    │               ║
+║  │   signals, fills │  trade log analysis      │               ║
+║  │   settlements    │                          │               ║
+║  └────────┬─────────┘                          │               ║
+║           ▼                                    │               ║
+║  ┌──────────────────┐                          │               ║
+║  │ 2. EVALUATE      │  Threshold checks:       │               ║
+║  │  ╭─────────────────────────────────────╮    │               ║
+║  │  │ win rate < 40%  → raise min_edge +1 │    │               ║
+║  │  │ mean edge < 0   → raise min_edge +2 │    │               ║
+║  │  │ drawdown > 8%   → lower kelly -0.02 │    │               ║
+║  │  │ 5 consec losses → lower kelly -0.01 │    │               ║
+║  │  ╰─────────────────────────────────────╯    │               ║
+║  └────────┬─────────┘                          │               ║
+║           ▼                                    │               ║
+║  ┌──────────────────┐  ╭──────────────────╮    │               ║
+║  │ 3. EXECUTE       │  │ ConfigAdjuster   │    │               ║
+║  │   apply bounded  │  │ min_edge: 3-15¢  │    │               ║
+║  │   adjustments    │  │ kelly:  0.02-0.25│    │               ║
+║  └────────┬─────────┘  ╰──────────────────╯    │               ║
+║           │                                    │               ║
+║           ╰────────────────────────────────────╯               ║
+║                        (loop)                                  ║
+║                                                                ║
+╚════════════════════════════════════════════════════════════════╝
 ```
 
 See [CLAUDE.md](CLAUDE.md) for the complete module map, key classes, and implementation details.
