@@ -16,8 +16,6 @@ NFL · Crypto · Economics · MLB · NHL · Weather
 
 </div>
 
-Domain-agnostic prediction market trading system.
-
 ## Architecture
 
 Sibyl is a domain-agnostic prediction market trading system supporting multiple prediction domains via a plugin system and multiple exchanges (Kalshi, Polymarket) via an exchange abstraction layer.
