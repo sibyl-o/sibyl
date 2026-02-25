@@ -2,10 +2,10 @@
 
 > Extracted from CLAUDE.md. Full implementation history by session.
 
-## Summary Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D9 + E1-E5 + F1-F4 + G1-G10 + H1-H8 + I1-I4 + J1-J2 + K1)
+## Summary Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D9 + E1-E5 + F1-F4 + G1-G10 + H1-H8 + I1-I4 + J1-J2 + K1 + L1)
 
-- 260 source files (250 Python + 7 R + 3 SQL) + 26 deploy files, ~73K LOC src, ~77K LOC tests
-- 5228 unit tests + 50 integration tests (all passing, 50 deselected)
+- 264 source files (254 Python + 7 R + 3 SQL) + 26 deploy files, ~73K LOC src, ~77K LOC tests
+- 5352 unit tests + 50 integration tests (all passing, 50 deselected)
 - Integration tests excluded by default (`addopts`), opt-in via `uv run pytest -m integration`
 - ruff src/ tests/: 0 errors
 - 6 domains: NFL (19 DB tables + 1 view, XGBoost + 5-seed ensemble), Crypto (BS baseline + XGBoost + diverse ensemble (XGB+LGB+CB) + beta calibration + DirichletStacker + MetaLabeler + options-implied 3rd expert, parquet store, EWMA correlation tracker), Economics (rule-based, FRED), MLB (6 DB tables, XGBoost win/spread/total + beta calibration, ~80 features), NHL (5 DB tables, XGBoost win/puck_line/total + beta calibration, ~80+ features, 7 sub-extractors), Weather (bias-corrected GFS, normal CDF, Open-Meteo + NWS APIs)
@@ -15,7 +15,7 @@
 - Observability: signal metadata (JSONL), settlement-outcome pairing, calibration analysis (ECE), per-asset/daily P&L
 - Online learning wired: SettlementBus → PerModelTracker + refit triggers + CalibrationDriftDetector → DriftGate in RiskManager; PCA drift in FeatureHealthChecker; Venn-ABERS prediction intervals in all 4 XGBoost domain models; DirichletStacker for crypto ML+BS combination
 - Integrations: MLflow experiment tracking, DuckDB query engine, Prefect workflow orchestration (all optional)
-- Research registry: 78 ML enhancement items tracked (65 implemented, 12 proposed, 1 superseded) across 5 priority phases and 14 categories, `sibyl research` CLI
+- Research registry: 138 ML enhancement items tracked (70 implemented, 67 proposed, 1 superseded) across 16 categories, `sibyl research` CLI
 
 ## Per-Session Changelog
 
@@ -122,6 +122,9 @@
 
 ### K-Series: Training & Deployment
 - K1: v9 training + paper validation + P5 research — Crypto v9 trained (51 features, 77.47% acc, 0.879 AUC, PBO 0.800; flags: CUSUM+sample-uniqueness+denoise+tune), v9_rmoe variant (PBO 0.829), walk-forward backtest (0.919 AUC, consistent 80%+ accuracy across 48 monthly periods 2022-2026). Paper trading configs (paper_crypto_v9.toml, live_crypto.toml with $100 bankroll / conservative risk), systemd unit (sibyl-paper-crypto-v9.service), P5 research scoping (12 proposed items filling gaps in monitoring/portfolio/strategy/execution/ensemble/feature_selection/risk), registry 66→78.
+
+### L-Series: Research Roadmap
+- L1: Microstructure + calibration + execution foundations — 5 research items implemented across 3 categories: (1) LiquidityFeatureExtractor (Amihud 2002 illiquidity + Roll 1984 spread, 4 features wired into CryptoFeatureExtractor, 93→97 features), (2) KyleLambda (Kyle 1985 rolling OLS price impact estimator, ridge-regularized, ring buffer via deque, standalone), (3) TemperatureScaler + FocalLoss (Guo 2017 temperature scaling + Lin 2017 focal loss, torch-optional with pure-math inference, tail_gan.py import guard pattern), (4) AlmgrenChrissScheduler (Almgren-Chriss 2001 optimal execution, sinh closed-form, TWAP fallback for risk-neutral, integer rounding). Registry 65→70 implemented. (+124 tests, 4 new source files, 4 new test files, 6 existing test files updated for feature count bump)
 
 ## Implementation Detail Notes
 
