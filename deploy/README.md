@@ -1,6 +1,6 @@
 # Deploy
 
-Production deployment infrastructure for Sibyl. 3 bootstrap strategies, 13 systemd units, PostgreSQL tuning, and a git-based deploy pipeline with atomic symlink swaps and rollback.
+Production deployment infrastructure for Sibyl. 3 bootstrap strategies, 14 systemd units, PostgreSQL tuning, and a git-based deploy pipeline with atomic symlink swaps and rollback.
 
 ## Deployment Architecture
 

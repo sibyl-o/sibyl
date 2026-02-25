@@ -57,7 +57,7 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | `src/sibyl/integrations/` | Optional: MLflow, DuckDB analytics, Prefect workflows |
 | `src/sibyl/cache.py` | TTLCache (monotonic-clock, lazy eviction) |
 | `src/sibyl/log_config.py` | Centralized structlog config, log_timing() context manager |
-| `deploy/` | 13 systemd units, post-receive hook, 3 bootstraps, PG tuning |
+| `deploy/` | 14 systemd units, post-receive hook, 3 bootstraps, PG tuning |
 
 ## Key ABCs & Hierarchies
 
@@ -156,7 +156,7 @@ Dev: pytest, ruff, mypy
 - 5228 unit tests + 50 integration tests (all passing)
 - 6 domains: NFL, Crypto, Economics, MLB, NHL, Weather
 - Trained models: NFL v3 (418 features, 61.8% acc, 0.661 AUC), Crypto v6 (36 features, 80.78% acc, 0.893 AUC) — production; Crypto v7 (44 features, 76.7% acc, 0.890 AUC), Crypto v8 (50 features, 74.77% acc, 0.872 AUC, PBO 0.762), Crypto v9 (51 features, 77.47% acc, 0.879 AUC, PBO 0.800) — experimental
-- Production infra: 13 systemd units, deploy hook, 3 bootstraps
+- Production infra: 14 systemd units, deploy hook, 3 bootstraps
 - Research registry: 138 items across 16 categories (65 implemented, 72 proposed, 1 superseded)
 
 > Full session-by-session changelog: `docs/SESSION_LOG.md`
