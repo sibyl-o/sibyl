@@ -1,12 +1,10 @@
 <div align="center">
 
 <pre>
- ____  _  _             _
-/ ___|(_)| |__   _   _ | |
-\___ \| || '_ \ | | | || |
- ___) | || |_) || |_| || |
-|____/|_||_.__/  \__, ||_|
-                 |___/
+▄███▄ ▄▄ ▄███▄ ▄▄  ▄▄
+█▄▄▄  ██ ██▄██ ▀█▄█▀ ██
+▄▄▄██ ██ ██▄██  ▄█▄  ██
+▀███▀ ▀▀ ▀███▀  ▀▀▀  ▀▀▀▀
 </pre>
 
 <img src="https://upload.wikimedia.org/wikipedia/commons/1/19/DelphicSibylByMichelangelo.jpg" width="300" alt="Delphic Sibyl by Michelangelo">
