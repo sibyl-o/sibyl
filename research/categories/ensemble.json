@@ -157,6 +157,35 @@
     "implemented_in_session": "B5",
     "benchmark": null
   },
+  "model-distillation": {
+    "title": "Ensemble Knowledge Distillation to Single Model",
+    "category": "ensemble",
+    "status": "proposed",
+    "priority": 5,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "src/sibyl/learning/distillation.py",
+        "symbol": "EnsembleDistiller",
+        "action": "new",
+        "notes": "Distill 5-model ensemble into single XGBoost/LightGBM for faster inference"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-25T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
   "multi-task-domain-learning": {
     "title": "Multi-Task Domain Learning",
     "category": "ensemble",

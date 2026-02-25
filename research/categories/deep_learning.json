@@ -1,1 +1,638 @@
-{}
+{
+  "patch-tst": {
+    "title": "PatchTST Channel-Independent Time Series Transformer",
+    "category": "deep_learning",
+    "status": "proposed",
+    "priority": 5,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "A Time Series is Worth 64 Words: Long-term Forecasting with Transformers",
+        "authors": "Nie, Y. et al.",
+        "year": "2023",
+        "url": "https://arxiv.org/abs/2211.14730"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/crypto/patch_tst.py",
+        "symbol": "PatchTSTModel",
+        "action": "new",
+        "notes": "Channel-independent patching + transformer encoder, DirichletStacker expert"
+      },
+      {
+        "file": "src/sibyl/domains/crypto/trainer.py",
+        "symbol": "CryptoModelTrainer",
+        "action": "extend",
+        "notes": "Add --patch-tst CLI flag and training loop for PatchTST"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": ["torch"],
+    "domains": ["crypto"],
+    "notes_file": null,
+    "proposed_at": "2026-02-25T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "itransformer": {
+    "title": "iTransformer: Inverted Attention over Features",
+    "category": "deep_learning",
+    "status": "proposed",
+    "priority": 5,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "iTransformer: Inverted Transformers Are Effective for Time Series Forecasting",
+        "authors": "Liu, Y. et al.",
+        "year": "2024",
+        "url": "https://arxiv.org/abs/2310.06625"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/crypto/itransformer.py",
+        "symbol": "ITransformerModel",
+        "action": "new",
+        "notes": "Transpose input so attention operates over feature dimension, captures cross-feature dependencies"
+      },
+      {
+        "file": "src/sibyl/domains/crypto/trainer.py",
+        "symbol": "CryptoModelTrainer",
+        "action": "extend",
+        "notes": "Add --itransformer CLI flag and training loop"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": ["torch"],
+    "domains": ["crypto"],
+    "notes_file": null,
+    "proposed_at": "2026-02-25T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "tft-v2": {
+    "title": "TFT v2: Multi-Horizon + Variable Selection Upgrade",
+    "category": "deep_learning",
+    "status": "proposed",
+    "priority": 5,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "papers": [
+      {
+        "title": "Temporal Fusion Transformers for Interpretable Multi-horizon Time Series Forecasting",
+        "authors": "Lim, B. et al.",
+        "year": "2021",
+        "url": "https://arxiv.org/abs/1912.09363"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/crypto/tft_model.py",
+        "symbol": "TFTCryptoModel",
+        "action": "extend",
+        "notes": "Add GRN variable selection network, multi-horizon output heads, static covariate encoder"
+      },
+      {
+        "file": "src/sibyl/domains/crypto/tft_trainer.py",
+        "symbol": "TFTTrainer",
+        "action": "extend",
+        "notes": "Multi-step loss, quantile regression option, variable importance extraction"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": ["torch"],
+    "domains": ["crypto"],
+    "notes_file": null,
+    "proposed_at": "2026-02-25T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "neural-regime-detector": {
+    "title": "Neural Regime Detector (LSTM Encoder → Soft Assignment)",
+    "category": "deep_learning",
+    "status": "proposed",
+    "priority": 5,
+    "effort": "medium-high",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Dynamic Allocation or Diversification: A Regime-Based Approach to Multiple Assets",
+        "authors": "Nystrup, P. et al.",
+        "year": "2020",
+        "url": "https://arxiv.org/abs/1809.08465"
+      },
+      {
+        "title": "Learning Hidden Markov Models from Non-Sequence Data via Tensor Decomposition",
+        "authors": "Sharan, V. et al.",
+        "year": "2017",
+        "url": "https://arxiv.org/abs/1706.03777"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/learning/neural_regime.py",
+        "symbol": "NeuralRegimeDetector",
+        "action": "new",
+        "notes": "LSTM encoder → softmax regime probabilities, replaces HMMRegimeDetector with continuous regime mixtures"
+      },
+      {
+        "file": "src/sibyl/learning/hmm_regime.py",
+        "symbol": "HMMRegimeDetector",
+        "action": "extend",
+        "notes": "Add ABC base class so HMM and neural regime share interface"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": ["torch"],
+    "domains": ["crypto"],
+    "notes_file": null,
+    "proposed_at": "2026-02-25T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "attention-feature-selection": {
+    "title": "Learned Sparse Attention for Feature Importance",
+    "category": "deep_learning",
+    "status": "proposed",
+    "priority": 5,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "papers": [
+      {
+        "title": "TabNet: Attentive Interpretable Tabular Learning",
+        "authors": "Arik, S. O. & Pfister, T.",
+        "year": "2021",
+        "url": "https://arxiv.org/abs/1908.07442"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/learning/attention_selection.py",
+        "symbol": "AttentionFeatureSelector",
+        "action": "new",
+        "notes": "Sparsemax attention over features, sequential step-wise selection, feature importance masks"
+      },
+      {
+        "file": "src/sibyl/domains/crypto/trainer.py",
+        "symbol": "CryptoModelTrainer",
+        "action": "extend",
+        "notes": "Optional attention-based feature selection as alternative to BorutaSHAP"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": ["torch"],
+    "domains": ["crypto"],
+    "notes_file": null,
+    "proposed_at": "2026-02-25T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "temporal-contrastive": {
+    "title": "Temporal Contrastive Learning (TS2Vec)",
+    "category": "deep_learning",
+    "status": "proposed",
+    "priority": 5,
+    "effort": "high",
+    "ev_impact": "moderate",
+    "papers": [
+      {
+        "title": "TS2Vec: Towards Universal Representation of Time Series",
+        "authors": "Yue, Z. et al.",
+        "year": "2022",
+        "url": "https://arxiv.org/abs/2106.10466"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/learning/temporal_contrastive.py",
+        "symbol": "TS2VecEncoder",
+        "action": "new",
+        "notes": "Hierarchical contrastive learning with timestamp masking and random cropping, frozen embeddings as features"
+      },
+      {
+        "file": "src/sibyl/domains/crypto/trainer.py",
+        "symbol": "CryptoModelTrainer",
+        "action": "extend",
+        "notes": "Pre-train TS2Vec on unlabeled OHLCV, append learned embeddings to feature matrix"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": ["torch"],
+    "domains": ["crypto"],
+    "notes_file": null,
+    "proposed_at": "2026-02-25T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "foundation-model-finetune": {
+    "title": "Foundation Model Fine-Tuning (TimesFM/Chronos)",
+    "category": "deep_learning",
+    "status": "proposed",
+    "priority": 5,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "A Decoder-Only Foundation Model for Time-Series Forecasting",
+        "authors": "Das, A. et al.",
+        "year": "2024",
+        "url": "https://arxiv.org/abs/2310.10688"
+      },
+      {
+        "title": "Chronos: Learning the Language of Time Series",
+        "authors": "Ansari, A. F. et al.",
+        "year": "2024",
+        "url": "https://arxiv.org/abs/2403.07815"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/crypto/foundation_model.py",
+        "symbol": "FoundationModelExpert",
+        "action": "new",
+        "notes": "Fine-tune pre-trained time series foundation model on crypto OHLCV, DirichletStacker expert"
+      },
+      {
+        "file": "src/sibyl/domains/crypto/trainer.py",
+        "symbol": "CryptoModelTrainer",
+        "action": "extend",
+        "notes": "Add --foundation-model CLI flag, LoRA/adapter fine-tuning loop"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": ["torch", "transformers"],
+    "domains": ["crypto"],
+    "notes_file": null,
+    "proposed_at": "2026-02-25T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "neural-ensemble-weighting": {
+    "title": "Neural Ensemble Weighting (MLP-Learned Stacker Weights)",
+    "category": "deep_learning",
+    "status": "proposed",
+    "priority": 5,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "papers": [
+      {
+        "title": "Mixture of Experts for Classification and Regression",
+        "authors": "Jacobs, R. A. et al.",
+        "year": "1991",
+        "url": "https://ieeexplore.ieee.org/document/6797059"
+      },
+      {
+        "title": "Outrageously Large Neural Networks: The Sparsely-Gated Mixture-of-Experts Layer",
+        "authors": "Shazeer, N. et al.",
+        "year": "2017",
+        "url": "https://arxiv.org/abs/1701.06538"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/learning/neural_ensemble.py",
+        "symbol": "NeuralEnsembleWeighter",
+        "action": "new",
+        "notes": "MLP gating network over expert predictions + context features, learns non-linear combination weights"
+      },
+      {
+        "file": "src/sibyl/learning/dirichlet_stacker.py",
+        "symbol": "DirichletStacker",
+        "action": "extend",
+        "notes": "Add neural weighting option as alternative to Dirichlet/CatBoost stacking"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": ["torch"],
+    "domains": ["crypto"],
+    "notes_file": null,
+    "proposed_at": "2026-02-25T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "diffusion-forecasting": {
+    "title": "Denoising Diffusion Probabilistic Forecasting (TimeGrad)",
+    "category": "deep_learning",
+    "status": "proposed",
+    "priority": 5,
+    "effort": "high",
+    "ev_impact": "moderate",
+    "papers": [
+      {
+        "title": "Autoregressive Denoising Diffusion Models for Multivariate Probabilistic Time Series Forecasting",
+        "authors": "Rasul, K. et al.",
+        "year": "2021",
+        "url": "https://arxiv.org/abs/2101.12072"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/crypto/diffusion_model.py",
+        "symbol": "DiffusionForecaster",
+        "action": "new",
+        "notes": "DDPM with RNN conditioning, sample distribution for probabilistic forecasts, DirichletStacker expert"
+      },
+      {
+        "file": "src/sibyl/domains/crypto/trainer.py",
+        "symbol": "CryptoModelTrainer",
+        "action": "extend",
+        "notes": "Add --diffusion CLI flag, noise schedule tuning, reverse-process sampling"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": ["torch"],
+    "domains": ["crypto"],
+    "notes_file": null,
+    "proposed_at": "2026-02-25T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "kan-predictor": {
+    "title": "Kolmogorov-Arnold Network Predictor",
+    "category": "deep_learning",
+    "status": "proposed",
+    "priority": 5,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "papers": [
+      {
+        "title": "KAN: Kolmogorov-Arnold Networks",
+        "authors": "Liu, Z. et al.",
+        "year": "2024",
+        "url": "https://arxiv.org/abs/2404.19756"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/crypto/kan_model.py",
+        "symbol": "KANPredictor",
+        "action": "new",
+        "notes": "Learnable activation functions on edges (B-splines), interpretable univariate function decomposition"
+      },
+      {
+        "file": "src/sibyl/domains/crypto/trainer.py",
+        "symbol": "CryptoModelTrainer",
+        "action": "extend",
+        "notes": "Add --kan CLI flag, spline grid tuning, symbolic regression extraction"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": ["torch"],
+    "domains": ["crypto"],
+    "notes_file": null,
+    "proposed_at": "2026-02-25T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "mamba-ssm": {
+    "title": "Mamba Selective State Space Model",
+    "category": "deep_learning",
+    "status": "proposed",
+    "priority": 5,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Mamba: Linear-Time Sequence Modeling with Selective State Spaces",
+        "authors": "Gu, A. & Dao, T.",
+        "year": "2024",
+        "url": "https://arxiv.org/abs/2312.00752"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/crypto/mamba_model.py",
+        "symbol": "MambaModel",
+        "action": "new",
+        "notes": "Selective SSM with input-dependent gating, linear-time sequence modeling, DirichletStacker expert"
+      },
+      {
+        "file": "src/sibyl/domains/crypto/trainer.py",
+        "symbol": "CryptoModelTrainer",
+        "action": "extend",
+        "notes": "Add --mamba CLI flag, state-space dimension tuning, discretization step"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": ["torch"],
+    "domains": ["crypto"],
+    "notes_file": null,
+    "proposed_at": "2026-02-25T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "graph-neural-market": {
+    "title": "GNN Cross-Asset Dependency Modeling",
+    "category": "deep_learning",
+    "status": "proposed",
+    "priority": 5,
+    "effort": "high",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Connecting the Dots: Multivariate Time Series Forecasting with Graph Neural Networks",
+        "authors": "Wu, Z. et al.",
+        "year": "2020",
+        "url": "https://arxiv.org/abs/2005.11650"
+      },
+      {
+        "title": "Spectral Temporal Graph Neural Network for Multivariate Time-series Forecasting",
+        "authors": "Cao, D. et al.",
+        "year": "2021",
+        "url": "https://arxiv.org/abs/2103.07719"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/crypto/gnn_model.py",
+        "symbol": "GraphNeuralMarketModel",
+        "action": "new",
+        "notes": "GNN over BTC/ETH/alt asset graph, learned adjacency matrix, message passing for cross-asset signals"
+      },
+      {
+        "file": "src/sibyl/domains/crypto/trainer.py",
+        "symbol": "CryptoModelTrainer",
+        "action": "extend",
+        "notes": "Add --gnn CLI flag, multi-asset data loading, graph construction from correlation/Granger causality"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": ["torch", "torch-geometric"],
+    "domains": ["crypto"],
+    "notes_file": null,
+    "proposed_at": "2026-02-25T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "neural-calibration": {
+    "title": "Neural Calibration (Temperature Scaling + Focal Loss)",
+    "category": "deep_learning",
+    "status": "proposed",
+    "priority": 5,
+    "effort": "low",
+    "ev_impact": "moderate",
+    "papers": [
+      {
+        "title": "On Calibration of Modern Neural Networks",
+        "authors": "Guo, C. et al.",
+        "year": "2017",
+        "url": "https://arxiv.org/abs/1706.04599"
+      },
+      {
+        "title": "Focal Loss for Dense Object Detection",
+        "authors": "Lin, T.-Y. et al.",
+        "year": "2017",
+        "url": "https://arxiv.org/abs/1708.02002"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/learning/neural_calibration.py",
+        "symbol": "TemperatureScaler",
+        "action": "new",
+        "notes": "Post-hoc temperature scaling on validation set logits, single learned parameter T"
+      },
+      {
+        "file": "src/sibyl/learning/neural_calibration.py",
+        "symbol": "FocalLossWrapper",
+        "action": "new",
+        "notes": "Focal loss training wrapper for any torch model, gamma/alpha tuning, inherently calibration-aware"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": ["torch"],
+    "domains": ["crypto"],
+    "notes_file": null,
+    "proposed_at": "2026-02-25T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "self-supervised-pretraining": {
+    "title": "Self-Supervised Pre-Training (Masked Autoencoder on OHLCV)",
+    "category": "deep_learning",
+    "status": "proposed",
+    "priority": 5,
+    "effort": "high",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Masked Autoencoders Are Scalable Vision Learners",
+        "authors": "He, K. et al.",
+        "year": "2022",
+        "url": "https://arxiv.org/abs/2111.06377"
+      },
+      {
+        "title": "TimeMAE: Self-Supervised Pre-Training of Time Series with Masked Autoencoders",
+        "authors": "Cheng, M. et al.",
+        "year": "2023",
+        "url": "https://arxiv.org/abs/2301.01871"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/learning/self_supervised.py",
+        "symbol": "MaskedAutoencoderTS",
+        "action": "new",
+        "notes": "Mask random patches of OHLCV sequences, reconstruct via transformer decoder, frozen encoder as feature extractor"
+      },
+      {
+        "file": "src/sibyl/domains/crypto/trainer.py",
+        "symbol": "CryptoModelTrainer",
+        "action": "extend",
+        "notes": "Pre-train MAE on all available unlabeled data, extract embeddings for downstream XGBoost/stacker"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": ["torch"],
+    "domains": ["crypto"],
+    "notes_file": null,
+    "proposed_at": "2026-02-25T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "wavenet-crypto": {
+    "title": "WaveNet Dilated Causal Convolutions for Multi-Scale Patterns",
+    "category": "deep_learning",
+    "status": "proposed",
+    "priority": 5,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "papers": [
+      {
+        "title": "WaveNet: A Generative Model for Raw Audio",
+        "authors": "van den Oord, A. et al.",
+        "year": "2016",
+        "url": "https://arxiv.org/abs/1609.03499"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/crypto/wavenet_model.py",
+        "symbol": "WaveNetCryptoModel",
+        "action": "new",
+        "notes": "Dilated causal convolutions (1,2,4,8,...) for multi-scale temporal patterns, skip connections, DirichletStacker expert"
+      },
+      {
+        "file": "src/sibyl/domains/crypto/trainer.py",
+        "symbol": "CryptoModelTrainer",
+        "action": "extend",
+        "notes": "Add --wavenet CLI flag, dilation schedule tuning, receptive field size configuration"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": ["torch"],
+    "domains": ["crypto"],
+    "notes_file": null,
+    "proposed_at": "2026-02-25T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  }
+}

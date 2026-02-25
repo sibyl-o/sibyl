@@ -41,6 +41,107 @@
     "implemented_in_session": "E5",
     "benchmark": null
   },
+  "adaptive-aggression": {
+    "title": "Dynamic Aggression Based on Edge Magnitude",
+    "category": "execution",
+    "status": "proposed",
+    "priority": 5,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "src/sibyl/execution/adaptive_aggression.py",
+        "symbol": "AdaptiveAggressionController",
+        "action": "new",
+        "notes": "Use more aggressive execution when edge is large, passive when edge is small"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-25T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "adverse-selection-aware-mm": {
+    "title": "Adverse Selection Detection in Market Making",
+    "category": "execution",
+    "status": "proposed",
+    "priority": 5,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Bid, Ask and Transaction Prices in a Specialist Market with Heterogeneously Informed Traders",
+        "authors": "Glosten, L. & Milgrom, P.",
+        "year": "1985",
+        "url": "https://doi.org/10.1016/0304-405X(85)90044-3"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/trading/market_maker.py",
+        "symbol": "MarketMaker",
+        "action": "extend",
+        "notes": "Detect informed flow, widen spreads or pause quoting when adverse selection detected"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-25T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "almgren-chriss": {
+    "title": "Optimal Execution Scheduling (Almgren-Chriss)",
+    "category": "execution",
+    "status": "proposed",
+    "priority": 5,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Optimal Execution of Portfolio Transactions",
+        "authors": "Almgren, R. & Chriss, N.",
+        "year": "2001",
+        "url": "https://doi.org/10.1111/1467-6451.00159"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/execution/almgren_chriss.py",
+        "symbol": "AlmgrenChrissScheduler",
+        "action": "new",
+        "notes": "Optimal trade trajectory to minimize market impact + timing risk"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-25T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
   "contextual-bandits": {
     "title": "Contextual Bandits for Strategy Selection",
     "category": "execution",
@@ -146,6 +247,35 @@
     "implemented_in_session": "C7/C9",
     "benchmark": null
   },
+  "cross-exchange-latency-arb": {
+    "title": "Sub-Second Cross-Exchange Divergence Detection",
+    "category": "execution",
+    "status": "proposed",
+    "priority": 5,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "src/sibyl/execution/arb_orchestrator.py",
+        "symbol": "ArbOrchestrator",
+        "action": "extend",
+        "notes": "Fast-path divergence detection using WebSocket price feeds"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-25T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
   "event-driven-calendar": {
     "title": "Event-Driven Calendar Engine",
     "category": "execution",
@@ -190,6 +320,64 @@
     "implemented_in_session": "F4",
     "benchmark": null,
     "session": "F4 (Event-driven calendar engine: EventCalendar + MacroSurpriseDetector + DirectionalStrategy wiring)"
+  },
+  "execution-ml": {
+    "title": "ML-Based Execution Strategy Selection",
+    "category": "execution",
+    "status": "proposed",
+    "priority": 5,
+    "effort": "medium-high",
+    "ev_impact": "significant",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "src/sibyl/execution/execution_ml.py",
+        "symbol": "ExecutionMLSelector",
+        "action": "new",
+        "notes": "XGBoost classifier to select IOC vs limit vs maker based on market conditions"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-25T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "fill-probability": {
+    "title": "Fill Probability Estimation from Order Book State",
+    "category": "execution",
+    "status": "proposed",
+    "priority": 5,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "src/sibyl/execution/fill_probability.py",
+        "symbol": "FillProbabilityEstimator",
+        "action": "new",
+        "notes": "Predict fill probability from book depth, spread, queue position"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-25T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
   },
   "implementation-shortfall": {
     "title": "Implementation Shortfall Decomposition",
@@ -283,6 +471,71 @@
     "evaluated_at": null,
     "implemented_at": "2026-02-23",
     "implemented_in_session": "E5",
+    "benchmark": null
+  },
+  "latency-aware-execution": {
+    "title": "Latency Measurement and Compensation",
+    "category": "execution",
+    "status": "proposed",
+    "priority": 5,
+    "effort": "low",
+    "ev_impact": "moderate",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "src/sibyl/execution/trade_executor.py",
+        "symbol": "TradeExecutor",
+        "action": "extend",
+        "notes": "Measure per-exchange latency, adjust timing and pricing accordingly"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-25T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "market-making-v2": {
+    "title": "Avellaneda-Stoikov Optimal Market Making",
+    "category": "execution",
+    "status": "proposed",
+    "priority": 5,
+    "effort": "medium-high",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "High-Frequency Trading in a Limit Order Book",
+        "authors": "Avellaneda, M. & Stoikov, S.",
+        "year": "2008",
+        "url": "https://doi.org/10.1080/14697680701381228"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/trading/market_maker.py",
+        "symbol": "MarketMaker",
+        "action": "extend",
+        "notes": "Replace simple spread with AS reservation price + optimal spread formula"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-25T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
     "benchmark": null
   },
   "meta-labeling": {
@@ -456,6 +709,42 @@
     "evaluated_at": null,
     "implemented_at": "2026-02-23",
     "implemented_in_session": "E5",
+    "benchmark": null
+  },
+  "post-trade-tca": {
+    "title": "Automated Post-Trade Transaction Cost Analysis",
+    "category": "execution",
+    "status": "proposed",
+    "priority": 5,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "papers": [
+      {
+        "title": "The Implementation Shortfall: Paper versus Reality",
+        "authors": "Perold, A.",
+        "year": "1988",
+        "url": "https://doi.org/10.3905/jpm.1988.409150"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/monitoring/tca.py",
+        "symbol": "PostTradeTCA",
+        "action": "new",
+        "notes": "Attribute costs to timing, spread, impact, opportunity; extends ImplementationShortfallTracker"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-25T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
     "benchmark": null
   },
   "ppo-strategy-tuning": {
@@ -663,6 +952,35 @@
     ],
     "notes_file": null,
     "proposed_at": "2026-02-24T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "smart-order-routing": {
+    "title": "Multi-Exchange Smart Order Routing",
+    "category": "execution",
+    "status": "proposed",
+    "priority": 5,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "src/sibyl/execution/smart_router.py",
+        "symbol": "SmartOrderRouter",
+        "action": "new",
+        "notes": "Route orders to exchange with best price/liquidity, extend DualExchangeExecutor"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-25T00:00:00+00:00",
     "evaluated_at": null,
     "implemented_at": null,
     "implemented_in_session": null,

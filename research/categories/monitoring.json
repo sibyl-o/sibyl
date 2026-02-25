@@ -51,6 +51,35 @@
     "implemented_in_session": "G8",
     "benchmark": null
   },
+  "data-quality-monitoring": {
+    "title": "Automated Data Quality Monitoring Pipeline",
+    "category": "monitoring",
+    "status": "proposed",
+    "priority": 5,
+    "effort": "low",
+    "ev_impact": "significant",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "src/sibyl/monitoring/data_quality.py",
+        "symbol": "DataQualityMonitor",
+        "action": "new",
+        "notes": "Automated staleness, completeness, and anomaly checks for all data fetchers"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-25T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
   "live-pnl-attribution": {
     "title": "Live P&L Attribution",
     "category": "monitoring",

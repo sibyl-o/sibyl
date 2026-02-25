@@ -56,6 +56,35 @@
     "implemented_in_session": null,
     "benchmark": null
   },
+  "multi-domain-backtest": {
+    "title": "Portfolio-Level Multi-Domain Backtesting",
+    "category": "backtesting",
+    "status": "proposed",
+    "priority": 5,
+    "effort": "medium-high",
+    "ev_impact": "significant",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/shared/multi_backtest.py",
+        "symbol": "MultiDomainBacktest",
+        "action": "new",
+        "notes": "Unified backtesting across NFL+crypto+MLB+NHL with portfolio-level metrics"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-25T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
   "tail-gan": {
     "title": "Tail-GAN Stress Scenarios",
     "category": "backtesting",

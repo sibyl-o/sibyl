@@ -1,1 +1,510 @@
-{}
+{
+  "lob-shape-features": {
+    "title": "L2 Order Book Shape Features",
+    "category": "microstructure",
+    "status": "proposed",
+    "priority": 5,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "The Price Impact of Order Book Events",
+        "authors": "Cont, R., Kukanov, A. & Stoikov, S.",
+        "year": "2014",
+        "url": "https://doi.org/10.1016/j.finmar.2013.09.001"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/crypto/features/lob_features.py",
+        "symbol": "LOBFeatureExtractor",
+        "action": "new",
+        "notes": "L2 order book shape: depth imbalance, slope, curvature from bid/ask ladders"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-25T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "kyle-lambda": {
+    "title": "Kyle's Lambda Price Impact Regression",
+    "category": "microstructure",
+    "status": "proposed",
+    "priority": 5,
+    "effort": "low",
+    "ev_impact": "moderate",
+    "papers": [
+      {
+        "title": "Continuous Auctions and Insider Trading",
+        "authors": "Kyle, A.S.",
+        "year": "1985",
+        "url": "https://doi.org/10.2307/1913210"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/execution/kyle_lambda.py",
+        "symbol": "KyleLambda",
+        "action": "new",
+        "notes": "Price impact regression estimating Kyle's lambda from trade data"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-25T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "pin-model": {
+    "title": "Probability of Informed Trading (PIN)",
+    "category": "microstructure",
+    "status": "proposed",
+    "priority": 5,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Liquidity, Information, and Infrequently Traded Stocks",
+        "authors": "Easley, D., Kiefer, N.M., O'Hara, M. & Paperman, J.B.",
+        "year": "1996",
+        "url": "https://doi.org/10.1111/j.1540-6261.1996.tb04074.x"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/execution/pin_model.py",
+        "symbol": "PINModel",
+        "action": "new",
+        "notes": "Easley-O'Hara PIN model: MLE estimation of informed trading probability"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-25T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "hawkes-arrival": {
+    "title": "Hawkes Process Order Arrival Clustering",
+    "category": "microstructure",
+    "status": "proposed",
+    "priority": 5,
+    "effort": "medium-high",
+    "ev_impact": "moderate",
+    "papers": [
+      {
+        "title": "Hawkes Processes in Finance",
+        "authors": "Bacry, E., Mastromatteo, I. & Muzy, J.F.",
+        "year": "2015",
+        "url": "https://doi.org/10.1142/S2382626615500057"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/execution/hawkes_process.py",
+        "symbol": "HawkesArrival",
+        "action": "new",
+        "notes": "Hawkes process for order arrival clustering and self-exciting intensity estimation"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [
+      "tick"
+    ],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-25T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "trade-informativeness": {
+    "title": "Trade Informativeness Classification (Lee-Ready)",
+    "category": "microstructure",
+    "status": "proposed",
+    "priority": 5,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "papers": [
+      {
+        "title": "Inferring Trade Direction from Intraday Data",
+        "authors": "Lee, C.M.C. & Ready, M.J.",
+        "year": "1991",
+        "url": "https://doi.org/10.1111/j.1540-6261.1991.tb02683.x"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/execution/trade_classifier.py",
+        "symbol": "TradeClassifier",
+        "action": "new",
+        "notes": "Lee-Ready tick test + quote test for informed vs noise trade classification"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-25T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "queue-position-model": {
+    "title": "Queue Position Estimation for Maker Orders",
+    "category": "microstructure",
+    "status": "proposed",
+    "priority": 5,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Price Dynamics in a Markovian Limit Order Market",
+        "authors": "Cont, R. & De Larrard, A.",
+        "year": "2013",
+        "url": "https://doi.org/10.1137/110856605"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/execution/queue_position.py",
+        "symbol": "QueuePositionModel",
+        "action": "new",
+        "notes": "Queue position estimation for maker orders based on order book dynamics"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-25T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "spread-decomposition": {
+    "title": "Huang-Stoll Spread Decomposition",
+    "category": "microstructure",
+    "status": "proposed",
+    "priority": 5,
+    "effort": "low",
+    "ev_impact": "moderate",
+    "papers": [
+      {
+        "title": "The Components of the Bid-Ask Spread: A General Approach",
+        "authors": "Huang, R.D. & Stoll, H.R.",
+        "year": "1997",
+        "url": "https://doi.org/10.1093/rfs/10.4.995"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/execution/spread_decomposition.py",
+        "symbol": "SpreadDecomposition",
+        "action": "new",
+        "notes": "Huang-Stoll three-way decomposition: adverse selection, inventory, order processing"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-25T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "price-discovery-share": {
+    "title": "Hasbrouck Information Share for Price Discovery",
+    "category": "microstructure",
+    "status": "proposed",
+    "priority": 5,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "One Security, Many Markets: Determining the Contributions to Price Discovery",
+        "authors": "Hasbrouck, J.",
+        "year": "1995",
+        "url": "https://doi.org/10.1111/j.1540-6261.1995.tb04054.x"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/execution/price_discovery.py",
+        "symbol": "PriceDiscoveryShare",
+        "action": "new",
+        "notes": "Hasbrouck information share across exchanges for cross-exchange arbitrage"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-25T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "tick-imbalance-bars": {
+    "title": "Tick Imbalance Bars (AFML Extension)",
+    "category": "microstructure",
+    "status": "proposed",
+    "priority": 5,
+    "effort": "low",
+    "ev_impact": "moderate",
+    "papers": [
+      {
+        "title": "Advances in Financial Machine Learning",
+        "authors": "De Prado, M.L.",
+        "year": "2018",
+        "url": "https://www.wiley.com/en-us/Advances+in+Financial+Machine+Learning-p-9781119482086"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/crypto/data/bar_aggregators.py",
+        "symbol": "TickImbalanceBarAggregator",
+        "action": "extend",
+        "notes": "Tick imbalance bars extending existing dollar/volume bar aggregators (AFML Ch.2)"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-25T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "amihud-illiquidity": {
+    "title": "Amihud Illiquidity Ratio Feature",
+    "category": "microstructure",
+    "status": "proposed",
+    "priority": 5,
+    "effort": "low",
+    "ev_impact": "moderate",
+    "papers": [
+      {
+        "title": "Illiquidity and Stock Returns: Cross-Section and Time-Series Effects",
+        "authors": "Amihud, Y.",
+        "year": "2002",
+        "url": "https://doi.org/10.1016/S1386-4181(01)00024-6"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/crypto/features/liquidity_features.py",
+        "symbol": "LiquidityFeatureExtractor",
+        "action": "new",
+        "notes": "Amihud illiquidity ratio (|return|/volume) as feature and risk factor"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-25T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "roll-spread": {
+    "title": "Roll's Implied Bid-Ask Spread",
+    "category": "microstructure",
+    "status": "proposed",
+    "priority": 5,
+    "effort": "low",
+    "ev_impact": "moderate",
+    "papers": [
+      {
+        "title": "A Simple Implicit Measure of the Effective Bid-Ask Spread in an Efficient Market",
+        "authors": "Roll, R.",
+        "year": "1984",
+        "url": "https://doi.org/10.1111/j.1540-6261.1984.tb03897.x"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/crypto/features/liquidity_features.py",
+        "symbol": "LiquidityFeatureExtractor",
+        "action": "extend",
+        "notes": "Roll's implied spread from return autocovariance: S = 2*sqrt(-Cov(r_t, r_{t-1}))"
+      }
+    ],
+    "depends_on": [
+      "amihud-illiquidity"
+    ],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-25T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "vpin-v2": {
+    "title": "Enhanced VPIN with Bulk Volume Classification",
+    "category": "microstructure",
+    "status": "proposed",
+    "priority": 5,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "papers": [
+      {
+        "title": "Measuring the Information Content of Stock Trades",
+        "authors": "Abad, D. & Yague, J.",
+        "year": "2012",
+        "url": "https://doi.org/10.1016/j.jbankfin.2012.04.003"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/risk/vpin_gate.py",
+        "symbol": "VPINEstimator",
+        "action": "extend",
+        "notes": "Enhanced VPIN with Bulk Volume Classification (BVC) replacing tick rule"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-25T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "realized-measures": {
+    "title": "Realized Kernels, Bipower Variation, and Jump Detection",
+    "category": "microstructure",
+    "status": "proposed",
+    "priority": 5,
+    "effort": "medium-high",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Realised Kernels in Practice: Trades and Quotes",
+        "authors": "Barndorff-Nielsen, O.E., Hansen, P.R., Lunde, A. & Shephard, N.",
+        "year": "2008",
+        "url": "https://doi.org/10.1111/j.1368-423X.2008.00275.x"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/crypto/features/realized_measures.py",
+        "symbol": "RealizedMeasures",
+        "action": "new",
+        "notes": "Realized kernels, bipower variation, and jump detection from high-frequency data"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-25T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "flash-crash-detector": {
+    "title": "Flash Crash Detection from Microstructure Signatures",
+    "category": "microstructure",
+    "status": "proposed",
+    "priority": 5,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "The Microstructure of the 'Flash Crash': Flow Toxicity, Liquidity Crashes and the Probability of Informed Trading",
+        "authors": "Easley, D., Lopez de Prado, M.M. & O'Hara, M.",
+        "year": "2011",
+        "url": "https://doi.org/10.3905/jpm.2011.37.2.118"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/monitoring/flash_crash.py",
+        "symbol": "FlashCrashDetector",
+        "action": "new",
+        "notes": "Extreme event detection from microstructure signatures (VPIN spike + spread widening)"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-25T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  }
+}

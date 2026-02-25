@@ -85,6 +85,35 @@
     "implemented_in_session": "C5",
     "benchmark": null
   },
+  "online-feature-selection": {
+    "title": "Online Streaming Feature Selection with Drift Awareness",
+    "category": "feature_selection",
+    "status": "proposed",
+    "priority": 5,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "src/sibyl/learning/online_feature_selection.py",
+        "symbol": "OnlineFeatureSelector",
+        "action": "new",
+        "notes": "Streaming feature importance updates, automatic feature retirement when drift detected"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-25T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
   "rfe-stability-selection": {
     "title": "RFE Stability Selection",
     "category": "feature_selection",
