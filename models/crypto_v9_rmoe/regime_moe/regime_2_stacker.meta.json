@@ -1,0 +1,18 @@
+{
+  "type": "catboost_meta_stacker",
+  "n_estimators": 200,
+  "max_depth": 4,
+  "lr": 0.03,
+  "seed": 42,
+  "l2_leaf_reg": 3.0,
+  "features": [
+    "ml_prob",
+    "bs_prob",
+    "options_prob",
+    "ensemble_std",
+    "interval_width",
+    "time_to_expiry",
+    "vol"
+  ],
+  "retrain_threshold": 100
+}

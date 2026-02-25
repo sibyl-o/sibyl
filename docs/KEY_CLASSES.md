@@ -131,7 +131,7 @@
 
 ## Monitoring
 
-- `ResearchRegistry` — JSON-backed ML research tracker (66 items across 13 categories, dependency graph, benchmarks)
+- `ResearchRegistry` — JSON-backed ML research tracker (78 items across 14 categories, dependency graph, benchmarks)
 - `ResearchEntry` — dataclass: item_id, status lifecycle, code_targets, papers, benchmark results
 - `CalibrationAuditor` — unified calibration diagnostics: Brier decomposition (Murphy 1973: reliability + resolution + uncertainty), per-bucket regime classification, ECE, rich console report, JSON export for regime gate
 - `CalibrationAuditResult` — dataclass: per-bucket BucketStats, BrierDecomposition, regime_map, ECE, Brier score

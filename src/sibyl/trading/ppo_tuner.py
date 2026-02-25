@@ -79,7 +79,7 @@ class PPOTunerConfig:
 # ---------------------------------------------------------------------------
 
 
-class TradingEnv:
+class TradingEnv(gymnasium.Env if _HAS_SB3 else object):  # type: ignore[misc]
     """Gymnasium-compatible environment for offline PPO training.
 
     Observation (7-dim Box, all in [-1, 1] or [0, 1]):

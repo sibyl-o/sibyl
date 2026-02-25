@@ -1,14 +1,15 @@
 # Research Registry Summary
 
-High-level overview of Sibyl's ML research registry: 66 tracked enhancement items across 13 categories, backed by academic papers and mapped to specific code targets.
+High-level overview of Sibyl's ML research registry: 78 tracked enhancement items across 14 categories, backed by academic papers and mapped to specific code targets.
 
 ## Status at a Glance
 
 ```
-  65 Implemented  ████████████████████████████████████████  98%
-   1 Superseded   █░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   2%
+  65 Implemented  █████████████████████████████████░░░░░░░  83%
+  12 Proposed     █████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  15%
+   1 Superseded   ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   1%
   ─────────────────────────────────────────────────────────
-  66 Total Items   across 14 categories, 4 priority phases
+  78 Total Items   across 14 categories, 5 priority phases
 ```
 
 ## How It All Fits Together
@@ -21,16 +22,16 @@ The 14 research categories map onto the production trading pipeline. Each catego
 
   Raw Data    ──▶ ┌───────────────────┐
                   │ FEATURE ENG       │  Transform raw signals
-                  │  sequential-boot  │  (7 items)
+                  │  sequential-boot  │  (9 items)
                   │  frac-diff        │
                   │  dollar-bars      │
                   │  vol-surface      │
-                  │  + 3 more         │
+                  │  + 4 more         │
                   └────────┬──────────┘
                            ▼
   Features    ──▶ ┌───────────────────┐
                   │ FEATURE SELECTION │  Which features survive?
-                  │  boruta-shap      │  (2 items)
+                  │  boruta-shap      │  (4 items)
                   │  target-permutation│
                   └────────┬──────────┘
                            ▼
@@ -45,15 +46,15 @@ The 14 research categories map onto the production trading pipeline. Each catego
                    │    ENSEMBLE       │     │     REGIME        │
                    │  deep-ensemble    │     │   regime-moe      │
                    │  dirichlet-stack  │     │  (1 item)         │
-                   │  + 5 more         │     └─────────┬─────────┘
-                   │  (7 items)        │───────────────┘
+                   │  + 7 more         │     └─────────┬─────────┘
+                   │  (9 items)        │───────────────┘
                    └────────┬──────────┘
                             ▼
   Position Size ──▶ ┌───────────────────┐     ┌───────────────────┐
                     │     SIZING        │     │    PORTFOLIO      │
                     │  bounded-kelly    │     │  covariance-      │
                     │  regime-kelly     │     │  denoising        │
-                    │  + 5 more (7 items│     │  (1 item)         │
+                    │  + 5 more (7 items│     │  (3 items)        │
                     └────────┬──────────┘     └─────────┬─────────┘
                              │                          │
                              └──────────┬───────────────┘
@@ -62,9 +63,9 @@ The 14 research categories map onto the production trading pipeline. Each catego
                    │   EXECUTION       │     │   MONITORING      │
                    │  microprice       │     │  alpha-decay-     │
                    │  adverse-sel      │     │  monitor          │
-                   │  intra-arb        │     │  (1 item)         │
-                   │  + 9 more         │     └─────────┬─────────┘
-                   │  (12 items)       │               │
+                   │  intra-arb        │     │  (2 items)        │
+                   │  + 11 more        │     └─────────┬─────────┘
+                   │  (18 items)       │               │
                    └────────┬──────────┘───────────────┘
                             ▼
   Risk Gates   ──▶ ┌───────────────────┐     ┌───────────────────┐
@@ -72,8 +73,8 @@ The 14 research categories map onto the production trading pipeline. Each catego
                    │  kill-switch      │     │  drift-detection  │
                    │  vpin-toxicity    │     │  pca-drift        │
                    │  expiry-gamma     │     │  per-feature-psi  │
-                   │  + 4 more         │     │  + 2 more         │
-                   │  (7 items)        │     │  (5 items)        │
+                   │  + 5 more         │     │  + 2 more         │
+                   │  (8 items)        │     │  (5 items)        │
                    └────────┬──────────┘     └─────────┬─────────┘
                             │                          │
                             └──────────┬───────────────┘
@@ -87,7 +88,7 @@ The 14 research categories map onto the production trading pipeline. Each catego
 
 ## Priority Roadmap
 
-Items are organized into 4 priority phases. Higher priority = foundational infrastructure that other items build upon.
+Items are organized into 5 priority phases. Higher priority = foundational infrastructure that other items build upon.
 
 ```
   ┌─────────────────────────────────────────────────────────────────────┐
@@ -136,6 +137,21 @@ Items are organized into 4 priority phases. Higher priority = foundational infra
   │   implementation-shortfall propagator-impact   ppo-strategy-tuning  │
   │   tft-crypto             cusum-structural-break                     │
   └─────────────────────────────────────────────────────────────────────┘
+                                  │
+                                  ▼
+  ┌─────────────────────────────────────────────────────────────────────┐
+  │ P5: FUTURE ENHANCEMENTS (12 items)                  ALL PROPOSED    │
+  │─────────────────────────────────────────────────────────────────────│
+  │ TIER 1 (highest impact):                                            │
+  │   live-pnl-attribution      correlation-shock-stress                │
+  │   regime-execution-tactics   slippage-attribution                   │
+  │ TIER 2 (good impact):                                               │
+  │   transformer-xl-expert      multi-task-domain-learning             │
+  │   active-learning-query      vwap-twap-execution                    │
+  │ TIER 3 (solid, can defer):                                          │
+  │   rfe-stability-selection    dynamic-portfolio-rebalancing          │
+  │   market-microstructure-feat tail-dependence-monitoring             │
+  └─────────────────────────────────────────────────────────────────────┘
 ```
 
 ## Dependency Graph
@@ -164,7 +180,11 @@ Items with explicit `depends_on` / `blocks` relationships. Arrows point from dep
 
   black-litterman ────────▶ covariance-denoising
 
-  (All other 42 items have no cross-item dependencies)
+  black-litterman ────────▶ dynamic-portfolio-rebalancing
+
+  regime-kelly-fraction ─▶ regime-execution-tactics
+
+  (All other 57 items have no cross-item dependencies)
 ```
 
 ## Knowledge Graph Visualizations
@@ -173,11 +193,11 @@ Items with explicit `depends_on` / `blocks` relationships. Arrows point from dep
 
 ### Full Research Item Graph
 
-All 66 items grouped by category, with dependency edges and status coloring. Green = implemented, orange = proposed.
+All 78 items grouped by category, with dependency edges and status coloring. Green = implemented, orange = proposed.
 
 ```mermaid
 graph TB
-    subgraph FE["Feature Engineering (8)"]
+    subgraph FE["Feature Engineering (9)"]
         seqboot["sequential-bootstrap"]:::done
         uniqueness["sample-uniqueness"]:::done
         fracdiff["fractional-diff"]:::done
@@ -186,11 +206,14 @@ graph TB
         cusum["cusum-structural"]:::done
         entropy["entropy-features"]:::done
         sentiment["crypto-sentiment"]:::done
+        microstruct["microstructure-features"]:::todo
     end
 
-    subgraph FS["Feature Selection (2)"]
+    subgraph FS["Feature Selection (4)"]
         boruta["boruta-shap"]:::done
         targetperm["target-permutation"]:::done
+        activelearn["active-learning"]:::todo
+        rfestab["rfe-stability"]:::todo
     end
 
     subgraph CAL["Calibration (8)"]
@@ -204,7 +227,7 @@ graph TB
         lascal["lascal-label-shift"]:::done
     end
 
-    subgraph ENS["Ensemble (7)"]
+    subgraph ENS["Ensemble (9)"]
         deepens["deep-ensemble"]:::done
         dirichlet["dirichlet-stacking"]:::done
         signalens["signal-ensemble"]:::done
@@ -212,6 +235,8 @@ graph TB
         stackens["stacking-ensemble"]:::superseded
         tabpfn["tabpfn-ensemble"]:::done
         tft["tft-crypto"]:::done
+        txlexpert["transformer-xl"]:::todo
+        multitask["multi-task-domain"]:::todo
     end
 
     subgraph REG["Regime (1)"]
@@ -228,11 +253,13 @@ graph TB
         regkelly["regime-kelly-fraction"]:::done
     end
 
-    subgraph PORT["Portfolio (1)"]
+    subgraph PORT["Portfolio (3)"]
         covdenoise["covariance-denoising"]:::done
+        corrshock["correlation-shock"]:::todo
+        dynrebal["dynamic-rebalancing"]:::todo
     end
 
-    subgraph EXE["Execution (16)"]
+    subgraph EXE["Execution (18)"]
         micro["microprice"]:::done
         thompson["thompson-strategy"]:::done
         ctxban["contextual-bandits"]:::done
@@ -249,17 +276,21 @@ graph TB
         pricehist["price-history"]:::done
         eventcal["event-calendar"]:::done
         websocket["websocket-streaming"]:::done
+        slippage["slippage-attribution"]:::todo
+        vwaptwap["vwap-twap-execution"]:::todo
     end
 
-    subgraph STRAT["Strategy (1)"]
+    subgraph STRAT["Strategy (2)"]
         meanrev["mean-reversion"]:::done
+        regimetactics["regime-tactics"]:::todo
     end
 
-    subgraph MON["Monitoring (1)"]
+    subgraph MON["Monitoring (2)"]
         alphadecay["alpha-decay-monitor"]:::done
+        pnlattrib["pnl-attribution"]:::todo
     end
 
-    subgraph RISK["Risk (7)"]
+    subgraph RISK["Risk (8)"]
         liq["liquidity-scoring"]:::done
         fh["feature-health"]:::done
         cvar["evt-cvar"]:::done
@@ -267,6 +298,7 @@ graph TB
         vpin["vpin-toxicity"]:::done
         expgamma["expiry-gamma"]:::done
         dynpot["dynamic-pot-evt"]:::done
+        taildep["tail-dependence"]:::todo
     end
 
     subgraph DRIFT["Drift Detection (5)"]
@@ -294,8 +326,12 @@ graph TB
     betacal -->|blocks| lascal
     bl -->|blocks| covdenoise
 
+    bl -->|blocks| dynrebal
+    regkelly -->|blocks| regimetactics
+
     classDef done fill:#2d6a4f,stroke:#1b4332,color:#d8f3dc
     classDef todo fill:#9a3412,stroke:#7c2d12,color:#fed7aa
+    classDef superseded fill:#6b7280,stroke:#4b5563,color:#d1d5db
 ```
 
 ### Pipeline Flow
@@ -304,15 +340,15 @@ How the 12 research categories connect through the production trading pipeline:
 
 ```mermaid
 graph LR
-    FE["Feature Eng\n8 items"]:::cat --> FS["Feature Sel\n2 items"]:::cat
+    FE["Feature Eng\n9 items"]:::cat --> FS["Feature Sel\n4 items"]:::cat
     FS --> CAL["Calibration\n8 items"]:::cat
-    CAL --> ENS["Ensemble\n7 items"]:::cat
+    CAL --> ENS["Ensemble\n9 items"]:::cat
     REG["Regime\n1 item"]:::cat --> ENS
     ENS --> SIZ["Sizing\n7 items"]:::cat
-    PORT["Portfolio\n1 item"]:::cat --> SIZ
-    SIZ --> EXE["Execution\n16 items"]:::cat
-    MON["Monitoring\n1 item"]:::cat --> EXE
-    EXE --> RISK["Risk\n7 items"]:::cat
+    PORT["Portfolio\n3 items"]:::cat --> SIZ
+    SIZ --> EXE["Execution\n18 items"]:::cat
+    MON["Monitoring\n2 items"]:::cat --> EXE
+    EXE --> RISK["Risk\n8 items"]:::cat
     DRIFT["Drift\n5 items"]:::cat --> RISK
     RISK --> TRADE(("Trade\nExecuted")):::endpoint
     BT["Backtesting\n2 items"]:::cat -.->|validates| ENS
@@ -343,34 +379,40 @@ graph LR
         TS -.->|blocks| PPO["ppo-strategy-tuning\n(I4)"]:::done
     end
 
-    subgraph new_chains ["New P3+ Chains"]
+    subgraph new_chains ["P3+ Chains"]
         SB["sequential-bootstrap\n(E5)"]:::done --> SUW["sample-uniqueness\n(E5)"]:::done
         CVAR["evt-cvar\n(C10)"]:::done --> DPOT["dynamic-pot-evt\n(H2)"]:::done
         BCAL["beta-calibration\n(B5)"]:::done --> LASC["lascal-label-shift\n(G7)"]:::done
         BL["black-litterman\n(D2)"]:::done --> COV["covariance-denoising\n(H6)"]:::done
     end
 
+    subgraph p5_chains ["P5 Chains"]
+        BL2["black-litterman\n(D2)"]:::done --> DPR["dynamic-portfolio\nrebalancing"]:::todo
+        RK["regime-kelly\n(E1)"]:::done --> RET["regime-execution\ntactics"]:::todo
+    end
+
     classDef done fill:#2d6a4f,stroke:#1b4332,color:#d8f3dc
     classDef todo fill:#9a3412,stroke:#7c2d12,color:#fed7aa
+    classDef superseded fill:#6b7280,stroke:#4b5563,color:#d1d5db
 ```
 
 ### Category Distribution
 
 ```mermaid
 pie title Research Items by Category
-    "Execution" : 16
-    "Strategy" : 1
+    "Execution" : 18
+    "Feature Engineering" : 9
+    "Ensemble" : 9
     "Calibration" : 8
-    "Ensemble" : 7
+    "Risk" : 8
     "Sizing" : 7
-    "Risk" : 7
-    "Feature Engineering" : 8
     "Drift" : 5
-    "Feature Selection" : 2
+    "Feature Selection" : 4
+    "Portfolio" : 3
+    "Strategy" : 2
     "Backtesting" : 2
+    "Monitoring" : 2
     "Regime" : 1
-    "Monitoring" : 1
-    "Portfolio" : 1
 ```
 
 ### Implementation Timeline
@@ -460,11 +502,11 @@ Which domains each category primarily serves:
 
 ```mermaid
 graph LR
-    CRYPTO["Crypto\n59 items"]:::domain
-    NFL["NFL\n39 items"]:::domain
-    MLB["MLB\n32 items"]:::domain
-    NHL["NHL\n31 items"]:::domain
-    ECON["Economics\n22 items"]:::domain
+    CRYPTO["Crypto\n77 items"]:::domain
+    NFL["NFL\n51 items"]:::domain
+    MLB["MLB\n44 items"]:::domain
+    NHL["NHL\n43 items"]:::domain
+    ECON["Economics\n31 items"]:::domain
 
     CAL["Calibration"]:::cat
     ENS["Ensemble"]:::cat
@@ -505,9 +547,12 @@ Which research items apply to which prediction domains:
 | cusum-structural-breaks | x | | | | | |
 | entropy-features | x | | | | | |
 | crypto-sentiment-pipeline | x | | | | | |
+| market-microstructure-features | x | | | | | |
 | **Feature Selection** | | | | | | |
 | boruta-shap | x | x | x | x | | |
 | target-permutation | x | x | x | x | | |
+| active-learning-query | x | x | x | x | | |
+| rfe-stability-selection | x | x | x | x | | |
 | **Calibration** | | | | | | |
 | beta-calibration | x | x | x | x | | |
 | calibration-model-selection | x | x | x | x | | |
@@ -525,6 +570,8 @@ Which research items apply to which prediction domains:
 | stacking-ensemble | x | | | | | |
 | tabpfn-ensemble | x | x | x | | | |
 | tft-crypto | x | | | | | |
+| transformer-xl-expert | x | | | | | |
+| multi-task-domain-learning | x | x | x | x | | |
 | **Sizing** | | | | | | |
 | adaptive-correlation | x | | | | | |
 | baker-mchale-kelly | x | x | | | | |
@@ -535,6 +582,8 @@ Which research items apply to which prediction domains:
 | regime-kelly-fraction | x | | | | | |
 | **Portfolio** | | | | | | |
 | covariance-denoising | x | x | x | x | x | |
+| correlation-shock-stress | x | x | x | x | x | |
+| dynamic-portfolio-rebalancing | x | x | x | x | x | |
 | **Execution** | | | | | | |
 | contextual-bandits | x | x | | | | |
 | cross-exchange-arb | x | | | | | |
@@ -552,10 +601,14 @@ Which research items apply to which prediction domains:
 | price-history-tracker | x | x | x | x | x | |
 | event-driven-calendar | x | x | | | x | |
 | websocket-streaming | x | | | | | |
+| slippage-attribution | x | x | x | x | x | x |
+| vwap-twap-execution | x | x | x | x | | |
 | **Strategy** | | | | | | |
 | mean-reversion-strategy | x | | | | | |
+| regime-execution-tactics | x | | | | | |
 | **Monitoring** | | | | | | |
 | alpha-decay-monitor | x | x | x | x | x | |
+| live-pnl-attribution | x | x | x | x | x | x |
 | **Risk** | | | | | | |
 | evt-cvar | x | x | x | x | x | |
 | feature-health-system | x | x | x | x | x | |
@@ -564,6 +617,7 @@ Which research items apply to which prediction domains:
 | vpin-toxicity-gate | x | | | | | |
 | expiry-gamma-scaler | x | | | | | |
 | dynamic-pot-evt | x | x | x | x | x | |
+| tail-dependence-monitoring | x | x | x | x | x | |
 | **Drift** | | | | | | |
 | autoencoder-drift | x | x | x | x | x | |
 | drift-detection | x | | | | | |
@@ -576,7 +630,7 @@ Which research items apply to which prediction domains:
 | **Regime** | | | | | | |
 | regime-moe | x | | | | | |
 
-**Coverage by domain**: Crypto (59), NFL (39), MLB (32), NHL (31), Economics (22), Weather (0)
+**Coverage by domain**: Crypto (77), NFL (51), MLB (44), NHL (43), Economics (31), Weather (6)
 
 ## Implementation Timeline
 
@@ -640,13 +694,12 @@ When each item was implemented, grouped by development session:
 
 ## Category Summaries
 
-### Feature Engineering (8 items, all implemented)
+### Feature Engineering (9 items, 8 implemented / 1 proposed)
 
 Transforming raw data into better model inputs via information-theoretic and financial-specific techniques.
 
 | Item | Status | Source | Key Idea |
 |------|--------|--------|----------|
-<<<<<<< HEAD
 | sequential-bootstrap | impl | De Prado AFML Ch.4 | Uniqueness-weighted bootstrap for overlapping labels |
 | sample-uniqueness-weights | impl | De Prado AFML Ch.4 | `uniqueness(i) = mean(1/c_t)` concurrency weighting |
 | fractional-differentiation | impl | De Prado AFML Ch.5 | Min-d fractional differencing preserving memory |
@@ -655,6 +708,7 @@ Transforming raw data into better model inputs via information-theoretic and fin
 | cusum-structural-breaks | impl | De Prado AFML Ch.17 | Batch CUSUM features in crypto extractor (5 features, I1) |
 | entropy-features | impl | De Prado AFML Ch.18 | Shannon entropy + LZ complexity as predictability signal |
 | crypto-sentiment-pipeline | impl | -- | CryptoCompare social stats + contra-signal Kelly filter |
+| market-microstructure-features | **proposed** | Kyle 1985, Amihud 2002 | Kyle lambda, Amihud illiquidity, Roll spread estimator |
 
 ### Calibration (8 items, all implemented)
 
@@ -691,7 +745,7 @@ Ensuring model probabilities are honest and well-calibrated for profitable Kelly
 | regime-weighted-conformal | impl | arXiv 2025 | HMM-weighted nonconformity scores |
 | lascal-label-shift | impl | NeurIPS 2024 | Unsupervised recalibration under label shift |
 
-### Ensemble (7 items, 6 implemented / 1 superseded)
+### Ensemble (9 items, 6 implemented / 1 superseded / 2 proposed)
 
 Combining multiple model predictions for robust probability estimates.
 
@@ -727,6 +781,8 @@ Combining multiple model predictions for robust probability estimates.
 | stacking-ensemble | superseded | Wolpert 1992 | Superseded by CatBoostMetaStacker + RegimeMOEStacker + DirichletStacker |
 | tabpfn-ensemble | impl | Hollmann 2025 | Tabular foundation model member |
 | tft-crypto | impl | Lim et al. 2021 | TFT as 5th DirichletStacker expert (I3) |
+| transformer-xl-expert | **proposed** | Dai et al. 2019 | Transformer-XL as 6th DirichletStacker expert |
+| multi-task-domain-learning | **proposed** | Caruana 1997, Ruder 2017 | Shared backbone with domain-specific heads |
 
 ### Sizing (7 items, all implemented)
 
@@ -769,7 +825,7 @@ Position sizing: from raw edge to final bet size.
 | wasserstein-kelly | impl | Sun & Zou 2025 | Distributionally robust via Wasserstein ball |
 | regime-kelly-fraction | impl | Hsieh et al. 2025 | Full/half/quarter Kelly gated by HMM regime |
 
-### Execution (16 items, all implemented)
+### Execution (18 items, 16 implemented / 2 proposed)
 
 Trade execution: strategy selection, microstructure alpha, cross-exchange arbitrage, and execution quality measurement.
 
@@ -813,8 +869,10 @@ Trade execution: strategy selection, microstructure alpha, cross-exchange arbitr
 | event-driven-calendar | impl | -- | FOMC/CPI/JOBS/GDP event triggers + surprise detector |
 | websocket-streaming | impl | -- | Dual-mode WS+REST trader with exponential backoff |
 | ppo-strategy-tuning | impl | Schulman 2017 | PPO RL agent for online min_edge + kelly_cap tuning (I4) |
+| slippage-attribution | **proposed** | Bacidore et al. 2003 | Expected vs realized fill price decomposition |
+| vwap-twap-execution | **proposed** | Bertsimas & Lo 1998 | Volume/time-weighted execution algorithms |
 
-### Risk (7 items, all implemented)
+### Risk (8 items, 7 implemented / 1 proposed)
 
 Pre-trade risk gating: the 6-layer hierarchy that every signal must pass through.
 
@@ -840,6 +898,7 @@ Pre-trade risk gating: the 6-layer hierarchy that every signal must pass through
 | vpin-toxicity-gate | impl | Easley et al. 2012 | Volume-bucketed informed trading detection |
 | expiry-gamma-scaler | impl | Taleb 1997 | Exponential size reduction near binary expiry |
 | dynamic-pot-evt | impl | McNeil & Frey 2000 | Regime-conditional GPD parameters |
+| tail-dependence-monitoring | **proposed** | McNeil et al. 2005 | Copula-based upper/lower tail dependence index |
 
 ### Drift Detection (5 items, all implemented)
 
@@ -873,7 +932,7 @@ Detecting when model assumptions have shifted and predictions may be unreliable.
 | shap-drift | impl | Various 2024 | SHAP value distribution KS test |
 | per-feature-psi-drift | impl | -- | Per-feature PSI/Wasserstein distance tracking |
 
-### Feature Selection (2 items, all implemented)
+### Feature Selection (4 items, 2 implemented / 2 proposed)
 
 Pruning features to those with genuine predictive signal.
 
@@ -881,22 +940,27 @@ Pruning features to those with genuine predictive signal.
 |------|--------|-------|----------|
 | boruta-shap | impl | Keany 2020 | Shadow features + SHAP/gain importance |
 | target-permutation | impl | Various 2025 | P-value via permuted-target null distribution |
+| active-learning-query | **proposed** | Settles 2009 | Uncertainty sampling for contract prioritization |
+| rfe-stability-selection | **proposed** | Meinshausen & Bühlmann 2010 | Recursive elimination with stability selection |
 
-### Portfolio (1 item, implemented)
+### Portfolio (3 items, 1 implemented / 2 proposed)
 
 Cross-domain capital allocation optimization.
 
 | Item | Status | Paper | Key Idea |
 |------|--------|-------|----------|
 | covariance-denoising | impl | De Prado 2020 | Marcenko-Pastur RMT denoising of 6x6 domain covariance |
+| correlation-shock-stress | **proposed** | Embrechts et al. 1997 | Copula-based correlated tail event stress testing |
+| dynamic-portfolio-rebalancing | **proposed** | DeMiguel et al. 2009 | Time-varying allocation via rolling Sharpe + correlation |
 
-### Monitoring (1 item, implemented)
+### Monitoring (2 items, 1 implemented / 1 proposed)
 
 Tracking signal quality and alpha persistence over time.
 
 | Item | Status | Paper | Key Idea |
 |------|--------|-------|----------|
 | alpha-decay-monitor | impl | Narang 2013 | Signal half-life via autocorrelation at multiple lags |
+| live-pnl-attribution | **proposed** | Grinold & Kahn 1999 | Decompose P&L into edge + cost + timing + slippage |
 
 ### Backtesting (2 items, all implemented)
 
@@ -915,30 +979,35 @@ Adapting model behavior to market regimes.
 |------|--------|-------|----------|
 | regime-moe | impl | Various 2025 | Mixture of Experts with HMM gating |
 
-### Strategy (1 item, implemented)
+### Strategy (2 items, 1 implemented / 1 proposed)
 
 Standalone trading strategies beyond directional.
 
 | Item | Status | Paper | Key Idea |
 |------|--------|-------|----------|
 | mean-reversion-strategy | impl | -- | Bollinger-band Z-score mean-reversion with velocity filter |
+| regime-execution-tactics | **proposed** | Ang & Timmermann 2012 | HMM regime-gated entry/exit/sizing multipliers |
 
 ## Registry Status
 
-All 66 items are either implemented (65) or superseded (1: stacking-ensemble, replaced by CatBoostMetaStacker + RegimeMOEStacker + DirichletStacker). No remaining proposed items.
+Of 78 total items: 65 implemented, 12 proposed (P5), 1 superseded (stacking-ensemble, replaced by CatBoostMetaStacker + RegimeMOEStacker + DirichletStacker).
+
+The 12 P5 proposed items fill gaps in underrepresented categories (monitoring, portfolio, strategy, feature_selection) and add depth to execution, ensemble, feature_engineering, and risk.
 
 ## Academic References
 
-48+ unique papers underpin the registry. Key foundational works:
+58+ unique papers underpin the registry. Key foundational works:
 
 - **De Prado AFML**: Ch.2 (dollar bars), Ch.4 (sequential bootstrap, uniqueness), Ch.5 (frac diff), Ch.17 (CUSUM), Ch.18 (entropy)
 - **Kelly Sizing**: Meister 2024 (bounded Kelly), Baker & McHale 2013 (shrinkage), Black & Litterman 1992 (allocation), Sun & Zou 2025 (Wasserstein DRO)
 - **Calibration**: Kull et al. 2017 (beta calibration), Vovk & Petej 2014 (Venn-ABERS), Glickman 2013 (Glicko-2)
-- **Ensemble**: Lakshminarayanan 2017 (deep ensemble), Wolpert 1992 (stacking), Prokhorenkova 2018 (CatBoost)
-- **Execution**: Stoikov 2018 (microprice), De Prado 2018 (meta-labeling), Li et al. 2010 (LinUCB), Harris 2003 (adverse selection)
-- **Risk**: Easley et al. 2012 (VPIN), Taleb 1997 (gamma), McNeil & Frey 2000 (EVT)
-- **Microstructure**: Lehalle & Laruelle 2014 (propagator model, VPIN), Bacidore et al. 2003 (implementation shortfall)
+- **Ensemble**: Lakshminarayanan 2017 (deep ensemble), Wolpert 1992 (stacking), Prokhorenkova 2018 (CatBoost), Dai et al. 2019 (Transformer-XL), Caruana 1997 (multi-task)
+- **Execution**: Stoikov 2018 (microprice), De Prado 2018 (meta-labeling), Li et al. 2010 (LinUCB), Harris 2003 (adverse selection), Bertsimas & Lo 1998 (VWAP/TWAP)
+- **Risk**: Easley et al. 2012 (VPIN), Taleb 1997 (gamma), McNeil & Frey 2000 (EVT), McNeil et al. 2005 (tail dependence), Embrechts et al. 1997 (extremal events)
+- **Microstructure**: Lehalle & Laruelle 2014 (propagator model, VPIN), Bacidore et al. 2003 (implementation shortfall, slippage), Kyle 1985 (lambda), Amihud 2002 (illiquidity)
+- **Portfolio**: Grinold & Kahn 1999 (P&L attribution), DeMiguel et al. 2009 (rebalancing), Ang & Timmermann 2012 (regime changes)
 - **Risk/Drift**: Bifet & Gavalda 2007 (ADWIN), Various 2024 (EVT-GPD)
+- **Feature Selection**: Settles 2009 (active learning), Meinshausen & Bühlmann 2010 (stability selection)
 - **Validation**: Various 2024 (CPCV + PBO), Walsh & Joshi 2024 (Brier model selection)
 
 Paper notes are in `research/papers/<item-id>.md`.

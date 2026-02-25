@@ -1,0 +1,75 @@
+# Sibyl -- Crypto LIVE Trading: $100 bankroll
+# Usage: uv run sibyl run --config configs/live_crypto.toml --domain crypto --log-level INFO
+#
+# CAUTION: Real money. Review risk parameters before starting.
+
+paper_mode = false
+
+[risk]
+bankroll_cents = 10_000          # $100 real
+max_daily_loss_pct = 0.01        # $1 daily loss -> kill switch
+max_drawdown_pct = 0.03          # $3 max drawdown
+max_consecutive_errors = 5
+max_total_exposure_pct = 0.30    # $30 max exposed
+max_position_pct = 0.05          # $5 max per contract
+enforce_feature_health = false
+enforce_kill_switch = true
+enforce_position_limits = true
+enforce_vpin_gate = true
+vpin_bucket_volume = 50
+vpin_n_buckets = 50
+vpin_toxicity_threshold = 0.7
+vpin_scale_threshold = 0.5
+vpin_min_scale = 0.3
+
+[strategy.directional]
+enabled = true
+min_edge_cents = 10              # Higher than paper (8)
+max_contracts_per_signal = 5     # $5 max per trade
+kelly_fraction_cap = 0.10        # Lower than paper (0.15)
+use_meta_labeling = true
+min_meta_prob = 0.50             # Higher than paper (0.40)
+prediction_cache_seconds = 60
+cooldown_seconds = 60            # Longer than paper (30)
+group_kelly_cap = 0.08
+portfolio_kelly_cap = 0.15
+cross_group_correlation = 0.70
+stop_loss_cents = 5              # Tighter than paper (8)
+partial_exit_enabled = true
+partial_exit_edge_cents = 3
+dynamic_exit_enabled = true
+dynamic_exit_ramp_hours = 24.0
+use_wasserstein_kelly = true
+wasserstein_default_radius = 0.05
+wasserstein_min_radius = 0.01
+
+[strategy.mean_reversion]
+enabled = false                  # Disabled for initial go-live
+
+[monitoring]
+log_trades = true
+log_dir = "logs/trading_live"
+
+[domains.crypto]
+enabled = true
+model_dir = "models/crypto_v9"
+price_interval = "1h"
+
+[trader]
+mode = "live"
+poll_interval_seconds = 60.0     # Slower than paper (30s)
+auto_generate_contracts = false  # Real contracts only
+contract_refresh_interval_seconds = 3600.0
+checkpoint_path = "data/live_state.json"
+empty_cycle_warn_threshold = 20
+
+[monitor]
+enabled = true
+check_interval_seconds = 1800
+overrides_path = "data/monitor_overrides_live.json"
+experiment_log_path = "data/monitor_experiment_live.jsonl"
+min_edge_floor = 5
+min_edge_ceiling = 15
+kelly_cap_floor = 0.03
+kelly_cap_ceiling = 0.15
+cooldown_cycles = 3

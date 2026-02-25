@@ -2,20 +2,20 @@
 
 > Extracted from CLAUDE.md. Full implementation history by session.
 
-## Summary Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D9 + E1-E5 + F1-F4 + G1-G10 + H1-H8 + I1-I4 + J1)
+## Summary Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D9 + E1-E5 + F1-F4 + G1-G10 + H1-H8 + I1-I4 + J1 + K1)
 
-- 260 source files (250 Python + 7 R + 3 SQL) + 25 deploy files, ~73K LOC src, ~77K LOC tests
+- 260 source files (250 Python + 7 R + 3 SQL) + 26 deploy files, ~73K LOC src, ~77K LOC tests
 - 5213 unit tests + 50 integration tests (all passing, 50 deselected)
 - Integration tests excluded by default (`addopts`), opt-in via `uv run pytest -m integration`
 - ruff src/ tests/: 0 errors
 - 6 domains: NFL (19 DB tables + 1 view, XGBoost + 5-seed ensemble), Crypto (BS baseline + XGBoost + diverse ensemble (XGB+LGB+CB) + beta calibration + DirichletStacker + MetaLabeler + options-implied 3rd expert, parquet store, EWMA correlation tracker), Economics (rule-based, FRED), MLB (6 DB tables, XGBoost win/spread/total + beta calibration, ~80 features), NHL (5 DB tables, XGBoost win/puck_line/total + beta calibration, ~80+ features, 7 sub-extractors), Weather (bias-corrected GFS, normal CDF, Open-Meteo + NWS APIs)
-- Trained models: NFL v3 (418 features, 61.8% win acc, 0.661 AUC), Crypto v6 (36 features, 80.78% acc, 0.893 AUC) — production; Crypto v7 (44 features, 76.7% acc, 0.890 AUC), Crypto v8 (50 features, 74.77% acc, 0.872 AUC, PBO 0.762) — experimental
+- Trained models: NFL v3 (418 features, 61.8% win acc, 0.661 AUC), Crypto v6 (36 features, 80.78% acc, 0.893 AUC) — production; Crypto v7 (44 features, 76.7% acc, 0.890 AUC), Crypto v8 (50 features, 74.77% acc, 0.872 AUC, PBO 0.762), Crypto v9 (51 features, 77.47% acc, 0.879 AUC, PBO 0.800), Crypto v9_rmoe (51 features, 77.45% acc, 0.878 AUC, PBO 0.829) — experimental
 - Production infra: 13 systemd units, deploy hook, 3 bootstrap scripts (full + crypto-only + Debian), PG tuning
 - Strategy layer: domain-agnostic via DomainRegistry routing + domain context injection
 - Observability: signal metadata (JSONL), settlement-outcome pairing, calibration analysis (ECE), per-asset/daily P&L
 - Online learning wired: SettlementBus → PerModelTracker + refit triggers + CalibrationDriftDetector → DriftGate in RiskManager; PCA drift in FeatureHealthChecker; Venn-ABERS prediction intervals in all 4 XGBoost domain models; DirichletStacker for crypto ML+BS combination
 - Integrations: MLflow experiment tracking, DuckDB query engine, Prefect workflow orchestration (all optional)
-- Research registry: 66 ML enhancement items tracked (65 implemented, 1 superseded) across 4 priority phases and 13 categories, `sibyl research` CLI
+- Research registry: 78 ML enhancement items tracked (65 implemented, 12 proposed, 1 superseded) across 5 priority phases and 14 categories, `sibyl research` CLI
 
 ## Per-Session Changelog
 
@@ -117,6 +117,9 @@
 
 ### J-Series: Audit Fixes
 - J1: External audit — 3 fixes from 6-claim code review: (1) dynamic bankroll in Kelly sizing (`update_bankroll()` on TradingStrategy ABC, overrides in DirectionalStrategy/HybridStrategy, forwarding in SignalEnsembleStrategy, LiveTrader propagates equity at mark-to-market + on-fill), (2) cross-asset correlation propagation through `predict_full()` (one-liner: `result["cross_asset_correlation"] = context[...]`), (3) frequency-aware feature extraction (CryptoFeatureExtractor gains `interval` param + `_bars()` multiplier, all lookbacks scaled by bars-per-day, wired through trainer/model/plugin/backtest). 2 claims confirmed FALSE (regime blindness, bootstrap deadlock). (+18 tests)
+
+### K-Series: Training & Deployment
+- K1: v9 training + paper validation + P5 research — Crypto v9 trained (51 features, 77.47% acc, 0.879 AUC, PBO 0.800; flags: CUSUM+sample-uniqueness+denoise+tune), v9_rmoe variant (PBO 0.829), walk-forward backtest (0.919 AUC, consistent 80%+ accuracy across 48 monthly periods 2022-2026). Paper trading configs (paper_crypto_v9.toml, live_crypto.toml with $100 bankroll / conservative risk), systemd unit (sibyl-paper-crypto-v9.service), P5 research scoping (12 proposed items filling gaps in monitoring/portfolio/strategy/execution/ensemble/feature_selection/risk), registry 66→78.
 
 ## Implementation Detail Notes
 

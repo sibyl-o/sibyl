@@ -86,6 +86,7 @@ All bootstraps:
 | `sibyl-trader-debian.service` | notify | always-on | Main trading loop (Debian variant) |
 | `sibyl-paper-crypto.service` | notify | always-on | Crypto paper trading (v6 default) |
 | `sibyl-paper-crypto-v7.service` | notify | always-on | Crypto paper trading (v7 A/B experiment) |
+| `sibyl-paper-crypto-v9.service` | notify | always-on | Crypto paper trading (v9: CUSUM+uniqueness+denoise) |
 | `sibyl-monitor.service` | oneshot | timer-triggered | Paper trading monitor (collect→evaluate→execute) |
 | `sibyl-monitor.timer` | timer | `*:0/30` | Every 30 minutes (autonomous parameter tuning) |
 | `sibyl-train.service` | oneshot | timer-triggered | NFL model retraining |
