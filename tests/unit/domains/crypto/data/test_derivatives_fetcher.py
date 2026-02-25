@@ -88,13 +88,14 @@ class TestFundingRatesOKX:
 
 class TestOpenInterest:
     async def test_fetch_open_interest_okx(self, fetcher):
-        """OKX returns valid OI data."""
+        """OKX rubik endpoint returns array-format OI data."""
         mock_resp = MagicMock()
         mock_resp.raise_for_status = MagicMock()
+        # OKX rubik format: [ts_ms, oi_contracts, oi_coins, notional_value]
         mock_resp.json.return_value = {
             "data": [
-                {"oi": "50000.5", "ts": "1700000000000"},
-                {"oi": "52000.0", "ts": "1700086400000"},
+                ["1700000000000", "50000.5", "500.005", "25000250.0"],
+                ["1700014400000", "52000.0", "520.0", "26000000.0"],
             ],
         }
 

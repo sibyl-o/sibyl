@@ -80,11 +80,9 @@ class DerivativesFetcher:
         if inst_id is None:
             raise ValueError(f"Unknown asset: {asset!r}")
 
+        # OKX returns max 100 records per page (newest first).
+        # Omit date filters — 100 records ≈ 33 days, sufficient for features.
         params: dict[str, str] = {"instId": inst_id}
-        if start:
-            params["before"] = str(int(start.timestamp() * 1000))
-        if end:
-            params["after"] = str(int(end.timestamp() * 1000))
 
         resp = await self._okx.get(
             "/api/v5/public/funding-rate-history", params=params,
@@ -108,22 +106,22 @@ class DerivativesFetcher:
         if inst_id is None:
             raise ValueError(f"Unknown asset: {asset!r}")
 
-        params: dict[str, str] = {"instId": inst_id, "period": "1D"}
-        if start:
-            params["before"] = str(int(start.timestamp() * 1000))
-        if end:
-            params["after"] = str(int(end.timestamp() * 1000))
+        # OKX rubik endpoint: valid periods are 5m/15m/30m/1H/2H/4H (no 1D).
+        # Returns array rows: [ts, oi_contracts, oi_coins, notional_value].
+        # Max 100 records per page; 4H → ~16 days.  Omit date filters for latest.
+        params: dict[str, str] = {"instId": inst_id, "period": "4H"}
 
         resp = await self._okx.get(
-            "/api/v5/public/open-interest-history", params=params,
+            "/api/v5/rubik/stat/contracts/open-interest-history", params=params,
         )
         resp.raise_for_status()
         data = resp.json().get("data", [])
 
         bars: list[OpenInterestBar] = []
         for item in data:
-            ts = datetime.fromtimestamp(int(item["ts"]) / 1000, tz=UTC)
-            bars.append(OpenInterestBar(timestamp=ts, oi=float(item["oi"])))
+            # item is [ts_ms, oi_contracts, oi_coins, notional_value]
+            ts = datetime.fromtimestamp(int(item[0]) / 1000, tz=UTC)
+            bars.append(OpenInterestBar(timestamp=ts, oi=float(item[1])))
 
         bars.sort(key=lambda b: b.timestamp)
         logger.info("OKX: fetched %d OI bars for %s", len(bars), asset)
