@@ -54,7 +54,7 @@
   "data-quality-monitoring": {
     "title": "Automated Data Quality Monitoring Pipeline",
     "category": "monitoring",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 5,
     "effort": "low",
     "ev_impact": "significant",
@@ -76,14 +76,14 @@
     "notes_file": null,
     "proposed_at": "2026-02-25T00:00:00+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-02-25",
+    "implemented_in_session": "L2",
     "benchmark": null
   },
   "live-pnl-attribution": {
     "title": "Live P&L Attribution",
     "category": "monitoring",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 5,
     "effort": "medium",
     "ev_impact": "significant",
@@ -123,8 +123,8 @@
     "notes_file": null,
     "proposed_at": "2026-02-24T00:00:00+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-02-25",
+    "implemented_in_session": "L2",
     "benchmark": null
   }
 }
