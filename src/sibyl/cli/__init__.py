@@ -2641,15 +2641,25 @@ def research_list(
     status: str | None = typer.Option(None, help="Filter by status"),
     category: str | None = typer.Option(None, help="Filter by category"),
     domain: str | None = typer.Option(None, help="Filter by domain"),
-    priority: int | None = typer.Option(None, help="Filter by priority (1-4)"),
+    priority: int | None = typer.Option(None, help="Filter by priority (1-5)"),
+    phase: str | None = typer.Option(None, "--phase", help="Filter by phase (p1_p4, p5)"),
 ) -> None:
     """List all research items."""
     from sibyl.research.registry import ResearchRegistry
+
+    # Translate phase shorthand to priority filter
+    if phase and priority is None:
+        if phase == "p5":
+            priority = 5
 
     registry = ResearchRegistry()
     entries = registry.list_items(
         status=status, category=category, domain=domain, priority=priority,
     )
+
+    # Post-filter for p1_p4 (priorities 1-4)
+    if phase == "p1_p4":
+        entries = [e for e in entries if e.priority <= 4]
 
     if not entries:
         console.print("[yellow]No research items found.[/]")
@@ -2780,6 +2790,7 @@ def research_roadmap() -> None:
         2: "Calibration Upgrade",
         3: "Stacking & Regime Detection",
         4: "Advanced",
+        5: "Deep Learning, Microstructure & LLM Signals",
     }
 
     status_icons = {
@@ -2787,6 +2798,7 @@ def research_roadmap() -> None:
         "evaluating": "[yellow]\u25d4[/]",
         "implementing": "[blue]\u25d1[/]",
         "implemented": "[green]\u25cf[/]",
+        "superseded": "[dim strikethrough]\u25cf[/]",
     }
 
     for priority, items in roadmap.items():
@@ -2854,6 +2866,35 @@ def research_benchmark(
     console.print(f"[green]Benchmark recorded for {item_id}:[/]")
     for k, v in benchmark.items():
         console.print(f"  {k}: {v}")
+
+
+@research_app.command("categories")
+def research_categories() -> None:
+    """Show category summary with item counts by status."""
+    from sibyl.research.registry import ResearchRegistry
+
+    registry = ResearchRegistry()
+    stats = registry.get_category_stats()
+
+    if not stats:
+        console.print("[yellow]No research items found.[/]")
+        return
+
+    table = Table(title="Research Categories")
+    table.add_column("Category", style="cyan")
+    table.add_column("Total", justify="right")
+    table.add_column("Implemented", justify="right", style="green")
+    table.add_column("Proposed", justify="right", style="dim")
+    table.add_column("Other", justify="right")
+
+    for cat, counts in stats.items():
+        total = sum(counts.values())
+        impl = counts.get("implemented", 0)
+        prop = counts.get("proposed", 0)
+        other = total - impl - prop
+        table.add_row(cat, str(total), str(impl), str(prop), str(other) if other else "")
+
+    console.print(table)
 
 
 # ---------------------------------------------------------------------------

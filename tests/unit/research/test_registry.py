@@ -719,6 +719,25 @@ class TestRealRegistry:
             for blocked in item.blocks:
                 assert blocked in all_ids, f"{item.item_id} blocks unknown '{blocked}'"
 
+    def test_production_registry_index_categories_match(self):
+        """Verify index.json categories match actual category files."""
+        research_dir = Path("research")
+        if not (research_dir / "index.json").exists():
+            pytest.skip("research/index.json not found")
+        index = json.loads((research_dir / "index.json").read_text())
+        for cat_name, cat_file in index["categories"].items():
+            cat_path = research_dir / "categories" / cat_file
+            assert cat_path.exists(), f"Category file missing: {cat_path}"
+
+    def test_production_registry_has_p5_categories(self):
+        """Verify P5 category files exist."""
+        research_dir = Path("research")
+        if not (research_dir / "index.json").exists():
+            pytest.skip("research/index.json not found")
+        index = json.loads((research_dir / "index.json").read_text())
+        for cat in ("deep_learning", "microstructure", "llm_signals"):
+            assert cat in index["categories"], f"Missing P5 category: {cat}"
+
 
 # ---------------------------------------------------------------------------
 # CLI tests
@@ -846,3 +865,22 @@ class TestCLI:
         runner = CliRunner()
         result = runner.invoke(app, ["research", "benchmark", "deep-ensemble", "bad_format"])
         assert result.exit_code == 1
+
+    def test_research_list_phase_filter(self):
+        from typer.testing import CliRunner
+
+        from sibyl.cli import app
+
+        runner = CliRunner()
+        result = runner.invoke(app, ["research", "list", "--phase", "p1_p4"])
+        assert result.exit_code == 0
+
+    def test_research_categories(self):
+        from typer.testing import CliRunner
+
+        from sibyl.cli import app
+
+        runner = CliRunner()
+        result = runner.invoke(app, ["research", "categories"])
+        assert result.exit_code == 0
+        assert "calibration" in result.output.lower()
