@@ -176,7 +176,7 @@ Cost is deducted from edge before sizing: `effective_edge = edge - cost_model.pe
 
 | File | Purpose |
 |------|---------|
-| `strategy.py` | `TradingStrategy` ABC, `StrategyConfig`, lifecycle hooks |
+| `strategy.py` | `TradingStrategy` ABC, `StrategyConfig`, lifecycle hooks, `update_bankroll()` for dynamic Kelly sizing |
 | `signal.py` | `Signal` dataclass: contract_id, side, quantity, price, edge, model_prob, metadata |
 | `directional.py` | `DirectionalStrategy`: domain-agnostic edge trading via DomainRegistry |
 | `market_maker.py` | `MarketMaker`: two-sided quoting with inventory management |

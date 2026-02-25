@@ -4,7 +4,7 @@
 
 ## Strategy Hierarchy
 
-- `TradingStrategy` (ABC) → `DirectionalStrategy`, `MarketMaker`, `HybridStrategy`, `ArbitrageStrategy`, `StatArbStrategy`, `CrossExchangeArbStrategy`, `LongshotFaderStrategy`, `MeanReversionStrategy`, `IntraMarketMicroArbStrategy`
+- `TradingStrategy` (ABC) → `DirectionalStrategy`, `MarketMaker`, `HybridStrategy`, `ArbitrageStrategy`, `StatArbStrategy`, `CrossExchangeArbStrategy`, `LongshotFaderStrategy`, `MeanReversionStrategy`, `IntraMarketMicroArbStrategy`; `update_bankroll(equity_cents)` method for dynamic Kelly sizing (LiveTrader propagates equity on mark-to-market + fill)
 - `SignalEnsembleStrategy` — multi-strategy voting wrapper: wraps N child strategies, runs in parallel, combines via confidence-weighted majority vote, agreement filtering as alpha source
 - `EnsembleConfig` — min_agreement (strict majority), combination_method (confidence/equal weighted), require_unanimous_edge
 - `ThompsonStrategySelector` — multi-armed bandit strategy switching via Beta posteriors, SettlementBus subscriber, save/load JSON state

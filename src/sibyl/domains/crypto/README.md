@@ -44,7 +44,9 @@ Contract ──▶ CryptoFeatureExtractor (88 features)
              (P(trade profitable))
 ```
 
-## Feature Extractor (93 features, 17+ groups)
+## Feature Extractor (93 features, 17+ groups, frequency-aware)
+
+The extractor accepts an `interval` parameter (`"1h"`, `"4h"`, `"1d"`) and scales all lookback windows via `_bars()` so feature semantics remain consistent across bar frequencies (e.g., `ret_7d` always represents 7 calendar days of return regardless of interval).
 
 | Group | Count | Features |
 |-------|-------|----------|
