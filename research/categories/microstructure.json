@@ -38,7 +38,7 @@
   "kyle-lambda": {
     "title": "Kyle's Lambda Price Impact Regression",
     "category": "microstructure",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 5,
     "effort": "low",
     "ev_impact": "moderate",
@@ -67,8 +67,8 @@
     "notes_file": null,
     "proposed_at": "2026-02-25T00:00:00+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-02-25",
+    "implemented_in_session": "L1",
     "benchmark": null
   },
   "pin-model": {
@@ -328,7 +328,7 @@
   "amihud-illiquidity": {
     "title": "Amihud Illiquidity Ratio Feature",
     "category": "microstructure",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 5,
     "effort": "low",
     "ev_impact": "moderate",
@@ -357,14 +357,14 @@
     "notes_file": null,
     "proposed_at": "2026-02-25T00:00:00+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-02-25",
+    "implemented_in_session": "L1",
     "benchmark": null
   },
   "roll-spread": {
     "title": "Roll's Implied Bid-Ask Spread",
     "category": "microstructure",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 5,
     "effort": "low",
     "ev_impact": "moderate",
@@ -395,8 +395,8 @@
     "notes_file": null,
     "proposed_at": "2026-02-25T00:00:00+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-02-25",
+    "implemented_in_session": "L1",
     "benchmark": null
   },
   "vpin-v2": {
