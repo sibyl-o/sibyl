@@ -66,7 +66,7 @@ class TestExtract:
         assert set(features.keys()) == set(expected_names)
 
     def test_feature_count(self, extractor):
-        assert len(extractor.feature_names()) == 93
+        assert len(extractor.feature_names()) == 97
 
     def test_insufficient_data_returns_nan(self, extractor):
         prices = _make_prices(1)
@@ -838,6 +838,9 @@ class TestBackwardCompat:
             "vol_surface_atm_level", "vol_surface_skew",
             "vol_surface_curvature", "vol_surface_min_variance_moneyness",
             "vol_surface_smile_width",
+            # Liquidity (Amihud + Roll)
+            "amihud_illiquidity_20d", "amihud_illiquidity_60d",
+            "roll_spread_20d", "roll_spread_60d",
         }
         assert supplementary == expected_supplementary
 

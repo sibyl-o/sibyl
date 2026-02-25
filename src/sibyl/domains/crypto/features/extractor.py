@@ -1,6 +1,6 @@
 """Crypto feature extractor for ML model training.
 
-Computes ~88 features from OHLCV + supplementary data for a given point in time.
+Computes ~97 features from OHLCV + supplementary data for a given point in time.
 
 Feature groups:
     - Momentum (8): returns at 1h, 4h, 1d, 3d, 7d, 14d, 30d, 90d
@@ -79,6 +79,12 @@ class CryptoFeatureExtractor:
         """
         self._interval = interval
         self._bpd = _BARS_PER_DAY.get(interval, 1)
+
+        from sibyl.domains.crypto.features.liquidity_features import (
+            LiquidityFeatureExtractor,
+        )
+
+        self._liquidity_extractor = LiquidityFeatureExtractor(interval=interval)
 
     def _bars(self, days: int) -> int:
         """Convert a day-count lookback to bar-count for the configured interval."""
@@ -232,6 +238,9 @@ class CryptoFeatureExtractor:
         # --- CUSUM structural break features (5) ---
         features.update(self._cusum_features(close))
 
+        # --- Liquidity features (4) ---
+        features.update(self._liquidity_features(close, volume))
+
         return features
 
     def feature_names(self) -> list[str]:
@@ -277,6 +286,9 @@ class CryptoFeatureExtractor:
             "vol_surface_atm_level", "vol_surface_skew",
             "vol_surface_curvature", "vol_surface_min_variance_moneyness",
             "vol_surface_smile_width",
+            # Liquidity features depend on volume quality
+            "amihud_illiquidity_20d", "amihud_illiquidity_60d",
+            "roll_spread_20d", "roll_spread_60d",
         }
         return [n for n in self.feature_names() if n not in supplementary]
 
@@ -342,6 +354,9 @@ class CryptoFeatureExtractor:
             # CUSUM structural break
             "cusum_pos", "cusum_neg", "cusum_break_count",
             "cusum_time_since_break_pct", "cusum_max_stat",
+            # Liquidity (Amihud + Roll)
+            "amihud_illiquidity_20d", "amihud_illiquidity_60d",
+            "roll_spread_20d", "roll_spread_60d",
         ]
         return {n: float("nan") for n in names}
 
@@ -1605,3 +1620,14 @@ class CryptoFeatureExtractor:
         features["cusum_max_stat"] = max_stat
 
         return features
+
+    def _liquidity_features(
+        self, close: np.ndarray, volume: np.ndarray,
+    ) -> dict[str, float]:
+        """Amihud illiquidity and Roll spread features.
+
+        Delegates to LiquidityFeatureExtractor, which computes:
+        - amihud_illiquidity_20d / 60d: price impact per unit volume
+        - roll_spread_20d / 60d: effective bid-ask spread from return autocov
+        """
+        return self._liquidity_extractor.extract(close, volume)
