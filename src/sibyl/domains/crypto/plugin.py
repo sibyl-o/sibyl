@@ -44,7 +44,10 @@ class CryptoDomainPlugin(DomainPlugin):
     def get_model(self) -> PredictionModel:
         if self._model is None:
             from sibyl.domains.crypto.model import CryptoPredictionModel
-            self._model = CryptoPredictionModel(model_dir=self._model_dir)
+            interval = self._config.get("price_interval", "1d")
+            self._model = CryptoPredictionModel(
+                model_dir=self._model_dir, interval=interval,
+            )
         return self._model
 
     def get_parser(self) -> ContractParser:

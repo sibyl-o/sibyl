@@ -335,6 +335,7 @@ class LiveTrader:
             equity = self._pnl_tracker.total_equity_cents
             self._risk_manager.update_equity(equity)
             self._risk_manager.update_bankroll(equity)
+            self._strategy.update_bankroll(equity)
             if self._drawdown_monitor:
                 self._drawdown_monitor.record_equity(equity)
 
@@ -508,6 +509,7 @@ class LiveTrader:
         equity = self._pnl_tracker.total_equity_cents
         ks_event = self._risk_manager.update_equity(equity)
         self._risk_manager.update_bankroll(equity)
+        self._strategy.update_bankroll(equity)
 
         # Update drawdown monitor
         if self._drawdown_monitor:

@@ -127,6 +127,9 @@ class HybridStrategy(TradingStrategy):
         # Context for models
         self._context: dict[str, Any] = {}
 
+        # Live bankroll: updated by LiveTrader after each equity snapshot.
+        self._live_bankroll_cents: int = cfg.bankroll_cents
+
         # Stats
         self._stats = {
             "directional_signals": 0,
@@ -160,6 +163,11 @@ class HybridStrategy(TradingStrategy):
     def set_week(self, season: int, week: int) -> None:
         """Set the current season/week. Convenience for NFL compatibility."""
         self.set_context(season=season, week=week)
+
+    def update_bankroll(self, equity_cents: int) -> None:
+        """Update live bankroll for Kelly sizing from current equity."""
+        if equity_cents > 0:
+            self._live_bankroll_cents = equity_cents
 
     # ------------------------------------------------------------------
     # Strategy interface
@@ -500,7 +508,7 @@ class HybridStrategy(TradingStrategy):
             elif meta_prob < 0.6:
                 kelly_capped *= (meta_prob - 0.4) / 0.2
 
-        bankroll_dollars = self._config.bankroll_cents / 100.0
+        bankroll_dollars = self._live_bankroll_cents / 100.0
         quantity = int(kelly_capped * bankroll_dollars / c)
 
         return min(max(0, quantity), self._config.max_directional_contracts)

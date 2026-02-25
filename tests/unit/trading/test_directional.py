@@ -2868,3 +2868,92 @@ class TestGroupKellySeeding:
             model_prob=0.80, price_cents=50, meta_prob=1.0, group="BTC",
         )
         assert qty < qty_full
+
+
+class TestUpdateBankroll:
+    """Tests for dynamic bankroll propagation from LiveTrader."""
+
+    def test_update_bankroll_changes_sizing(self):
+        """Kelly sizing should use updated bankroll, not initial config value."""
+        config = DirectionalConfig(
+            bankroll_cents=10_000,
+            kelly_fraction_cap=0.25,
+            max_contracts_per_signal=1000,
+            use_meta_labeling=False,
+        )
+        strat = DirectionalStrategy(config=config)
+
+        qty_before = strat._compute_quantity(
+            model_prob=0.70, price_cents=55, meta_prob=1.0,
+        )
+
+        # Simulate account growing to $200
+        strat.update_bankroll(20_000)
+        qty_after = strat._compute_quantity(
+            model_prob=0.70, price_cents=55, meta_prob=1.0,
+        )
+
+        # Doubled bankroll should roughly double quantity
+        assert qty_after > qty_before
+        # Original config unchanged
+        assert strat._config.bankroll_cents == 10_000
+
+    def test_update_bankroll_ignores_zero(self):
+        """Zero equity should not update bankroll (guard against bad data)."""
+        config = DirectionalConfig(bankroll_cents=100_000)
+        strat = DirectionalStrategy(config=config)
+        strat.update_bankroll(0)
+        assert strat._live_bankroll_cents == 100_000
+
+    def test_update_bankroll_ignores_negative(self):
+        """Negative equity should not update bankroll."""
+        config = DirectionalConfig(bankroll_cents=100_000)
+        strat = DirectionalStrategy(config=config)
+        strat.update_bankroll(-5000)
+        assert strat._live_bankroll_cents == 100_000
+
+    @pytest.mark.asyncio
+    async def test_on_cycle_start_uses_live_bankroll(self):
+        """Position seeding in on_cycle_start should use live bankroll."""
+        config = DirectionalConfig(
+            bankroll_cents=100_000,
+            kelly_fraction_cap=0.25,
+            group_kelly_cap=0.15,
+            use_meta_labeling=False,
+        )
+        strat = DirectionalStrategy(config=config)
+
+        # Update bankroll to $2,000
+        strat.update_bankroll(200_000)
+
+        from sibyl.markets.base import Position, Side
+
+        pos = Position(
+            contract_id="BTC-TEST",
+            side=Side.YES,
+            quantity=10,
+            avg_entry_cents=50,
+        )
+        # Patch _get_correlation_group to return a group
+        strat._get_correlation_group = lambda cid: "BTC"  # type: ignore[assignment]
+        await strat.on_cycle_start(positions=[pos])
+
+        # Seeded fraction = (10 * 50) / 200_000 = 0.0025
+        assert abs(strat._group_kelly_used.get("BTC", 0) - 0.0025) < 0.001
+
+    def test_base_strategy_update_bankroll_noop(self):
+        """Base TradingStrategy.update_bankroll() should be a no-op."""
+        from sibyl.trading.strategy import TradingStrategy
+
+        class DummyStrategy(TradingStrategy):
+            @property
+            def name(self) -> str:
+                return "dummy"
+
+            async def on_market_data(self, contract_id, market_data,
+                                     orderbook=None, positions=None):
+                return []
+
+        strat = DummyStrategy()
+        # Should not raise
+        strat.update_bankroll(200_000)

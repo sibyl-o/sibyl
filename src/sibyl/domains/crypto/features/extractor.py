@@ -35,7 +35,8 @@ Feature groups:
                        smile width — from Gatheral SVI fit to options chain
 
 Usage:
-    extractor = CryptoFeatureExtractor()
+    extractor = CryptoFeatureExtractor(interval="1d")  # daily bars (default)
+    extractor = CryptoFeatureExtractor(interval="1h")  # hourly bars
     features = extractor.extract(price_df, metadata, as_of)
 """
 
@@ -61,8 +62,27 @@ def _ensure_ts(dt: datetime, series: pd.Series) -> pd.Timestamp:
     return ts
 
 
+_BARS_PER_DAY = {"1h": 24, "4h": 6, "1d": 1}
+
+
 class CryptoFeatureExtractor:
     """Extract features from crypto OHLCV data for ML prediction."""
+
+    def __init__(self, *, interval: str = "1d") -> None:
+        """Initialize extractor with bar frequency.
+
+        Args:
+            interval: OHLCV bar interval ("1h", "4h", "1d").
+                Lookback windows are scaled so that feature semantics remain
+                consistent regardless of bar frequency (e.g., ``ret_7d`` always
+                represents 7 calendar days of return).
+        """
+        self._interval = interval
+        self._bpd = _BARS_PER_DAY.get(interval, 1)
+
+    def _bars(self, days: int) -> int:
+        """Convert a day-count lookback to bar-count for the configured interval."""
+        return max(1, days * self._bpd)
 
     def extract(
         self,
@@ -333,13 +353,15 @@ class CryptoFeatureExtractor:
         current = close[-1]
         features: dict[str, float] = {}
 
-        # Map feature name to approximate bar count (assuming daily bars)
-        lookbacks = {
+        # Map feature name to day-count; _bars() scales to bar-count
+        # for the configured interval (e.g., 7 days → 168 bars at 1h).
+        lookbacks_days = {
             "ret_1h": 1, "ret_4h": 1, "ret_1d": 1, "ret_3d": 3,
             "ret_7d": 7, "ret_14d": 14, "ret_30d": 30, "ret_90d": 90,
         }
 
-        for name, bars in lookbacks.items():
+        for name, days in lookbacks_days.items():
+            bars = self._bars(days)
             if n > bars and close[-1 - bars] > 0:
                 features[name] = math.log(current / close[-1 - bars])
             else:
@@ -354,25 +376,29 @@ class CryptoFeatureExtractor:
         features: dict[str, float] = {}
         log_returns = np.diff(np.log(close))
 
-        for name, window in [("vol_1d", 1), ("vol_7d", 7), ("vol_30d", 30), ("vol_90d", 90)]:
+        for name, days in [("vol_1d", 1), ("vol_7d", 7), ("vol_30d", 30), ("vol_90d", 90)]:
+            window = self._bars(days)
             if len(log_returns) >= window:
                 features[name] = float(np.std(log_returns[-window:]))
             else:
                 features[name] = float("nan")
 
         # Vol-of-vol: std of rolling 7-day vol
-        if len(log_returns) >= 30:
+        b7 = self._bars(7)
+        b30 = self._bars(30)
+        if len(log_returns) >= b30:
             rolling_vols = [
-                np.std(log_returns[i : i + 7])
-                for i in range(len(log_returns) - 30, len(log_returns) - 7 + 1)
+                np.std(log_returns[i : i + b7])
+                for i in range(len(log_returns) - b30, len(log_returns) - b7 + 1)
             ]
             features["vol_of_vol"] = float(np.std(rolling_vols)) if rolling_vols else float("nan")
         else:
             features["vol_of_vol"] = float("nan")
 
         # Parkinson volatility (uses high/low range)
-        if len(high) >= 7:
-            hl_ratio = np.log(high[-7:] / np.maximum(low[-7:], 1e-10))
+        b7_p = self._bars(7)
+        if len(high) >= b7_p:
+            hl_ratio = np.log(high[-b7_p:] / np.maximum(low[-b7_p:], 1e-10))
             features["parkinson_vol"] = float(
                 np.sqrt(np.mean(hl_ratio**2) / (4 * math.log(2)))
             )
@@ -385,11 +411,14 @@ class CryptoFeatureExtractor:
         """Volume ratios and trends."""
         features: dict[str, float] = {}
         n = len(volume)
+        b7 = self._bars(7)
+        b30 = self._bars(30)
+        b90 = self._bars(90)
 
         # Volume ratio: recent / average
         if n >= 1:
-            avg_7 = np.mean(volume[-7:]) if n >= 7 else np.mean(volume)
-            avg_30 = np.mean(volume[-30:]) if n >= 30 else np.mean(volume)
+            avg_7 = np.mean(volume[-b7:]) if n >= b7 else np.mean(volume)
+            avg_30 = np.mean(volume[-b30:]) if n >= b30 else np.mean(volume)
             current_vol = volume[-1]
 
             features["vol_ratio_1d"] = (
@@ -400,9 +429,9 @@ class CryptoFeatureExtractor:
             )
 
             # Volume trend: slope of last 7 days
-            if n >= 7:
-                x = np.arange(7, dtype=float)
-                y = volume[-7:]
+            if n >= b7:
+                x = np.arange(b7, dtype=float)
+                y = volume[-b7:]
                 if np.std(y) > 0:
                     features["vol_trend"] = float(np.corrcoef(x, y)[0, 1])
                 else:
@@ -411,7 +440,7 @@ class CryptoFeatureExtractor:
                 features["vol_trend"] = float("nan")
 
             # Relative volume (current vs 90d avg)
-            avg_90 = np.mean(volume[-90:]) if n >= 90 else np.mean(volume)
+            avg_90 = np.mean(volume[-b90:]) if n >= b90 else np.mean(volume)
             features["relative_volume"] = (
                 float(current_vol / avg_90) if avg_90 > 0 else float("nan")
             )
@@ -477,10 +506,11 @@ class CryptoFeatureExtractor:
         """RSI, trend strength, drawdown from ATH."""
         features: dict[str, float] = {}
         n = len(close)
+        b14 = self._bars(14)
 
-        # RSI(14)
-        if n >= 15:
-            deltas = np.diff(close[-15:])
+        # RSI(14 days)
+        if n >= b14 + 1:
+            deltas = np.diff(close[-(b14 + 1):])
             gains = np.maximum(deltas, 0)
             losses = np.maximum(-deltas, 0)
             avg_gain = np.mean(gains)
@@ -493,10 +523,11 @@ class CryptoFeatureExtractor:
         else:
             features["rsi_14"] = float("nan")
 
-        # Trend strength: R² of linear regression on last 30 bars
-        if n >= 30:
-            x = np.arange(30, dtype=float)
-            y = close[-30:]
+        # Trend strength: R² of linear regression on last 30 days
+        b30 = self._bars(30)
+        if n >= b30:
+            x = np.arange(b30, dtype=float)
+            y = close[-b30:]
             corr = np.corrcoef(x, y)[0, 1]
             features["trend_strength"] = float(corr**2)
         else:
@@ -746,9 +777,10 @@ class CryptoFeatureExtractor:
             else:
                 features["ibs"] = 0.5  # No range → neutral
 
-        # Return skewness: rolling 20-bar skewness
-        if n >= 21:
-            log_returns = np.diff(np.log(close[-21:]))  # 20 returns from 21 prices
+        # Return skewness: rolling 20-day skewness
+        b20 = self._bars(20)
+        if n >= b20 + 1:
+            log_returns = np.diff(np.log(close[-(b20 + 1):]))
             mean_r = np.mean(log_returns)
             std_r = np.std(log_returns)
             if std_r > 1e-10:
@@ -756,14 +788,16 @@ class CryptoFeatureExtractor:
                     np.mean(((log_returns - mean_r) / std_r) ** 3)
                 )
 
-        # SMA cross: SMA(50) vs SMA(200) — binary trend regime
-        if n >= 200:
-            sma_50 = float(np.mean(close[-50:]))
-            sma_200 = float(np.mean(close[-200:]))
+        # SMA cross: SMA(50d) vs SMA(200d) — binary trend regime
+        b50 = self._bars(50)
+        b200 = self._bars(200)
+        if n >= b200:
+            sma_50 = float(np.mean(close[-b50:]))
+            sma_200 = float(np.mean(close[-b200:]))
             features["sma_cross"] = 1.0 if sma_50 > sma_200 else 0.0
-        elif n >= 50:
-            # Fallback: compare SMA(50) to full-history SMA if < 200 bars
-            sma_50 = float(np.mean(close[-50:]))
+        elif n >= b50:
+            # Fallback: compare SMA(50d) to full-history SMA if < 200d bars
+            sma_50 = float(np.mean(close[-b50:]))
             sma_all = float(np.mean(close))
             features["sma_cross"] = 1.0 if sma_50 > sma_all else 0.0
 
@@ -807,11 +841,15 @@ class CryptoFeatureExtractor:
 
         # Z-score requires trailing VRP distribution from rolling realized vol
         log_returns = np.diff(np.log(close))
-        if len(log_returns) >= 35:
+        b30 = self._bars(30)
+        b5 = self._bars(5)
+        b60 = self._bars(60)
+        min_vrp_bars = b30 + b5
+        if len(log_returns) >= min_vrp_bars:
             # Compute rolling 30d realized vol for the last 30 windows
             trailing_rvs = []
-            for i in range(max(0, len(log_returns) - 60), len(log_returns) - 29):
-                trailing_rvs.append(float(np.std(log_returns[i : i + 30])))
+            for i in range(max(0, len(log_returns) - b60), len(log_returns) - b30 + 1):
+                trailing_rvs.append(float(np.std(log_returns[i : i + b30])))
 
             if len(trailing_rvs) >= 5:
                 # VRP series: use current IV against each trailing RV
@@ -822,8 +860,8 @@ class CryptoFeatureExtractor:
                     features["vrp_zscore"] = (vrp_ratio - vrp_mean) / vrp_std
 
         # VRP momentum: compare current VRP ratio to 5d-ago VRP ratio
-        if len(log_returns) >= 35:
-            rv_5d_ago = float(np.std(log_returns[-(30 + 5) : -5])) if len(log_returns) >= 35 else 0
+        if len(log_returns) >= min_vrp_bars:
+            rv_5d_ago = float(np.std(log_returns[-(b30 + b5) : -b5])) if len(log_returns) >= min_vrp_bars else 0
             if rv_5d_ago > 0:
                 vrp_5d_ago = implied_vol / rv_5d_ago
                 features["vrp_momentum"] = vrp_ratio - vrp_5d_ago
@@ -888,8 +926,8 @@ class CryptoFeatureExtractor:
             features["btc_eth_spread"] = ret_self - ret_cross
 
         # Z-score of spread over last 30 days
-        lookback = min(30, len(close) - 1, len(ca_close) - 1)
-        if lookback >= 7:
+        lookback = min(self._bars(30), len(close) - 1, len(ca_close) - 1)
+        if lookback >= self._bars(7):
             spreads = []
             for i in range(1, lookback + 1):
                 idx = -i
@@ -955,8 +993,8 @@ class CryptoFeatureExtractor:
             if atr > 0:
                 features["pivot_distance"] = (current_price - pivot) / atr
 
-        # Donchian position: where current price sits in N-day range [0, 1]
-        donchian_n = min(20, n)
+        # Donchian position: where current price sits in 20-day range [0, 1]
+        donchian_n = min(self._bars(20), n)
         if donchian_n >= 2:
             n_high = float(np.max(high[-donchian_n:]))
             n_low = float(np.min(low[-donchian_n:]))
@@ -983,18 +1021,20 @@ class CryptoFeatureExtractor:
         }
 
         n = len(close)
-        if n < 8:
+        b7 = self._bars(7)
+        b30 = self._bars(30)
+        if n < b7 + 1:
             return features
 
         # Mean-reversion score: negative of 7d return (positive = oversold)
-        if close[-8] > 0:
-            ret_7d = math.log(close[-1] / close[-8])
+        if close[-(b7 + 1)] > 0:
+            ret_7d = math.log(close[-1] / close[-(b7 + 1)])
             mean_rev_score = -ret_7d
         else:
             return features
 
         # Volume spike: current volume / 30d average volume - 1 (0 = average)
-        avg_vol_30 = float(np.mean(volume[-30:])) if n >= 30 else float(np.mean(volume))
+        avg_vol_30 = float(np.mean(volume[-b30:])) if n >= b30 else float(np.mean(volume))
         vol_spike = (float(volume[-1]) / avg_vol_30 - 1.0) if avg_vol_30 > 0 else 0.0
 
         # OI growth (from derivatives data)

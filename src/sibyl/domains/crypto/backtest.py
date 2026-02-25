@@ -147,7 +147,7 @@ class CryptoBacktester:
     ) -> None:
         self._store = CryptoDataStore(data_dir)
         self._interval = interval
-        self._extractor = CryptoFeatureExtractor()
+        self._extractor = CryptoFeatureExtractor(interval=interval)
 
     def run(
         self,

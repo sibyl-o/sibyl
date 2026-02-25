@@ -300,6 +300,10 @@ class DirectionalStrategy(TradingStrategy):
                 ema_alpha=cfg.lascal_ema_alpha,
             ))
 
+        # Live bankroll: updated by LiveTrader after each equity snapshot.
+        # Defaults to config value; overwritten by update_bankroll().
+        self._live_bankroll_cents: int = cfg.bankroll_cents
+
         # Sentiment filter (G9): fetch once per cycle, cache snapshot
         self._sentiment_fetcher: Any | None = None
         self._sentiment_cache: dict[str, Any] = {}  # asset → SentimentSnapshot
@@ -357,6 +361,11 @@ class DirectionalStrategy(TradingStrategy):
         """
         self.set_context(season=season, week=week)
 
+    def update_bankroll(self, equity_cents: int) -> None:
+        """Update live bankroll for Kelly sizing from current equity."""
+        if equity_cents > 0:
+            self._live_bankroll_cents = equity_cents
+
     async def on_cycle_start(self, positions: list[Position] | None = None) -> None:
         """Reset per-cycle correlation allocation and sentiment cache.
 
@@ -369,7 +378,7 @@ class DirectionalStrategy(TradingStrategy):
         self._sentiment_cache.clear()
         # Seed from existing positions
         if positions:
-            bankroll = self._config.bankroll_cents or 100_000
+            bankroll = self._live_bankroll_cents or 100_000
             for pos in positions:
                 group = self._get_correlation_group(pos.contract_id)
                 if group is not None:
@@ -1628,11 +1637,11 @@ class DirectionalStrategy(TradingStrategy):
             kelly_capped *= vol_scalar
 
         # Scale bankroll by domain weight from BL allocator
-        effective_bankroll_cents = self._config.bankroll_cents
+        effective_bankroll_cents = self._live_bankroll_cents
         if self._allocator is not None and group is not None:
             domain_weight = self._allocator.get_domain_weight(group)
             effective_bankroll_cents = round(
-                self._config.bankroll_cents * domain_weight,
+                self._live_bankroll_cents * domain_weight,
             )
 
         bankroll_dollars = effective_bankroll_cents / 100.0

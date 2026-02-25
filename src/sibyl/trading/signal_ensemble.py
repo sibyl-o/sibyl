@@ -197,6 +197,11 @@ class SignalEnsembleStrategy(TradingStrategy):
             await strat.on_stop()
         await super().on_stop()
 
+    def update_bankroll(self, equity_cents: int) -> None:
+        """Forward bankroll update to all child strategies."""
+        for strat in self._strategies:
+            strat.update_bankroll(equity_cents)
+
     async def on_cycle_start(self, positions: list[Position] | None = None) -> None:
         """Delegate cycle start to all child strategies."""
         for strat in self._strategies:

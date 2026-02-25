@@ -1014,3 +1014,62 @@ class TestCUSUMFeatures:
                       "cusum_time_since_break_pct", "cusum_max_stat"]:
             assert feat in empty
             assert math.isnan(empty[feat])
+
+
+class TestFrequencyAwareExtraction:
+    """Tests for interval-aware lookback scaling."""
+
+    def test_default_interval_is_daily(self):
+        ext = CryptoFeatureExtractor()
+        assert ext._interval == "1d"
+        assert ext._bpd == 1
+
+    def test_hourly_interval_scales_bars(self):
+        ext = CryptoFeatureExtractor(interval="1h")
+        assert ext._bpd == 24
+        assert ext._bars(7) == 168  # 7 days × 24 bars/day
+        assert ext._bars(30) == 720
+
+    def test_four_hourly_interval_scales_bars(self):
+        ext = CryptoFeatureExtractor(interval="4h")
+        assert ext._bpd == 6
+        assert ext._bars(7) == 42
+
+    def test_daily_bars_minimum_one(self):
+        """_bars(0) should clamp to 1."""
+        ext = CryptoFeatureExtractor(interval="1d")
+        assert ext._bars(0) == 1
+
+    def test_momentum_features_differ_by_interval(self):
+        """Same data but different intervals should produce different ret_7d."""
+        meta = ContractMetadata(
+            domain="crypto",
+            contract_type="price_above",
+            raw_id="KXBTC-test",
+            extra={"asset": "BTC", "strike": 50000,
+                   "expiry_year": 2027, "expiry_month": 1, "expiry_day": 1,
+                   "direction": "above"},
+        )
+
+        # Generate 200 bars of data (enough for daily lookbacks)
+        prices = _make_prices(n=200)
+        as_of = prices["timestamp"].iloc[-1].to_pydatetime()
+
+        ext_daily = CryptoFeatureExtractor(interval="1d")
+        ext_hourly = CryptoFeatureExtractor(interval="1h")
+
+        feats_daily = ext_daily.extract(prices, meta, as_of)
+        feats_hourly = ext_hourly.extract(prices, meta, as_of)
+
+        # ret_7d uses 7 bars for daily, 168 bars for hourly
+        # With 200 bars and different lookbacks, values should differ
+        if not math.isnan(feats_daily["ret_7d"]):
+            # hourly expects 168 bars for ret_7d — with only 200 bars
+            # it should still compute but yield a different value
+            if not math.isnan(feats_hourly["ret_7d"]):
+                assert feats_daily["ret_7d"] != feats_hourly["ret_7d"]
+
+    def test_unknown_interval_defaults_to_daily(self):
+        """Unrecognized interval should default to 1 bar per day."""
+        ext = CryptoFeatureExtractor(interval="15m")
+        assert ext._bpd == 1

@@ -48,6 +48,9 @@ class FakeStrategy:
     async def on_stop(self) -> None:
         self.stopped = True
 
+    def update_bankroll(self, equity_cents: int) -> None:
+        self.last_bankroll = equity_cents
+
     async def on_cycle_start(self, positions=None) -> None:
         self.cycle_started = True
         self.cycle_positions = positions
@@ -580,3 +583,19 @@ class TestQuantityClamping:
         result = await ens.on_market_data("TEST-1", _md())
         assert len(result) == 1
         assert result[0].quantity >= 1
+
+
+@pytest.mark.asyncio
+class TestEnsembleBankrollForwarding:
+    """Bankroll update forwarding to child strategies."""
+
+    async def test_update_bankroll_forwards_to_children(self):
+        """update_bankroll should propagate to all child strategies."""
+        s1 = FakeStrategy("s1")
+        s2 = FakeStrategy("s2")
+        ens = SignalEnsembleStrategy(strategies=[s1, s2])
+
+        ens.update_bankroll(200_000)
+
+        assert s1.last_bankroll == 200_000
+        assert s2.last_bankroll == 200_000

@@ -467,3 +467,36 @@ class TestBoundedKelly:
         config = HybridConfig(default_n_effective=500.0)
         hybrid = HybridStrategy(config=config)
         assert hybrid._get_n_effective(None) == 500.0
+
+
+class TestHybridUpdateBankroll:
+    """Tests for dynamic bankroll propagation in HybridStrategy."""
+
+    def test_update_bankroll_changes_sizing(self):
+        """Kelly sizing should use updated bankroll."""
+        config = HybridConfig(
+            bankroll_cents=10_000,
+            kelly_fraction_cap=0.25,
+            max_directional_contracts=1000,
+            use_meta_labeling=False,
+        )
+        strat = HybridStrategy(config=config)
+
+        qty_before = strat._compute_quantity(
+            model_prob=0.70, price_cents=55, meta_prob=1.0,
+        )
+
+        strat.update_bankroll(20_000)
+        qty_after = strat._compute_quantity(
+            model_prob=0.70, price_cents=55, meta_prob=1.0,
+        )
+
+        assert qty_after > qty_before
+        assert strat._config.bankroll_cents == 10_000
+
+    def test_update_bankroll_ignores_zero(self):
+        """Zero equity should not update bankroll."""
+        config = HybridConfig(bankroll_cents=100_000)
+        strat = HybridStrategy(config=config)
+        strat.update_bankroll(0)
+        assert strat._live_bankroll_cents == 100_000

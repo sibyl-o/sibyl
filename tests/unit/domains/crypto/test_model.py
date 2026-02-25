@@ -580,3 +580,55 @@ class TestRegimeMOERouting:
         model.unload()
         assert model._regime_moe_stacker is None
         assert model._regime_conformal is None
+
+
+class TestCrossAssetCorrelationPropagation:
+    """Verify that cross_asset_correlation passes through predict_full."""
+
+    def test_baseline_does_not_include_correlation(self, model):
+        """Baseline path should not inject cross_asset_correlation."""
+        meta = _btc_metadata(100_000)
+        result = model.predict_full("KXBTC-test", meta)
+        assert "cross_asset_correlation" not in result
+
+    def test_baseline_with_correlation_context_ignored(self, model):
+        """Baseline path ignores cross_asset_correlation (no ML model loaded)."""
+        meta = _btc_metadata(100_000)
+        result = model.predict_full(
+            "KXBTC-test", meta, cross_asset_correlation=0.85,
+        )
+        # Baseline path falls through to _predict_baseline which doesn't propagate
+        assert result["model_type"] == "crypto_baseline"
+
+    def test_ml_path_propagates_correlation(self, model):
+        """ML path should propagate cross_asset_correlation from context."""
+        meta = _btc_metadata(100_000)
+        # Inject a fake ML result to exercise the ML path
+        ml_result = {
+            "probability": 0.55,
+            "confidence": 0.7,
+            "model_type": "crypto_ml",
+            "hmm_regime": None,
+        }
+        model._xgb_model = True  # Truthy sentinel
+        model._predict_ml = lambda m, **c: dict(ml_result)
+
+        result = model.predict_full(
+            "KXBTC-test", meta, cross_asset_correlation=0.85,
+        )
+        assert result["cross_asset_correlation"] == 0.85
+
+    def test_ml_path_no_correlation_when_absent(self, model):
+        """ML path should not inject cross_asset_correlation when not in context."""
+        meta = _btc_metadata(100_000)
+        ml_result = {
+            "probability": 0.55,
+            "confidence": 0.7,
+            "model_type": "crypto_ml",
+            "hmm_regime": None,
+        }
+        model._xgb_model = True
+        model._predict_ml = lambda m, **c: dict(ml_result)
+
+        result = model.predict_full("KXBTC-test", meta)
+        assert "cross_asset_correlation" not in result

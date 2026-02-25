@@ -100,6 +100,14 @@ class TradingStrategy(ABC):
         Default: no-op.
         """
 
+    def update_bankroll(self, equity_cents: int) -> None:
+        """Update live bankroll for Kelly sizing.
+
+        Called by LiveTrader after each equity snapshot so that position
+        sizing reflects current account value rather than the initial config.
+        Default: no-op (strategies without Kelly sizing ignore this).
+        """
+
     async def on_fill(self, contract_id: str, side: str, price_cents: int, quantity: int) -> None:
         """Called when an order from this strategy fills.
 

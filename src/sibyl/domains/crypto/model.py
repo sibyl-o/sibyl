@@ -60,11 +60,13 @@ class CryptoPredictionModel(PredictionModel):
         btc_vol: float = DEFAULT_BTC_VOL,
         eth_vol: float = DEFAULT_ETH_VOL,
         risk_free_rate: float = DEFAULT_RISK_FREE,
+        interval: str = "1d",
     ) -> None:
         self._model_dir = model_dir
         self._spot_prices = {"BTC": btc_price, "ETH": eth_price}
         self._vols = {"BTC": btc_vol, "ETH": eth_vol}
         self._r = risk_free_rate
+        self._interval = interval
         self._loaded = False
         self._xgb_model: Any = None
         self._feature_names: list[str] = []
@@ -100,7 +102,9 @@ class CryptoPredictionModel(PredictionModel):
                     CryptoFeatureExtractor,
                 )
 
-                self._extractor = CryptoFeatureExtractor()
+                self._extractor = CryptoFeatureExtractor(
+                    interval=self._interval,
+                )
 
                 # Load Platt calibration if available
                 platt_path = Path(self._model_dir) / "platt.json"
@@ -501,6 +505,12 @@ class CryptoPredictionModel(PredictionModel):
                     result["stacker_weights"] = self._stacker.weights()
                     result["ml_prob"] = ml_prob
                     result["bs_prob"] = bs_prob
+                # Propagate cross-asset correlation from live context
+                # (computed by EWMACorrelationTracker in plugin)
+                if "cross_asset_correlation" in context:
+                    result["cross_asset_correlation"] = context[
+                        "cross_asset_correlation"
+                    ]
                 return result
             # Fall through to baseline if ML fails (e.g., no price data)
 
