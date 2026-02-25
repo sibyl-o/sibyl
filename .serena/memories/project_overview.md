@@ -69,9 +69,9 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 | `src/sibyl/domains/nfl/backtest.py` | Walk-forward backtesting with Kelly ROI and calibration |
 | `src/sibyl/domains/crypto/` | Crypto domain: plugin, parser, BS+ML models, features, trainer, backtest, contract generator |
 | `src/sibyl/domains/crypto/data/` | Crypto data pipeline: OHLCV fetcher, derivatives/IV/macro fetchers, parquet store, price service |
-| `src/sibyl/domains/crypto/features/` | ~88-feature extractor: core 31 (momentum, volatility, volume, regime, calendar, microstructure) + 13 Tier 1 (VRP, event calendar, cross-asset, S/R, contrarian) + 12 supplementary (derivatives, IV, macro, Fear & Greed opt-in) + C1 alpha (on-chain MVRV, stablecoin supply, expanded FRED, funding term structure, liquidation cascade, FOMC) + C2 alpha (GEX/gamma, IV skew, options expiry, HMM regime) + entropy (Shannon/Renyi, 3 features) |
+| `src/sibyl/domains/crypto/features/` | ~93-feature extractor (88+5 CUSUM): core 31 (momentum, volatility, volume, regime, calendar, microstructure) + 13 Tier 1 (VRP, event calendar, cross-asset, S/R, contrarian) + 12 supplementary (derivatives, IV, macro, Fear & Greed opt-in) + C1 alpha (on-chain MVRV, stablecoin supply, expanded FRED, funding term structure, liquidation cascade, FOMC) + C2 alpha (GEX/gamma, IV skew, options expiry, HMM regime) + entropy (Shannon/Renyi, 3 features) |
 | `src/sibyl/domains/economics/` | Economics domain: plugin, parser, rule-based model, 17-feature extractor, contract generator |
-| `src/sibyl/domains/shared/` | Shared utilities: FOMC/CPI/JOBS/GDP calendar (used by crypto + economics), Glicko-2 rating system (sport-agnostic), target permutation feature test, EventCalendar + MacroSurpriseDetector, CPCVSplitter |
+| `src/sibyl/domains/shared/` | Shared utilities: FOMC/CPI/JOBS/GDP calendar (used by crypto + economics), Glicko-2 rating system (sport-agnostic), target permutation feature test, EventCalendar + MacroSurpriseDetector, CPCVSplitter, TailGAN (WGAN-GP tail-risk augmentation) |
 | `src/sibyl/config/` | TOML config loader, schema (incl. TraderConfig) |
 | `src/sibyl/domains/mlb/` | MLB domain: plugin, parser, XGBoost model (win/spread/total), trainer, 6 sub-extractors (~80 features), DB (6 tables), API fetcher, Statcast, ingestion |
 | `src/sibyl/domains/nhl/` | NHL domain: plugin, parser, XGBoost model (win/puck_line/total), trainer, 7 sub-extractors (~80+ features), DB (5 tables), NHL Stats API fetcher, ingestion |
@@ -115,10 +115,10 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 - `docs/SESSION_LOG.md` (8K chars) — implementation history and per-session changelog (extracted from CLAUDE.md)
 - Directory READMEs (20 files) — component tables, architecture diagrams, thresholds
 
-## Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D9 + E1-E5 + F1-F4 + G1-G10 + H1-H8)
+## Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D9 + E1-E5 + F1-F4 + G1-G10 + H1-H8 + I1-I3)
 - 256 source files (246 Python + 7 R + 3 SQL) + 25 deploy files (in deploy/)
 - ~71K LOC src, ~75K LOC tests
-- 5088 unit tests + 50 integration tests (all passing, 50 deselected)
+- 5105 unit tests + 50 integration tests (all passing, 50 deselected)
 - ruff: 0 errors
 - 6 domains: NFL (19 tables + 1 view, XGBoost), Crypto (BS + diverse ensemble [XGB+LGB+CB] + Platt + Beta + DirichletStacker + MetaLabeler + HMM regime + options-implied 3rd expert + TabPFN, parquet), Economics (rule-based, FRED), MLB (6 tables, XGBoost, ~80 features), NHL (5 tables, XGBoost, ~80+ features), Weather (bias-corrected GFS, normal CDF, Open-Meteo + NWS)
 - Research registry: 66 ML enhancement items (61 implemented, 5 proposed) across 4 priority phases and 13 categories, `sibyl research` CLI
@@ -178,4 +178,8 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 - **Session F3**: PriceHistoryTracker — shared per-contract ring buffer (PriceObservation NamedTuple, PriceStats frozen dataclass), wired into LiveTrader._poll_cycle + MeanReversionStrategy, `sibyl prices` CLI command, factory creates tracker in create_live_trader(). Registry 50→51 implemented. +56 tests.
 - **Session F4**: EventEngine — EventType StrEnum (FOMC/CPI/JOBS/GDP/OPTIONS_EXPIRY/CRYPTO_SETTLEMENT), Event frozen dataclass with approach/pass windows, EventCalendar (loads static dates, get_upcoming/recent/is_in_window/next_event), MacroSurpriseDetector (PriceHistoryTracker post-event surprise in std devs), calendar.py extended with JOBS/GDP dates (2024-2027) + public aliases, DirectionalStrategy gains event_cooldown + event_approach_boost + per-type multipliers. +74 tests.
 - **Session G1**: Config drift fix — DirectionalStrategyConfig 24→55 fields (full parity with DirectionalConfig), factory passthrough for all fields (CRITICAL: Wasserstein-Kelly silently disabled in paper trading), loader builds all 9 strategy configs (was 4), _build_dataclass warns on unknown keys, conformal intervals wired into Kelly sizing (intersect with Venn-ABERS), meta-labeler injected from domain model, default_n_effective 250→2000, DomainConfig extra keys routed without warning. +18 tests.
+- **Session I1**: CUSUM structural break features — 5 batch CUSUM features in CryptoFeatureExtractor (88→93 features), trainer use_cusum_features flag, --cusum-features CLI. +12 tests.
+- **Session I2**: Tail-GAN stress scenarios — TailGAN (WGAN-GP) synthetic tail-risk training augmentation, trainer use_tail_augmentation flag, --tail-augment CLI, deep=["torch>=2.0"] optional dep. +16 tests.
+- **Session I3**: TFT ensemble member — TFTCryptoModel (LSTM→MultiheadAttention→sigmoid, ~500K params) + TFTTrainer, 5th DirichletStacker expert, trainer use_tft flag, --tft CLI. +20 tests.
+- **Risk audit**: Wire correlation group resolver into Layer 3 (dynamic group_resolver callable in PositionLimitChecker + factory, max_correlation_pct in RiskConfig), position-aware group Kelly seeding (on_cycle_start seeds _group_kelly_used from positions), val_year auto-detection (crypto trainer defaults to current year). +17 tests.
 - **Session D4**: Domain plugin audit — DomainRegistry routing hardened: try/except per parser (one bad parser no longer crashes all routing), parse() fallthrough on can_handle=True+parse=None, model load failure cached as None sentinel (prevents infinite retry), None/empty contract_id guard, exception-safe unload_all/configure_all, status() diagnostics. TTLCache utility (src/sibyl/cache.py, ~55 LOC generic monotonic-clock cache). +38 tests (25 registry audit + 13 cache).
