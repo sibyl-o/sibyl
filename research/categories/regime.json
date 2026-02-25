@@ -16,7 +16,7 @@
       }
     ],
     "depends_on": [
-      "hmm-regime-detection"
+      "regime-moe"
     ],
     "blocks": [],
     "new_deps": [],

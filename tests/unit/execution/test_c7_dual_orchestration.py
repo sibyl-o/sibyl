@@ -724,9 +724,15 @@ class TestResearchRegistry:
     @pytest.fixture
     def registry_data(self) -> dict:
         """Load the research registry."""
-        registry_path = Path(__file__).resolve().parents[3] / "research" / "registry.json"
-        with open(registry_path) as f:
-            return json.load(f)
+        registry_dir = Path(__file__).resolve().parents[3] / "research"
+        from sibyl.research.registry import ResearchRegistry
+        reg = ResearchRegistry(registry_dir=str(registry_dir))
+        return {eid: {
+            "status": e.status, "category": e.category,
+            "implemented_in_session": e.implemented_in_session,
+            "code_targets": [{"file": t.get("file", "")} for t in (e.code_targets or [])],
+            "domains": e.domains or [],
+        } for eid, e in reg._entries.items()}
 
     def test_thompson_strategy_implemented(self, registry_data):
         """thompson-strategy should be implemented (C4)."""
