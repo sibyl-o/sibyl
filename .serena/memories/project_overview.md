@@ -115,7 +115,7 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 - `docs/SESSION_LOG.md` (8K chars) — implementation history and per-session changelog (extracted from CLAUDE.md)
 - Directory READMEs (20 files) — component tables, architecture diagrams, thresholds
 
-## Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D9 + E1-E5 + F1-F4 + G1-G10 + H1-H8 + I1-I4)
+## Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D9 + E1-E5 + F1-F4 + G1-G10 + H1-H8 + I1-I4 + J1)
 - 260 source files (250 Python + 7 R + 3 SQL) + 25 deploy files (in deploy/)
 - ~73K LOC src, ~77K LOC tests
 - 5213 unit tests + 50 integration tests (all passing, 50 deselected)
@@ -184,3 +184,4 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 - **Risk audit**: Wire correlation group resolver into Layer 3 (dynamic group_resolver callable in PositionLimitChecker + factory, max_correlation_pct in RiskConfig), position-aware group Kelly seeding (on_cycle_start seeds _group_kelly_used from positions), val_year auto-detection (crypto trainer defaults to current year). +17 tests.
 - **Session I4**: PPO strategy tuner — PPOStrategyTuner (Gymnasium TradingEnv + SB3 PPO, 7-dim obs, Discrete(5) actions, delta-Sharpe reward), online tuning of min_edge_cents + kelly_fraction_cap in LiveTrader, offline JSONL training, safety clamping, PPOTunerConfig schema + TOML loader, factory wiring with recursive _find_directional_config, `--ppo-tuner` CLI + `train-ppo` subcommand, `rl` optional dep (stable-baselines3, gymnasium). Registry 65 implemented. +42 tests.
 - **Session D4**: Domain plugin audit — DomainRegistry routing hardened: try/except per parser (one bad parser no longer crashes all routing), parse() fallthrough on can_handle=True+parse=None, model load failure cached as None sentinel (prevents infinite retry), None/empty contract_id guard, exception-safe unload_all/configure_all, status() diagnostics. TTLCache utility (src/sibyl/cache.py, ~55 LOC generic monotonic-clock cache). +38 tests (25 registry audit + 13 cache).
+- **Session J1**: External audit fixes — 3 fixes from 6-claim code review: (1) dynamic bankroll in Kelly sizing (update_bankroll() on TradingStrategy ABC, overrides in DirectionalStrategy/HybridStrategy/SignalEnsembleStrategy, LiveTrader propagates equity at mark-to-market + on-fill), (2) cross-asset correlation propagation through predict_full() (one-liner: result["cross_asset_correlation"] from context), (3) frequency-aware CryptoFeatureExtractor (interval param + _bars() multiplier, all lookbacks scaled by bars-per-day, wired through trainer/model/plugin/backtest). 2 claims confirmed FALSE (regime blindness, bootstrap deadlock). +18 tests.

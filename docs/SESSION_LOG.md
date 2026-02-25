@@ -2,7 +2,7 @@
 
 > Extracted from CLAUDE.md. Full implementation history by session.
 
-## Summary Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D9 + E1-E5 + F1-F4 + G1-G10 + H1-H8 + I1-I4)
+## Summary Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D9 + E1-E5 + F1-F4 + G1-G10 + H1-H8 + I1-I4 + J1)
 
 - 260 source files (250 Python + 7 R + 3 SQL) + 25 deploy files, ~73K LOC src, ~77K LOC tests
 - 5213 unit tests + 50 integration tests (all passing, 50 deselected)
@@ -114,6 +114,9 @@
 - Crypto v8 training: 50 features (CUSUM enabled), 74.77% acc, 0.872 AUC, PBO 0.762, 5-seed ensemble
 - OKX derivatives endpoint fixes: correct OI path + rubik array format, refresh all parquet data
 - Fix 4 mypy errors: None-narrowing asserts in TailGAN, return type in TFTCryptoModel
+
+### J-Series: Audit Fixes
+- J1: External audit — 3 fixes from 6-claim code review: (1) dynamic bankroll in Kelly sizing (`update_bankroll()` on TradingStrategy ABC, overrides in DirectionalStrategy/HybridStrategy, forwarding in SignalEnsembleStrategy, LiveTrader propagates equity at mark-to-market + on-fill), (2) cross-asset correlation propagation through `predict_full()` (one-liner: `result["cross_asset_correlation"] = context[...]`), (3) frequency-aware feature extraction (CryptoFeatureExtractor gains `interval` param + `_bars()` multiplier, all lookbacks scaled by bars-per-day, wired through trainer/model/plugin/backtest). 2 claims confirmed FALSE (regime blindness, bootstrap deadlock). (+18 tests)
 
 ## Implementation Detail Notes
 
