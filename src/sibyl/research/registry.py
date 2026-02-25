@@ -15,7 +15,8 @@ VALID_STATUSES = frozenset(
 VALID_CATEGORIES = frozenset(
     {"calibration", "ensemble", "sizing", "drift", "regime", "execution",
      "risk", "feature_selection", "feature_engineering", "backtesting",
-     "monitoring", "portfolio", "strategy"}
+     "monitoring", "portfolio", "strategy",
+     "deep_learning", "microstructure", "llm_signals"}
 )
 VALID_EFFORTS = frozenset({"low", "medium", "medium-high", "high"})
 VALID_EV_IMPACTS = frozenset({"marginal", "moderate", "significant"})
@@ -64,13 +65,48 @@ class ResearchEntry:
 
 
 class ResearchRegistry:
-    """JSON-backed catalog of research items with query/update operations."""
+    """JSON-backed catalog of research items with query/update operations.
 
-    def __init__(self, path: str | Path = "research/registry.json") -> None:
-        self._path = Path(path)
+    Supports two modes:
+    - **Multi-file**: When ``index.json`` exists in *registry_dir*, loads
+      per-category JSON files from a ``categories/`` subdirectory.
+    - **Single-file fallback**: When only ``registry.json`` exists (or when
+      the legacy ``path=`` kwarg is used), falls back to a single-file store.
+    """
+
+    def __init__(
+        self,
+        registry_dir: str | Path = "research",
+        *,
+        path: str | Path | None = None,
+    ) -> None:
         self._entries: dict[str, ResearchEntry] = {}
-        if self._path.exists():
-            self._load()
+        self._category_files: dict[str, Path] = {}
+        self._dirty: set[str] = set()
+
+        if path is not None:
+            # Legacy single-file mode (backwards compat)
+            self._path = Path(path)
+            self._registry_dir: Path | None = None
+            self._multi = False
+            if self._path.exists():
+                self._load()
+        else:
+            self._registry_dir = Path(registry_dir)
+            index = self._registry_dir / "index.json"
+            single = self._registry_dir / "registry.json"
+            if index.exists():
+                self._path = index
+                self._multi = True
+                self._load()
+            elif single.exists():
+                self._path = single
+                self._multi = False
+                self._load()
+            else:
+                # No files yet — default to multi-file mode
+                self._path = index
+                self._multi = True
 
     @property
     def path(self) -> Path:
@@ -85,6 +121,8 @@ class ResearchRegistry:
             msg = f"Invalid category '{entry.category}'. Valid: {sorted(VALID_CATEGORIES)}"
             raise ValueError(msg)
         self._entries[entry.item_id] = entry
+        if self._multi:
+            self._dirty.add(entry.category)
         self._save()
 
     def get(self, item_id: str) -> ResearchEntry | None:
@@ -131,6 +169,8 @@ class ResearchRegistry:
             if "session" in kwargs:
                 entry.implemented_in_session = kwargs["session"]
 
+        if self._multi:
+            self._dirty.add(entry.category)
         self._save()
 
     def add_benchmark(self, item_id: str, benchmark: dict[str, Any]) -> None:
@@ -140,6 +180,8 @@ class ResearchRegistry:
             msg = f"Research item '{item_id}' not found"
             raise KeyError(msg)
         entry.benchmark = benchmark
+        if self._multi:
+            self._dirty.add(entry.category)
         self._save()
 
     def get_roadmap(self) -> dict[int, list[ResearchEntry]]:
@@ -171,19 +213,76 @@ class ResearchRegistry:
             if item_id in e.depends_on
         ]
 
+    def list_categories(self) -> list[str]:
+        """Return sorted list of categories that have at least one entry."""
+        cats: set[str] = set()
+        for entry in self._entries.values():
+            cats.add(entry.category)
+        return sorted(cats)
+
+    def get_category_stats(self) -> dict[str, dict[str, int]]:
+        """Return per-category status counts.
+
+        Returns a dict mapping category name to a dict of status→count,
+        sorted by category name.
+        """
+        stats: dict[str, dict[str, int]] = {}
+        for entry in self._entries.values():
+            cat = entry.category
+            if cat not in stats:
+                stats[cat] = {}
+            stats[cat][entry.status] = stats[cat].get(entry.status, 0) + 1
+        return dict(sorted(stats.items()))
+
     def save(self) -> None:
         """Public save method."""
         self._save()
 
+    # ------------------------------------------------------------------
+    # Load helpers
+    # ------------------------------------------------------------------
+
     def _load(self) -> None:
-        """Load registry from JSON file."""
+        """Dispatch to multi-file or single-file loader."""
+        if self._multi:
+            self._load_multi()
+        else:
+            self._load_single()
+
+    def _load_single(self) -> None:
+        """Load registry from a single JSON file."""
         data = json.loads(self._path.read_text())
         for item_id, entry_data in data.items():
             entry_data["item_id"] = item_id
             self._entries[item_id] = _dict_to_entry(entry_data)
 
+    def _load_multi(self) -> None:
+        """Load registry from per-category JSON files listed in index.json."""
+        assert self._registry_dir is not None
+        index_data = json.loads(self._path.read_text())
+        categories_dir = self._registry_dir / "categories"
+        for cat_name, cat_file in index_data.get("categories", {}).items():
+            cat_path = categories_dir / cat_file
+            self._category_files[cat_name] = cat_path
+            if cat_path.exists():
+                cat_data = json.loads(cat_path.read_text())
+                for item_id, entry_data in cat_data.items():
+                    entry_data["item_id"] = item_id
+                    self._entries[item_id] = _dict_to_entry(entry_data)
+
+    # ------------------------------------------------------------------
+    # Save helpers
+    # ------------------------------------------------------------------
+
     def _save(self) -> None:
-        """Persist registry to JSON file (atomic write)."""
+        """Dispatch to multi-file or single-file saver."""
+        if self._multi:
+            self._save_multi()
+        else:
+            self._save_single()
+
+    def _save_single(self) -> None:
+        """Persist registry to a single JSON file (atomic write)."""
         self._path.parent.mkdir(parents=True, exist_ok=True)
         data = {}
         for item_id, entry in sorted(self._entries.items()):
@@ -193,6 +292,56 @@ class ResearchRegistry:
         tmp = self._path.with_suffix(".tmp")
         tmp.write_text(json.dumps(data, indent=2, default=str) + "\n")
         tmp.rename(self._path)
+
+    def _save_multi(self) -> None:
+        """Write only dirty category files, then update index if needed."""
+        assert self._registry_dir is not None
+        categories_dir = self._registry_dir / "categories"
+        categories_dir.mkdir(parents=True, exist_ok=True)
+
+        # Group entries by category
+        by_cat: dict[str, dict[str, dict[str, Any]]] = {}
+        for item_id, entry in sorted(self._entries.items()):
+            cat = entry.category
+            if cat not in by_cat:
+                by_cat[cat] = {}
+            d = asdict(entry)
+            d.pop("item_id")
+            by_cat[cat][item_id] = d
+
+        index_changed = False
+        for cat in self._dirty:
+            cat_file = f"{cat}.json"
+            cat_path = categories_dir / cat_file
+            # Register in category_files if new
+            if cat not in self._category_files:
+                self._category_files[cat] = cat_path
+                index_changed = True
+            # Write category file (atomic)
+            cat_data = by_cat.get(cat, {})
+            tmp = cat_path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(cat_data, indent=2, default=str) + "\n")
+            tmp.rename(cat_path)
+
+        self._dirty.clear()
+
+        if index_changed:
+            self._save_index()
+
+    def _save_index(self) -> None:
+        """Write/update index.json with category→filename mappings."""
+        assert self._registry_dir is not None
+        index_path = self._registry_dir / "index.json"
+        self._registry_dir.mkdir(parents=True, exist_ok=True)
+        index_data = {
+            "categories": {
+                cat: cat_path.name
+                for cat, cat_path in sorted(self._category_files.items())
+            },
+        }
+        tmp = index_path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(index_data, indent=2) + "\n")
+        tmp.rename(index_path)
 
 
 def _dict_to_entry(d: dict[str, Any]) -> ResearchEntry:

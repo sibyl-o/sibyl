@@ -442,6 +442,211 @@ class TestNewCategories:
             registry.register(_make_entry(item_id=f"cat-{i}", category=cat))
         assert len(registry.list_items()) == len(all_categories)
 
+    def test_new_p5_categories_accepted(self, registry: ResearchRegistry):
+        """New P5 categories (deep_learning, microstructure, llm_signals) are valid."""
+        for cat in ("deep_learning", "microstructure", "llm_signals"):
+            entry = _make_entry(item_id=f"{cat}-test", category=cat)
+            registry.register(entry)
+            assert registry.get(f"{cat}-test").category == cat
+
+    def test_valid_categories_has_16(self):
+        """16 total categories after P5 additions."""
+        assert len(VALID_CATEGORIES) == 16
+        assert "deep_learning" in VALID_CATEGORIES
+        assert "microstructure" in VALID_CATEGORIES
+        assert "llm_signals" in VALID_CATEGORIES
+
+
+# ---------------------------------------------------------------------------
+# Multi-file registry tests
+# ---------------------------------------------------------------------------
+
+def _create_multi_file_structure(base_dir: Path) -> Path:
+    """Create a multi-file registry structure with index.json + categories/*.json."""
+    registry_dir = base_dir / "research"
+    registry_dir.mkdir()
+    categories_dir = registry_dir / "categories"
+    categories_dir.mkdir()
+
+    # calibration.json — 1 item
+    cal_data = {
+        "venn-abers": {
+            "title": "Venn-ABERS Calibration",
+            "category": "calibration",
+            "status": "implemented",
+            "priority": 2,
+            "effort": "low",
+            "ev_impact": "moderate",
+            "papers": [],
+            "code_targets": [],
+            "depends_on": [],
+            "blocks": [],
+            "new_deps": [],
+            "domains": ["crypto", "nfl"],
+            "notes_file": "",
+            "proposed_at": "2026-01-01",
+            "evaluated_at": None,
+            "implemented_at": "2026-02-01",
+            "implemented_in_session": 5,
+            "benchmark": None,
+        },
+    }
+    (categories_dir / "calibration.json").write_text(
+        json.dumps(cal_data, indent=2) + "\n",
+    )
+
+    # ensemble.json — 1 item
+    ens_data = {
+        "deep-ensemble": {
+            "title": "Deep Ensemble",
+            "category": "ensemble",
+            "status": "proposed",
+            "priority": 1,
+            "effort": "low",
+            "ev_impact": "moderate",
+            "papers": [],
+            "code_targets": [],
+            "depends_on": [],
+            "blocks": [],
+            "new_deps": [],
+            "domains": ["crypto"],
+            "notes_file": "",
+            "proposed_at": "2026-01-15",
+            "evaluated_at": None,
+            "implemented_at": None,
+            "implemented_in_session": None,
+            "benchmark": None,
+        },
+    }
+    (categories_dir / "ensemble.json").write_text(
+        json.dumps(ens_data, indent=2) + "\n",
+    )
+
+    # index.json
+    index = {
+        "categories": {
+            "calibration": "calibration.json",
+            "ensemble": "ensemble.json",
+        },
+    }
+    (registry_dir / "index.json").write_text(json.dumps(index, indent=2) + "\n")
+
+    return registry_dir
+
+
+class TestMultiFileRegistry:
+    """Tests for the multi-file per-category registry mode."""
+
+    @pytest.fixture()
+    def registry_dir(self, tmp_path: Path) -> Path:
+        return _create_multi_file_structure(tmp_path)
+
+    def test_load_from_directory(self, registry_dir: Path):
+        """Multi-file mode loads items from all category files."""
+        reg = ResearchRegistry(registry_dir=registry_dir)
+        items = reg.list_items()
+        assert len(items) == 2
+
+    def test_get_item_from_multi_file(self, registry_dir: Path):
+        """Retrieves an item by ID from a category file."""
+        reg = ResearchRegistry(registry_dir=registry_dir)
+        entry = reg.get("venn-abers")
+        assert entry is not None
+        assert entry.title == "Venn-ABERS Calibration"
+        assert entry.category == "calibration"
+        assert entry.status == "implemented"
+
+    def test_save_writes_to_correct_category_file(self, registry_dir: Path):
+        """Updating status writes only to that category's file."""
+        reg = ResearchRegistry(registry_dir=registry_dir)
+        reg.update_status("deep-ensemble", "evaluating")
+
+        # Verify the ensemble file was updated
+        ens_path = registry_dir / "categories" / "ensemble.json"
+        ens_data = json.loads(ens_path.read_text())
+        assert ens_data["deep-ensemble"]["status"] == "evaluating"
+
+        # Verify the calibration file was NOT rewritten (still has original content)
+        cal_path = registry_dir / "categories" / "calibration.json"
+        cal_data = json.loads(cal_path.read_text())
+        assert cal_data["venn-abers"]["status"] == "implemented"
+
+    def test_register_new_item_creates_category_file(self, registry_dir: Path):
+        """Registering into a new category auto-creates the category file."""
+        reg = ResearchRegistry(registry_dir=registry_dir)
+        reg.register(_make_entry(
+            item_id="drift-new",
+            category="drift",
+            priority=3,
+        ))
+
+        drift_path = registry_dir / "categories" / "drift.json"
+        assert drift_path.exists()
+        drift_data = json.loads(drift_path.read_text())
+        assert "drift-new" in drift_data
+
+    def test_register_updates_index(self, registry_dir: Path):
+        """New category is added to index.json."""
+        reg = ResearchRegistry(registry_dir=registry_dir)
+        reg.register(_make_entry(
+            item_id="risk-new",
+            category="risk",
+            priority=2,
+        ))
+
+        index_data = json.loads((registry_dir / "index.json").read_text())
+        assert "risk" in index_data["categories"]
+        assert index_data["categories"]["risk"] == "risk.json"
+
+    def test_list_categories(self, registry_dir: Path):
+        """Returns sorted list of categories with entries."""
+        reg = ResearchRegistry(registry_dir=registry_dir)
+        cats = reg.list_categories()
+        assert cats == ["calibration", "ensemble"]
+
+    def test_get_category_stats(self, registry_dir: Path):
+        """Returns per-category status counts."""
+        reg = ResearchRegistry(registry_dir=registry_dir)
+        stats = reg.get_category_stats()
+        assert stats == {
+            "calibration": {"implemented": 1},
+            "ensemble": {"proposed": 1},
+        }
+
+    def test_backwards_compat_single_file(self, tmp_path: Path):
+        """registry.json works when index.json is absent (single-file fallback)."""
+        registry_dir = tmp_path / "research"
+        registry_dir.mkdir()
+        single_data = {
+            "item-a": {
+                "title": "Item A",
+                "category": "calibration",
+                "status": "proposed",
+                "priority": 1,
+                "effort": "low",
+                "ev_impact": "moderate",
+            },
+        }
+        (registry_dir / "registry.json").write_text(
+            json.dumps(single_data, indent=2) + "\n",
+        )
+
+        reg = ResearchRegistry(registry_dir=registry_dir)
+        items = reg.list_items()
+        assert len(items) == 1
+        assert items[0].item_id == "item-a"
+
+    def test_phase_filter(self, registry_dir: Path):
+        """Priority filter works across multi-file categories."""
+        reg = ResearchRegistry(registry_dir=registry_dir)
+        p1 = reg.list_items(priority=1)
+        assert len(p1) == 1
+        assert p1[0].item_id == "deep-ensemble"
+
+        p2 = reg.list_items(priority=2)
+        assert len(p2) == 1
+        assert p2[0].item_id == "venn-abers"
+
 
 class TestRealRegistry:
     def test_load_production_registry(self):
@@ -536,7 +741,7 @@ class TestCLI:
         registry_path = self.registry_path
         monkeypatch.setattr(
             "sibyl.research.registry.ResearchRegistry.__init__",
-            lambda self_inner, path=registry_path: _real_init(self_inner, path),
+            lambda self_inner, path=registry_path: _real_init(self_inner, path=path),
         )
 
     def test_research_list(self):
