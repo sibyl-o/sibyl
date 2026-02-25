@@ -110,6 +110,9 @@ class TransactionCostAnalyzer:
     ) -> SlippageDecomposition:
         """Decompose a single trade into spread + timing + impact.
 
+        *quantity* is accepted for call-site convenience but does not affect
+        the per-contract BPS decomposition.
+
         Returns a :class:`SlippageDecomposition`.  When *signal_mid_cents* is
         zero a zero-valued decomposition is returned (division guard).
         """

@@ -28,7 +28,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-_logger = logging.getLogger(__name__)
+logger = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------------------
@@ -199,7 +199,7 @@ class DataQualityMonitor:
                 report = self.check_parquet(pq, expected_freq=freq)
                 reports.append(report)
             except Exception:
-                _logger.exception("Failed to check %s", pq)
+                logger.exception("Failed to check %s", pq)
 
         # Sort: unhealthy first (False < True, so ascending puts False first)
         reports.sort(key=lambda r: r.is_healthy)
@@ -254,7 +254,7 @@ class DataQualityMonitor:
                 epoch = pd.Timestamp(max_ts).timestamp()
                 staleness = (now - epoch) / 3600.0
                 if staleness < 0:
-                    _logger.warning(
+                    logger.warning(
                         "Future timestamp in %s: max_ts=%s is %.1fh ahead of now",
                         path.name,
                         max_ts,
