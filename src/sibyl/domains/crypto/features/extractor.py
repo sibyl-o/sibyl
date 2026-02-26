@@ -266,6 +266,9 @@ class CryptoFeatureExtractor:
         # --- Seasonality features (6) ---
         features.update(self._seasonality_features(close, as_of))
 
+        # --- FOMC sentiment features (2) ---
+        features.update(self._fomc_sentiment_features(as_of))
+
         return features
 
     def feature_names(self) -> list[str]:
@@ -321,6 +324,8 @@ class CryptoFeatureExtractor:
             "exchange_reserve_change_pct", "exchange_netflow_ratio",
             "exchange_inflow_zscore_7d", "miner_outflow_zscore_7d",
             "exchange_whale_ratio",
+            # FOMC sentiment requires local text files
+            "fomc_hawkish_score", "fomc_surprise_delta",
         }
         return [n for n in self.feature_names() if n not in supplementary]
 
@@ -402,6 +407,8 @@ class CryptoFeatureExtractor:
             # Seasonality (Ante 2021, Bitcoin inefficiency)
             "hour_cos", "dow_cos", "month_cos",
             "hour_return_zscore", "dow_return_zscore", "month_return_zscore",
+            # FOMC sentiment (from meeting minutes text analysis)
+            "fomc_hawkish_score", "fomc_surprise_delta",
         ]
         return {n: float("nan") for n in names}
 
@@ -1916,3 +1923,25 @@ class CryptoFeatureExtractor:
             features["month_return_zscore"] = (current_ret - mean_all) / std_all
 
         return features
+
+    def _fomc_sentiment_features(self, as_of: datetime) -> dict[str, float]:
+        """FOMC meeting minutes sentiment features.
+
+        Scores local text files of FOMC minutes for hawkish/dovish tone.
+        Both features are NaN when no text files are available — XGBoost
+        handles NaN natively.
+
+        Features (2):
+            fomc_hawkish_score: Net sentiment [-1, 1] from latest meeting.
+            fomc_surprise_delta: Change in sentiment from prior meeting.
+        """
+        from sibyl.domains.shared.fomc_analysis import FOMCMinutesAnalyzer
+
+        try:
+            analyzer = FOMCMinutesAnalyzer()
+            return analyzer.get_features(as_of)
+        except Exception:
+            return {
+                "fomc_hawkish_score": float("nan"),
+                "fomc_surprise_delta": float("nan"),
+            }
