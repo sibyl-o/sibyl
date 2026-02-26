@@ -11,7 +11,6 @@
 <img src="https://upload.wikimedia.org/wikipedia/commons/1/19/DelphicSibylByMichelangelo.jpg" width="300" alt="Delphic Sibyl by Michelangelo">
 
 **Prediction Market Trading System**
-
 NFL · Crypto · Economics · MLB · NHL · Weather
 </pre>
 </div>
