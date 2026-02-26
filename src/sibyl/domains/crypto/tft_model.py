@@ -81,7 +81,8 @@ class _TFTNetwork(nn.Module):  # type: ignore[misc]
 
         # Use last time step's representation for prediction
         last = attn_out[:, -1, :]  # (B, H)
-        return self.output_head(last)  # (B, 1)
+        out: torch.Tensor = self.output_head(last)  # (B, 1)
+        return out
 
 
 class TFTCryptoModel:

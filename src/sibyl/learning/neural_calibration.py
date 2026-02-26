@@ -169,11 +169,12 @@ class TemperatureScaler:
         logits = np.log(clamped / (1.0 - clamped))
         scaled = logits / self.temperature
         # Numerically stable sigmoid
-        return np.where(
+        result: np.ndarray = np.where(
             scaled >= 0,
             1.0 / (1.0 + np.exp(-scaled)),
             np.exp(scaled) / (1.0 + np.exp(scaled)),
         )
+        return result
 
     def save(self, path: str | Path) -> None:
         """Save temperature and config to JSON."""

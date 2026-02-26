@@ -123,7 +123,8 @@ class _PatchTSTNetwork(nn.Module):  # type: ignore[misc]
         x = x.reshape(B, -1)
 
         # Output head: (B, 1)
-        return self.head(x)
+        out: torch.Tensor = self.head(x)
+        return out
 
 
 class PatchTSTModel:

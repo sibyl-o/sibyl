@@ -307,5 +307,5 @@ class TailGAN:
         )[0]
 
         gradient_norm = gradients.view(batch_size, -1).norm(2, dim=1)
-        penalty = ((gradient_norm - 1) ** 2).mean()
+        penalty: torch.Tensor = ((gradient_norm - 1) ** 2).mean()
         return penalty

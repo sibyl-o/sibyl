@@ -114,7 +114,7 @@ class TradingEnv(gymnasium.Env if _HAS_SB3 else object):  # type: ignore[misc]
         self.observation_space = spaces.Box(
             low=-1.0, high=1.0, shape=(7,), dtype=np.float32,
         )
-        self.action_space = spaces.Discrete(5)
+        self.action_space: spaces.Discrete = spaces.Discrete(5)
         self.render_mode = None
 
         self._replay = replay_data

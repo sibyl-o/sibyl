@@ -29,9 +29,11 @@ logger = logging.getLogger(__name__)
 try:
     import torch
     import torch.nn as nn
+    import torch.nn.functional as F  # noqa: N812
 except ImportError:
     torch = None  # type: ignore[assignment]
     nn = None  # type: ignore[assignment]
+    F = None  # type: ignore[assignment]
 
 
 def _check_torch() -> None:
@@ -108,14 +110,14 @@ class _MambaBlock(nn.Module):  # type: ignore[misc]
         x_conv = x_branch.transpose(1, 2)  # (B, d_inner, L)
         x_conv = self.conv1d(x_conv)[:, :, :L]  # Trim to causal
         x_conv = x_conv.transpose(1, 2)  # (B, L, d_inner)
-        x_branch = torch.silu(x_conv)  # SiLU activation
+        x_branch = F.silu(x_conv)  # SiLU activation
 
         # Compute input-dependent SSM parameters
         x_ssm = self.x_proj(x_branch)  # (B, L, dt_rank + 2*d_state)
         dt, B_param, C_param = x_ssm.split(
             [self.dt_rank, self.d_state, self.d_state], dim=-1,
         )
-        dt = torch.softplus(self.dt_proj(dt))  # (B, L, d_inner), positive
+        dt = F.softplus(self.dt_proj(dt))  # (B, L, d_inner), positive
 
         # A is always negative (stable)
         A = -torch.exp(self.A_log)  # (d_inner, d_state)
@@ -127,10 +129,11 @@ class _MambaBlock(nn.Module):  # type: ignore[misc]
         y = y + self.D.unsqueeze(0).unsqueeze(0) * x_branch
 
         # Output gate
-        y = y * torch.silu(z)
+        y = y * F.silu(z)
 
         # Output projection
-        return self.out_proj(y)
+        out: torch.Tensor = self.out_proj(y)
+        return out
 
     def _ssm_scan(
         self,
@@ -230,7 +233,8 @@ class _MambaNetwork(nn.Module):  # type: ignore[misc]
 
         # Mean pool over sequence
         x = x.mean(dim=1)  # (B, d_model)
-        return self.output_head(x)
+        out: torch.Tensor = self.output_head(x)
+        return out
 
 
 class MambaCryptoModel:

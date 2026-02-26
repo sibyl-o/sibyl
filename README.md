@@ -1,21 +1,22 @@
-<div>
-<pre>
->  ███████╗   ██╗   ██████╗   ██╗   ██╗   ██╗
->  ██╔════╝   ██║   ██╔══██╗   ██╗ ██╔╝   ██║
->  ███████╗   ██║   ██████╔╝    ████╔╝    ██║
->  ╚════██║   ██║   ██╔══██╗     ██╔╝     ██║
->  ███████║   ██║   ██████╔╝     ██║      ███████╗
->  ╚══════╝   ╚═╝   ╚═════╝      ╚═╝      ╚══════╝
+<div align="center">
 
+<pre>
+                  ███████░  ██░  ██████░   ██░   ██░  ██░
+                  ██░░░░░░  ██░  ██░░░██░  ░██░ ██░░  ██░
+                  ███████░  ██░  ██████░░   ░████░░   ██░
+                  ░░░░░██░  ██░  ██░░░██░    ░██░░    ██░
+                  ███████░  ██░  ██████░░     ██░     ███████░
+                  ░░░░░░░░  ░░░  ░░░░░░░      ░░░     ░░░░░░░░
+</pre>
 
 <img src="https://upload.wikimedia.org/wikipedia/commons/1/19/DelphicSibylByMichelangelo.jpg" width="300" alt="Delphic Sibyl by Michelangelo">
 
 **Prediction Market Trading System**
+
 NFL · Crypto · Economics · MLB · NHL · Weather
-</pre>
+
 </div>
 
-```
 ## Architecture
 
 Sibyl is a domain-agnostic prediction market trading system supporting multiple prediction domains via a plugin system and multiple exchanges (Kalshi, Polymarket) via an exchange abstraction layer.

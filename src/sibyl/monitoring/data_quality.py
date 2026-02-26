@@ -234,7 +234,7 @@ class DataQualityMonitor:
         """Return the first datetime-like column name, or None."""
         for col in df.columns:
             if pd.api.types.is_datetime64_any_dtype(df[col]):
-                return col
+                return str(col)
         return None
 
     def _compute_staleness(
@@ -261,7 +261,7 @@ class DataQualityMonitor:
                         abs(staleness),
                     )
                     return 0.0
-                return staleness
+                return float(staleness)
 
         # Fallback: file modification time
         mtime = path.stat().st_mtime
