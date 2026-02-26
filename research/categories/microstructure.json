@@ -402,7 +402,7 @@
   "vpin-v2": {
     "title": "Enhanced VPIN with Bulk Volume Classification",
     "category": "microstructure",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 5,
     "effort": "medium",
     "ev_impact": "moderate",
@@ -419,7 +419,7 @@
         "file": "src/sibyl/risk/vpin_gate.py",
         "symbol": "VPINEstimator",
         "action": "extend",
-        "notes": "Enhanced VPIN with Bulk Volume Classification (BVC) replacing tick rule"
+        "notes": "BulkVolumeClassifier + classification='bvc' parameter on VPINEstimator"
       }
     ],
     "depends_on": [],
@@ -431,14 +431,15 @@
     "notes_file": null,
     "proposed_at": "2026-02-25T00:00:00+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
-    "benchmark": null
+    "implemented_at": "2026-02-26",
+    "implemented_in_session": "N1",
+    "benchmark": null,
+    "session": "N1"
   },
   "realized-measures": {
     "title": "Realized Kernels, Bipower Variation, and Jump Detection",
     "category": "microstructure",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 5,
     "effort": "medium-high",
     "ev_impact": "significant",
@@ -453,9 +454,9 @@
     "code_targets": [
       {
         "file": "src/sibyl/domains/crypto/features/realized_measures.py",
-        "symbol": "RealizedMeasures",
+        "symbol": "RealizedMeasuresExtractor",
         "action": "new",
-        "notes": "Realized kernels, bipower variation, and jump detection from high-frequency data"
+        "notes": "5 features: realized_vol, realized_kernel, bipower_var, jump_ratio, jump_detected"
       }
     ],
     "depends_on": [],
@@ -467,9 +468,10 @@
     "notes_file": null,
     "proposed_at": "2026-02-25T00:00:00+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
-    "benchmark": null
+    "implemented_at": "2026-02-26",
+    "implemented_in_session": "N1",
+    "benchmark": null,
+    "session": "N1"
   },
   "flash-crash-detector": {
     "title": "Flash Crash Detection from Microstructure Signatures",

@@ -44,7 +44,7 @@
   "regime-execution-tactics": {
     "title": "Regime Execution Tactics",
     "category": "strategy",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 5,
     "effort": "medium",
     "ev_impact": "significant",
@@ -58,16 +58,10 @@
     ],
     "code_targets": [
       {
-        "file": "src/sibyl/trading/directional.py",
-        "symbol": "DirectionalStrategy",
-        "action": "extend",
-        "notes": "Add regime_entry_multipliers: wider entries in trending, tighter in mean-reverting"
-      },
-      {
-        "file": "src/sibyl/trading/hybrid.py",
-        "symbol": "HybridStrategy",
-        "action": "extend",
-        "notes": "Regime-gated maker/taker mode switching"
+        "file": "src/sibyl/trading/regime_tactics.py",
+        "symbol": "RegimeExecutionTactics",
+        "action": "new",
+        "notes": "Regime-conditional min_edge and Kelly scaling via multipliers (bull/neutral/bear)"
       }
     ],
     "depends_on": [
@@ -81,8 +75,9 @@
     "notes_file": null,
     "proposed_at": "2026-02-24T00:00:00+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
-    "benchmark": null
+    "implemented_at": "2026-02-26",
+    "implemented_in_session": "N1",
+    "benchmark": null,
+    "session": "N1"
   }
 }

@@ -353,17 +353,24 @@
   "fill-probability": {
     "title": "Fill Probability Estimation from Order Book State",
     "category": "execution",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 5,
     "effort": "medium",
     "ev_impact": "moderate",
-    "papers": [],
+    "papers": [
+      {
+        "title": "A Stochastic Model for Order Book Dynamics",
+        "authors": "Cont, R., Stoikov, S. & Talreja, R.",
+        "year": "2010",
+        "url": "https://doi.org/10.1287/opre.1090.0780"
+      }
+    ],
     "code_targets": [
       {
         "file": "src/sibyl/execution/fill_probability.py",
-        "symbol": "FillProbabilityEstimator",
+        "symbol": "FillProbabilityModel",
         "action": "new",
-        "notes": "Predict fill probability from book depth, spread, queue position"
+        "notes": "Pure-numpy logistic regression on 5 features (spread, depth, vol, size, horizon)"
       }
     ],
     "depends_on": [],
@@ -375,9 +382,10 @@
     "notes_file": null,
     "proposed_at": "2026-02-25T00:00:00+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
-    "benchmark": null
+    "implemented_at": "2026-02-26",
+    "implemented_in_session": "N1",
+    "benchmark": null,
+    "session": "N1"
   },
   "implementation-shortfall": {
     "title": "Implementation Shortfall Decomposition",
