@@ -116,7 +116,7 @@
   "neural-regime-detector": {
     "title": "Neural Regime Detector (LSTM Encoder → Soft Assignment)",
     "category": "deep_learning",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 5,
     "effort": "medium-high",
     "ev_impact": "significant",
@@ -242,7 +242,7 @@
   "foundation-model-finetune": {
     "title": "Foundation Model Fine-Tuning (TimesFM/Chronos)",
     "category": "deep_learning",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 5,
     "effort": "medium",
     "ev_impact": "significant",
