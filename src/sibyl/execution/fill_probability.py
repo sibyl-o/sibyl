@@ -109,11 +109,12 @@ class FillProbabilityModel:
         Uses the identity ``sigmoid(z) = exp(z) / (1 + exp(z))`` for
         negative *z* to avoid overflow in ``exp(-z)``.
         """
-        return np.where(
-            z >= 0,
-            1.0 / (1.0 + np.exp(-z)),
-            np.exp(z) / (1.0 + np.exp(z)),
-        )
+        with np.errstate(over="ignore", invalid="ignore"):
+            return np.where(
+                z >= 0,
+                1.0 / (1.0 + np.exp(-z)),
+                np.exp(z) / (1.0 + np.exp(z)),
+            )
 
     # ---- training ----------------------------------------------------------
 
