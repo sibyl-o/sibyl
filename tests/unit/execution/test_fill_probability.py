@@ -342,5 +342,5 @@ class TestEdgeCases:
         assert p1 == p2
 
     def test_n_features_constant(self) -> None:
-        """N_FEATURES is 5."""
-        assert N_FEATURES == 5
+        """N_FEATURES is 6 (5 original + queue_depth_ratio)."""
+        assert N_FEATURES == 6

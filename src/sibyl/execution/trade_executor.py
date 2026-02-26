@@ -237,10 +237,12 @@ class TradeExecutor:
         self,
         client: MarketClient,
         config: ExecutorConfig | None = None,
+        queue_position_model: object | None = None,
     ):
         self._client = client
         self._config = config or ExecutorConfig()
         self._cost_model = self._config.cost_model
+        self._queue_model = queue_position_model  # QueuePositionModel or None
 
         # Active order tracking
         self._tracked: dict[str, TrackedOrder] = {}  # order_id → TrackedOrder
@@ -390,12 +392,24 @@ class TradeExecutor:
             metadata=new_metadata,
         )
 
-    async def sweep_stale_orders(self) -> list[Order]:
+    async def sweep_stale_orders(
+        self,
+        orderbooks: dict[str, OrderBook] | None = None,
+    ) -> list[Order]:
         """Cancel and requote stale maker orders.
 
         Iterates tracked orders. For active orders with max_age_seconds > 0,
-        checks if they've exceeded their timeout. Cancels stale orders and
-        optionally requotes at an improved price.
+        checks if they've exceeded their timeout. When a
+        :class:`QueuePositionModel` is attached and an order book is
+        available, the model is consulted: if it advises *against*
+        requoting (good queue position), the order is kept alive even
+        though it exceeded its age threshold.
+
+        Args:
+            orderbooks: Optional mapping of ``contract_id`` to
+                :class:`OrderBook`. Used by the queue position model
+                to evaluate whether an aged order still has a good
+                queue position.
 
         Returns list of replacement orders submitted.
         """
@@ -416,6 +430,39 @@ class TradeExecutor:
             stale = self._tracked.get(order_id)
             if stale is None:
                 continue
+
+            # When a queue model is available and we have an order book
+            # for this contract, check whether the order has a good
+            # queue position.  If so, skip the requote -- the order is
+            # likely to fill soon despite exceeding its age threshold.
+            if self._queue_model is not None and orderbooks is not None:
+                contract_id = stale.signal.contract_id
+                ob = orderbooks.get(contract_id)
+                if ob is not None:
+                    try:
+                        from sibyl.execution.queue_position import QueuePositionModel
+                        if isinstance(self._queue_model, QueuePositionModel):
+                            qpos = self._queue_model.estimate(
+                                ob,
+                                stale.order.price_cents,
+                                stale.order.remaining_quantity,
+                                stale.order.side,
+                            )
+                            if not self._queue_model.should_requote(qpos, stale):
+                                logger.info(
+                                    "Queue model says keep order %s (depth_ratio=%.1f, "
+                                    "est_wait=%.0fs)",
+                                    order_id[:8],
+                                    qpos.depth_ratio,
+                                    qpos.estimated_wait_seconds,
+                                )
+                                continue
+                    except Exception:
+                        logger.debug(
+                            "Queue position check failed for %s",
+                            order_id[:8],
+                            exc_info=True,
+                        )
 
             cancelled = await self.cancel_order(order_id)
             if cancelled is None:
