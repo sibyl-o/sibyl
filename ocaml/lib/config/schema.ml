@@ -1,7 +1,6 @@
 (** Configuration types for Sibyl-DX.
 
-    Mirrors Sibyl's TOML config pattern. Phase 1 uses defaults;
-    Phase 2 adds TOML file loading. *)
+    Mirrors Sibyl's TOML config pattern. *)
 
 open! Core
 open Sibyl_contract.Instrument
@@ -11,6 +10,8 @@ type exchange_config =
   ; paper_mode : bool
   ; api_key : string option
   ; api_secret : string option
+  ; testnet : bool
+  ; ws_reconnect_max_s : float
   }
 [@@deriving sexp]
 
@@ -43,6 +44,8 @@ let default =
       ; paper_mode = true
       ; api_key = None
       ; api_secret = None
+      ; testnet = true
+      ; ws_reconnect_max_s = 60.0
       }
   ; risk =
       { max_abs_delta = 100.0

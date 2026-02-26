@@ -1,7 +1,17 @@
 (tests
- (names test_contract test_pricing test_greeks test_jsonrpc test_price_convert)
+ (names
+  test_contract
+  test_pricing
+  test_greeks
+  test_jsonrpc
+  test_price_convert
+  test_paper_async
+  test_exchange_intf
+  test_deribit_parser)
  (libraries
   alcotest
+  core
+  async
   ppx_yojson_conv_lib
   yojson
   sibyl_contract

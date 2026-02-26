@@ -1,0 +1,12 @@
+(executable
+ (name test_deribit_testnet)
+ (libraries
+  core
+  core_unix
+  core_unix.command_unix
+  async
+  yojson
+  sibyl_contract
+  sibyl_exchange)
+ (preprocess
+  (pps ppx_jane ppx_yojson_conv)))

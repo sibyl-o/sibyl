@@ -3,13 +3,18 @@
     Built with Core_command for structured argument parsing.
 
     Usage:
-      sibyl-dx price --instrument "BTC-28MAR26-100000-C" --spot 95000 --vol 0.65
-      sibyl-dx risk --show
-      sibyl-dx paper --exchange deribit *)
+      sibyl-dx price -spot 95000 -strike 100000 -vol 0.65
+      sibyl-dx iv -spot 95000 -strike 100000 -price 5000
+      sibyl-dx risk -show
+      sibyl-dx paper -exchange deribit -testnet -instrument BTC-PERPETUAL *)
 
 open! Core
 open Sibyl_contract.Instrument
 open Sibyl_pricing
+
+(* Note: We do NOT open Async at top level because it shadows printf
+   with a buffered Async.Writer version that won't flush in Command.basic.
+   Async is opened only in the paper_command async block. *)
 
 (* ── Price subcommand ────────────────────────── *)
 
@@ -122,23 +127,60 @@ let risk_command =
        printf "    %s\n" (Sibyl_contract.Greeks.to_string Sibyl_contract.Greeks.zero);
        printf "\n")
 
-(* ── Paper subcommand (stub) ─────────────────── *)
+(* ── Paper subcommand (async — connects to Deribit for live data) ── *)
 
 let paper_command =
-  Command.basic
-    ~summary:"Run paper trading session (Phase 2)"
+  Async.Command.async_or_error
+    ~summary:"Run paper trading session with live market data"
     (let%map_open.Command exchange =
        flag
          "-exchange"
          (optional_with_default "deribit" string)
          ~doc:"STRING Exchange to simulate (default: deribit)"
+     and testnet =
+       flag "-testnet" no_arg ~doc:" Use testnet (default: true for Deribit)"
+     and instrument =
+       flag "-instrument" (optional string)
+         ~doc:"STRING Instrument to monitor (e.g. BTC-PERPETUAL)"
      in
      fun () ->
-       printf "\n";
-       printf "  Paper trading mode (exchange: %s)\n" exchange;
-       printf "  Status: Phase 2 — not yet implemented\n";
-       printf "  Use 'sibyl-dx price' for option pricing.\n";
-       printf "\n")
+       let open Async in
+       let _testnet = testnet in
+       Core.printf "\n";
+       Core.printf "  Sibyl-DX Paper Trading\n";
+       Core.printf "  Exchange   : %s\n" exchange;
+       Core.printf "  Testnet    : %b\n" testnet;
+       Core.printf "  Instrument : %s\n"
+         (Option.value instrument ~default:"(none — specify with -instrument)");
+       Core.printf "\n";
+       (* Connect paper client *)
+       let%bind paper_result = Sibyl_exchange.Paper.connect () in
+       match paper_result with
+       | Error e ->
+         return (Error (Error.of_string e))
+       | Ok conn ->
+         let%bind balance_result = Sibyl_exchange.Paper.get_balance conn in
+         (match balance_result with
+          | Ok bal ->
+            Core.printf "  Balance    : $%d.%02d\n"
+              (bal.available_cents / 100)
+              (bal.available_cents mod 100);
+            Core.printf "  Status     : Connected (paper mode)\n";
+            Core.printf "\n"
+          | Error e ->
+            Core.printf "  Balance    : error (%s)\n" e);
+         (* If instrument specified, show orderbook info *)
+         (match instrument with
+          | Some inst_str ->
+            (match Sibyl_exchange.Deribit.parse_instrument_name inst_str with
+             | Some inst ->
+               Core.printf "  Parsed     : %s\n" (instrument_to_string inst);
+               Core.printf "\n"
+             | None ->
+               Core.printf "  Warning    : could not parse instrument '%s'\n\n" inst_str)
+          | None -> ());
+         Core.printf "  Paper trading ready. Use Ctrl-C to exit.\n\n";
+         return (Ok ()))
 
 (* ── Main ────────────────────────────────────── *)
 
@@ -151,4 +193,4 @@ let command =
     ; "paper", paper_command
     ]
 
-let () = Command_unix.run ~version:"0.1.0" command
+let () = Command_unix.run ~version:"0.2.0" command
