@@ -83,6 +83,7 @@ class CryptoPredictionModel(PredictionModel):
         self._regime_conformal: Any = None
         self._tabpfn_expert: Any = None
         self._tft_expert: Any = None
+        self._correlation_regime: Any = None
         self.calibration_tracker: BayesianCalibrationTracker | None = None
 
     def load(self) -> None:
@@ -305,6 +306,24 @@ class CryptoPredictionModel(PredictionModel):
                 else:
                     self._tft_expert = None
 
+                # Load CorrelationRegimeDetector if saved
+                corr_regime_path = Path(self._model_dir) / "correlation_regime.json"
+                if corr_regime_path.exists():
+                    try:
+                        from sibyl.learning.correlation_regime import (
+                            CorrelationRegimeDetector,
+                        )
+                        self._correlation_regime = CorrelationRegimeDetector.load(
+                            corr_regime_path,
+                        )
+                        logger.info("CorrelationRegimeDetector loaded")
+                    except ImportError:
+                        logger.debug("hmmlearn not installed, skipping correlation regime")
+                        self._correlation_regime = None
+                    except Exception:
+                        logger.debug("CorrelationRegimeDetector load failed", exc_info=True)
+                        self._correlation_regime = None
+
                 logger.info(
                     "Crypto ML model loaded from %s (%d features)",
                     self._model_dir, len(self._feature_names),
@@ -337,6 +356,7 @@ class CryptoPredictionModel(PredictionModel):
         self._regime_conformal = None
         self._tabpfn_expert = None
         self._tft_expert = None
+        self._correlation_regime = None
 
     @property
     def meta_labeler(self) -> Any:
@@ -511,6 +531,14 @@ class CryptoPredictionModel(PredictionModel):
                     result["cross_asset_correlation"] = context[
                         "cross_asset_correlation"
                     ]
+                    # Update correlation regime detector if loaded
+                    if self._correlation_regime is not None:
+                        corr_val = context["cross_asset_correlation"]
+                        if isinstance(corr_val, (int, float)):
+                            self._correlation_regime.update(corr_val)
+                            result["correlation_regime"] = (
+                                self._correlation_regime.predict()
+                            )
                 return result
             # Fall through to baseline if ML fails (e.g., no price data)
 
