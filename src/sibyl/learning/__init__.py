@@ -9,6 +9,10 @@ from sibyl.learning.conformal_prediction import (
     ConformalInterval,
     SplitConformalPredictor,
 )
+from sibyl.learning.correlation_regime import (
+    CorrelationRegimeConfig,
+    CorrelationRegimeDetector,
+)
 from sibyl.learning.dirichlet_stacker import DirichletStacker
 from sibyl.learning.economics_refit_trigger import EconomicsRefitTrigger
 from sibyl.learning.elo_refit_trigger import EloRefitTrigger
@@ -31,6 +35,8 @@ __all__ = [
     "BorutaSHAPSelector",
     "CatBoostMetaStacker",
     "ConformalInterval",
+    "CorrelationRegimeConfig",
+    "CorrelationRegimeDetector",
     "DirichletStacker",
     "EconomicsRefitTrigger",
     "EloRefitTrigger",
