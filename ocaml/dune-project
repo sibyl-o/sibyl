@@ -1,0 +1,24 @@
+(lang dune 3.0)
+
+(name sibyl_dx)
+
+(generate_opam_files true)
+
+(source
+ (github user/sibyl-dx))
+
+(license ISC)
+
+(package
+ (name sibyl_dx)
+ (synopsis "Derivatives trading system for Sibyl")
+ (depends
+  (ocaml
+   (>= 5.1))
+  core
+  core_unix
+  yojson
+  ppx_yojson_conv
+  ppx_sexp_message
+  ppx_compare
+  (alcotest :with-test)))

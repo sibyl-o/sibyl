@@ -1,0 +1,17 @@
+(executable
+ (name main)
+ (public_name sibyl-dx)
+ (libraries
+  core
+  core_unix
+  core_unix.command_unix
+  ppx_yojson_conv_lib
+  sibyl_contract
+  sibyl_pricing
+  sibyl_exchange
+  sibyl_risk
+  sibyl_trading
+  sibyl_ipc
+  sibyl_config)
+ (preprocess
+  (pps ppx_jane ppx_yojson_conv)))

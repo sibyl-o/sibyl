@@ -1,0 +1,9 @@
+(tests
+ (names test_contract test_pricing test_greeks)
+ (libraries
+  alcotest
+  ppx_yojson_conv_lib
+  sibyl_contract
+  sibyl_pricing)
+ (preprocess
+  (pps ppx_jane ppx_yojson_conv)))
