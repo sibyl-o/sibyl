@@ -484,6 +484,16 @@ def create_strategy(
             # Sentiment contra-signal filter
             use_sentiment_filter=strat_cfg.use_sentiment_filter,
             sentiment_contra_scale=strat_cfg.sentiment_contra_scale,
+            # Regime execution tactics (N2)
+            use_regime_tactics=strat_cfg.use_regime_tactics,
+            bull_min_edge_mult=strat_cfg.bull_min_edge_mult,
+            neutral_min_edge_mult=strat_cfg.neutral_min_edge_mult,
+            bear_min_edge_mult=strat_cfg.bear_min_edge_mult,
+            bull_kelly_scale=strat_cfg.bull_kelly_scale,
+            neutral_kelly_scale=strat_cfg.neutral_kelly_scale,
+            bear_kelly_scale=strat_cfg.bear_kelly_scale,
+            unknown_regime_mult=strat_cfg.unknown_regime_mult,
+            unknown_kelly_scale=strat_cfg.unknown_kelly_scale,
         )
 
         # Create Black-Litterman allocator if enabled
@@ -738,10 +748,14 @@ def create_risk_manager(
             scale_threshold=risk.vpin_scale_threshold,
             min_scale=risk.vpin_min_scale,
         )
-        vpin_estimator = VPINEstimator(config=vpin_config)
+        vpin_estimator = VPINEstimator(
+            config=vpin_config,
+            classification=risk.vpin_classification,
+        )
         logger.info(
-            "VPIN gate enabled (bucket=%d, n=%d, threshold=%.2f)",
-            risk.vpin_bucket_volume, risk.vpin_n_buckets, risk.vpin_toxicity_threshold,
+            "VPIN gate enabled (bucket=%d, n=%d, threshold=%.2f, classification=%s)",
+            risk.vpin_bucket_volume, risk.vpin_n_buckets,
+            risk.vpin_toxicity_threshold, risk.vpin_classification,
         )
 
     group_resolver = _build_group_resolver(registry)

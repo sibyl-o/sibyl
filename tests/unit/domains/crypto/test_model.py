@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime
+from unittest.mock import MagicMock
 
 import numpy as np
 import pandas as pd
@@ -632,3 +633,65 @@ class TestCrossAssetCorrelationPropagation:
 
         result = model.predict_full("KXBTC-test", meta)
         assert "cross_asset_correlation" not in result
+
+
+# ===========================================================================
+# CorrelationRegimeDetector wiring in predict_full
+# ===========================================================================
+
+
+class TestCorrelationRegimeWiring:
+    """CorrelationRegimeDetector feeds correlation_regime into predict_full output."""
+
+    @pytest.fixture()
+    def model(self):
+        return CryptoPredictionModel()
+
+    def _ml_result(self):
+        return {
+            "probability": 0.55,
+            "confidence": 0.7,
+            "model_type": "crypto_ml",
+            "hmm_regime": None,
+        }
+
+    def test_no_detector_no_regime(self, model):
+        """Without a loaded detector, no correlation_regime in output."""
+        meta = _btc_metadata(100_000)
+        model._xgb_model = True
+        model._predict_ml = lambda m, **c: dict(self._ml_result())
+        result = model.predict_full(
+            "KXBTC-test", meta, cross_asset_correlation=0.85,
+        )
+        assert "correlation_regime" not in result
+        assert result["cross_asset_correlation"] == 0.85
+
+    def test_detector_populates_regime(self, model):
+        """Loaded detector predicts regime from cross_asset_correlation."""
+        meta = _btc_metadata(100_000)
+        model._xgb_model = True
+        model._predict_ml = lambda m, **c: dict(self._ml_result())
+
+        # Inject a mock detector
+        mock_detector = MagicMock()
+        mock_detector.predict.return_value = 2  # high-corr regime
+        model._correlation_regime = mock_detector
+
+        result = model.predict_full(
+            "KXBTC-test", meta, cross_asset_correlation=0.92,
+        )
+        mock_detector.update.assert_called_once_with(0.92)
+        assert result["correlation_regime"] == 2
+
+    def test_detector_not_called_without_correlation(self, model):
+        """Detector is not called if cross_asset_correlation absent."""
+        meta = _btc_metadata(100_000)
+        model._xgb_model = True
+        model._predict_ml = lambda m, **c: dict(self._ml_result())
+
+        mock_detector = MagicMock()
+        model._correlation_regime = mock_detector
+
+        result = model.predict_full("KXBTC-test", meta)
+        mock_detector.update.assert_not_called()
+        assert "correlation_regime" not in result

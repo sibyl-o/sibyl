@@ -150,6 +150,16 @@ class PriceHistoryTracker:
             return []
         return list(buf)
 
+    def last_price_change(self, contract_id: str) -> float:
+        """Return price change between last two observations, or 0.0.
+
+        Used by BVC-mode VPIN estimator to classify volume by price movement.
+        """
+        buf = self._buffers.get(contract_id)
+        if buf is None or len(buf) < 2:
+            return 0.0
+        return float(buf[-1].price_cents - buf[-2].price_cents)
+
     @property
     def contract_ids(self) -> set[str]:
         """Set of all contract IDs currently tracked."""

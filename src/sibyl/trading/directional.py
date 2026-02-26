@@ -46,6 +46,7 @@ from typing import TYPE_CHECKING, Any
 
 from sibyl.execution.trade_executor import CostModel
 from sibyl.markets.base import MarketData, OrderBook, Position, Side
+from sibyl.trading.regime_tactics import RegimeExecutionTactics, RegimeTacticsConfig
 from sibyl.trading.signal import Signal
 from sibyl.trading.strategy import StrategyConfig, TradingStrategy
 
@@ -207,6 +208,20 @@ class DirectionalConfig(StrategyConfig):
     use_sentiment_filter: bool = False
     sentiment_contra_scale: float = 0.5  # Scale Kelly by this when sentiment contradicts
 
+    # Regime execution tactics (N2): multiplicative scaling of min_edge + kelly_cap
+    # based on HMM regime state.  Complementary to regime_kelly_caps (absolute
+    # caps): tactics adjusts first (multiplicative), then caps constrain (absolute min).
+    use_regime_tactics: bool = False
+    bull_min_edge_mult: float = 1.25
+    neutral_min_edge_mult: float = 1.0
+    bear_min_edge_mult: float = 0.75
+    bull_kelly_scale: float = 0.8
+    neutral_kelly_scale: float = 1.0
+    bear_kelly_scale: float = 0.6
+    unknown_regime_mult: float = 1.0
+    unknown_kelly_scale: float = 1.0
+
+
 @dataclass
 class CachedPrediction:
     """Cached prediction from a PredictionModel.
@@ -321,6 +336,23 @@ class DirectionalStrategy(TradingStrategy):
                     "Failed to create CryptoSentimentFetcher, sentiment filter disabled",
                     exc_info=True,
                 )
+
+        # Regime execution tactics (N2): multiplicative min_edge + kelly scaling
+        self._regime_tactics: RegimeExecutionTactics | None = None
+        if cfg.use_regime_tactics:
+            self._regime_tactics = RegimeExecutionTactics(
+                RegimeTacticsConfig(
+                    bull_min_edge_mult=cfg.bull_min_edge_mult,
+                    neutral_min_edge_mult=cfg.neutral_min_edge_mult,
+                    bear_min_edge_mult=cfg.bear_min_edge_mult,
+                    bull_kelly_scale=cfg.bull_kelly_scale,
+                    neutral_kelly_scale=cfg.neutral_kelly_scale,
+                    bear_kelly_scale=cfg.bear_kelly_scale,
+                    unknown_regime_mult=cfg.unknown_regime_mult,
+                    unknown_kelly_scale=cfg.unknown_kelly_scale,
+                )
+            )
+            logger.info("Regime execution tactics enabled")
 
         # Calibration regime gate
         self._regime_map: dict[str, str] = {}
@@ -514,6 +546,14 @@ class DirectionalStrategy(TradingStrategy):
 
         # Compute price-dependent min edge for this side
         min_edge = self._compute_effective_min_edge(market_price_cents, candidate_side)
+
+        # Regime execution tactics: scale min_edge by HMM regime multiplier
+        if self._regime_tactics is not None:
+            hmm_regime = (prediction.full_output or {}).get("hmm_regime")
+            regime_min_edge, _ = self._regime_tactics.adjust(
+                min_edge, self._config.kelly_fraction_cap, hmm_regime,
+            )
+            min_edge = regime_min_edge
 
         if candidate_side == Side.YES and edge_cents >= min_edge:
             side = Side.YES
@@ -1581,8 +1621,15 @@ class DirectionalStrategy(TradingStrategy):
         if kelly_raw <= 0:
             return 0
 
-        # Regime-dependent Kelly cap: use HMM regime state when available
+        # Regime execution tactics: multiplicative kelly_cap scaling
         kelly_cap = self._config.kelly_fraction_cap
+        if self._regime_tactics is not None and full_output is not None:
+            hmm_regime = full_output.get("hmm_regime")
+            _, kelly_cap = self._regime_tactics.adjust(
+                self._config.min_edge_cents, kelly_cap, hmm_regime,
+            )
+
+        # Regime-dependent Kelly cap: absolute caps constrain further (take min)
         if self._config.regime_kelly_caps is not None and full_output is not None:
             hmm_regime = full_output.get("hmm_regime")
             if hmm_regime is not None and not (
@@ -1590,7 +1637,7 @@ class DirectionalStrategy(TradingStrategy):
             ):
                 regime_int = int(hmm_regime)
                 if regime_int in self._config.regime_kelly_caps:
-                    kelly_cap = self._config.regime_kelly_caps[regime_int]
+                    kelly_cap = min(kelly_cap, self._config.regime_kelly_caps[regime_int])
 
         kelly_capped = min(kelly_raw, kelly_cap)
 
