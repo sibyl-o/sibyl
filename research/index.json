@@ -16,5 +16,11 @@
     "risk": "risk.json",
     "sizing": "sizing.json",
     "strategy": "strategy.json"
+  },
+  "stats": {
+    "total": 144,
+    "implemented": 107,
+    "proposed": 36,
+    "superseded": 1
   }
 }
