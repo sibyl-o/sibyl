@@ -22,6 +22,12 @@ The MM does NOT own a model. Fair values are injected via set_fair_value()
 so the pricing model can live in a separate layer (or in HybridStrategy).
 This separation keeps the MM focused on quoting mechanics.
 
+Adverse selection protection (opt-in):
+    When use_adverse_selection=True, the MM integrates with PINModel and
+    SpreadDecomposition to:
+    1. Pause quoting when PIN exceeds pin_pause_threshold (toxic flow).
+    2. Widen spread when adverse selection component exceeds threshold.
+
 Signal output:
     Each on_market_data() returns 0-2 signals:
     - YES bid: Signal(side=YES, price=bid_price)
@@ -33,6 +39,12 @@ Usage:
     mm = MarketMaker(config=MarketMakerConfig(base_spread_cents=2))
     mm.set_fair_value("KXNFL-26-WIN-KC", 62.0, confidence=0.8)
     signals = await mm.on_market_data("KXNFL-26-WIN-KC", market_data, orderbook)
+
+    # With adverse selection protection:
+    from sibyl.execution.pin_model import PINModel
+    from sibyl.execution.spread_decomposition import SpreadDecomposition
+    config = MarketMakerConfig(use_adverse_selection=True)
+    mm = MarketMaker(config=config, pin_model=pin, spread_decomp=decomp)
 """
 
 from __future__ import annotations
@@ -59,6 +71,11 @@ class MarketMakerConfig(StrategyConfig):
     Inventory management:
         skew_cents = net_inventory * skew_cents_per_lot
         At max_inventory, only the inventory-reducing side quotes.
+
+    Adverse selection (opt-in via use_adverse_selection=True):
+        When adverse_selection_component > adverse_selection_threshold,
+        spread is widened by adverse_spread_multiplier.
+        When PIN > pin_pause_threshold, quoting pauses entirely.
     """
 
     # Spread parameters
@@ -79,6 +96,12 @@ class MarketMakerConfig(StrategyConfig):
     # Edge requirement is lower for MM (spread capture, not directional edge)
     min_edge_cents: int = 1
 
+    # Adverse selection protection (opt-in)
+    use_adverse_selection: bool = False
+    adverse_selection_threshold: float = 0.30  # Widen spread when AS component > this
+    adverse_spread_multiplier: float = 1.5  # Spread multiplier when AS is high
+    pin_pause_threshold: float = 0.30  # Pause quoting when PIN > this
+
 
 class MarketMaker(TradingStrategy):
     """Two-sided quoting strategy for prediction market contracts.
@@ -92,18 +115,30 @@ class MarketMaker(TradingStrategy):
 
     Thread-safe: each contract has independent state (fair value, inventory,
     last quotes). No shared mutable state between contracts.
+
+    Optional adverse-selection-aware mode widens spreads or pauses quoting
+    when informed trading is detected (via PINModel and SpreadDecomposition).
     """
 
-    def __init__(self, config: MarketMakerConfig | None = None):
+    def __init__(
+        self,
+        config: MarketMakerConfig | None = None,
+        pin_model: object | None = None,
+        spread_decomp: object | None = None,
+    ):
         cfg = config or MarketMakerConfig()
         super().__init__(cfg)
         self._config: MarketMakerConfig = cfg
 
+        # Optional microstructure models for adverse selection protection
+        self._pin_model = pin_model
+        self._spread_decomp = spread_decomp
+
         # Per-contract state
-        self._fair_values: dict[str, tuple[float, float]] = {}  # contract → (fv_cents, confidence)
-        self._inventory: dict[str, int] = {}  # contract → net YES contracts (+ = long YES)
-        self._last_fair_value: dict[str, float] = {}  # contract → last quoted fair value
-        self._last_quotes: dict[str, tuple[int | None, int | None]] = {}  # → (bid, ask)
+        self._fair_values: dict[str, tuple[float, float]] = {}  # contract -> (fv_cents, confidence)
+        self._inventory: dict[str, int] = {}  # contract -> net YES contracts (+ = long YES)
+        self._last_fair_value: dict[str, float] = {}  # contract -> last quoted fair value
+        self._last_quotes: dict[str, tuple[int | None, int | None]] = {}  # -> (bid, ask)
 
         # Stats
         self._stats = {
@@ -113,6 +148,8 @@ class MarketMaker(TradingStrategy):
             "bid_fills": 0,
             "ask_fills": 0,
             "spread_captured_cents": 0,
+            "pin_pauses": 0,
+            "adverse_widens": 0,
         }
 
     @property
@@ -171,6 +208,7 @@ class MarketMaker(TradingStrategy):
         - No fair value set for this contract
         - Fair value hasn't changed enough and cooldown hasn't elapsed
         - Prices would be outside valid range
+        - PIN exceeds pause threshold (adverse selection mode)
         """
         fv = self._fair_values.get(contract_id)
         if fv is None:
@@ -183,7 +221,21 @@ class MarketMaker(TradingStrategy):
             return []
 
         inventory = self._inventory.get(contract_id, 0)
-        bid, ask = self._compute_quotes(fair_value_cents, confidence, inventory)
+
+        # Get adverse selection and PIN estimates if enabled
+        adverse_selection_component = 0.0
+        pin_estimate = 0.0
+        if self._config.use_adverse_selection:
+            adverse_selection_component = self._get_adverse_selection_component()
+            pin_estimate = self._get_pin_estimate()
+
+        bid, ask = self._compute_quotes(
+            fair_value_cents,
+            confidence,
+            inventory,
+            adverse_selection_component=adverse_selection_component,
+            pin_estimate=pin_estimate,
+        )
 
         signals: list[Signal] = []
 
@@ -225,13 +277,16 @@ class MarketMaker(TradingStrategy):
             self._stats["quotes_generated"] += 1
 
             logger.info(
-                "MM %s: bid=%s ask=%s inv=%d fv=%.1f conf=%.2f",
+                "MM %s: bid=%s ask=%s inv=%d fv=%.1f conf=%.2f"
+                " as=%.2f pin=%.2f",
                 contract_id,
                 bid,
                 ask,
                 inventory,
                 fair_value_cents,
                 confidence,
+                adverse_selection_component,
+                pin_estimate,
             )
 
         return signals
@@ -241,8 +296,8 @@ class MarketMaker(TradingStrategy):
     ) -> None:
         """Update inventory on fill.
 
-        YES fill → inventory increases (long more YES).
-        NO fill → inventory decreases (sold YES / long NO).
+        YES fill -> inventory increases (long more YES).
+        NO fill -> inventory decreases (sold YES / long NO).
         """
         prev = self._inventory.get(contract_id, 0)
 
@@ -297,15 +352,56 @@ class MarketMaker(TradingStrategy):
         fair_value_cents: float,
         confidence: float,
         inventory: int,
+        *,
+        adverse_selection_component: float = 0.0,
+        pin_estimate: float = 0.0,
     ) -> tuple[int | None, int | None]:
         """Compute bid and ask prices.
 
         Returns (bid_price, ask_price) in YES cents.
         None on a side means don't quote that side.
+        Returns (None, None) when PIN exceeds pause threshold.
+
+        Args:
+            fair_value_cents: Model fair value in cents.
+            confidence: Model confidence (0-1).
+            inventory: Net YES inventory.
+            adverse_selection_component: Fraction of spread due to adverse
+                selection (0-1).  From SpreadDecomposition.
+            pin_estimate: Probability of informed trading (0-1).  From PINModel.
         """
+        # PIN pause: if informed trading probability is too high, stop quoting
+        if (
+            self._config.use_adverse_selection
+            and pin_estimate > self._config.pin_pause_threshold
+        ):
+            self._stats["pin_pauses"] += 1
+            logger.info(
+                "MM pausing: PIN %.2f > threshold %.2f",
+                pin_estimate,
+                self._config.pin_pause_threshold,
+            )
+            return None, None
+
         # Spread: base + uncertainty premium
         uncertainty_premium = (1.0 - confidence) * self._config.uncertainty_multiplier
         total_spread = self._config.base_spread_cents + uncertainty_premium
+
+        # Adverse selection spread widening
+        if (
+            self._config.use_adverse_selection
+            and adverse_selection_component > self._config.adverse_selection_threshold
+        ):
+            total_spread *= self._config.adverse_spread_multiplier
+            self._stats["adverse_widens"] += 1
+            logger.debug(
+                "MM widening spread: AS component %.2f > threshold %.2f, "
+                "spread *= %.1f",
+                adverse_selection_component,
+                self._config.adverse_selection_threshold,
+                self._config.adverse_spread_multiplier,
+            )
+
         total_spread = max(
             self._config.min_spread_cents,
             min(self._config.max_spread_cents, total_spread),
@@ -335,13 +431,45 @@ class MarketMaker(TradingStrategy):
         abs_inv = abs(inventory)
         if abs_inv >= self._config.max_inventory:
             if inventory > 0:
-                # Long YES → only ask (sell YES)
+                # Long YES -> only ask (sell YES)
                 return None, ask
             else:
-                # Long NO → only bid (buy YES)
+                # Long NO -> only bid (buy YES)
                 return bid, None
 
         return bid, ask
+
+    def _get_pin_estimate(self) -> float:
+        """Get current PIN estimate from injected PINModel.
+
+        Returns 0.0 if no model available or estimation fails.
+        """
+        if self._pin_model is None:
+            return 0.0
+        try:
+            result = self._pin_model.estimate()  # type: ignore[union-attr]
+            if result is None:
+                return 0.0
+            return float(result.pin)
+        except Exception:
+            logger.debug("PIN estimation failed", exc_info=True)
+            return 0.0
+
+    def _get_adverse_selection_component(self) -> float:
+        """Get adverse selection component from injected SpreadDecomposition.
+
+        Returns 0.0 if no model available or decomposition fails.
+        """
+        if self._spread_decomp is None:
+            return 0.0
+        try:
+            result = self._spread_decomp.decompose()  # type: ignore[union-attr]
+            if result is None:
+                return 0.0
+            return float(result.adverse_selection)
+        except Exception:
+            logger.debug("Spread decomposition failed", exc_info=True)
+            return 0.0
 
     def _quote_size_for_side(self, inventory: int, adding_yes: bool) -> int:
         """Compute quote size, capping at inventory headroom.
