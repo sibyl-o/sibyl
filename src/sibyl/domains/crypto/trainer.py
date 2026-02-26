@@ -709,6 +709,7 @@ class CryptoModelTrainer:
                 if len(btc_train) >= 60:
                     hmm_detector = HMMRegimeDetector()
                     hmm_detector.fit(btc_train)
+                    self._output_dir.mkdir(parents=True, exist_ok=True)
                     hmm_path = self._output_dir / "hmm_regime.json"
                     hmm_detector.save(hmm_path)
                     logger.info("HMMRegimeDetector saved to %s", hmm_path)
@@ -841,8 +842,29 @@ class CryptoModelTrainer:
                 from sibyl.domains.crypto.chronos_lite import ChronosLiteTrainer
 
                 chronos_trainer = ChronosLiteTrainer()
-                ohlcv_df = samples[["open", "high", "low", "close", "volume"]].copy()
-                labels_df = samples[["label"]].copy()
+                # ChronosLite needs raw OHLCV, not extracted features.
+                # Build aligned OHLCV+label from both assets' price data.
+                _ohlcv_frames = []
+                for _asset in ["BTC", "ETH"]:
+                    _px = self._store.load(_asset, self._interval)
+                    if _px.empty or "timestamp" not in _px.columns:
+                        continue
+                    _px = _px.sort_values("timestamp")
+                    _ohlcv_cols = ["open", "high", "low", "close", "volume"]
+                    _avail = [c for c in _ohlcv_cols if c in _px.columns]
+                    if len(_avail) == len(_ohlcv_cols):
+                        _ohlcv_frames.append(_px[_ohlcv_cols])
+                if not _ohlcv_frames:
+                    raise ValueError("No OHLCV data available for ChronosLite")
+                ohlcv_df = pd.concat(_ohlcv_frames, ignore_index=True)
+                # Labels: use the full samples label column (same length as
+                # samples, not OHLCV). ChronosLiteTrainer builds its own
+                # sliding windows, so pass the longer OHLCV + truncated labels.
+                # For simplicity, generate synthetic labels from close returns.
+                _close = ohlcv_df["close"].values
+                _fwd_ret = np.roll(_close, -1) / np.clip(_close, 1e-10, None) - 1
+                _fwd_ret[-1] = 0.0
+                labels_df = pd.DataFrame({"label": (_fwd_ret > 0).astype(int)})
 
                 chronos_model = chronos_trainer.train(
                     ohlcv_df=ohlcv_df,
