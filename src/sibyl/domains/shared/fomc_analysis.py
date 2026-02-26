@@ -214,19 +214,36 @@ class FOMCMinutesAnalyzer:
             fomc_hawkish_score: Net sentiment [-1, 1] from latest meeting.
             fomc_surprise_delta: Change in sentiment from prior meeting.
 
-        Both are NaN when no FOMC text files exist.
+        Both are NaN when no FOMC text files exist.  Single-pass over files
+        to avoid redundant directory scans and double file reads.
         """
         features: dict[str, float] = {
             "fomc_hawkish_score": float("nan"),
             "fomc_surprise_delta": float("nan"),
         }
 
-        result = self.load_latest(as_of)
-        if result is not None:
-            features["fomc_hawkish_score"] = result.net_sentiment
+        meetings = self._list_meeting_files()
+        if not meetings:
+            return features
 
-        delta = self.sentiment_delta(as_of)
-        if delta is not None:
-            features["fomc_surprise_delta"] = delta
+        as_of_date = as_of.replace(hour=23, minute=59, second=59, microsecond=0)
+        candidates = [(dt, p) for dt, p in meetings if dt <= as_of_date]
+        if not candidates:
+            return features
+
+        # Most recent meeting (list is sorted ascending)
+        latest_dt, latest_path = candidates[-1]
+        latest_text = latest_path.read_text(encoding="utf-8")
+        latest_result = self.analyze_text(latest_text, latest_dt)
+        features["fomc_hawkish_score"] = latest_result.net_sentiment
+
+        # Delta from prior meeting
+        if len(candidates) >= 2:
+            prior_dt, prior_path = candidates[-2]
+            prior_text = prior_path.read_text(encoding="utf-8")
+            prior_result = self.analyze_text(prior_text, prior_dt)
+            features["fomc_surprise_delta"] = (
+                latest_result.net_sentiment - prior_result.net_sentiment
+            )
 
         return features

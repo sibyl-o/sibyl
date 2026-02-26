@@ -92,6 +92,10 @@ class CryptoFeatureExtractor:
 
         self._realized_extractor = RealizedMeasuresExtractor(interval=interval)
 
+        from sibyl.domains.shared.fomc_analysis import FOMCMinutesAnalyzer
+
+        self._fomc_analyzer = FOMCMinutesAnalyzer()
+
     def _bars(self, days: int) -> int:
         """Convert a day-count lookback to bar-count for the configured interval."""
         return max(1, days * self._bpd)
@@ -1935,11 +1939,8 @@ class CryptoFeatureExtractor:
             fomc_hawkish_score: Net sentiment [-1, 1] from latest meeting.
             fomc_surprise_delta: Change in sentiment from prior meeting.
         """
-        from sibyl.domains.shared.fomc_analysis import FOMCMinutesAnalyzer
-
         try:
-            analyzer = FOMCMinutesAnalyzer()
-            return analyzer.get_features(as_of)
+            return self._fomc_analyzer.get_features(as_of)
         except Exception:
             return {
                 "fomc_hawkish_score": float("nan"),
