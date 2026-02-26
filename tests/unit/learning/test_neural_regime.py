@@ -453,3 +453,16 @@ class TestNeuralRegimeConfig:
         config = NeuralRegimeConfig.from_dict(d)
         assert config.n_states == 3
         assert config.hidden_size == 32
+
+
+class TestNeuralRegimeTrainerIntegration:
+    """Test NeuralRegime wiring in CryptoModelTrainer."""
+
+    def test_trainer_has_use_neural_regime_param(self):
+        """CryptoModelTrainer.train() accepts use_neural_regime kwarg."""
+        import inspect
+
+        from sibyl.domains.crypto.trainer import CryptoModelTrainer
+
+        sig = inspect.signature(CryptoModelTrainer.train)
+        assert "use_neural_regime" in sig.parameters

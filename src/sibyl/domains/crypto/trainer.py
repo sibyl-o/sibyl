@@ -96,6 +96,8 @@ class CryptoModelTrainer:
         use_tail_augmentation: bool = False,
         tail_augmentation_ratio: float = 0.1,
         use_tft: bool = False,
+        use_chronos: bool = False,
+        use_neural_regime: bool = False,
     ) -> dict[str, Any]:
         """Train a model on historical crypto data.
 
@@ -800,6 +802,72 @@ class CryptoModelTrainer:
                 logger.warning("TFT requires torch. Install: pip install 'sibyl[deep]'")
             except Exception:
                 logger.warning("TFT training failed, continuing without", exc_info=True)
+
+        # Optional: Train ChronosLite expert (requires torch)
+        if use_chronos:
+            try:
+                from sibyl.domains.crypto.chronos_lite import ChronosLiteTrainer
+
+                chronos_trainer = ChronosLiteTrainer()
+                ohlcv_df = samples[["open", "high", "low", "close", "volume"]].copy()
+                labels_df = samples[["label"]].copy()
+
+                chronos_model = chronos_trainer.train(
+                    ohlcv_df=ohlcv_df,
+                    labels_df=labels_df,
+                    lookback=64,
+                    n_epochs=50,
+                    patience=5,
+                )
+                if chronos_model is not None:
+                    chronos_dir = str(self._output_dir / "chronos_lite")
+                    chronos_model.save(chronos_dir)
+                    logger.info("ChronosLite expert saved to %s", chronos_dir)
+            except ImportError:
+                logger.warning("ChronosLite requires torch. Install: pip install 'sibyl[deep]'")
+            except Exception:
+                logger.warning("ChronosLite training failed, continuing without", exc_info=True)
+
+        # Optional: Train NeuralRegimeDetector (requires torch)
+        if use_neural_regime:
+            try:
+                from sibyl.learning.neural_regime import NeuralRegimeTrainer
+
+                regime_labels = self._compute_regime_labels(samples)
+                if regime_labels is not None and len(regime_labels) == len(samples):
+                    nr_trainer = NeuralRegimeTrainer()
+                    if "ret_1d" in samples.columns:
+                        returns = samples["ret_1d"].values
+                    else:
+                        returns = np.diff(np.log(np.clip(samples["close"].values, 1e-10, None)))
+                        returns = np.concatenate([[0.0], returns])
+                    if "rolling_vol_7d" in samples.columns:
+                        rolling_vol = samples["rolling_vol_7d"].values
+                    else:
+                        rolling_vol = np.array([
+                            np.std(returns[max(0, i - 6) : i + 1])
+                            for i in range(len(returns))
+                        ])
+                    log_volume = np.log1p(samples["volume"].values) if "volume" in samples.columns else np.zeros(len(returns))
+
+                    n = min(len(returns), len(rolling_vol), len(log_volume), len(regime_labels))
+                    nr_model = nr_trainer.train(
+                        returns=returns[:n],
+                        rolling_vol=rolling_vol[:n],
+                        log_volume=log_volume[:n],
+                        hmm_labels=regime_labels[:n],
+                        n_epochs=50,
+                        patience=5,
+                        output_dir=str(self._output_dir / "neural_regime"),
+                    )
+                    if nr_model is not None:
+                        logger.info("NeuralRegime detector saved")
+                else:
+                    logger.warning("Could not generate HMM labels for NeuralRegime distillation")
+            except ImportError:
+                logger.warning("NeuralRegime requires torch. Install: pip install 'sibyl[deep]'")
+            except Exception:
+                logger.warning("NeuralRegime training failed, continuing without", exc_info=True)
 
         # Log artifacts to MLflow
         if tracker is not None:

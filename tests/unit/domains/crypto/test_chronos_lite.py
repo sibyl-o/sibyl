@@ -415,3 +415,50 @@ class TestChronosLiteTrainer:
         )
         assert model is not None
         assert model.is_fitted
+
+
+class TestChronosLiteTrainerIntegration:
+    """Test ChronosLite wiring in CryptoModelTrainer."""
+
+    def test_trainer_has_use_chronos_param(self):
+        """CryptoModelTrainer.train() accepts use_chronos kwarg."""
+        import inspect
+
+        from sibyl.domains.crypto.trainer import CryptoModelTrainer
+
+        sig = inspect.signature(CryptoModelTrainer.train)
+        assert "use_chronos" in sig.parameters
+
+
+class TestChronosLiteModelIntegration:
+    """Test ChronosLite loading in CryptoPredictionModel."""
+
+    def test_model_has_chronos_attribute(self):
+        from sibyl.domains.crypto.model import CryptoPredictionModel
+
+        m = CryptoPredictionModel(model_dir=None)
+        assert hasattr(m, "_chronos_expert")
+
+    def test_chronos_expert_loaded_from_dir(self, tmp_path):
+        """If chronos_lite/config.json exists, expert is loaded."""
+        from sibyl.domains.crypto.chronos_lite import ChronosLiteModel
+        from sibyl.domains.crypto.model import CryptoPredictionModel
+
+        # Create a saved ChronosLite model
+        model = ChronosLiteModel(lookback=32, d_model=16, n_heads=2, n_layers=1)
+        model._fitted = True
+        chronos_dir = tmp_path / "chronos_lite"
+        model.save(str(chronos_dir))
+
+        # Create minimal model dir structure with dummy XGBoost model
+        (tmp_path / "features.json").write_text(json.dumps(["f1", "f2"]))
+
+        import xgboost as xgb
+        dummy_xgb = xgb.XGBClassifier(n_estimators=1, max_depth=1)
+        dummy_xgb.fit(np.array([[1, 2], [3, 4]]), np.array([0, 1]))
+        dummy_xgb.save_model(str(tmp_path / "model.json"))
+
+        m = CryptoPredictionModel(model_dir=str(tmp_path))
+        m.load()
+        assert m._chronos_expert is not None
+        assert m._chronos_expert.is_fitted
