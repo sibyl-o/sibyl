@@ -36,13 +36,13 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | Module | Purpose |
 |--------|---------|
 | `src/sibyl/markets/` | MarketClient ABC, Order, Position, OrderBook, paper client |
-| `src/sibyl/trading/` | Strategies (directional, market maker, hybrid, arb, stat arb, cross-exchange arb, longshot fader, microarb, mean reversion), SignalEnsemble, Thompson/Contextual strategy selectors, BlackLitterman allocator, Marchenko-Pastur covariance denoising, PPOStrategyTuner (RL parameter tuning), AvellanedaStoikov (optimal market making) |
+| `src/sibyl/trading/` | Strategies (directional, market maker, hybrid, arb, stat arb, cross-exchange arb, longshot fader, microarb, mean reversion), SignalEnsemble, Thompson/Contextual strategy selectors, BlackLitterman allocator, Marchenko-Pastur covariance denoising, PPOStrategyTuner (RL parameter tuning), AvellanedaStoikov (optimal market making), RegimeExecutionTactics (regime-conditional min_edge/Kelly) |
 | `src/sibyl/risk/` | 6-layer risk hierarchy: KillSwitch → PositionLimits → (VPIN) → LiquidityGate → FeatureHealth → CVaRGate → DriftGate, ExpiryGammaScaler, DrawdownPredictor |
-| `src/sibyl/execution/` | TradeExecutor (CostModel/DynamicCostModel/PropagatorCostModel, maker positioning, stale sweep), LiveTrader, StreamingTrader (WS+REST dual-mode), DualExchangeExecutor, ArbOrchestrator, PropagatorModel, KyleLambda, AlmgrenChrissScheduler, LatencyTracker, AdaptiveAggression, AlgoExecution (TWAP/VWAP), PINModel (Easley-O'Hara), PriceDiscovery (Hasbrouck), SpreadDecomposition (Huang-Stoll), TradeClassifier (Lee-Ready), reconciliation, price feed, microprice |
+| `src/sibyl/execution/` | TradeExecutor (CostModel/DynamicCostModel/PropagatorCostModel, maker positioning, stale sweep), LiveTrader, StreamingTrader (WS+REST dual-mode), DualExchangeExecutor, ArbOrchestrator, PropagatorModel, KyleLambda, AlmgrenChrissScheduler, LatencyTracker, AdaptiveAggression, AlgoExecution (TWAP/VWAP), PINModel (Easley-O'Hara), PriceDiscovery (Hasbrouck), SpreadDecomposition (Huang-Stoll), TradeClassifier (Lee-Ready), FillProbabilityModel (logistic fill prediction), reconciliation, price feed, microprice |
 | `src/sibyl/monitoring/` | PnL tracker, trade logger, alert manager, calibration audit, performance report, LogQueryEngine (DuckDB), PaperMonitorEngine, ConfigAdjuster, FeaturePSIMonitor, SHAPMonitor, AdverseSelectionAnalyzer, AlphaDecayAnalyzer, CUSUMDetector, ImplementationShortfallTracker, DataQualityMonitor, PnLAttributor, TransactionCostAnalyzer, TCA (4-way cost decomposition) |
 | `src/sibyl/learning/` | SettlementBus, BayesianCalibrationTracker, CalibrationDriftDetector, PerModelTracker, refit triggers, VennAbers, conformal predictors (Split/Adaptive/RegimeConformal), PCA/AE drift, DirichletStacker, CatBoostMetaStacker, RegimeMOEStacker, BetaCalibrator, MetaLabeler, BaseLearner, HMMRegimeDetector, BorutaSHAPSelector, sample uniqueness weights, LaSCalRecalibrator, TabPFNExpert, TemperatureScaler+FocalLoss (neural calibration), UncertaintyDecomposer (epistemic vs aleatoric) |
 | `src/sibyl/domains/nfl/` | NFL plugin, XGBoost model, Elo, futures (MC simulator), market scanner, backtest, R ingestion |
-| `src/sibyl/domains/crypto/` | Crypto plugin, BS+ML models, 113-feature extractor (+4 liquidity, +5 CUSUM, +5 network health, +5 exchange flow, +6 seasonality), TFT/PatchTST/Mamba ensemble members, trainer, backtest, cross-exchange matching, Polymarket scanner/parser, options-implied calculator, SVI vol surface, contract lifecycle, settlement risk model, variance ratio test, LOB features |
+| `src/sibyl/domains/crypto/` | Crypto plugin, BS+ML models, 118-feature extractor (+4 liquidity, +5 CUSUM, +5 network health, +5 exchange flow, +6 seasonality, +5 realized measures), TFT/PatchTST/Mamba ensemble members, trainer, backtest, cross-exchange matching, Polymarket scanner/parser, options-implied calculator, SVI vol surface, contract lifecycle, settlement risk model, variance ratio test, LOB features |
 | `src/sibyl/domains/crypto/data/` | OHLCV, derivatives/IV/macro/fear-greed/on-chain/DeFi/sentiment/CoinMetrics/CryptoQuant fetchers, dollar/volume/tick-imbalance bar aggregators, parquet store, price service |
 | `src/sibyl/domains/economics/` | Economics plugin, rule-based model, 17-feature extractor, FRED data |
 | `src/sibyl/domains/mlb/` | MLB plugin, XGBoost (win/spread/total), 6 sub-extractors (~80 features), 6 DB tables, API/Statcast |
@@ -152,12 +152,12 @@ Dev: pytest, ruff, mypy
 
 ## Stats
 
-- 285 source files (275 Python + 7 R + 3 SQL) + 26 deploy files, ~73K LOC src, ~77K LOC tests
-- 5859 unit tests + 50 integration tests (all passing)
+- 288 source files (278 Python + 7 R + 3 SQL) + 26 deploy files, ~73K LOC src, ~77K LOC tests
+- 5959 unit tests + 50 integration tests (all passing)
 - 6 domains: NFL, Crypto, Economics, MLB, NHL, Weather
 - Trained models: NFL v3 (418 features, 61.8% acc, 0.661 AUC), Crypto v6 (36 features, 80.78% acc, 0.893 AUC) — production; Crypto v7 (44 features, 76.7% acc, 0.890 AUC), Crypto v8 (50 features, 74.77% acc, 0.872 AUC, PBO 0.762), Crypto v9 (51 features, 77.47% acc, 0.879 AUC, PBO 0.800) — experimental
 - Production infra: 14 systemd units, deploy hook, 3 bootstraps
-- Research registry: 144 items across 16 categories (93 implemented, 50 proposed, 1 superseded)
+- Research registry: 144 items across 16 categories (97 implemented, 46 proposed, 1 superseded)
 
 > Full session-by-session changelog: `docs/SESSION_LOG.md`
 

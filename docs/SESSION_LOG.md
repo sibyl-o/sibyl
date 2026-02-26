@@ -2,7 +2,7 @@
 
 > Extracted from CLAUDE.md. Full implementation history by session.
 
-## Summary Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D9 + E1-E5 + F1-F4 + G1-G10 + H1-H8 + I1-I4 + J1-J2 + K1 + L1-L3)
+## Summary Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D9 + E1-E5 + F1-F4 + G1-G10 + H1-H8 + I1-I4 + J1-J2 + K1 + L1-L3 + M1 + N1)
 
 - 271 source files (261 Python + 7 R + 3 SQL) + 26 deploy files, ~73K LOC src, ~77K LOC tests
 - 5608 unit tests + 50 integration tests (all passing, 50 deselected)
@@ -130,6 +130,9 @@
 
 ### M-Series: Cross-Session Integration
 - M1: Cherry-pick from feature/phase1-data-foundation — 14 new source files + 5 test files ported onto main (branch had diverged before L2/L3, direct merge would delete those). Phase 1 data: CoinMetricsFetcher (on-chain metrics API), CryptoQuantFetcher (exchange flow API), CoinMetricsPoint/ExchangeFlowPoint dataclasses, CryptoDataStore save/load extensions. Phase 2 microstructure: SpreadDecomposition (Huang-Stoll 3-way), TradeClassifier (Lee-Ready), LOBFeatures (depth imbalance/slope), PINModel (Easley-O'Hara), PriceDiscovery (Hasbrouck info share), TickImbalanceBarAggregator (De Prado AFML Ch.2). Phase 3 execution: AlgoExecution (TWAP+VWAP), AdaptiveAggression (edge-dependent), PostTradeTCA (4-way cost decomposition), AvellanedaStoikov (optimal market making). Phase 4 prediction markets: ContractLifecycle (4-stage model), SettlementRiskModel (proximity/oracle/timing/convergence), EfficiencyTest (Lo-MacKinlay variance ratio), 16 new crypto features (+5 network health, +5 exchange flow, +6 seasonality → 97→113). Registry 78→93 implemented. (+251 tests, 14 new source files, 5 new test files, 5 modified + 6 test files updated for feature count)
+
+### N-Series: Mixed High-ROI
+- N1: 4 research items cherry-picked for maximum paper trading ROI impact. RegimeExecutionTactics (multiplier-based regime-conditional min_edge and Kelly caps, bull/neutral/bear via HMM regime index, frozen config with validation). BulkVolumeClassifier + VPIN v2 (probabilistic buy/sell classification via Φ(ΔP/σ) using math.erfc, Welford-style rolling vol, BVC mode as classification="bvc" parameter on VPINEstimator, backwards-compatible). FillProbabilityModel (pure-numpy logistic regression, 5 features: spread/depth/vol/size/horizon, z-score normalization, L2 regularization, JSON persistence, standalone). RealizedMeasuresExtractor (5 features: realized_vol, realized_kernel via Parzen flat-top, bipower_var, jump_ratio, jump_detected via Z-test at 99%, wired into CryptoFeatureExtractor 113→118). Registry 93→97 implemented. (+100 tests, 3 new source files, 3 new test files, 8 test files updated for feature count)
 
 ## Implementation Detail Notes
 
