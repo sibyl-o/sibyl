@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/sibyl-title.svg" alt="SIBYL" width="456">
+<img src="docs/sibyl-title.svg" alt="SIBYL" width="456"><br>
 
 <img src="https://upload.wikimedia.org/wikipedia/commons/1/19/DelphicSibylByMichelangelo.jpg" width="300" alt="Delphic Sibyl by Michelangelo">
 
