@@ -484,6 +484,16 @@ def create_strategy(
             # Sentiment contra-signal filter
             use_sentiment_filter=strat_cfg.use_sentiment_filter,
             sentiment_contra_scale=strat_cfg.sentiment_contra_scale,
+            # Regime execution tactics (N2)
+            use_regime_tactics=strat_cfg.use_regime_tactics,
+            bull_min_edge_mult=strat_cfg.bull_min_edge_mult,
+            neutral_min_edge_mult=strat_cfg.neutral_min_edge_mult,
+            bear_min_edge_mult=strat_cfg.bear_min_edge_mult,
+            bull_kelly_scale=strat_cfg.bull_kelly_scale,
+            neutral_kelly_scale=strat_cfg.neutral_kelly_scale,
+            bear_kelly_scale=strat_cfg.bear_kelly_scale,
+            unknown_regime_mult=strat_cfg.unknown_regime_mult,
+            unknown_kelly_scale=strat_cfg.unknown_kelly_scale,
         )
 
         # Create Black-Litterman allocator if enabled

@@ -200,6 +200,17 @@ class DirectionalStrategyConfig:
     # Propagator impact model (H8)
     use_propagator_model: bool = False
 
+    # Regime execution tactics (N2): multiplicative scaling of min_edge + kelly_cap
+    use_regime_tactics: bool = False
+    bull_min_edge_mult: float = 1.25
+    neutral_min_edge_mult: float = 1.0
+    bear_min_edge_mult: float = 0.75
+    bull_kelly_scale: float = 0.8
+    neutral_kelly_scale: float = 1.0
+    bear_kelly_scale: float = 0.6
+    unknown_regime_mult: float = 1.0
+    unknown_kelly_scale: float = 1.0
+
 
 @dataclass
 class ArbitrageStrategyConfig:
