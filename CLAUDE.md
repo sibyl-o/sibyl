@@ -152,10 +152,10 @@ Dev: pytest, ruff, mypy
 
 ## Stats
 
-- 288 source files (278 Python + 7 R + 3 SQL) + 26 deploy files, ~73K LOC src, ~77K LOC tests
+- 288 source files (278 Python + 7 R + 3 SQL) + 26 deploy files, ~80K LOC src, ~86K LOC tests
 - 5959 unit tests + 50 integration tests (all passing)
 - 6 domains: NFL, Crypto, Economics, MLB, NHL, Weather
-- Trained models: NFL v3 (418 features, 61.8% acc, 0.661 AUC), Crypto v6 (36 features, 80.78% acc, 0.893 AUC) — production; Crypto v7 (44 features, 76.7% acc, 0.890 AUC), Crypto v8 (50 features, 74.77% acc, 0.872 AUC, PBO 0.762), Crypto v9 (51 features, 77.47% acc, 0.879 AUC, PBO 0.800) — experimental
+- Trained models: NFL v3 (418 features, 61.8% acc, 0.661 AUC), Crypto v6 (36 features, 80.78% acc, 0.893 AUC) — production; Crypto v7 (44 features, 76.7% acc, 0.890 AUC), Crypto v8 (50 features, 74.77% acc, 0.872 AUC, PBO 0.762), Crypto v9 (51 features, 77.47% acc, 0.879 AUC, PBO 0.800), Crypto v10 (32 features from 118, 76.97% acc, 0.883 AUC, PBO 0.867) — experimental
 - Production infra: 14 systemd units, deploy hook, 3 bootstraps
 - Research registry: 144 items across 16 categories (97 implemented, 46 proposed, 1 superseded)
 

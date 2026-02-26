@@ -47,6 +47,7 @@ graph LR
     v6 --> v8["v8\n50 features\n74.8% acc\n(CUSUM enabled)"]:::exp
     v8 --> v9["v9\n51 features\n77.5% acc\n(uniqueness+denoise)"]:::exp
     v9 --> v9r["v9_rmoe\n51 features\n77.5% acc\n(regime-MOE)"]:::exp
+    v9 --> v10["v10\n32 features\n77.0% acc\n(Phase 1-6, 118→32)"]:::exp
 
     classDef prod fill:#2d6a4f,stroke:#1b4332,color:#d8f3dc
     classDef exp fill:#92400e,stroke:#78350f,color:#fde68a
@@ -64,6 +65,8 @@ graph LR
                                                              (uniqueness+denoise)
                                                               ──▶ v9_rmoe [EXPERIMENTAL]
                                                                   (regime-MOE)
+                                                         ──▶ v10 [EXPERIMENTAL]
+                                                             (Phase 1-6 features, 118→32 Boruta)
 ```
 
 | Version | Features | Accuracy | AUC | Brier | What Changed |
@@ -78,6 +81,7 @@ graph LR
 | v8 | 50 | 74.77% | 0.872 | -- | + CUSUM structural break features, PBO=0.762 |
 | v9 | 51 | 77.47% | 0.879 | 0.152 | + sample uniqueness + denoise + tune, PBO=0.800 |
 | v9_rmoe | 51 | 77.45% | 0.878 | 0.153 | + regime-MOE + regime conformal, PBO=0.829 |
+| v10 | 32 | 76.97% | 0.883 | 0.154 | Phase 1-6 features (118 original), aggressive Boruta pruning, PBO=0.867 |
 
 ### NFL Model Lineage
 
@@ -102,10 +106,10 @@ graph LR
 ```mermaid
 xychart-beta
     title "Crypto Model Metrics by Version"
-    x-axis ["v1", "v2", "v3", "v4", "v5", "v6", "v7", "v8", "v9"]
+    x-axis ["v1", "v2", "v3", "v4", "v5", "v6", "v7", "v8", "v9", "v10"]
     y-axis "Score" 0.7 --> 0.95
-    line "AUC" [0.872, 0.883, 0.885, 0.883, 0.892, 0.893, 0.890, 0.872, 0.879]
-    line "Accuracy" [0.784, 0.796, 0.799, 0.794, 0.808, 0.808, 0.767, 0.748, 0.775]
+    line "AUC" [0.872, 0.883, 0.885, 0.883, 0.892, 0.893, 0.890, 0.872, 0.879, 0.883]
+    line "Accuracy" [0.784, 0.796, 0.799, 0.794, 0.808, 0.808, 0.767, 0.748, 0.775, 0.770]
 ```
 
 ### Crypto Brier Score (Lower is Better)
@@ -113,9 +117,9 @@ xychart-beta
 ```mermaid
 xychart-beta
     title "Crypto Brier Score by Version"
-    x-axis ["v1", "v2", "v3", "v4", "v5", "v6", "v7", "v8", "v9"]
+    x-axis ["v1", "v2", "v3", "v4", "v5", "v6", "v7", "v8", "v9", "v10"]
     y-axis "Brier" 0.12 --> 0.17
-    line "Brier" [0.152, 0.144, 0.143, 0.145, 0.134, 0.133, 0.159, 0.163, 0.152]
+    line "Brier" [0.152, 0.144, 0.143, 0.145, 0.134, 0.133, 0.159, 0.163, 0.152, 0.154]
 ```
 
 ### Feature Count vs Accuracy
