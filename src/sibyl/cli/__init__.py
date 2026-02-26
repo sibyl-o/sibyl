@@ -1025,6 +1025,14 @@ def train(
         False, "--tft",
         help="Train TFT ensemble expert (crypto, requires torch)",
     ),
+    use_chronos: bool = typer.Option(
+        False, "--chronos",
+        help="Train ChronosLite Transformer expert (crypto, requires torch)",
+    ),
+    use_neural_regime: bool = typer.Option(
+        False, "--neural-regime",
+        help="Train NeuralRegimeDetector via HMM distillation (crypto, requires torch)",
+    ),
 ) -> None:
     """Train prediction models for a domain."""
     if domain == "crypto":
@@ -1042,6 +1050,8 @@ def train(
             use_cusum_features=cusum_features,
             use_tail_augmentation=tail_augment,
             use_tft=use_tft,
+            use_chronos=use_chronos,
+            use_neural_regime=use_neural_regime,
         )
         return
 
@@ -1174,6 +1184,8 @@ def _train_crypto(
     use_cusum_features: bool = False,
     use_tail_augmentation: bool = False,
     use_tft: bool = False,
+    use_chronos: bool = False,
+    use_neural_regime: bool = False,
 ) -> None:
     """Train crypto XGBoost model."""
     from sibyl.domains.crypto.trainer import CryptoModelTrainer
@@ -1210,6 +1222,10 @@ def _train_crypto(
         console.print("  TailGAN:    [cyan]enabled[/]")
     if use_tft:
         console.print("  TFT:        [cyan]enabled[/]")
+    if use_chronos:
+        console.print("  Chronos:    [cyan]enabled[/]")
+    if use_neural_regime:
+        console.print("  NeuralReg:  [cyan]enabled[/]")
     if mlflow:
         console.print(f"  MLflow:     [cyan]{experiment}[/]")
     console.print()
@@ -1254,6 +1270,8 @@ def _train_crypto(
                 use_cusum_features=use_cusum_features,
                 use_tail_augmentation=use_tail_augmentation,
                 use_tft=use_tft,
+                use_chronos=use_chronos,
+                use_neural_regime=use_neural_regime,
             )
             if tracker_ctx is not None:
                 with tracker_ctx as tracker:

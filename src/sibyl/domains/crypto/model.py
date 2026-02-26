@@ -83,6 +83,7 @@ class CryptoPredictionModel(PredictionModel):
         self._regime_conformal: Any = None
         self._tabpfn_expert: Any = None
         self._tft_expert: Any = None
+        self._chronos_expert: Any = None
         self._correlation_regime: Any = None
         self.calibration_tracker: BayesianCalibrationTracker | None = None
 
@@ -306,6 +307,23 @@ class CryptoPredictionModel(PredictionModel):
                 else:
                     self._tft_expert = None
 
+                # Load ChronosLite expert if available (optional dependency)
+                chronos_dir = Path(self._model_dir) / "chronos_lite"
+                chronos_config_path = chronos_dir / "config.json"
+                if chronos_config_path.exists():
+                    try:
+                        from sibyl.domains.crypto.chronos_lite import ChronosLiteModel
+                        self._chronos_expert = ChronosLiteModel.load(str(chronos_dir))
+                        logger.info("ChronosLite expert loaded from %s", chronos_dir)
+                    except ImportError:
+                        logger.debug("torch not installed, skipping ChronosLite expert")
+                        self._chronos_expert = None
+                    except Exception:
+                        logger.debug("ChronosLite expert load failed", exc_info=True)
+                        self._chronos_expert = None
+                else:
+                    self._chronos_expert = None
+
                 # Load CorrelationRegimeDetector if saved
                 corr_regime_path = Path(self._model_dir) / "correlation_regime.json"
                 if corr_regime_path.exists():
@@ -464,6 +482,28 @@ class CryptoPredictionModel(PredictionModel):
                             "TFT prediction failed", exc_info=True,
                         )
 
+                # ChronosLite expert prediction (optional, needs OHLCV sequence)
+                chronos_prob: float | None = None
+                if (
+                    self._chronos_expert is not None
+                    and self._chronos_expert.is_fitted
+                ):
+                    try:
+                        ohlcv_seq = context.get("_ohlcv_sequence")
+                        if ohlcv_seq is not None:
+                            chronos_prob = self._chronos_expert.predict_single(
+                                ohlcv_seq,
+                            )
+                            result["chronos_prob"] = chronos_prob
+                        else:
+                            logger.debug(
+                                "No _ohlcv_sequence in context, skipping ChronosLite",
+                            )
+                    except Exception:
+                        logger.debug(
+                            "ChronosLite prediction failed", exc_info=True,
+                        )
+
                 # Prefer Regime-MOE > global CatBoost > DirichletStacker
                 if (
                     self._catboost_stacker is not None
@@ -516,6 +556,8 @@ class CryptoPredictionModel(PredictionModel):
                         expert_probs["tabpfn"] = tabpfn_prob
                     if tft_prob is not None:
                         expert_probs["tft"] = tft_prob
+                    if chronos_prob is not None:
+                        expert_probs["chronos_lite"] = chronos_prob
 
                     combined = self._stacker.combine(
                         expert_probs, contract_id,
