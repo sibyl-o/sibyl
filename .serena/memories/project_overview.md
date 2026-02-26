@@ -30,11 +30,11 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 - **TOML config**: Cascade: `/etc/sibyl/config.toml` → `~/.config/sibyl/` → `./sibyl.toml` → explicit path → `SIBYL_CONFIG` env var
 - **systemd ready**: LiveTrader has sd_notify watchdog, SIGTERM/SIGUSR1 signal handlers
 
-## Stats (as of N2, 2026-02-26)
-- 291 source files (281 Python + 7 R + 3 SQL) + 26 deploy files
-- 6107 unit tests + 50 integration tests (all passing)
+## Stats (as of P8+Bugfix, 2026-02-26)
+- 293 source files (283 Python + 7 R + 3 SQL) + 26 deploy files
+- 6174 unit tests + 50 integration tests (all passing)
 - 6 domains: NFL, Crypto, Economics, MLB, NHL, Weather
-- Research registry: 144 items (100 implemented, 43 proposed, 1 superseded) across 16 categories
+- Research registry: 144 items (102 implemented, 41 proposed, 1 superseded) across 16 categories
 - Production models: NFL v3 (418 features, 61.8% acc, 0.661 AUC), Crypto v6 (36 features, 80.78% acc, 0.893 AUC)
 - Experimental: Crypto v7-v10 (v10: 32/118 features, 0.883 AUC, PBO 0.867)
 - Deploy: 14 systemd units, post-receive hook, 3 bootstraps

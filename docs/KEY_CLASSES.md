@@ -181,3 +181,11 @@
 - `TFTTrainer` — Trains TFT on sliding-window sequences from parquet data: temporal val split, BCE loss, early stopping, NaN handling
 - `TailGAN` — WGAN-GP for synthetic tail-risk training samples: Generator + Discriminator (3-layer MLPs), fits on extreme-quantile rows, generates (X, y) pairs for training augmentation
 - CUSUM batch features — 5 features in CryptoFeatureExtractor: cusum_pos, cusum_neg, cusum_break_count, cusum_time_since_break_pct, cusum_max_stat (Page's two-sided CUSUM on log returns, threshold=0.15)
+
+## Phase 8: Deep Learning
+
+- `ChronosLiteModel` — Tokenized-OHLCV Transformer (~67K params): bins OHLCV returns into 64 tokens via quantile boundaries, positional encoding, 2-layer TransformerEncoder, 6th DirichletStacker expert. predict_proba() on (64, 5) OHLCV return sequences. save/load with config.json + chronos_lite.pt
+- `_ChronosLiteNetwork(nn.Module)` — Internal PyTorch module: Embedding → PositionalEncoding → TransformerEncoder → mean pooling → MLP head → sigmoid
+- `ChronosLiteTrainer` — Trains ChronosLite on OHLCV returns from parquet: sliding-window sequences, BCE loss, early stopping, NaN handling
+- `NeuralRegimeDetector` — LSTM-based soft regime assignment (~13K params): distills HMM regime labels into neural network, predict_from_prices() returns {regime, bull_prob, neutral_prob, bear_prob}. Trained via HMM teacher labels, optional torch dependency
+- `_NeuralRegimeNetwork(nn.Module)` — Internal PyTorch module: LSTM → Linear → Softmax (3-class: bull/neutral/bear)

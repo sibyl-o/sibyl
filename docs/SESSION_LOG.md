@@ -2,10 +2,10 @@
 
 > Extracted from CLAUDE.md. Full implementation history by session.
 
-## Summary Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D9 + E1-E5 + F1-F4 + G1-G10 + H1-H8 + I1-I4 + J1-J2 + K1 + L1-L3 + M1 + N1-N2)
+## Summary Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D9 + E1-E5 + F1-F4 + G1-G10 + H1-H8 + I1-I4 + J1-J2 + K1 + L1-L3 + M1 + N1-N2 + Phase 8 DL + Bugfix)
 
-- 291 source files (281 Python + 7 R + 3 SQL) + 26 deploy files, ~80K LOC src, ~86K LOC tests
-- 6107 unit tests + 50 integration tests (all passing, 50 deselected)
+- 293 source files (283 Python + 7 R + 3 SQL) + 26 deploy files, ~83K LOC src, ~90K LOC tests
+- 6174 unit tests + 50 integration tests (all passing, 50 deselected)
 - Integration tests excluded by default (`addopts`), opt-in via `uv run pytest -m integration`
 - ruff src/ tests/: 0 errors
 - 6 domains: NFL (19 DB tables + 1 view, XGBoost + 5-seed ensemble), Crypto (BS baseline + XGBoost + diverse ensemble (XGB+LGB+CB) + beta calibration + DirichletStacker + MetaLabeler + options-implied 3rd expert, parquet store, EWMA correlation tracker), Economics (rule-based, FRED), MLB (6 DB tables, XGBoost win/spread/total + beta calibration, ~80 features), NHL (5 DB tables, XGBoost win/puck_line/total + beta calibration, ~80+ features, 7 sub-extractors), Weather (bias-corrected GFS, normal CDF, Open-Meteo + NWS APIs)
@@ -15,7 +15,7 @@
 - Observability: signal metadata (JSONL), settlement-outcome pairing, calibration analysis (ECE), per-asset/daily P&L
 - Online learning wired: SettlementBus → PerModelTracker + refit triggers + CalibrationDriftDetector → DriftGate in RiskManager; PCA drift in FeatureHealthChecker; Venn-ABERS prediction intervals in all 4 XGBoost domain models; DirichletStacker for crypto ML+BS combination
 - Integrations: MLflow experiment tracking, DuckDB query engine, Prefect workflow orchestration (all optional)
-- Research registry: 144 ML enhancement items tracked (97 implemented, 46 proposed, 1 superseded) across 16 categories, `sibyl research` CLI
+- Research registry: 144 ML enhancement items tracked (102 implemented, 41 proposed, 1 superseded) across 16 categories, `sibyl research` CLI
 
 ## Per-Session Changelog
 
@@ -152,3 +152,9 @@ Responsibility-weighted ML+BS combination in crypto, backtest validation, traine
 
 ### N2: Wiring + LLM Signals
 5 research items (+148 tests): RegimeExecutionTactics wired into DirectionalStrategy (multiplicative min_edge+kelly_cap by HMM regime, 9 config fields, composable with regime_kelly_caps via min()), BVC VPIN wired (classification config, PriceHistoryTracker.last_price_change, LiveTrader fill feed), CorrelationRegimeDetector (3-state HMM on mean |rho| of cross-asset pairwise correlation, wired into crypto model predict_full, optional hmmlearn), AnomalyExplainer (template-based for 6 anomaly types + optional Claude API LLM enhancement), EmbeddingSimilarity (TF-IDF + optional sentence-transformers for contract description matching). Registry 97→100 implemented.
+
+### Phase 8: Deep Learning
+- P8: ChronosLiteModel (tokenized-OHLCV Transformer, ~67K params, 6th DirichletStacker expert) + ChronosLiteTrainer, NeuralRegimeDetector (LSTM soft regime assignment via HMM distillation, ~13K params), trainer flags (--chronos/--neural-regime), model.py loading + CLI options. Registry: foundation-model-finetune + neural-regime-detector → implemented (100→102). (+49 tests, 2 new source files)
+
+### Pre-v11 Pipeline Bugfixes
+- Bugfix: 4 crypto pipeline bugs fixed pre-v11 retrain: (1) HMM regime passthrough — trainer saves HMMRegimeDetector to hmm_regime.json, model.py loads + passes hmm_regime dict to extractor (3 features were always NaN), (2) momentum lookback — _bars() accepts float, ret_1h=1/24 and ret_4h=4/24 fractional days (were both 1-day), (3) DL expert context — plugin.py builds _ohlcv_sequence (64×5 returns) + options_chain passthrough (ChronosLite was skipped), (4) NeuralRegime inference — model.py loads NeuralRegimeDetector from neural_regime/ dir, injects 4 neural regime features + propagates to result dict. Also: model.py feature history deque for TFT sequences, all missing extractor kwargs wired. (+18 tests)
