@@ -394,9 +394,9 @@ class TestLiquidityInExtractor:
             assert name in names, f"{name} missing from feature_names()"
 
     def test_feature_count_97(self):
-        """Total feature count should be 97 (93 previous + 4 liquidity)."""
+        """Total feature count should be 113 (97 previous + 16 new)."""
         extractor = CryptoFeatureExtractor()
-        assert len(extractor.feature_names()) == 97
+        assert len(extractor.feature_names()) == 113
 
     def test_liquidity_in_supplementary(self):
         """Liquidity features should NOT be in core_feature_names()."""

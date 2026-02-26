@@ -66,7 +66,7 @@ class TestExtract:
         assert set(features.keys()) == set(expected_names)
 
     def test_feature_count(self, extractor):
-        assert len(extractor.feature_names()) == 97
+        assert len(extractor.feature_names()) == 113
 
     def test_insufficient_data_returns_nan(self, extractor):
         prices = _make_prices(1)
@@ -802,6 +802,13 @@ class TestBackwardCompat:
             "max_pain_distance", "total_options_oi",
             # Phase 2C: HMM regime
             "hmm_regime", "hmm_bull_prob", "hmm_bear_prob",
+            # Network health (Coin Metrics)
+            "nvt_ratio", "mvrv_zscore", "active_addresses_change_7d",
+            "realized_cap_change_30d", "supply_active_pct",
+            # Exchange flows (CryptoQuant)
+            "exchange_reserve_change_pct", "exchange_netflow_ratio",
+            "exchange_inflow_zscore_7d", "miner_outflow_zscore_7d",
+            "exchange_whale_ratio",
         }
         assert core.isdisjoint(supplementary_expected)
 
@@ -841,6 +848,13 @@ class TestBackwardCompat:
             # Liquidity (Amihud + Roll)
             "amihud_illiquidity_20d", "amihud_illiquidity_60d",
             "roll_spread_20d", "roll_spread_60d",
+            # Network health (Coin Metrics)
+            "nvt_ratio", "mvrv_zscore", "active_addresses_change_7d",
+            "realized_cap_change_30d", "supply_active_pct",
+            # Exchange flows (CryptoQuant)
+            "exchange_reserve_change_pct", "exchange_netflow_ratio",
+            "exchange_inflow_zscore_7d", "miner_outflow_zscore_7d",
+            "exchange_whale_ratio",
         }
         assert supplementary == expected_supplementary
 
