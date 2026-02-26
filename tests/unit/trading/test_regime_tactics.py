@@ -1,0 +1,242 @@
+"""Tests for RegimeExecutionTactics -- regime-conditional min_edge and Kelly."""
+
+from __future__ import annotations
+
+import math
+
+import pytest
+
+from sibyl.trading.regime_tactics import (
+    REGIME_BEAR,
+    REGIME_BULL,
+    REGIME_NEUTRAL,
+    RegimeExecutionTactics,
+    RegimeTacticsConfig,
+)
+
+
+# ── Config defaults & immutability ──────────────────────────────────────
+
+
+class TestRegimeTacticsConfig:
+    def test_defaults(self):
+        cfg = RegimeTacticsConfig()
+        assert cfg.bull_min_edge_mult == 1.25
+        assert cfg.neutral_min_edge_mult == 1.0
+        assert cfg.bear_min_edge_mult == 0.75
+        assert cfg.bull_kelly_scale == 0.8
+        assert cfg.neutral_kelly_scale == 1.0
+        assert cfg.bear_kelly_scale == 0.6
+        assert cfg.unknown_regime_mult == 1.0
+        assert cfg.unknown_kelly_scale == 1.0
+
+    def test_frozen(self):
+        cfg = RegimeTacticsConfig()
+        with pytest.raises(AttributeError):
+            cfg.bull_min_edge_mult = 2.0  # type: ignore[misc]
+
+    def test_negative_edge_mult_rejected(self):
+        with pytest.raises(ValueError, match="bull_min_edge_mult must be > 0"):
+            RegimeTacticsConfig(bull_min_edge_mult=-0.5)
+
+    def test_zero_edge_mult_rejected(self):
+        with pytest.raises(ValueError, match="bear_min_edge_mult must be > 0"):
+            RegimeTacticsConfig(bear_min_edge_mult=0.0)
+
+    def test_kelly_scale_above_one_rejected(self):
+        with pytest.raises(
+            ValueError, match="bull_kelly_scale must be in"
+        ):
+            RegimeTacticsConfig(bull_kelly_scale=1.5)
+
+    def test_kelly_scale_zero_rejected(self):
+        with pytest.raises(
+            ValueError, match="bear_kelly_scale must be in"
+        ):
+            RegimeTacticsConfig(bear_kelly_scale=0.0)
+
+    def test_negative_kelly_scale_rejected(self):
+        with pytest.raises(
+            ValueError, match="neutral_kelly_scale must be in"
+        ):
+            RegimeTacticsConfig(neutral_kelly_scale=-0.1)
+
+    def test_unknown_regime_mult_validation(self):
+        with pytest.raises(ValueError, match="unknown_regime_mult must be > 0"):
+            RegimeTacticsConfig(unknown_regime_mult=0.0)
+
+    def test_unknown_kelly_scale_validation(self):
+        with pytest.raises(
+            ValueError, match="unknown_kelly_scale must be in"
+        ):
+            RegimeTacticsConfig(unknown_kelly_scale=1.01)
+
+
+# ── Min-edge adjustment ─────────────────────────────────────────────────
+
+
+class TestAdjustMinEdge:
+    def setup_method(self):
+        self.tactics = RegimeExecutionTactics()
+
+    def test_bull_widens_min_edge(self):
+        """Bull regime: 8 * 1.25 = 10."""
+        assert self.tactics.adjust_min_edge(8, REGIME_BULL) == 10
+
+    def test_neutral_keeps_min_edge(self):
+        """Neutral regime: 8 * 1.0 = 8."""
+        assert self.tactics.adjust_min_edge(8, REGIME_NEUTRAL) == 8
+
+    def test_bear_tightens_min_edge(self):
+        """Bear regime: 8 * 0.75 = 6."""
+        assert self.tactics.adjust_min_edge(8, REGIME_BEAR) == 6
+
+    def test_none_regime_uses_fallback(self):
+        """None regime -> unknown_regime_mult (1.0) -> unchanged."""
+        assert self.tactics.adjust_min_edge(8, None) == 8
+
+    def test_nan_regime_uses_fallback(self):
+        """NaN regime -> unknown fallback."""
+        assert self.tactics.adjust_min_edge(8, float("nan")) == 8
+
+    def test_unknown_int_regime_uses_fallback(self):
+        """Regime 99 is not mapped -> falls back to unknown."""
+        assert self.tactics.adjust_min_edge(8, 99) == 8
+
+    def test_min_edge_floor_at_one(self):
+        """Even with a tiny base, the floor is 1 cent."""
+        # bear * 0.75 on base=1 -> round(0.75) = 1
+        assert self.tactics.adjust_min_edge(1, REGIME_BEAR) >= 1
+        # Custom config with very small multiplier
+        cfg = RegimeTacticsConfig(bear_min_edge_mult=0.01)
+        tactics = RegimeExecutionTactics(cfg)
+        # 1 * 0.01 = 0.01 -> round(0.01) = 0 -> clamped to 1
+        assert tactics.adjust_min_edge(1, REGIME_BEAR) == 1
+
+    def test_large_base_edge(self):
+        """Large base edge scales proportionally."""
+        result = self.tactics.adjust_min_edge(100, REGIME_BULL)
+        assert result == 125  # 100 * 1.25
+
+    def test_rounding(self):
+        """Non-integer result is rounded."""
+        # 5 * 0.75 = 3.75 -> round -> 4
+        assert self.tactics.adjust_min_edge(5, REGIME_BEAR) == 4
+        # 3 * 1.25 = 3.75 -> round -> 4
+        assert self.tactics.adjust_min_edge(3, REGIME_BULL) == 4
+
+
+# ── Kelly-cap adjustment ────────────────────────────────────────────────
+
+
+class TestAdjustKellyCap:
+    def setup_method(self):
+        self.tactics = RegimeExecutionTactics()
+
+    def test_bull_reduces_kelly(self):
+        """Bull: 0.25 * 0.8 = 0.20."""
+        result = self.tactics.adjust_kelly_cap(0.25, REGIME_BULL)
+        assert abs(result - 0.20) < 1e-9
+
+    def test_neutral_unchanged(self):
+        """Neutral: 0.25 * 1.0 = 0.25."""
+        result = self.tactics.adjust_kelly_cap(0.25, REGIME_NEUTRAL)
+        assert abs(result - 0.25) < 1e-9
+
+    def test_bear_reduces_kelly_more(self):
+        """Bear: 0.25 * 0.6 = 0.15."""
+        result = self.tactics.adjust_kelly_cap(0.25, REGIME_BEAR)
+        assert abs(result - 0.15) < 1e-9
+
+    def test_kelly_floor_at_001(self):
+        """Tiny base cap -> floored at 0.01."""
+        result = self.tactics.adjust_kelly_cap(0.01, REGIME_BEAR)
+        assert result >= 0.01
+        # 0.005 * 0.6 = 0.003 -> clamped to 0.01
+        result = self.tactics.adjust_kelly_cap(0.005, REGIME_BEAR)
+        assert abs(result - 0.01) < 1e-9
+
+    def test_none_regime_fallback(self):
+        result = self.tactics.adjust_kelly_cap(0.25, None)
+        assert abs(result - 0.25) < 1e-9
+
+
+# ── Combined adjust() ───────────────────────────────────────────────────
+
+
+class TestAdjust:
+    def setup_method(self):
+        self.tactics = RegimeExecutionTactics()
+
+    def test_adjust_returns_tuple(self):
+        result = self.tactics.adjust(8, 0.25, REGIME_BULL)
+        assert isinstance(result, tuple)
+        assert len(result) == 2
+
+    def test_adjust_bull(self):
+        edge, kelly = self.tactics.adjust(8, 0.25, REGIME_BULL)
+        assert edge == 10
+        assert abs(kelly - 0.20) < 1e-9
+
+    def test_adjust_bear(self):
+        edge, kelly = self.tactics.adjust(8, 0.25, REGIME_BEAR)
+        assert edge == 6
+        assert abs(kelly - 0.15) < 1e-9
+
+    def test_adjust_none_regime(self):
+        edge, kelly = self.tactics.adjust(8, 0.25, None)
+        assert edge == 8
+        assert abs(kelly - 0.25) < 1e-9
+
+    def test_adjust_matches_individual_calls(self):
+        """adjust() == (adjust_min_edge(), adjust_kelly_cap())."""
+        for regime in [REGIME_BULL, REGIME_NEUTRAL, REGIME_BEAR, None, 99]:
+            edge, kelly = self.tactics.adjust(10, 0.30, regime)
+            assert edge == self.tactics.adjust_min_edge(10, regime)
+            assert abs(kelly - self.tactics.adjust_kelly_cap(0.30, regime)) < 1e-12
+
+
+# ── Custom config ────────────────────────────────────────────────────────
+
+
+class TestCustomConfig:
+    def test_custom_multipliers(self):
+        cfg = RegimeTacticsConfig(
+            bull_min_edge_mult=2.0,
+            bear_min_edge_mult=0.5,
+            bull_kelly_scale=0.5,
+            bear_kelly_scale=0.3,
+        )
+        tactics = RegimeExecutionTactics(cfg)
+
+        assert tactics.adjust_min_edge(10, REGIME_BULL) == 20
+        assert tactics.adjust_min_edge(10, REGIME_BEAR) == 5
+        assert abs(tactics.adjust_kelly_cap(0.20, REGIME_BULL) - 0.10) < 1e-9
+        assert abs(tactics.adjust_kelly_cap(0.20, REGIME_BEAR) - 0.06) < 1e-9
+
+    def test_config_accessible(self):
+        cfg = RegimeTacticsConfig(bull_min_edge_mult=1.5)
+        tactics = RegimeExecutionTactics(cfg)
+        assert tactics.config.bull_min_edge_mult == 1.5
+
+    def test_default_config_when_none(self):
+        tactics = RegimeExecutionTactics(None)
+        assert tactics.config == RegimeTacticsConfig()
+
+
+# ── Regime constants ─────────────────────────────────────────────────────
+
+
+class TestRegimeConstants:
+    def test_regime_values(self):
+        assert REGIME_BULL == 0
+        assert REGIME_NEUTRAL == 1
+        assert REGIME_BEAR == 2
+
+    def test_float_regime_coerced(self):
+        """Float regime values are coerced to int."""
+        tactics = RegimeExecutionTactics()
+        # 2.0 -> int(2) -> bear
+        assert tactics.adjust_min_edge(8, 2.0) == 6
+        # 0.0 -> int(0) -> bull
+        assert tactics.adjust_min_edge(8, 0.0) == 10
