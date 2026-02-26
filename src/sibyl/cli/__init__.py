@@ -2311,7 +2311,7 @@ def fetch_data(
     ),
     data_dir: str = typer.Option("data/crypto", help="Output data directory"),
 ) -> None:
-    """Fetch crypto data: OHLCV, derivatives, IV, macro, Fear & Greed, on-chain, DeFi, options, network health, exchange flows."""
+    """Fetch crypto data (OHLCV, derivatives, IV, macro, on-chain, etc.)."""
     if all_sources:
         onchain = defi = options = network_health = exchange_flows = True
     import asyncio
