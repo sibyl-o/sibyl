@@ -4,7 +4,7 @@ import math
 
 import pytest
 
-from sibyl.risk.vpin_gate import VPINCheckResult, VPINConfig, VPINEstimator
+from sibyl.risk.vpin_gate import BulkVolumeClassifier, VPINCheckResult, VPINConfig, VPINEstimator
 
 
 class TestVPINConfig:
@@ -125,3 +125,142 @@ class TestVPINEstimator:
         # VPIN should be moderate (not 0, not 1)
         if not math.isnan(est.vpin):
             assert 0.2 < est.vpin < 0.9
+
+
+class TestBulkVolumeClassifier:
+    def test_positive_price_change_mostly_buy(self):
+        bvc = BulkVolumeClassifier()
+        for _ in range(10):
+            bvc.update_vol(1.0)
+        buy, sell = bvc.classify(2.0, 100.0)
+        assert buy > sell
+
+    def test_negative_price_change_mostly_sell(self):
+        bvc = BulkVolumeClassifier()
+        for _ in range(10):
+            bvc.update_vol(1.0)
+        buy, sell = bvc.classify(-2.0, 100.0)
+        assert sell > buy
+
+    def test_zero_price_change_equal_split(self):
+        bvc = BulkVolumeClassifier()
+        for _ in range(10):
+            bvc.update_vol(1.0)
+        buy, sell = bvc.classify(0.0, 100.0)
+        assert buy == pytest.approx(50.0)
+        assert sell == pytest.approx(50.0)
+
+    def test_volume_conservation(self):
+        bvc = BulkVolumeClassifier()
+        for _ in range(10):
+            bvc.update_vol(1.0)
+        buy, sell = bvc.classify(1.5, 200.0)
+        assert buy + sell == pytest.approx(200.0)
+
+    def test_insufficient_observations_fifty_fifty(self):
+        bvc = BulkVolumeClassifier()
+        buy, sell = bvc.classify(1.0, 100.0)
+        assert buy == pytest.approx(50.0)
+
+    def test_vol_window_validation(self):
+        with pytest.raises(ValueError):
+            BulkVolumeClassifier(vol_window=1)
+
+    def test_sigma_updates(self):
+        bvc = BulkVolumeClassifier()
+        assert bvc.sigma == 0.0
+        for v in [1.0, -1.0, 2.0, -2.0]:
+            bvc.update_vol(v)
+        assert bvc.sigma > 0
+
+    def test_large_price_move_extreme_classification(self):
+        bvc = BulkVolumeClassifier()
+        for _ in range(10):
+            bvc.update_vol(0.01)  # tiny vol
+        buy, sell = bvc.classify(100.0, 100.0)  # huge move
+        assert buy > 95.0  # almost all buy
+
+
+class TestVPINEstimatorBVC:
+    def test_bvc_classification_param(self):
+        est = VPINEstimator(classification="bvc")
+        assert est._classification == "bvc"
+
+    def test_invalid_classification_rejected(self):
+        with pytest.raises(ValueError, match="classification"):
+            VPINEstimator(classification="invalid")
+
+    def test_bvc_update_with_price_change(self):
+        est = VPINEstimator(
+            VPINConfig(bucket_volume=10, n_buckets=5),
+            classification="bvc",
+        )
+        for i in range(100):
+            est.update(50, 5, price_change=float((-1) ** i))
+        assert not math.isnan(est.vpin)
+
+    def test_bvc_vpin_between_zero_and_one(self):
+        est = VPINEstimator(
+            VPINConfig(bucket_volume=10, n_buckets=5),
+            classification="bvc",
+        )
+        for i in range(200):
+            est.update(50, 5, price_change=float((-1) ** i) * 0.5)
+        v = est.vpin
+        if not math.isnan(v):
+            assert 0.0 <= v <= 1.0
+
+    def test_tick_classification_still_works(self):
+        est = VPINEstimator(
+            VPINConfig(bucket_volume=10, n_buckets=5),
+            classification="tick",
+        )
+        for i in range(100):
+            est.update(50, 5, side="buy" if i % 2 == 0 else "sell")
+        assert not math.isnan(est.vpin)
+
+    def test_bvc_default_is_tick(self):
+        est = VPINEstimator()
+        assert est._classification == "tick"
+
+    def test_bvc_one_sided_flow_high_vpin(self):
+        est = VPINEstimator(
+            VPINConfig(bucket_volume=10, n_buckets=5),
+            classification="bvc",
+        )
+        for _ in range(200):
+            est.update(50, 5, price_change=2.0)
+        v = est.vpin
+        if not math.isnan(v):
+            assert v > 0.5
+
+    def test_bvc_balanced_flow_low_vpin(self):
+        est = VPINEstimator(
+            VPINConfig(bucket_volume=10, n_buckets=5),
+            classification="bvc",
+        )
+        for i in range(200):
+            est.update(50, 5, price_change=1.0 if i % 2 == 0 else -1.0)
+        v = est.vpin
+        if not math.isnan(v):
+            assert v < 0.5
+
+    def test_check_works_with_bvc(self):
+        est = VPINEstimator(
+            VPINConfig(bucket_volume=10, n_buckets=5, toxicity_threshold=0.9),
+            classification="bvc",
+        )
+        for i in range(200):
+            est.update(50, 5, price_change=float((-1) ** i))
+        result = est.check()
+        assert isinstance(result.approved, bool)
+
+    def test_bvc_volume_as_float(self):
+        """BVC produces fractional volumes -- ensure no int rounding errors."""
+        est = VPINEstimator(
+            VPINConfig(bucket_volume=10, n_buckets=3),
+            classification="bvc",
+        )
+        for i in range(60):
+            est.update(50, 3, price_change=0.1 * ((-1) ** i))
+        assert isinstance(est.vpin, float)

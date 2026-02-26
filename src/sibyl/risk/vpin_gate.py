@@ -62,6 +62,54 @@ class VPINCheckResult:
     scale: float = 1.0
 
 
+class BulkVolumeClassifier:
+    """Probabilistic buy/sell volume classification via normal CDF.
+
+    Easley, Lopez de Prado, O'Hara (2012): V_buy = V * Phi(dP / sigma)
+    where Phi is the standard normal CDF, sigma is rolling price change vol.
+    """
+
+    def __init__(self, vol_window: int = 50) -> None:
+        if vol_window < 2:
+            raise ValueError(f"vol_window must be >= 2, got {vol_window}")
+        self._vol_window = vol_window
+        self._changes: deque[float] = deque(maxlen=vol_window)
+        self._sigma: float = 0.0
+
+    @property
+    def sigma(self) -> float:
+        """Current rolling volatility of price changes."""
+        return self._sigma
+
+    def update_vol(self, price_change: float) -> None:
+        """Update rolling volatility with a new price change observation."""
+        self._changes.append(price_change)
+        if len(self._changes) >= 2:
+            arr = list(self._changes)
+            mean = sum(arr) / len(arr)
+            var = sum((x - mean) ** 2 for x in arr) / len(arr)
+            self._sigma = math.sqrt(max(var, 1e-20))
+
+    def classify(self, price_change: float, volume: float) -> tuple[float, float]:
+        """Classify volume into (buy_volume, sell_volume) using BVC.
+
+        Returns:
+            Tuple of (buy_volume, sell_volume). If sigma is zero or
+            not enough observations, falls back to 50/50 split.
+        """
+        if self._sigma < 1e-15 or len(self._changes) < 2:
+            half = volume / 2.0
+            return (half, half)
+
+        # Phi(dP / sigma) via erfc: Phi(x) = 0.5 * erfc(-x / sqrt(2))
+        z = price_change / self._sigma
+        phi = 0.5 * math.erfc(-z / math.sqrt(2.0))
+
+        buy_vol = volume * phi
+        sell_vol = volume * (1.0 - phi)
+        return (buy_vol, sell_vol)
+
+
 class VPINEstimator:
     """Volume-synchronized Probability of Informed Trading estimator.
 
@@ -70,11 +118,24 @@ class VPINEstimator:
     of informed trading.  VPIN is the rolling mean over n_buckets.
     """
 
-    def __init__(self, config: VPINConfig | None = None) -> None:
+    def __init__(
+        self,
+        config: VPINConfig | None = None,
+        *,
+        classification: str = "tick",
+    ) -> None:
+        if classification not in ("tick", "bvc"):
+            raise ValueError(
+                f"classification must be 'tick' or 'bvc', got {classification!r}"
+            )
         self._config = config or VPINConfig()
+        self._classification = classification
         self._buckets: deque[float] = deque(maxlen=self._config.n_buckets)
-        self._buy_volume = 0
-        self._sell_volume = 0
+        self._buy_volume: float = 0.0
+        self._sell_volume: float = 0.0
+        self._bvc: BulkVolumeClassifier | None = (
+            BulkVolumeClassifier() if classification == "bvc" else None
+        )
 
     @property
     def vpin(self) -> float:
@@ -83,18 +144,29 @@ class VPINEstimator:
             return float("nan")
         return sum(self._buckets) / len(self._buckets)
 
-    def update(self, price_cents: int, volume: int, side: str) -> None:
+    def update(
+        self,
+        price_cents: int,
+        volume: int,
+        side: str = "",
+        *,
+        price_change: float = 0.0,
+    ) -> None:
         """Process a trade tick.
 
-        Args:
-            price_cents: Trade price in cents.
-            volume: Number of contracts traded.
-            side: "buy" or "sell".
+        For tick classification (default): pass side="buy" or "sell".
+        For BVC classification: pass price_change (delta from previous price).
         """
-        if side == "buy":
-            self._buy_volume += volume
+        if self._classification == "bvc" and self._bvc is not None:
+            self._bvc.update_vol(price_change)
+            buy_v, sell_v = self._bvc.classify(price_change, volume)
+            self._buy_volume += buy_v
+            self._sell_volume += sell_v
         else:
-            self._sell_volume += volume
+            if side == "buy":
+                self._buy_volume += volume
+            else:
+                self._sell_volume += volume
 
         total = self._buy_volume + self._sell_volume
         while total >= self._config.bucket_volume:
@@ -106,8 +178,10 @@ class VPINEstimator:
             imbalance = abs(buy_in_bucket - sell_in_bucket) / bucket_total
             self._buckets.append(imbalance)
 
-            self._buy_volume -= round(buy_in_bucket)
-            self._sell_volume -= round(sell_in_bucket)
+            self._buy_volume -= buy_in_bucket
+            self._sell_volume -= sell_in_bucket
+            self._buy_volume = max(0.0, self._buy_volume)
+            self._sell_volume = max(0.0, self._sell_volume)
             total = self._buy_volume + self._sell_volume
 
     def check(self) -> VPINCheckResult:
@@ -143,5 +217,5 @@ class VPINEstimator:
     def reset(self) -> None:
         """Clear all accumulated state."""
         self._buckets.clear()
-        self._buy_volume = 0
-        self._sell_volume = 0
+        self._buy_volume = 0.0
+        self._sell_volume = 0.0
