@@ -5,6 +5,7 @@
   core
   core_unix
   core_unix.command_unix
+  async
   ppx_yojson_conv_lib
   sibyl_contract
   sibyl_pricing

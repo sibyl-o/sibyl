@@ -9,7 +9,12 @@ depends: [
   "ocaml" {>= "5.1"}
   "core"
   "core_unix"
+  "async"
+  "async_websocket"
   "yojson"
+  "digestif"
+  "uri"
+  "cohttp-async"
   "ppx_yojson_conv"
   "ppx_sexp_message"
   "ppx_compare"

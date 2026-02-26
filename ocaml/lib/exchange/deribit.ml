@@ -1,40 +1,38 @@
-(** Deribit exchange client — JSON-RPC over WebSocket.
+(** Deribit exchange — re-exports and instrument parser.
 
-    Phase 1: stub implementation (types + placeholders).
-    Phase 2: full async implementation with authentication,
-    orderbook subscription, and order management.
-
-    API reference: Sibyl's options_fetcher.py + Deribit docs. *)
+    Phase 2: full async implementation lives in Deribit_client.
+    This module re-exports the client and keeps the instrument parser. *)
 
 open! Core
+open! Async
 open Sibyl_contract.Instrument
 
+(** Stub connection for direct use — prefer Deribit_client. *)
 type connection = { mutable connected : bool }
 
 let exchange_id = Deribit
 
 let connect () =
-  (* Phase 2: WebSocket connection to wss://www.deribit.com/ws/api/v2
-     or wss://test.deribit.com/ws/api/v2 for testnet *)
-  Error "Deribit client not yet implemented — use Paper for Phase 1"
+  return (Error "Deribit: use Deribit_client for full async implementation")
 
 let disconnect conn =
-  conn.connected <- false
+  conn.connected <- false;
+  return ()
 
 let place_order _conn _order =
-  Error "Deribit place_order: not yet implemented"
+  return (Error "Deribit place_order: use Deribit_client")
 
 let cancel_order _conn _id =
-  Error "Deribit cancel_order: not yet implemented"
+  return (Error "Deribit cancel_order: use Deribit_client")
 
 let get_positions _conn =
-  Error "Deribit get_positions: not yet implemented"
+  return (Error "Deribit get_positions: use Deribit_client")
 
 let get_orderbook _conn _inst =
-  Error "Deribit get_orderbook: not yet implemented"
+  return (Error "Deribit get_orderbook: use Deribit_client")
 
 let get_balance _conn =
-  Error "Deribit get_balance: not yet implemented"
+  return (Error "Deribit get_balance: use Deribit_client")
 
 (** Deribit instrument name parser.
 

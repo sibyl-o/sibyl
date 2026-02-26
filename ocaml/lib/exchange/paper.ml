@@ -7,6 +7,7 @@
     Phase 1: basic IOC matching. Phase 2: resting orders, partial fills. *)
 
 open! Core
+open! Async
 open Sibyl_contract.Instrument
 
 type connection =
@@ -19,19 +20,20 @@ type connection =
 let exchange_id = Deribit  (* paper mode simulates Deribit by default *)
 
 let connect () =
-  Ok
-    { orders = []
-    ; positions = Hashtbl.create (module String)
-    ; balance =
-        { available_cents = 10_000_00  (* $10,000 default *)
-        ; total_equity_cents = 10_000_00
-        ; margin_used_cents = 0
-        ; currency = USD
-        }
-    ; next_id = 1
-    }
+  return
+    (Ok
+       { orders = []
+       ; positions = Hashtbl.create (module String)
+       ; balance =
+           { available_cents = 10_000_00  (* $10,000 default *)
+           ; total_equity_cents = 10_000_00
+           ; margin_used_cents = 0
+           ; currency = USD
+           }
+       ; next_id = 1
+       })
 
-let disconnect _conn = ()
+let disconnect _conn = return ()
 
 let place_order conn (ord : order) =
   let id = sprintf "PAPER-%d" conn.next_id in
@@ -61,7 +63,7 @@ let place_order conn (ord : order) =
       }
   in
   Hashtbl.set conn.positions ~key ~data:pos;
-  Ok filled_order
+  return (Ok filled_order)
 
 let cancel_order conn order_id =
   let found = List.exists conn.orders ~f:(fun o -> String.equal o.id order_id) in
@@ -72,26 +74,27 @@ let cancel_order conn order_id =
         if String.equal o.id order_id
         then { o with status = Cancelled }
         else o);
-    Ok ())
-  else Error (sprintf "Order %s not found" order_id)
+    return (Ok ()))
+  else return (Error (sprintf "Order %s not found" order_id))
 
 let get_positions conn =
-  Ok (Hashtbl.data conn.positions)
+  return (Ok (Hashtbl.data conn.positions))
 
 let get_orderbook _conn _instrument =
-  Ok
-    { instrument =
-        Future
-          { underlying = ""
-          ; expiry = Perpetual
-          ; multiplier = 1
-          ; tick_size_cents = 1
-          ; exchange = Deribit
-          }
-    ; bids = []
-    ; asks = []
-    ; timestamp = Time_ns.now ()
-    }
+  return
+    (Ok
+       { instrument =
+           Future
+             { underlying = ""
+             ; expiry = Perpetual
+             ; multiplier = 1
+             ; tick_size_cents = 1
+             ; exchange = Deribit
+             }
+       ; bids = []
+       ; asks = []
+       ; timestamp = Time_ns.now ()
+       })
 
 let get_balance conn =
-  Ok conn.balance
+  return (Ok conn.balance)

@@ -1,6 +1,6 @@
 (library
  (name sibyl_trading)
  (public_name sibyl_dx.trading)
- (libraries core ppx_yojson_conv_lib sibyl_contract sibyl_pricing sibyl_exchange sibyl_risk)
+ (libraries core async ppx_yojson_conv_lib sibyl_contract sibyl_pricing sibyl_exchange sibyl_risk)
  (preprocess
   (pps ppx_jane ppx_yojson_conv)))

@@ -1,9 +1,11 @@
 (tests
- (names test_contract test_pricing test_greeks)
+ (names test_contract test_pricing test_greeks test_jsonrpc test_price_convert)
  (libraries
   alcotest
   ppx_yojson_conv_lib
+  yojson
   sibyl_contract
-  sibyl_pricing)
+  sibyl_pricing
+  sibyl_exchange)
  (preprocess
   (pps ppx_jane ppx_yojson_conv)))
