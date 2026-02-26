@@ -30,10 +30,8 @@ Usage::
 from __future__ import annotations
 
 import logging
-import math
-import time
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 from sibyl.markets.base import OrderBook, Side
 

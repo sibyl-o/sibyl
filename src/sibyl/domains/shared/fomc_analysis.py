@@ -24,7 +24,6 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-
 # --- Default term lists ---
 
 _DEFAULT_HAWKISH_TERMS: list[str] = [
