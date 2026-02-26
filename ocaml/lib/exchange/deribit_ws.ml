@@ -64,28 +64,53 @@ let websocket_upgrade ~host ~path reader writer =
       return (Ok ()))
     else return (Error (sprintf "WebSocket upgrade failed: %s" line))
 
-(** Establish WSS connection: TCP → TLS → WebSocket upgrade → pipes. *)
+(** Establish WSS connection: TCP → TLS (with SNI) → WebSocket upgrade → pipes.
+
+    conduit-async's [V3.connect_uri] creates [Ssl.Config.create ()] without
+    [~hostname], so no SNI is sent.  Cloudflare-fronted hosts (like Deribit)
+    reject the handshake without SNI.  We resolve the URI ourselves and pass
+    [~hostname] explicitly via [Ssl.Config]. *)
 let connect_ws t =
   let host, path = parse_url t.url in
   let uri = Uri.of_string t.url in
+  let port = Uri.port uri |> Option.value ~default:443 in
   try_with (fun () ->
-    let%bind (_sock, reader, writer) =
-      Conduit_async.V3.connect_uri uri
+    (* Resolve hostname to inet address *)
+    let%bind addrs =
+      Unix.Addr_info.get ~host ~service:(string_of_int port)
+        [ Unix.Addr_info.AI_FAMILY PF_INET ]
     in
-    let%bind upgrade_result = websocket_upgrade ~host ~path reader writer in
-    match upgrade_result with
-    | Error e -> return (Error e)
-    | Ok () ->
-      let ws =
-        Websocket.create
-          ~role:Client
-          reader writer
+    match addrs with
+    | [] -> return (Error (sprintf "Unable to resolve host: %s" host))
+    | { Unix.Addr_info.ai_addr; _ } :: _ ->
+      let inet_addr =
+        match ai_addr with
+        | ADDR_INET (h, p) -> `Inet (h, p)
+        | ADDR_UNIX _ -> failwith "Expected inet address"
       in
-      let (pipe_r, pipe_w) = Websocket.pipes ws in
-      t.ws_read <- Some pipe_r;
-      t.ws_write <- Some pipe_w;
-      t.connected <- true;
-      return (Ok ()))
+      (* Create SSL config WITH hostname for SNI *)
+      let ssl_cfg =
+        Conduit_async.V3.Ssl.Config.create
+          ~hostname:host
+          ~allowed_ciphers:`Openssl_default
+          ()
+      in
+      let addr = Conduit_async.V3.OpenSSL (inet_addr, ssl_cfg) in
+      let%bind (_sock, reader, writer) = Conduit_async.V3.connect addr in
+      let%bind upgrade_result = websocket_upgrade ~host ~path reader writer in
+      match upgrade_result with
+      | Error e -> return (Error e)
+      | Ok () ->
+        let ws =
+          Websocket.create
+            ~role:Client
+            reader writer
+        in
+        let (pipe_r, pipe_w) = Websocket.pipes ws in
+        t.ws_read <- Some pipe_r;
+        t.ws_write <- Some pipe_w;
+        t.connected <- true;
+        return (Ok ()))
   >>| function
   | Ok result -> result
   | Error exn -> Error (sprintf "Connection error: %s" (Exn.to_string exn))
