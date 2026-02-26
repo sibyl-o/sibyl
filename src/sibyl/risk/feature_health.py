@@ -34,6 +34,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from sibyl.learning.autoencoder_drift import AutoencoderDriftDetector
     from sibyl.learning.feature_drift import PCADriftDetector
+    from sibyl.learning.online_feature_selection import OnlineFeatureSelector
     from sibyl.monitoring.psi_monitor import FeaturePSIMonitor, PSIDriftResult
 
 logger = logging.getLogger(__name__)
@@ -100,6 +101,7 @@ class HealthCheckResult:
     ae_drift_detected: bool = False
     psi_drift_detected: bool = False
     psi_result: PSIDriftResult | None = None
+    retired_features: frozenset[str] = field(default_factory=frozenset)
 
     @property
     def nonzero_ratio(self) -> float:
@@ -134,6 +136,12 @@ class HealthCheckResult:
                 f"{self.psi_result.n_moderate} moderate "
                 f"(buffer={self.psi_result.buffer_size})"
             )
+        if self.retired_features:
+            lines.append(
+                f"  Retired features ({len(self.retired_features)}): "
+                f"{', '.join(sorted(self.retired_features)[:5])}"
+                f"{'...' if len(self.retired_features) > 5 else ''}"
+            )
         if self.issues:
             lines.append(f"  Issues: {'; '.join(self.issues)}")
         return "\n".join(lines)
@@ -155,6 +163,7 @@ class FeatureHealthChecker:
         autoencoder_detector: AutoencoderDriftDetector | None = None,
         autoencoder_feature_names: list[str] | None = None,
         psi_monitor: FeaturePSIMonitor | None = None,
+        online_selector: OnlineFeatureSelector | None = None,
     ):
         self.config = config or HealthConfig()
         self._feature_groups = feature_groups or DEFAULT_FEATURE_GROUPS
@@ -163,6 +172,7 @@ class FeatureHealthChecker:
         self._ae_detector = autoencoder_detector
         self._ae_feature_names = autoencoder_feature_names or []
         self._psi_monitor = psi_monitor
+        self._online_selector = online_selector
         self._last_check: HealthCheckResult | None = None
 
     @property
@@ -242,6 +252,17 @@ class FeatureHealthChecker:
                     f"(top: {', '.join(f'{r.feature_name}={r.psi:.3f}' for r in top_feats)})"
                 )
 
+        # Online feature selection (informational only -- does not block)
+        retired: frozenset[str] = frozenset()
+        if self._online_selector is not None:
+            retired = self._online_selector.retired_features
+            if retired:
+                issues.append(
+                    f"Online feature selection: {len(retired)} feature(s) retired "
+                    f"({', '.join(sorted(retired)[:3])}"
+                    f"{'...' if len(retired) > 3 else ''})"
+                )
+
         # Determine overall health
         healthy = True
         if self.config.block_on_critical:
@@ -261,6 +282,7 @@ class FeatureHealthChecker:
             ae_drift_detected=ae_drift,
             psi_drift_detected=psi_drift,
             psi_result=psi_result,
+            retired_features=retired,
         )
 
         self._last_check = result

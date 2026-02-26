@@ -37,6 +37,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from sibyl.learning.autoencoder_drift import AutoencoderDriftDetector
     from sibyl.learning.feature_drift import PCADriftDetector
+    from sibyl.learning.online_feature_selection import OnlineFeatureSelector
     from sibyl.monitoring.flash_crash import FlashCrashDetector
     from sibyl.monitoring.psi_monitor import FeaturePSIMonitor
     from sibyl.risk.tail_risk import CVaRCheckResult, CVaRGate
@@ -137,6 +138,7 @@ class RiskManager:
         vpin_estimator: VPINEstimator | None = None,
         group_resolver: Callable[[str], str | None] | None = None,
         flash_crash_detector: FlashCrashDetector | None = None,
+        online_selector: OnlineFeatureSelector | None = None,
     ):
         self.config = config or RiskManagerConfig()
 
@@ -149,6 +151,7 @@ class RiskManager:
             autoencoder_detector=autoencoder_detector,
             autoencoder_feature_names=autoencoder_feature_names,
             psi_monitor=psi_monitor,
+            online_selector=online_selector,
         )
         self._last_health_result: HealthCheckResult | None = None
         self._last_health_check_time: float | None = None  # monotonic seconds
