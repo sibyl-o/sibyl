@@ -206,7 +206,7 @@
   "anomaly-explanation": {
     "title": "LLM Natural Language Explanations for Detected Anomalies",
     "category": "llm_signals",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 5,
     "effort": "low",
     "ev_impact": "moderate",
@@ -223,7 +223,7 @@
         "file": "src/sibyl/monitoring/anomaly_explainer.py",
         "symbol": "AnomalyExplainer",
         "action": "new",
-        "notes": "LLM generates natural language explanations for detected anomalies (PSI drift, CUSUM breaks, adverse selection spikes). Feeds AlertManager with human-readable context for monitoring alerts"
+        "notes": "Template-based explanations for 6 anomaly types + optional Claude API LLM enhancement"
       }
     ],
     "depends_on": [],
@@ -232,9 +232,9 @@
     "domains": ["crypto"],
     "notes_file": null,
     "proposed_at": "2026-02-25T00:00:00+00:00",
-    "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "evaluated_at": "2026-02-26T00:00:00+00:00",
+    "implemented_at": "2026-02-26T00:00:00+00:00",
+    "implemented_in_session": "N2",
     "benchmark": null
   },
   "rag-research-assistant": {
@@ -308,7 +308,7 @@
   "embedding-similarity": {
     "title": "Sentence Embeddings for Contract Similarity Clustering",
     "category": "llm_signals",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 5,
     "effort": "low",
     "ev_impact": "moderate",
@@ -322,10 +322,10 @@
     ],
     "code_targets": [
       {
-        "file": "src/sibyl/domains/crypto/contract_embeddings.py",
-        "symbol": "ContractEmbeddingIndex",
+        "file": "src/sibyl/domains/crypto/embedding_similarity.py",
+        "symbol": "EmbeddingSimilarity",
         "action": "new",
-        "notes": "Sentence embeddings for contract description similarity clustering. Enables finding related/correlated contracts across exchanges, improves cross-exchange matching beyond keyword regex"
+        "notes": "TF-IDF + optional sentence-transformers for contract description similarity. find_best_match + similarity_matrix for cross-exchange matching"
       }
     ],
     "depends_on": [],
@@ -334,9 +334,9 @@
     "domains": ["crypto"],
     "notes_file": null,
     "proposed_at": "2026-02-25T00:00:00+00:00",
-    "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "evaluated_at": "2026-02-26T00:00:00+00:00",
+    "implemented_at": "2026-02-26T00:00:00+00:00",
+    "implemented_in_session": "N2",
     "benchmark": null
   },
   "multimodal-chart": {

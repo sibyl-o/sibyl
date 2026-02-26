@@ -2,7 +2,7 @@
   "cross-asset-correlation-regime": {
     "title": "Dynamic Cross-Asset Correlation Regime Detection",
     "category": "regime",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 5,
     "effort": "medium",
     "ev_impact": "significant",
@@ -12,7 +12,7 @@
         "file": "src/sibyl/learning/correlation_regime.py",
         "symbol": "CorrelationRegimeDetector",
         "action": "new",
-        "notes": "HMM on rolling correlation matrix to detect regime changes in cross-asset dynamics"
+        "notes": "3-state HMM on mean |rho| of cross-asset pairwise correlation. States: low-corr (0), normal (1), high-corr (2). Optional hmmlearn dependency"
       }
     ],
     "depends_on": [
@@ -25,9 +25,9 @@
     ],
     "notes_file": null,
     "proposed_at": "2026-02-25T00:00:00+00:00",
-    "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "evaluated_at": "2026-02-26T00:00:00+00:00",
+    "implemented_at": "2026-02-26T00:00:00+00:00",
+    "implemented_in_session": "N2",
     "benchmark": null
   },
   "regime-moe": {
