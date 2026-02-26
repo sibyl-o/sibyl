@@ -253,4 +253,4 @@ def _poisson_ll(counts: np.ndarray, rate: float) -> np.ndarray:
     log_rate = math.log(safe_rate)
     # k * log(λ) - λ - lgamma(k+1)
     log_factorial = np.array([math.lgamma(c + 1) for c in counts])
-    return counts * log_rate - safe_rate - log_factorial
+    return counts * log_rate - safe_rate - log_factorial  # type: ignore[no-any-return]

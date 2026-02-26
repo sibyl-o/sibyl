@@ -110,7 +110,7 @@ class FillProbabilityModel:
         negative *z* to avoid overflow in ``exp(-z)``.
         """
         with np.errstate(over="ignore", invalid="ignore"):
-            return np.where(
+            return np.where(  # type: ignore[no-any-return]
                 z >= 0,
                 1.0 / (1.0 + np.exp(-z)),
                 np.exp(z) / (1.0 + np.exp(z)),

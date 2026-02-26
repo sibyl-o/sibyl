@@ -2460,10 +2460,10 @@ def fetch_data(
             all_ef = await cqf.fetch_all(
                 assets=[a.lower() for a in asset_list],
             )
-            for asset_key, metrics in all_ef.items():
-                for metric_name, ef_points in metrics.items():
-                    n = store.save_exchange_flow(asset_key, metric_name, ef_points)
-                    console.print(f"    → {asset_key}/{metric_name}: {n} records")
+            for ef_asset, ef_metrics in all_ef.items():
+                for metric_name, ef_points in ef_metrics.items():
+                    n = store.save_exchange_flow(ef_asset, metric_name, ef_points)
+                    console.print(f"    → {ef_asset}/{metric_name}: {n} records")
             await cqf.close()
 
     try:

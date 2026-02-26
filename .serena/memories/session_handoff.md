@@ -1,25 +1,21 @@
 # Session Handoff
 
-## Last Completed
-- Crypto v10 trained: 118 features (Phase 1-6), 32 survive Boruta, 0.883 AUC, PBO 0.867
-- Decision gate: AUC +0.0045 < 0.01 threshold → Phase 8 (Deep Learning) should proceed
-- New surviving features from M1: amihud_illiquidity_20d, roll_spread_60d, month_cos
-- 5859 tests passing, 113 crypto features, 93/144 registry items implemented
+## Last Completed (N2 Wiring + LLM)
+- N2 phase: 5 research items wired/implemented, merged to main
+- 6107 tests passing, 291 source files, 100/144 registry items implemented
+- Branch: `main`, clean
 
-## v10 vs v9 Comparison
-| Metric | v9 | v10 | Delta |
-|--------|-----|------|-------|
-| AUC | 0.8785 | 0.8830 | +0.0045 |
-| Accuracy | 77.47% | 76.97% | -0.50% |
-| PBO | 0.800 | 0.867 | +0.067 |
-| Features | 51/93 | 32/118 | more aggressive pruning |
+## N2 Items Delivered
+1. **RegimeExecutionTactics wiring** — multiplicative min_edge + kelly_cap scaling by HMM regime in DirectionalStrategy (9 config fields, composable with regime_kelly_caps via min())
+2. **BVC VPIN wiring** — Bulk Volume Classification mode in factory/config, PriceHistoryTracker.last_price_change, LiveTrader fill feed
+3. **CorrelationRegimeDetector** — 3-state HMM on mean |rho| of cross-asset pairwise correlation, wired into crypto model predict_full (outputs correlation_regime), optional hmmlearn
+4. **AnomalyExplainer** — template-based explanations for 6 anomaly types + optional Claude API LLM enhancement, standalone
+5. **EmbeddingSimilarity** — TF-IDF + optional sentence-transformers for contract description matching, standalone
 
-## Phase 7: Study-Only (no code)
-See plan for reading list. No builds required.
-
-## Phase 8: Deep Learning (conditional, approved by decision gate)
-- foundation-model-finetune (Chronos on crypto OHLCV → 6th DirichletStacker expert)
-- neural-regime-detector (LSTM soft assignment → replace HMM)
+## What's Next
+- Phase 8 Deep Learning approved (AUC gate passed): foundation-model-finetune, neural-regime-detector
+- Or continue wiring: AnomalyExplainer→AlertManager, EmbeddingSimilarity→ContractMatcher
+- Or pick from 43 remaining proposed items
 
 ## Branch State
 - On `main`, clean

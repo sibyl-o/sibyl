@@ -20,6 +20,7 @@
 - `IntraMarketMicroArbStrategy` — detects YES+NO < $1 mispricing within single contracts, emits paired buy signals
 - `PPOStrategyTuner` — PPO reinforcement learning agent for online tuning of DirectionalStrategy parameters (min_edge_cents, kelly_fraction_cap): Gymnasium TradingEnv (7-dim obs, Discrete(5) actions, delta-Sharpe reward), offline training from JSONL trade logs, online inference-only in LiveTrader poll cycle, safety clamping with configurable floor/ceiling bounds
 - `PPOTunerConfig` — RL tuner config: update_every_n_cycles=50, edge floor/ceiling [3,15], kelly floor/ceiling [0.05,0.25], edge_step_cents=1, kelly_step=0.02, model_path, offline_log_dir, training_steps
+- `RegimeExecutionTactics` — regime-conditional multiplicative scaling of min_edge and kelly_cap: per-regime multipliers (default bull=0.8/neutral=1.0/bear=1.5 for edge, bull=1.2/neutral=1.0/bear=0.6 for kelly), composable with regime_kelly_caps via min()
 - `TradingEnv(gymnasium.Env)` — Gymnasium environment for PPO training: 7-dim observation (win_rate, pnl_pct, drawdown, positions, regime, edge, consecutive_losses), Discrete(5) actions (hold, inc/dec edge, inc/dec kelly), delta-Sharpe reward, replay from trade log snapshots
 
 ## Exchange & Execution
@@ -40,6 +41,7 @@
 - `UnifiedContractRegistry` — in-memory registry keyed by canonical match_key, `update_from_kalshi()`/`update_from_polymarket()`, `get_matched()` for side-by-side pricing
 - `PolymarketCryptoScanner` — discovers BTC/ETH contracts on Polymarket via Gamma API (public, no auth), regex parsing of question text
 - `PolymarketCryptoParser` — registry-backed ContractParser for opaque Polymarket token IDs, internal cache for O(1) lookups
+- `EmbeddingSimilarity` — TF-IDF + optional sentence-transformers for contract description similarity: find_best_match() + similarity_matrix() for cross-exchange contract matching, graceful fallback to TF-IDF when transformers unavailable
 - `CrossExchangeArbStrategy` — Kalshi↔Polymarket cross-exchange arbitrage: `scan_opportunities()` detects price divergences, emits paired signals with `arb_pair_id`, `on_fill()` tracks leg completion and profit
 - `CrossExchangeArbConfig` — arb config: min_edge_cents=5, max_contracts_per_leg=50, cooldown_seconds=10, per-exchange CostModel
 - `CrossExchangeArbStrategyConfig` — config schema: enabled, min_edge_cents, max_contracts_per_leg, cooldown_seconds, max_open_pairs, scan_interval_seconds
@@ -113,6 +115,9 @@
 - `RegimeConformalPredictor` — regime-routed conformal prediction ensemble: per-regime AdaptiveConformalPredictors with regime-tuned alpha/gamma (bear=0.15 wider, bull=0.05 tighter) + global SplitConformalPredictor fallback
 - `RegimeConformalConfig` — regime_alphas={0: 0.15, 1: 0.10, 2: 0.05}, regime_gammas, global_alpha=0.10, min_samples_per_regime=20
 - `HMMRegimeDetector` — 3-state Gaussian HMM for market regime detection
+- `CorrelationRegimeDetector` — 3-state GaussianHMM on mean absolute pairwise correlation: states low-corr (0), normal (1), high-corr (2), wired into CryptoPredictionModel.predict_full(), optional hmmlearn dependency
+- `TemperatureScaler` — Guo (2017) post-hoc calibration: fit temperature T on validation set (NLL minimization), transform via sigmoid(logit(p)/T), pure-math inference (no torch), torch-optional fit
+- `FocalLoss` — Lin (2017) class-imbalance loss: FL(p_t) = -α_t·(1-p_t)^γ·log(p_t), γ=2 default down-weights easy examples, torch + numpy compute modes
 
 ## ML Pipeline
 
@@ -146,6 +151,10 @@
 - `SettlementRuleEngine` — timezone-aware settlement zone detection for Kalshi crypto contracts (DST-correct via zoneinfo), `settlement_edge_boost()` linear interpolation for high-confidence near-settlement trades
 - `CUSUMDetector` — Page's two-sided CUSUM with Welford online mean: detects structural breaks in price series, used by DirectionalStrategy for entry suppression during cooldown
 - `LaSCalRecalibrator` — Bayesian label-shift recalibration (Schumacher et al.): P_t(Y=1|X) = P_s(Y=1|X) * (π_t/π_s) / Z, updates from market prices + settlements
+- `AnomalyExplainer` — template-based explanations for 6 anomaly types (spike, drift, gap, stale, outlier, regime_change) + optional Claude API LLM enhancement for richer context
+- `DataQualityMonitor` — parquet data quality checks: staleness (file age), completeness (NaN ratio), anomaly detection (Z-score), configurable per-fetcher thresholds, save/load JSON state
+- `PnLAttributor` — strategy-level P&L decomposition: gross_edge, timing, execution_cost, net_edge per trade, settlement dedup, aggregated attribution reports
+- `TransactionCostAnalyzer` — 3-way Perold/Bacidore slippage decomposition: spread_bps + timing_bps + impact_bps, per-exchange reports, extends ImplementationShortfallTracker
 - `CryptoSentimentFetcher` — CryptoCompare Social Stats API: Reddit/Twitter activity, contra-signal Kelly filter for sentiment divergence
 - `StreamingTrader` — WebSocket + REST dual-mode trader: real-time market data via WS with exponential backoff reconnect, automatic REST fallback
 - `StreamingConfig` — WS configuration: reconnect_delay, max_reconnect_delay, fallback_to_rest
@@ -160,6 +169,10 @@
 - `ImplementationShortfallTracker` — Perold (1988) / Bacidore (2003) execution cost decomposition: delay cost (half-spread at decision time) + market impact (remainder), benchmark matching, JSON persistence, aggregated stats
 - `PropagatorModel` — Bouchaud power-law transient impact model: G(v,t) = eta * v^delta * t^(-gamma), OLS calibration from historical shortfall data, JSON save/load
 - `PropagatorCostModel(DynamicCostModel)` — Propagator-based spread estimation extending DynamicCostModel, carries forward base cost model fields
+- `KyleLambda` — Kyle (1985) rolling OLS regression Δp = α + λV + ε: estimates permanent price impact coefficient λ from (price_change, signed_volume) pairs, ring buffer, R² tracking, JSON save/load
+- `AlmgrenChrissScheduler` — Almgren-Chriss (2001) optimal execution scheduling: sinh-formula closed-form trajectory, risk_aversion controls urgency (λ→0 = TWAP), expected_cost + cost_variance + objective, integer rounding
+- `LiquidityFeatureExtractor` — Amihud (2002) illiquidity + Roll (1984) spread estimator: 4 features (amihud_20d/60d, roll_spread_20d/60d), interval-aware lookback scaling
+- `LatencyTracker` — per-exchange rolling latency statistics: mean, p50, p95, p99, sample count, cost estimation from latency quantiles
 
 ## Research: CUSUM Features, Tail-GAN, TFT Ensemble
 

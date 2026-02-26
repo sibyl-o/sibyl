@@ -214,7 +214,7 @@ class PriceDiscoveryShare:
             # Sigma not positive definite — add small ridge
             Sigma_reg = Sigma + 1e-8 * eye2
             try:
-                C = np.linalg.cholesky(Sigma_reg)
+                C = np.linalg.cholesky(Sigma_reg)  # type: ignore[assignment]
             except np.linalg.LinAlgError:
                 return None
 

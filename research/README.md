@@ -1,6 +1,6 @@
 # Research Registry Summary
 
-High-level overview of Sibyl's ML research registry: 138 tracked enhancement items across 16 categories, backed by academic papers and mapped to specific code targets.
+High-level overview of Sibyl's ML research registry: 144 tracked enhancement items across 16 categories, backed by academic papers and mapped to specific code targets.
 
 ## File Architecture
 
@@ -33,11 +33,11 @@ research/
 ## Status at a Glance
 
 ```
-  65 Implemented  ████████████████████░░░░░░░░░░░░░░░░░░░░  47%
-  72 Proposed     ██████████████████████░░░░░░░░░░░░░░░░░░░  52%
-   1 Superseded   ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   1%
+  100 Implemented ██████████████████████████████░░░░░░░░░░░  69%
+   43 Proposed    █████████████░░░░░░░░░░░░░░░░░░░░░░░░░░░  30%
+    1 Superseded  ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   1%
   ─────────────────────────────────────────────────────────
-  138 Total Items   across 16 categories, 5 priority phases
+  144 Total Items   across 16 categories, 5 priority phases
 ```
 
 ## How It All Fits Together
