@@ -66,7 +66,7 @@ class TestExtract:
         assert set(features.keys()) == set(expected_names)
 
     def test_feature_count(self, extractor):
-        assert len(extractor.feature_names()) == 120
+        assert len(extractor.feature_names()) == 122
 
     def test_insufficient_data_returns_nan(self, extractor):
         prices = _make_prices(1)
@@ -857,6 +857,8 @@ class TestBackwardCompat:
             "exchange_whale_ratio",
             # FOMC sentiment
             "fomc_hawkish_score", "fomc_surprise_delta",
+            # News sentiment
+            "news_sentiment_score", "news_sentiment_volume",
         }
         assert supplementary == expected_supplementary
 
