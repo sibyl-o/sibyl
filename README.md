@@ -12,7 +12,7 @@
 **Prediction Market Trading System**
 
 NFL · Crypto · Economics · MLB · NHL · Weather
-</pre?
+</pre>
 </div>
 
 ## Architecture
