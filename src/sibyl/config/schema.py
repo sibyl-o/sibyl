@@ -71,6 +71,7 @@ class RiskConfig:
     vpin_toxicity_threshold: float = 0.7
     vpin_scale_threshold: float = 0.5
     vpin_min_scale: float = 0.3
+    vpin_classification: str = "tick"  # "tick" or "bvc" (Bulk Volume Classification)
     # Drawdown predictor (opt-in, NOT a risk layer — scales Kelly via strategy)
     enable_drawdown_predictor: bool = False
     drawdown_target_pct: float = 0.05

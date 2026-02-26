@@ -496,13 +496,20 @@ class LiveTrader:
             order.filled_quantity,
         )
 
-        # Feed VPIN estimator with fill data (map yes/no → buy/sell)
+        # Feed VPIN estimator with fill data (map yes/no → buy/sell).
+        # BVC classification needs price_change from PriceHistoryTracker.
         if self._vpin_estimator is not None:
             vpin_side = "buy" if order.side.value == "yes" else "sell"
+            price_change = 0.0
+            if self._price_history is not None:
+                price_change = self._price_history.last_price_change(
+                    order.contract_id,
+                )
             self._vpin_estimator.update(
                 price_cents=order.avg_fill_price_cents,
                 volume=order.filled_quantity,
                 side=vpin_side,
+                price_change=price_change,
             )
 
         # Update kill switch equity and position limit bankroll

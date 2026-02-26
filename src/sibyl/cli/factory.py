@@ -748,10 +748,14 @@ def create_risk_manager(
             scale_threshold=risk.vpin_scale_threshold,
             min_scale=risk.vpin_min_scale,
         )
-        vpin_estimator = VPINEstimator(config=vpin_config)
+        vpin_estimator = VPINEstimator(
+            config=vpin_config,
+            classification=risk.vpin_classification,
+        )
         logger.info(
-            "VPIN gate enabled (bucket=%d, n=%d, threshold=%.2f)",
-            risk.vpin_bucket_volume, risk.vpin_n_buckets, risk.vpin_toxicity_threshold,
+            "VPIN gate enabled (bucket=%d, n=%d, threshold=%.2f, classification=%s)",
+            risk.vpin_bucket_volume, risk.vpin_n_buckets,
+            risk.vpin_toxicity_threshold, risk.vpin_classification,
         )
 
     group_resolver = _build_group_resolver(registry)
