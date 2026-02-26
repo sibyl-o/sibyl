@@ -1524,7 +1524,31 @@ def create_arb_trader(
         poly_client,
         config=ExecutorConfig(cost_model=POLYMARKET_COSTS),
     )
-    dual_executor = DualExchangeExecutor(kalshi_executor, poly_executor)
+    # Use SmartOrderRouter if smart routing is enabled
+    if config.smart_router.enabled:
+        from sibyl.execution.smart_router import SmartOrderRouter
+        from sibyl.execution.smart_router import SmartRouterConfig as _SmartCfg
+        from sibyl.execution.trade_executor import KALSHI_DYNAMIC_COSTS, POLYMARKET_DYNAMIC_COSTS
+
+        smart_cfg = _SmartCfg(
+            use_smart_routing=True,
+            min_price_advantage_cents=config.smart_router.min_price_advantage_cents,
+            cache_ttl_seconds=config.smart_router.cache_ttl_seconds,
+            use_price_discovery_tiebreak=config.smart_router.use_price_discovery_tiebreak,
+            min_is_advantage=config.smart_router.min_is_advantage,
+            use_latency_adjustment=config.smart_router.use_latency_adjustment,
+        )
+        dual_executor = SmartOrderRouter(
+            kalshi_executor,
+            poly_executor,
+            smart_cfg,
+            cost_model_kalshi=KALSHI_DYNAMIC_COSTS,
+            cost_model_poly=POLYMARKET_DYNAMIC_COSTS,
+        )
+        logger.info("Smart order routing enabled (min_advantage=%d cents)",
+                     config.smart_router.min_price_advantage_cents)
+    else:
+        dual_executor = DualExchangeExecutor(kalshi_executor, poly_executor)
 
     # Create scanners
     from typing import cast

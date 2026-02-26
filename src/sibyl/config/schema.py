@@ -442,6 +442,18 @@ class PPOTunerConfig:
 
 
 @dataclass
+class SmartRouterConfig:
+    """Smart order routing configuration (maps to [smart_router] in TOML)."""
+
+    enabled: bool = False  # Off by default — requires both exchange credentials
+    min_price_advantage_cents: int = 1
+    cache_ttl_seconds: float = 5.0
+    use_price_discovery_tiebreak: bool = True
+    min_is_advantage: float = 0.05
+    use_latency_adjustment: bool = True
+
+
+@dataclass
 class TraderConfig:
     """Live trader runtime configuration (maps to [trader] in TOML)."""
 
@@ -478,4 +490,5 @@ class SibylConfig:
     monitor: MonitorConfig = field(default_factory=MonitorConfig)
     streaming: StreamingConfig = field(default_factory=StreamingConfig)
     ppo_tuner: PPOTunerConfig = field(default_factory=PPOTunerConfig)
+    smart_router: SmartRouterConfig = field(default_factory=SmartRouterConfig)
     paper_mode: bool = True  # Default to paper trading (safe)
