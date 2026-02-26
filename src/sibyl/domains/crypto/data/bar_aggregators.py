@@ -169,6 +169,107 @@ class VolumeBarAggregator:
         return bar
 
 
+class TickImbalanceBarAggregator:
+    """Emit a bar when cumulative signed tick imbalance exceeds a threshold.
+
+    De Prado AFML Ch.2: Tick imbalance bars (TIBs) sample the market when
+    order flow becomes sufficiently asymmetric.  Each trade is assigned a
+    sign (+1 for uptick, -1 for downtick, carry-forward for zero-tick),
+    and the cumulative signed imbalance is tracked.  A bar is emitted when
+    |cumulative_imbalance| >= threshold.
+
+    This captures information *events* — periods where one side of the
+    market dominates — rather than fixed time or volume windows.
+
+    Streaming-friendly: buffer carries over between ``process_trades()``
+    calls.  Partial bars at end of input are NOT emitted.
+    """
+
+    def __init__(self, threshold: float = 50.0) -> None:
+        if threshold <= 0:
+            raise ValueError("threshold must be positive")
+        self._threshold = threshold
+        self._buffer: list[Trade] = []
+        self._cumulative_imbalance: float = 0.0
+        self._prev_price: float | None = None
+        self._last_tick: int = 0  # last non-zero tick direction
+
+    @property
+    def threshold(self) -> float:
+        """Return the imbalance threshold."""
+        return self._threshold
+
+    @property
+    def buffer_size(self) -> int:
+        """Return current number of buffered trades."""
+        return len(self._buffer)
+
+    @property
+    def cumulative_imbalance(self) -> float:
+        """Return current cumulative signed tick imbalance."""
+        return self._cumulative_imbalance
+
+    def process_trades(self, trades: list[Trade]) -> list[AggregatedBar]:
+        """Accumulate trades, emit a bar when |imbalance| >= threshold."""
+        bars: list[AggregatedBar] = []
+        for trade in trades:
+            if trade.price < 0:
+                raise ValueError(f"Negative price: {trade.price}")
+
+            # Classify tick direction
+            tick = self._classify_tick(trade.price)
+            self._buffer.append(trade)
+            self._cumulative_imbalance += tick
+
+            if abs(self._cumulative_imbalance) >= self._threshold:
+                bars.append(self._emit_bar())
+        return bars
+
+    def _classify_tick(self, price: float) -> int:
+        """Classify a trade as +1 (uptick) or -1 (downtick)."""
+        if self._prev_price is None:
+            self._prev_price = price
+            return 0
+
+        if price > self._prev_price:
+            tick = 1
+        elif price < self._prev_price:
+            tick = -1
+        else:
+            # Zero-tick: carry forward last non-zero direction
+            tick = self._last_tick
+
+        if tick != 0:
+            self._last_tick = tick
+        self._prev_price = price
+        return tick
+
+    def _emit_bar(self) -> AggregatedBar:
+        """Build OHLCV bar from buffer, reset accumulator."""
+        prices = [t.price for t in self._buffer]
+        total_volume = sum(t.amount for t in self._buffer)
+        total_dollar_volume = sum(t.price * t.amount for t in self._buffer)
+        buy_volume = sum(t.amount for t in self._buffer if t.direction == "buy")
+        buy_pct = buy_volume / total_volume if total_volume > 0 else 0.0
+
+        bar = AggregatedBar(
+            start_ts=self._buffer[0].timestamp,
+            end_ts=self._buffer[-1].timestamp,
+            open=prices[0],
+            high=max(prices),
+            low=min(prices),
+            close=prices[-1],
+            volume=total_volume,
+            dollar_volume=total_dollar_volume,
+            n_trades=len(self._buffer),
+            buy_volume_pct=buy_pct,
+        )
+
+        self._buffer = []
+        self._cumulative_imbalance = 0.0
+        return bar
+
+
 def compute_dollar_bar_features(bars: list[AggregatedBar]) -> dict[str, float]:
     """Derive 4 features from aggregated dollar bars.
 

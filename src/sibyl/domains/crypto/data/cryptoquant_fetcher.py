@@ -1,0 +1,164 @@
+"""Fetch exchange flow metrics from the CryptoQuant API.
+
+Requires API key (free tier available at https://cryptoquant.com).
+https://docs.cryptoquant.com
+
+Metrics tracked:
+    exchange_reserve      -- Total BTC/ETH held on exchanges
+    exchange_inflow       -- Tokens deposited to exchanges (24h sum)
+    exchange_outflow      -- Tokens withdrawn from exchanges (24h sum)
+    exchange_netflow      -- Inflow minus outflow (positive = selling pressure)
+    miner_outflow         -- BTC leaving miner wallets (selling signal)
+
+Usage:
+    fetcher = CryptoQuantFetcher()
+    points = await fetcher.fetch_metric("exchange-reserve", asset="btc")
+    all_data = await fetcher.fetch_all()
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+from datetime import UTC, datetime
+
+import httpx
+
+from sibyl.domains.crypto.data.schema import ExchangeFlowPoint
+
+logger = logging.getLogger(__name__)
+
+CRYPTOQUANT_BASE = "https://api.cryptoquant.com/v1"
+
+# Metric path fragments for the CryptoQuant API
+EXCHANGE_FLOW_METRICS: dict[str, str] = {
+    "exchange_reserve": "exchange-flows/reserve",
+    "exchange_inflow": "exchange-flows/inflow",
+    "exchange_outflow": "exchange-flows/outflow",
+    "exchange_netflow": "exchange-flows/netflow",
+    "miner_outflow": "miner-flows/outflow",
+}
+
+DEFAULT_ASSETS = ["btc", "eth"]
+
+
+class CryptoQuantFetcher:
+    """Fetch exchange flow metrics from CryptoQuant."""
+
+    def __init__(
+        self,
+        api_key: str | None = None,
+        *,
+        timeout: float = 30.0,
+    ) -> None:
+        self._api_key = api_key or os.environ.get("CRYPTOQUANT_API_KEY", "")
+        headers: dict[str, str] = {}
+        if self._api_key:
+            headers["Authorization"] = f"Bearer {self._api_key}"
+        self._client = httpx.AsyncClient(
+            base_url=CRYPTOQUANT_BASE,
+            timeout=timeout,
+            headers=headers,
+        )
+
+    async def close(self) -> None:
+        await self._client.aclose()
+
+    async def fetch_metric(
+        self,
+        metric: str,
+        asset: str = "btc",
+        *,
+        window: str = "day",
+        limit: int = 365,
+    ) -> list[ExchangeFlowPoint]:
+        """Fetch a single exchange flow metric.
+
+        Args:
+            metric: One of the EXCHANGE_FLOW_METRICS keys
+                (e.g. ``"exchange_reserve"``).
+            asset: Asset ticker (e.g. ``"btc"``, ``"eth"``).
+            window: Aggregation window (``"day"``, ``"hour"``).
+            limit: Maximum number of data points.
+
+        Returns:
+            List of :class:`ExchangeFlowPoint` sorted by time ascending.
+        """
+        path = EXCHANGE_FLOW_METRICS.get(metric)
+        if path is None:
+            logger.warning("Unknown CryptoQuant metric: %s", metric)
+            return []
+
+        params: dict[str, str] = {
+            "window": window,
+            "limit": str(limit),
+        }
+
+        try:
+            resp = await self._client.get(
+                f"/{asset.lower()}/{path}", params=params,
+            )
+            resp.raise_for_status()
+            data = resp.json()
+        except (httpx.HTTPStatusError, httpx.ConnectError, httpx.TimeoutException) as exc:
+            logger.warning(
+                "CryptoQuant fetch failed for %s/%s: %s", asset, metric, exc,
+            )
+            return []
+
+        # CryptoQuant response: {"status": {...}, "result": {"data": [...]}}
+        result = data.get("result", {})
+        rows = result.get("data", [])
+
+        points: list[ExchangeFlowPoint] = []
+        for row in rows:
+            try:
+                ts_raw = row.get("date") or row.get("datetime")
+                if ts_raw is None:
+                    continue
+                if isinstance(ts_raw, (int, float)):
+                    ts = datetime.fromtimestamp(ts_raw / 1000, tz=UTC)
+                else:
+                    ts = datetime.fromisoformat(
+                        str(ts_raw).replace("Z", "+00:00"),
+                    )
+                val = row.get("value")
+                if val is None:
+                    continue
+                points.append(ExchangeFlowPoint(timestamp=ts, value=float(val)))
+            except (ValueError, KeyError, TypeError):
+                continue
+
+        points.sort(key=lambda p: p.timestamp)
+        logger.info(
+            "CryptoQuant: fetched %d observations for %s/%s",
+            len(points), asset, metric,
+        )
+        return points
+
+    async def fetch_all(
+        self,
+        assets: list[str] | None = None,
+        *,
+        window: str = "day",
+        limit: int = 365,
+    ) -> dict[str, dict[str, list[ExchangeFlowPoint]]]:
+        """Fetch all tracked metrics for all assets.
+
+        Returns:
+            Nested dict: ``{asset: {metric: [ExchangeFlowPoint, ...]}}``
+        """
+        if assets is None:
+            assets = list(DEFAULT_ASSETS)
+
+        result: dict[str, dict[str, list[ExchangeFlowPoint]]] = {}
+        for asset in assets:
+            result[asset] = {}
+            for metric in EXCHANGE_FLOW_METRICS:
+                # miner_outflow only applies to BTC
+                if metric == "miner_outflow" and asset.lower() != "btc":
+                    continue
+                result[asset][metric] = await self.fetch_metric(
+                    metric, asset, window=window, limit=limit,
+                )
+        return result

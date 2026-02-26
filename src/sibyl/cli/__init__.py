@@ -2300,14 +2300,20 @@ def fetch_data(
     options: bool = typer.Option(
         False, "--options", help="Fetch options chains (Deribit)"
     ),
+    network_health: bool = typer.Option(
+        False, "--network-health", help="Fetch on-chain network health (Coin Metrics)"
+    ),
+    exchange_flows: bool = typer.Option(
+        False, "--exchange-flows", help="Fetch exchange flow metrics (CryptoQuant)"
+    ),
     all_sources: bool = typer.Option(
-        False, "--all", help="Fetch all sources incl. on-chain/DeFi/options"
+        False, "--all", help="Fetch all sources incl. on-chain/DeFi/options/network/flows"
     ),
     data_dir: str = typer.Option("data/crypto", help="Output data directory"),
 ) -> None:
-    """Fetch crypto data: OHLCV, derivatives, IV, macro, Fear & Greed, on-chain, DeFi, options."""
+    """Fetch crypto data: OHLCV, derivatives, IV, macro, Fear & Greed, on-chain, DeFi, options, network health, exchange flows."""
     if all_sources:
-        onchain = defi = options = True
+        onchain = defi = options = network_health = exchange_flows = True
     import asyncio
     from datetime import UTC, datetime
 
@@ -2324,7 +2330,9 @@ def fetch_data(
                   f"{'F&G ' if fear_greed else ''}"
                   f"{'OnChain ' if onchain else ''}"
                   f"{'DeFi ' if defi else ''}"
-                  f"{'Options' if options else ''}[/]")
+                  f"{'Options ' if options else ''}"
+                  f"{'NetworkHealth ' if network_health else ''}"
+                  f"{'ExchangeFlows' if exchange_flows else ''}[/]")
     console.print()
 
     from sibyl.domains.crypto.data.store import CryptoDataStore
@@ -2428,6 +2436,35 @@ def fetch_data(
                 else:
                     console.print("    → no data available")
             await optf.close()
+
+        if network_health:
+            from sibyl.domains.crypto.data.coinmetrics_fetcher import CoinMetricsFetcher
+
+            cmf = CoinMetricsFetcher()
+            console.print("  Fetching on-chain network health (Coin Metrics)...")
+            all_cm = await cmf.fetch_all(
+                assets=[a.lower() for a in asset_list],
+                start_time=start,
+            )
+            for asset_key, metrics in all_cm.items():
+                for metric_name, cm_points in metrics.items():
+                    n = store.save_coinmetrics(asset_key, metric_name, cm_points)
+                    console.print(f"    → {asset_key}/{metric_name}: {n} records")
+            await cmf.close()
+
+        if exchange_flows:
+            from sibyl.domains.crypto.data.cryptoquant_fetcher import CryptoQuantFetcher
+
+            cqf = CryptoQuantFetcher()
+            console.print("  Fetching exchange flow metrics (CryptoQuant)...")
+            all_ef = await cqf.fetch_all(
+                assets=[a.lower() for a in asset_list],
+            )
+            for asset_key, metrics in all_ef.items():
+                for metric_name, ef_points in metrics.items():
+                    n = store.save_exchange_flow(asset_key, metric_name, ef_points)
+                    console.print(f"    → {asset_key}/{metric_name}: {n} records")
+            await cqf.close()
 
     try:
         asyncio.run(_fetch())

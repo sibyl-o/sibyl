@@ -401,5 +401,48 @@
     "implemented_at": "2026-02-23",
     "implemented_in_session": "E5",
     "benchmark": null
+  },
+  "settlement-risk-model": {
+    "title": "Settlement Risk Quantification Model",
+    "category": "risk",
+    "status": "implemented",
+    "priority": 4,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Outcome Manipulation in Corporate Prediction Markets",
+        "authors": "Ottaviani, M. & S\u00f8rensen, P.N.",
+        "year": "2007",
+        "url": "https://doi.org/10.1016/j.jet.2006.06.003"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/crypto/settlement_risk.py",
+        "symbol": "SettlementRiskModel",
+        "action": "new",
+        "notes": "Quantifies proximity risk (Gaussian kernel near strike), oracle basis risk (CoinMarketCap deviation), timing risk (observation window volatility), convergence uncertainty (normal CDF flip probability). Composite settlement_risk_score [0,1]."
+      },
+      {
+        "file": "src/sibyl/domains/crypto/settlement_rules.py",
+        "symbol": "SettlementRuleEngine",
+        "action": "extend",
+        "notes": "Extended with settlement risk quantification integration"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-25T00:00:00+00:00",
+    "evaluated_at": "2026-02-25T00:00:00+00:00",
+    "implemented_at": "2026-02-25",
+    "implemented_in_session": "M1",
+    "benchmark": null,
+    "session": "M1 (Phase 4 Prediction Market Modeling: settlement risk quantification with 4-component composite score)"
   }
 }

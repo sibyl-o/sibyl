@@ -44,7 +44,7 @@
   "adaptive-aggression": {
     "title": "Dynamic Aggression Based on Edge Magnitude",
     "category": "execution",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 5,
     "effort": "medium",
     "ev_impact": "significant",
@@ -66,8 +66,8 @@
     "notes_file": null,
     "proposed_at": "2026-02-25T00:00:00+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-02-25",
+    "implemented_in_session": "M1",
     "benchmark": null
   },
   "adverse-selection-aware-mm": {
@@ -505,7 +505,7 @@
   "market-making-v2": {
     "title": "Avellaneda-Stoikov Optimal Market Making",
     "category": "execution",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 5,
     "effort": "medium-high",
     "ev_impact": "significant",
@@ -534,8 +534,8 @@
     "notes_file": null,
     "proposed_at": "2026-02-25T00:00:00+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-02-25",
+    "implemented_in_session": "M1",
     "benchmark": null
   },
   "meta-labeling": {
@@ -1026,7 +1026,7 @@
   "vwap-twap-execution": {
     "title": "VWAP/TWAP Execution Algorithms",
     "category": "execution",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 5,
     "effort": "medium",
     "ev_impact": "moderate",
@@ -1070,8 +1070,8 @@
     "notes_file": null,
     "proposed_at": "2026-02-24T00:00:00+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-02-25",
+    "implemented_in_session": "M1",
     "benchmark": null
   },
   "websocket-streaming": {

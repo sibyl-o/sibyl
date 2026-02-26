@@ -19,6 +19,8 @@ from typing import Any
 import pandas as pd
 
 from sibyl.domains.crypto.data.schema import (
+    CoinMetricsPoint,
+    ExchangeFlowPoint,
     FearGreedPoint,
     FundingRate,
     MacroPoint,
@@ -536,3 +538,69 @@ class CryptoDataStore:
             )
             for _, row in df.iterrows()
         ]
+
+    # ── Coin Metrics (on-chain network health) ────────────
+
+    def _coinmetrics_path(self, asset: str, metric: str) -> Path:
+        return self._dir / f"coinmetrics_{asset.lower()}_{metric}.parquet"
+
+    def save_coinmetrics(
+        self, asset: str, metric: str, points: list[CoinMetricsPoint],
+    ) -> int:
+        """Save Coin Metrics data to parquet, returns total rows."""
+        if not points:
+            return 0
+        df = pd.DataFrame(
+            {
+                "timestamp": [p.timestamp for p in points],
+                "value": [p.value for p in points],
+            },
+        )
+        return self._save_df(self._coinmetrics_path(asset, metric), df)
+
+    def load_coinmetrics(
+        self,
+        asset: str,
+        metric: str,
+        start: datetime | None = None,
+        end: datetime | None = None,
+    ) -> pd.DataFrame:
+        """Load Coin Metrics data. Columns: timestamp, value."""
+        return self._load_df(
+            self._coinmetrics_path(asset, metric),
+            ["timestamp", "value"],
+            start, end,
+        )
+
+    # ── CryptoQuant (exchange flows) ─────────────────────
+
+    def _exchange_flow_path(self, asset: str, metric: str) -> Path:
+        return self._dir / f"exchange_flow_{asset.lower()}_{metric}.parquet"
+
+    def save_exchange_flow(
+        self, asset: str, metric: str, points: list[ExchangeFlowPoint],
+    ) -> int:
+        """Save exchange flow data to parquet, returns total rows."""
+        if not points:
+            return 0
+        df = pd.DataFrame(
+            {
+                "timestamp": [p.timestamp for p in points],
+                "value": [p.value for p in points],
+            },
+        )
+        return self._save_df(self._exchange_flow_path(asset, metric), df)
+
+    def load_exchange_flow(
+        self,
+        asset: str,
+        metric: str,
+        start: datetime | None = None,
+        end: datetime | None = None,
+    ) -> pd.DataFrame:
+        """Load exchange flow data. Columns: timestamp, value."""
+        return self._load_df(
+            self._exchange_flow_path(asset, metric),
+            ["timestamp", "value"],
+            start, end,
+        )

@@ -2,7 +2,7 @@
   "lob-shape-features": {
     "title": "L2 Order Book Shape Features",
     "category": "microstructure",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 5,
     "effort": "medium",
     "ev_impact": "significant",
@@ -31,8 +31,8 @@
     "notes_file": null,
     "proposed_at": "2026-02-25T00:00:00+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-02-25",
+    "implemented_in_session": "M1",
     "benchmark": null
   },
   "kyle-lambda": {
@@ -74,7 +74,7 @@
   "pin-model": {
     "title": "Probability of Informed Trading (PIN)",
     "category": "microstructure",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 5,
     "effort": "medium",
     "ev_impact": "significant",
@@ -103,8 +103,8 @@
     "notes_file": null,
     "proposed_at": "2026-02-25T00:00:00+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-02-25",
+    "implemented_in_session": "M1",
     "benchmark": null
   },
   "hawkes-arrival": {
@@ -148,7 +148,7 @@
   "trade-informativeness": {
     "title": "Trade Informativeness Classification (Lee-Ready)",
     "category": "microstructure",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 5,
     "effort": "medium",
     "ev_impact": "moderate",
@@ -177,8 +177,8 @@
     "notes_file": null,
     "proposed_at": "2026-02-25T00:00:00+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-02-25",
+    "implemented_in_session": "M1",
     "benchmark": null
   },
   "queue-position-model": {
@@ -220,7 +220,7 @@
   "spread-decomposition": {
     "title": "Huang-Stoll Spread Decomposition",
     "category": "microstructure",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 5,
     "effort": "low",
     "ev_impact": "moderate",
@@ -249,14 +249,14 @@
     "notes_file": null,
     "proposed_at": "2026-02-25T00:00:00+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-02-25",
+    "implemented_in_session": "M1",
     "benchmark": null
   },
   "price-discovery-share": {
     "title": "Hasbrouck Information Share for Price Discovery",
     "category": "microstructure",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 5,
     "effort": "medium",
     "ev_impact": "significant",
@@ -285,14 +285,14 @@
     "notes_file": null,
     "proposed_at": "2026-02-25T00:00:00+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-02-25",
+    "implemented_in_session": "M1",
     "benchmark": null
   },
   "tick-imbalance-bars": {
     "title": "Tick Imbalance Bars (AFML Extension)",
     "category": "microstructure",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 5,
     "effort": "low",
     "ev_impact": "moderate",
@@ -321,8 +321,8 @@
     "notes_file": null,
     "proposed_at": "2026-02-25T00:00:00+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-02-25",
+    "implemented_in_session": "M1",
     "benchmark": null
   },
   "amihud-illiquidity": {

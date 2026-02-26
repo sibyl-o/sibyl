@@ -125,3 +125,19 @@ class OptionsChain:
     net_gamma: float  # Net dealer gamma estimate
     nearest_expiry: datetime | None  # Nearest option expiry
     put_call_oi_ratio: float  # Put OI / Call OI
+
+
+@dataclass(frozen=True, slots=True)
+class CoinMetricsPoint:
+    """Single on-chain metric observation from Coin Metrics."""
+
+    timestamp: datetime
+    value: float
+
+
+@dataclass(frozen=True, slots=True)
+class ExchangeFlowPoint:
+    """Exchange flow observation from CryptoQuant."""
+
+    timestamp: datetime
+    value: float

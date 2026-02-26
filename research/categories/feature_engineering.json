@@ -524,5 +524,231 @@
     "implemented_at": "2026-02-24T00:00:00+00:00",
     "implemented_in_session": "H2 (DollarBarAggregator + VolumeBarAggregator in data/bar_aggregators.py)",
     "benchmark": null
+  },
+  "coinmetrics-network-health": {
+    "title": "Coin Metrics Network Health Features",
+    "category": "feature_engineering",
+    "status": "implemented",
+    "priority": 3,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Cryptoassets: The Innovative Investor's Guide",
+        "authors": "Burniske, C. & Tatar, J.",
+        "year": "2017",
+        "url": ""
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/crypto/data/coinmetrics_fetcher.py",
+        "symbol": "CoinMetricsFetcher",
+        "action": "new",
+        "notes": "Async fetcher for Coin Metrics community API: AdrActCnt, NVTAdj, SplyActPct, CapRealUSD, CapMVRVCur"
+      },
+      {
+        "file": "src/sibyl/domains/crypto/data/schema.py",
+        "symbol": "CoinMetricsPoint",
+        "action": "new",
+        "notes": "Frozen dataclass for Coin Metrics observations"
+      },
+      {
+        "file": "src/sibyl/domains/crypto/data/store.py",
+        "symbol": "CryptoDataStore.save_coinmetrics",
+        "action": "extend",
+        "notes": "Parquet save/load trio for Coin Metrics data"
+      },
+      {
+        "file": "src/sibyl/domains/crypto/features/extractor.py",
+        "symbol": "CryptoFeatureExtractor._network_health_features",
+        "action": "extend",
+        "notes": "5 features: nvt_ratio, mvrv_zscore, active_addresses_change_7d, realized_cap_change_30d, supply_active_pct"
+      },
+      {
+        "file": "src/sibyl/cli/__init__.py",
+        "symbol": "fetch_data",
+        "action": "extend",
+        "notes": "--network-health CLI flag, wired into --all"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-25T00:00:00+00:00",
+    "evaluated_at": "2026-02-25T00:00:00+00:00",
+    "implemented_at": "2026-02-25",
+    "implemented_in_session": "M1",
+    "benchmark": null,
+    "session": "M1 (Phase 1 Data Foundation: CoinMetrics network health fetcher + 5 features)"
+  },
+  "cryptoquant-exchange-flows": {
+    "title": "CryptoQuant Exchange Flow Features",
+    "category": "feature_engineering",
+    "status": "implemented",
+    "priority": 3,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/crypto/data/cryptoquant_fetcher.py",
+        "symbol": "CryptoQuantFetcher",
+        "action": "new",
+        "notes": "Async fetcher for CryptoQuant API: exchange_reserve, exchange_inflow, exchange_outflow, exchange_netflow, miner_outflow"
+      },
+      {
+        "file": "src/sibyl/domains/crypto/data/schema.py",
+        "symbol": "ExchangeFlowPoint",
+        "action": "new",
+        "notes": "Frozen dataclass for exchange flow observations"
+      },
+      {
+        "file": "src/sibyl/domains/crypto/data/store.py",
+        "symbol": "CryptoDataStore.save_exchange_flow",
+        "action": "extend",
+        "notes": "Parquet save/load trio for exchange flow data"
+      },
+      {
+        "file": "src/sibyl/domains/crypto/features/extractor.py",
+        "symbol": "CryptoFeatureExtractor._exchange_flow_features",
+        "action": "extend",
+        "notes": "5 features: exchange_reserve_change_pct, exchange_netflow_ratio, exchange_inflow_zscore_7d, miner_outflow_zscore_7d, exchange_whale_ratio"
+      },
+      {
+        "file": "src/sibyl/cli/__init__.py",
+        "symbol": "fetch_data",
+        "action": "extend",
+        "notes": "--exchange-flows CLI flag, wired into --all"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-25T00:00:00+00:00",
+    "evaluated_at": "2026-02-25T00:00:00+00:00",
+    "implemented_at": "2026-02-25",
+    "implemented_in_session": "M1",
+    "benchmark": null,
+    "session": "M1 (Phase 1 Data Foundation: CryptoQuant exchange flow fetcher + 5 features)"
+  },
+  "contract-lifecycle-model": {
+    "title": "Contract Lifecycle Model (Prediction Market Phases)",
+    "category": "feature_engineering",
+    "status": "implemented",
+    "priority": 4,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Prediction Markets",
+        "authors": "Wolfers, J. & Zitzewitz, E.",
+        "year": "2004",
+        "url": "https://doi.org/10.1257/0895330041371321"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/crypto/features/contract_lifecycle.py",
+        "symbol": "ContractLifecycleModel",
+        "action": "new",
+        "notes": "4-stage classification (OPENING/DISCOVERY/MATURE/TERMINAL) with 6 features (lifecycle_stage, time_frac, convergence_rate, terminal_proximity, volume_ratio, opening_premium)"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-25T00:00:00+00:00",
+    "evaluated_at": "2026-02-25T00:00:00+00:00",
+    "implemented_at": "2026-02-25",
+    "implemented_in_session": "M1",
+    "benchmark": null,
+    "session": "M1 (Phase 4 Prediction Market Modeling: contract lifecycle 4-stage model + 6 features)"
+  },
+  "crypto-seasonality-features": {
+    "title": "Crypto Seasonality Features (Ante 2021)",
+    "category": "feature_engineering",
+    "status": "implemented",
+    "priority": 4,
+    "effort": "low",
+    "ev_impact": "moderate",
+    "papers": [
+      {
+        "title": "Bitcoin transactions, information asymmetry and trading volume",
+        "authors": "Ante, L.",
+        "year": "2021",
+        "url": "https://doi.org/10.1080/14697688.2020.1860854"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/crypto/features/extractor.py",
+        "symbol": "CryptoFeatureExtractor._extract_seasonality_features",
+        "action": "extend",
+        "notes": "6 new features: cosine calendar encoding (hour_cos, dow_cos, month_cos) + return z-scores (hour_return_zscore, dow_return_zscore, month_return_zscore). Total features 107\u2192113."
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-25T00:00:00+00:00",
+    "evaluated_at": "2026-02-25T00:00:00+00:00",
+    "implemented_at": "2026-02-25",
+    "implemented_in_session": "M1",
+    "benchmark": null,
+    "session": "M1 (Phase 4 Prediction Market Modeling: cosine calendar + seasonal return z-scores, 6 features)"
+  },
+  "variance-ratio-test": {
+    "title": "Variance Ratio Test (Lo-MacKinlay 1988)",
+    "category": "feature_engineering",
+    "status": "implemented",
+    "priority": 4,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Stock Market Prices Do Not Follow Random Walks: Evidence from a Simple Specification Test",
+        "authors": "Lo, A.W. & MacKinlay, A.C.",
+        "year": "1988",
+        "url": "https://doi.org/10.1093/rfs/1.1.41"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/crypto/features/variance_ratio.py",
+        "symbol": "VarianceRatioTest",
+        "action": "new",
+        "notes": "Lo-MacKinlay VR(k) with heteroskedasticity-robust z* statistic. Multi-scale k=2,5,10,20. Features: vr_k, vr_k_zrobust, vr_is_trending, vr_is_mean_reverting."
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-25T00:00:00+00:00",
+    "evaluated_at": "2026-02-25T00:00:00+00:00",
+    "implemented_at": "2026-02-25",
+    "implemented_in_session": "M1",
+    "benchmark": null,
+    "session": "M1 (Phase 4 Prediction Market Modeling: Lo-MacKinlay variance ratio for efficiency testing)"
   }
 }
