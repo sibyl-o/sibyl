@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+from collections import deque
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -85,6 +86,9 @@ class CryptoPredictionModel(PredictionModel):
         self._tft_expert: Any = None
         self._chronos_expert: Any = None
         self._correlation_regime: Any = None
+        self._hmm_detector: Any = None
+        self._neural_regime: Any = None
+        self._feature_history: deque[dict[str, float]] = deque(maxlen=30)
         self.calibration_tracker: BayesianCalibrationTracker | None = None
 
     def load(self) -> None:
@@ -342,6 +346,37 @@ class CryptoPredictionModel(PredictionModel):
                         logger.debug("CorrelationRegimeDetector load failed", exc_info=True)
                         self._correlation_regime = None
 
+                # Load HMMRegimeDetector if saved (for hmm_regime features)
+                hmm_path = Path(self._model_dir) / "hmm_regime.json"
+                if hmm_path.exists():
+                    try:
+                        from sibyl.learning.hmm_regime import HMMRegimeDetector
+                        self._hmm_detector = HMMRegimeDetector.load(hmm_path)
+                        logger.info("HMMRegimeDetector loaded")
+                    except ImportError:
+                        logger.debug("hmmlearn not installed, skipping HMM regime")
+                        self._hmm_detector = None
+                    except Exception:
+                        logger.debug("HMMRegimeDetector load failed", exc_info=True)
+                        self._hmm_detector = None
+
+                # Load NeuralRegimeDetector if saved (optional torch dep)
+                neural_regime_dir = Path(self._model_dir) / "neural_regime"
+                neural_regime_config = neural_regime_dir / "config.json"
+                if neural_regime_config.exists():
+                    try:
+                        from sibyl.learning.neural_regime import NeuralRegimeDetector
+                        self._neural_regime = NeuralRegimeDetector.load(
+                            str(neural_regime_dir),
+                        )
+                        logger.info("NeuralRegimeDetector loaded")
+                    except ImportError:
+                        logger.debug("torch not installed, skipping neural regime")
+                        self._neural_regime = None
+                    except Exception:
+                        logger.debug("NeuralRegimeDetector load failed", exc_info=True)
+                        self._neural_regime = None
+
                 logger.info(
                     "Crypto ML model loaded from %s (%d features)",
                     self._model_dir, len(self._feature_names),
@@ -375,6 +410,8 @@ class CryptoPredictionModel(PredictionModel):
         self._tabpfn_expert = None
         self._tft_expert = None
         self._correlation_regime = None
+        self._hmm_detector = None
+        self._neural_regime = None
 
     @property
     def meta_labeler(self) -> Any:
@@ -460,20 +497,33 @@ class CryptoPredictionModel(PredictionModel):
                     and self._tft_expert.is_fitted
                 ):
                     try:
-                        # Build feature sequence from _feature_history if available,
-                        # otherwise use single feature vector repeated (degraded mode)
-                        feature_seq = context.get("_feature_sequence")
+                        lookback = self._tft_expert.lookback
+                        feature_seq = None
+
+                        # Priority 1: build from accumulated feature history
+                        if len(self._feature_history) >= lookback:
+                            rows = []
+                            for fh in list(self._feature_history)[-lookback:]:
+                                rows.append([
+                                    fh.get(f, float("nan"))
+                                    for f in self._feature_names
+                                ])
+                            feature_seq = np.array(rows, dtype=np.float32)
+
+                        # Priority 2: context-provided sequence
+                        if feature_seq is None:
+                            feature_seq = context.get("_feature_sequence")
+
                         if feature_seq is not None:
                             tft_prob = self._tft_expert.predict_single(feature_seq)
                         else:
-                            # Fallback: repeat current features as (1, lookback, F)
+                            # Cold start: repeat current features (degraded mode)
                             feat_dict = result.get("_features", {})
                             feat_vec = np.array(
                                 [feat_dict.get(f, float("nan"))
                                  for f in self._feature_names],
                                 dtype=np.float32,
                             )
-                            lookback = self._tft_expert.lookback
                             seq = np.tile(feat_vec, (lookback, 1))
                             tft_prob = self._tft_expert.predict_single(seq)
                         result["tft_prob"] = tft_prob
@@ -601,6 +651,15 @@ class CryptoPredictionModel(PredictionModel):
             return None
 
         as_of = context.get("as_of", datetime.now(UTC))
+
+        # Compute HMM regime from recent prices (if detector loaded)
+        hmm_regime: dict[str, float] | None = None
+        if self._hmm_detector is not None:
+            try:
+                hmm_regime = self._hmm_detector.predict(prices["close"].values)
+            except Exception:
+                logger.debug("HMM regime prediction failed", exc_info=True)
+
         features = self._extractor.extract(
             prices, metadata, as_of,
             funding_rates=context.get("funding_rates"),
@@ -609,7 +668,28 @@ class CryptoPredictionModel(PredictionModel):
             macro=context.get("macro"),
             cross_asset_prices=context.get("cross_asset_prices"),
             fear_greed=context.get("fear_greed"),
+            hmm_regime=hmm_regime,
+            options_chain=context.get("options_chain"),
+            cross_asset_iv=context.get("cross_asset_iv"),
+            coinmetrics_data=context.get("coinmetrics_data"),
+            exchange_flow_data=context.get("exchange_flow_data"),
         )
+
+        # NeuralRegime inference (inject into features dict, NOT into XGBoost)
+        if self._neural_regime is not None:
+            try:
+                nr_result = self._neural_regime.predict_from_prices(
+                    prices["close"].values,
+                )
+                features["neural_regime"] = nr_result.get("regime", float("nan"))
+                features["neural_bull_prob"] = nr_result.get("bull_prob", float("nan"))
+                features["neural_neutral_prob"] = nr_result.get("neutral_prob", float("nan"))
+                features["neural_bear_prob"] = nr_result.get("bear_prob", float("nan"))
+            except Exception:
+                logger.debug("NeuralRegime inference failed", exc_info=True)
+
+        # Accumulate features for TFT sequence (rolling window)
+        self._feature_history.append(features)
 
         # Build feature vector in correct order
         X = np.array([[features.get(f, float("nan")) for f in self._feature_names]])
@@ -726,6 +806,14 @@ class CryptoPredictionModel(PredictionModel):
             result["hmm_regime"] = hmm_regime_val
             result["hmm_bull_prob"] = features.get("hmm_bull_prob", float("nan"))
             result["hmm_bear_prob"] = features.get("hmm_bear_prob", float("nan"))
+
+        # Propagate neural regime state (for strategy/risk consumers)
+        neural_regime_val = features.get("neural_regime")
+        if neural_regime_val is not None:
+            result["neural_regime"] = neural_regime_val
+            result["neural_bull_prob"] = features.get("neural_bull_prob", float("nan"))
+            result["neural_neutral_prob"] = features.get("neural_neutral_prob", float("nan"))
+            result["neural_bear_prob"] = features.get("neural_bear_prob", float("nan"))
 
         return result
 

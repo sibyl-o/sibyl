@@ -690,6 +690,38 @@ class CryptoModelTrainer:
         # TabPFN expert (optional — auto-detected from installation)
         tabpfn_expert = self._fit_tabpfn_expert(X_val_cal, y_val_cal)
 
+        # Fit and save HMMRegimeDetector for inference-time regime features.
+        # This runs unconditionally — the 3 HMM features (hmm_regime,
+        # hmm_bull_prob, hmm_bear_prob) should always be populated.
+        try:
+            from sibyl.learning.hmm_regime import HMMRegimeDetector
+
+            btc_prices = self._store.load("BTC", self._interval)
+            if not btc_prices.empty:
+                btc_close = btc_prices.sort_values("timestamp")["close"].values
+                # Only use training data (before val_start) to avoid leakage
+                if "timestamp" in btc_prices.columns:
+                    btc_train = btc_prices[
+                        btc_prices["timestamp"] < val_start
+                    ].sort_values("timestamp")["close"].values
+                else:
+                    btc_train = btc_close
+                if len(btc_train) >= 60:
+                    hmm_detector = HMMRegimeDetector()
+                    hmm_detector.fit(btc_train)
+                    hmm_path = self._output_dir / "hmm_regime.json"
+                    hmm_detector.save(hmm_path)
+                    logger.info("HMMRegimeDetector saved to %s", hmm_path)
+                else:
+                    logger.warning(
+                        "Insufficient BTC prices for HMM (%d < 60)",
+                        len(btc_train),
+                    )
+        except ImportError:
+            logger.debug("hmmlearn not installed, skipping HMM regime save")
+        except Exception:
+            logger.warning("HMM regime detector training failed", exc_info=True)
+
         # Venn-ABERS interval width monitoring
         va_width_metrics = self._compute_va_width_metrics(venn_abers, y_pred_proba_cal)
 

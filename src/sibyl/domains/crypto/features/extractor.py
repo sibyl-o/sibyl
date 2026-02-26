@@ -92,9 +92,9 @@ class CryptoFeatureExtractor:
 
         self._realized_extractor = RealizedMeasuresExtractor(interval=interval)
 
-    def _bars(self, days: int) -> int:
+    def _bars(self, days: float) -> int:
         """Convert a day-count lookback to bar-count for the configured interval."""
-        return max(1, days * self._bpd)
+        return max(1, int(days * self._bpd))
 
     def extract(
         self,
@@ -415,8 +415,8 @@ class CryptoFeatureExtractor:
 
         # Map feature name to day-count; _bars() scales to bar-count
         # for the configured interval (e.g., 7 days → 168 bars at 1h).
-        lookbacks_days = {
-            "ret_1h": 1, "ret_4h": 1, "ret_1d": 1, "ret_3d": 3,
+        lookbacks_days: dict[str, float] = {
+            "ret_1h": 1 / 24, "ret_4h": 4 / 24, "ret_1d": 1, "ret_3d": 3,
             "ret_7d": 7, "ret_14d": 14, "ret_30d": 30, "ret_90d": 90,
         }
 

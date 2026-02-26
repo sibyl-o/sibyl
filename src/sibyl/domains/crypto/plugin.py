@@ -123,6 +123,39 @@ class CryptoDomainPlugin(DomainPlugin):
             )
         ctx["data_freshness"] = freshness
 
+        # Build OHLCV return sequence for ChronosLite (64 timesteps, 5 channels)
+        # and options_chain for option-implied features
+        if len(prices) >= 65:
+            try:
+                import numpy as _np
+
+                _ohlcv_cols = ["open", "high", "low", "close"]
+                _avail = [c for c in _ohlcv_cols if c in prices.columns]
+                if len(_avail) == 4:
+                    tail = prices[_avail].iloc[-65:]
+                    rets = tail.pct_change().iloc[1:].values  # (64, 4)
+                    # Volume log-change (handle missing/zero volume gracefully)
+                    if "volume" in prices.columns:
+                        vol_tail = prices["volume"].iloc[-65:].values.astype(float)
+                        vol_tail = _np.maximum(vol_tail, 1.0)
+                        vol_log_change = _np.diff(_np.log(vol_tail))  # (64,)
+                    else:
+                        vol_log_change = _np.zeros(64)
+                    seq = _np.column_stack([rets, vol_log_change])  # (64, 5)
+                    seq = _np.clip(seq, -1.0, 1.0)
+                    seq = _np.nan_to_num(seq, nan=0.0)
+                    ctx["_ohlcv_sequence"] = seq
+            except Exception:
+                pass  # Graceful: ChronosLite will just be skipped
+
+        # Pass options chain if available from price service
+        try:
+            options_chain = self._price_service.get_options_chain(asset)
+            if options_chain is not None and not options_chain.empty:
+                ctx["options_chain"] = options_chain
+        except (AttributeError, Exception):
+            pass  # price service may not have options_chain method
+
         return ctx
 
     def get_feature_groups(self) -> dict[str, dict]:
