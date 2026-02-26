@@ -2,10 +2,10 @@
 
 > Extracted from CLAUDE.md. Full implementation history by session.
 
-## Summary Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D9 + E1-E5 + F1-F4 + G1-G10 + H1-H8 + I1-I4 + J1-J2 + K1 + L1-L3 + M1 + N1)
+## Summary Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D9 + E1-E5 + F1-F4 + G1-G10 + H1-H8 + I1-I4 + J1-J2 + K1 + L1-L3 + M1 + N1-N2)
 
-- 288 source files (278 Python + 7 R + 3 SQL) + 26 deploy files, ~80K LOC src, ~86K LOC tests
-- 5959 unit tests + 50 integration tests (all passing, 50 deselected)
+- 291 source files (281 Python + 7 R + 3 SQL) + 26 deploy files, ~80K LOC src, ~86K LOC tests
+- 6107 unit tests + 50 integration tests (all passing, 50 deselected)
 - Integration tests excluded by default (`addopts`), opt-in via `uv run pytest -m integration`
 - ruff src/ tests/: 0 errors
 - 6 domains: NFL (19 DB tables + 1 view, XGBoost + 5-seed ensemble), Crypto (BS baseline + XGBoost + diverse ensemble (XGB+LGB+CB) + beta calibration + DirichletStacker + MetaLabeler + options-implied 3rd expert, parquet store, EWMA correlation tracker), Economics (rule-based, FRED), MLB (6 DB tables, XGBoost win/spread/total + beta calibration, ~80 features), NHL (5 DB tables, XGBoost win/puck_line/total + beta calibration, ~80+ features, 7 sub-extractors), Weather (bias-corrected GFS, normal CDF, Open-Meteo + NWS APIs)
@@ -149,3 +149,6 @@ Responsibility-weighted ML+BS combination in crypto, backtest validation, traine
 
 ### Calibration+Ensemble+Risk (B7)
 3-param beta calibration (Kull et al. 2017) in all 5 domains, 5-seed XGBoost ensemble (crypto+NFL) with epistemic uncertainty, pre-trade liquidity gate (spread/depth checks + soft scaling), EWMA cross-asset correlation scaling (λ=0.94) in Kelly sizing
+
+### N2: Wiring + LLM Signals
+5 research items (+148 tests): RegimeExecutionTactics wired into DirectionalStrategy (multiplicative min_edge+kelly_cap by HMM regime, 9 config fields, composable with regime_kelly_caps via min()), BVC VPIN wired (classification config, PriceHistoryTracker.last_price_change, LiveTrader fill feed), CorrelationRegimeDetector (3-state HMM on mean |rho| of cross-asset pairwise correlation, wired into crypto model predict_full, optional hmmlearn), AnomalyExplainer (template-based for 6 anomaly types + optional Claude API LLM enhancement), EmbeddingSimilarity (TF-IDF + optional sentence-transformers for contract description matching). Registry 97→100 implemented.
