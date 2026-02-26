@@ -37,6 +37,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from sibyl.learning.autoencoder_drift import AutoencoderDriftDetector
     from sibyl.learning.feature_drift import PCADriftDetector
+    from sibyl.monitoring.flash_crash import FlashCrashDetector
     from sibyl.monitoring.psi_monitor import FeaturePSIMonitor
     from sibyl.risk.tail_risk import CVaRCheckResult, CVaRGate
     from sibyl.risk.vpin_gate import VPINEstimator
@@ -77,6 +78,7 @@ class RiskManagerConfig:
     enforce_liquidity: bool = True
     enforce_cvar_gate: bool = True
     enforce_vpin_gate: bool = False  # Opt-in VPIN toxicity gate
+    enforce_flash_crash: bool = False  # Opt-in flash crash kill switch enhancement
 
     # If True, layer exceptions block the signal (fail-closed).
     # DriftGate always fails open regardless of this setting.
@@ -134,6 +136,7 @@ class RiskManager:
         psi_monitor: FeaturePSIMonitor | None = None,
         vpin_estimator: VPINEstimator | None = None,
         group_resolver: Callable[[str], str | None] | None = None,
+        flash_crash_detector: FlashCrashDetector | None = None,
     ):
         self.config = config or RiskManagerConfig()
 
@@ -175,6 +178,9 @@ class RiskManager:
 
         # VPIN gate (optional)
         self._vpin_estimator = vpin_estimator
+
+        # Flash crash detector (optional, enhances kill switch)
+        self._flash_crash_detector = flash_crash_detector
 
         # Stats
         self._total_checks = 0
@@ -270,6 +276,29 @@ class RiskManager:
                 if first_block is None:
                     first_block = result
                 audit_blocks.append("kill_switch")
+
+        # Flash crash enhancement (part of Layer 1)
+        # If in cooldown after a CRITICAL flash crash event, trigger kill switch.
+        if (
+            self.config.enforce_flash_crash
+            and self._flash_crash_detector is not None
+            and self._flash_crash_detector.in_cooldown()
+        ):
+            self._kill_switch.manual_trigger("flash_crash")
+            self._record_block("kill_switch")
+            result = RiskCheckResult(
+                approved=False,
+                signal=working,
+                reason="Kill switch active: manual: flash_crash",
+                layer="kill_switch",
+                original_quantity=original_qty,
+                kill_switch_active=True,
+            )
+            if not audit_mode:
+                return result
+            if first_block is None:
+                first_block = result
+            audit_blocks.append("kill_switch")
 
         # Layer 2: Position limits — stateful, blocks overexposure
         if self.config.enforce_position_limits:

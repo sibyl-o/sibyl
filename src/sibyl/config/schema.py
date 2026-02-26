@@ -77,6 +77,12 @@ class RiskConfig:
     drawdown_target_pct: float = 0.05
     drawdown_forecast_days: int = 7
     drawdown_kelly_min_scale: float = 0.3
+    # Flash crash detector (opt-in, enhances kill switch — NOT a separate layer)
+    enforce_flash_crash: bool = False
+    flash_crash_cusum_threshold: float = 8.0
+    flash_crash_vpin_threshold: float = 0.8
+    flash_crash_spread_multiplier: float = 3.0
+    flash_crash_cooldown_seconds: int = 600
 
 
 @dataclass
