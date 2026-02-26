@@ -69,7 +69,7 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 | `src/sibyl/domains/nfl/backtest.py` | Walk-forward backtesting with Kelly ROI and calibration |
 | `src/sibyl/domains/crypto/` | Crypto domain: plugin, parser, BS+ML models, features, trainer, backtest, contract generator |
 | `src/sibyl/domains/crypto/data/` | Crypto data pipeline: OHLCV fetcher, derivatives/IV/macro fetchers, parquet store, price service |
-| `src/sibyl/domains/crypto/features/` | ~97-feature extractor (88+4 liquidity+5 CUSUM): core 31 (momentum, volatility, volume, regime, calendar, microstructure) + 13 Tier 1 (VRP, event calendar, cross-asset, S/R, contrarian) + 12 supplementary (derivatives, IV, macro, Fear & Greed opt-in) + C1 alpha (on-chain MVRV, stablecoin supply, expanded FRED, funding term structure, liquidation cascade, FOMC) + C2 alpha (GEX/gamma, IV skew, options expiry, HMM regime) + entropy (Shannon/Renyi, 3 features) + liquidity (Amihud illiquidity + Roll spread, 4 features) |
+| `src/sibyl/domains/crypto/features/` | ~113-feature extractor (88+4 liquidity+5 CUSUM+5 network health+5 exchange flow+6 seasonality): core 31 (momentum, volatility, volume, regime, calendar, microstructure) + 13 Tier 1 (VRP, event calendar, cross-asset, S/R, contrarian) + 12 supplementary (derivatives, IV, macro, Fear & Greed opt-in) + C1 alpha (on-chain MVRV, stablecoin supply, expanded FRED, funding term structure, liquidation cascade, FOMC) + C2 alpha (GEX/gamma, IV skew, options expiry, HMM regime) + entropy (Shannon/Renyi, 3 features) + liquidity (Amihud illiquidity + Roll spread, 4 features) |
 | `src/sibyl/domains/economics/` | Economics domain: plugin, parser, rule-based model, 17-feature extractor, contract generator |
 | `src/sibyl/domains/shared/` | Shared utilities: FOMC/CPI/JOBS/GDP calendar (used by crypto + economics), Glicko-2 rating system (sport-agnostic), target permutation feature test, EventCalendar + MacroSurpriseDetector, CPCVSplitter, TailGAN (WGAN-GP tail-risk augmentation) |
 | `src/sibyl/config/` | TOML config loader, schema (incl. TraderConfig) |
@@ -115,13 +115,13 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 - `docs/SESSION_LOG.md` (8K chars) — implementation history and per-session changelog (extracted from CLAUDE.md)
 - Directory READMEs (20 files) — component tables, architecture diagrams, thresholds
 
-## Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D9 + E1-E5 + F1-F4 + G1-G10 + H1-H8 + I1-I4 + J1-J2 + K1 + L1-L3)
-- 271 source files (261 Python + 7 R + 3 SQL) + 26 deploy files (in deploy/)
-- ~73K LOC src, ~77K LOC tests
-- 5608 unit tests + 50 integration tests (all passing, 50 deselected)
+## Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D9 + E1-E5 + F1-F4 + G1-G10 + H1-H8 + I1-I4 + J1-J2 + K1 + L1-L3 + M1)
+- 285 source files (275 Python + 7 R + 3 SQL) + 26 deploy files (in deploy/)
+- ~76K LOC src, ~83K LOC tests
+- 5859 unit tests + 50 integration tests (all passing, 50 deselected)
 - ruff: 0 errors
 - 6 domains: NFL (19 tables + 1 view, XGBoost), Crypto (BS + diverse ensemble [XGB+LGB+CB] + Platt + Beta + DirichletStacker + MetaLabeler + HMM regime + options-implied 3rd expert + TabPFN + TFT + PatchTST + Mamba, parquet), Economics (rule-based, FRED), MLB (6 tables, XGBoost, ~80 features), NHL (5 tables, XGBoost, ~80+ features), Weather (bias-corrected GFS, normal CDF, Open-Meteo + NWS)
-- Research registry: 138 ML enhancement items (78 implemented, 59 proposed, 1 superseded) across 16 per-category files, `sibyl research` CLI (--phase filter, categories subcommand)
+- Research registry: 144 ML enhancement items (93 implemented, 50 proposed, 1 superseded) across 16 per-category files, `sibyl research` CLI (--phase filter, categories subcommand)
 - Trained models: NFL v3 (418 features, 61.8% win acc, 0.661 AUC), Crypto v6 (36 features, 80.78% acc, 0.893 AUC) — production; Crypto v7 (44 features, 76.7% acc, 0.890 AUC), Crypto v8 (50 features, 74.77% acc, 0.872 AUC, PBO 0.762), Crypto v9 (51 features, 77.47% acc, 0.879 AUC, PBO 0.800), Crypto v9_rmoe (51 features, 77.45% acc, 0.878 AUC, PBO 0.829) — experimental
 - Correlation-aware Kelly sizing, FIFO mark-to-market P&L, signal immutability
 - Production deploy infra: 14 systemd units, post-receive hook, bootstraps (full + crypto-only + Debian), PG tuning
@@ -190,3 +190,4 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 - **Session L1**: Microstructure + calibration + execution foundations — 5 research items: LiquidityFeatureExtractor (Amihud 2002 + Roll 1984, 4 features, crypto 93→97), KyleLambda (Kyle 1985 rolling OLS price impact, standalone), TemperatureScaler + FocalLoss (Guo 2017 + Lin 2017 neural calibration, torch-optional), AlmgrenChrissScheduler (Almgren-Chriss 2001 optimal execution, sinh closed-form). Registry 65→70 implemented. +124 tests.
 - **Session L2**: Observability & measurement — 5 research items: DataQualityMonitor (parquet staleness/completeness/anomaly/NaN), LatencyTracker (per-exchange rolling stats, cost estimation), PnLAttributor (strategy-level P&L decomposition: gross_edge/timing/execution/net_edge), TransactionCostAnalyzer (3-way Perold/Bacidore slippage: spread+timing+impact BPS). Registry 70→75 implemented. +179 tests.
 - **Session L3**: Model architecture upgrades — 3 research items: PatchTSTModel (Nie et al. 2023 channel-independent patched transformer, ~200K params), MambaCryptoModel (Gu & Dao 2024 selective SSM, pure PyTorch sequential scan, ~300K params), UncertaintyDecomposer (law of total variance: epistemic vs aleatoric, kelly_scale). All standalone DirichletStacker experts (no trainer wiring). Fixed torch.silu/softplus→F.silu/F.softplus for PyTorch 2.10. Registry 75→78 implemented. +77 tests.
+- **Session M1**: Cherry-pick from feature/phase1-data-foundation — 14 new source files + 5 test files ported onto main. Phase 1 data: CoinMetricsFetcher, CryptoQuantFetcher, CoinMetricsPoint/ExchangeFlowPoint, CryptoDataStore extensions. Phase 2 microstructure: SpreadDecomposition (Huang-Stoll), TradeClassifier (Lee-Ready), LOBFeatures, PINModel (Easley-O'Hara), PriceDiscovery (Hasbrouck), TickImbalanceBarAggregator. Phase 3 execution: AlgoExecution (TWAP+VWAP), AdaptiveAggression, PostTradeTCA, AvellanedaStoikov. Phase 4 prediction markets: ContractLifecycle, SettlementRiskModel, EfficiencyTest (Lo-MacKinlay VR), 16 new crypto features (97→113: +5 network health, +5 exchange flow, +6 seasonality). Registry 78→93 implemented. +251 tests.
