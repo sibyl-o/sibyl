@@ -562,8 +562,8 @@ class TestPhase2FeatureIntegration:
     """Verify all Phase 2 features integrate correctly."""
 
     def test_total_feature_count(self, extractor):
-        """Should have 113 total features after all additions."""
-        assert len(extractor.feature_names()) == 113
+        """Should have 118 total features after all additions."""
+        assert len(extractor.feature_names()) == 118
 
     def test_phase2_features_exist(self, extractor):
         """All 13 Phase 2 features should be in the feature list."""
@@ -595,21 +595,21 @@ class TestPhase2FeatureIntegration:
         assert core.isdisjoint(phase2), f"Phase 2 features in core: {core & phase2}"
 
     def test_core_count_unchanged(self, extractor):
-        """Core features should be 52 (OHLCV + calendar + event + entropy + CUSUM + seasonality)."""
-        assert len(extractor.core_feature_names()) == 52
+        """Core features should be 57 (OHLCV + calendar + event + entropy + CUSUM + realized + seasonality)."""
+        assert len(extractor.core_feature_names()) == 57
 
     def test_empty_features_all_nan(self, extractor):
-        """_empty_features() should return 113 NaN values."""
+        """_empty_features() should return 118 NaN values."""
         empty = extractor._empty_features()
-        assert len(empty) == 113
+        assert len(empty) == 118
         for name, val in empty.items():
             assert math.isnan(val), f"{name} should be NaN in empty features"
 
     def test_extract_returns_all_features(self, extractor, prices_df, meta):
-        """extract() should return all 113 features."""
+        """extract() should return all 118 features."""
         as_of = datetime(2024, 6, 15, tzinfo=UTC)
         features = extractor.extract(prices_df, meta, as_of)
-        assert len(features) == 113
+        assert len(features) == 118
 
     def test_extract_with_all_inputs(self, extractor, prices_df, meta, options_chain_df):
         """Extract with every optional input provided."""
@@ -623,7 +623,7 @@ class TestPhase2FeatureIntegration:
             options_chain=options_chain_df,
             hmm_regime=hmm_result,
         )
-        assert len(features) == 113
+        assert len(features) == 118
         # GEX should be populated
         assert not math.isnan(features["dealer_gamma_net"])
         # HMM should be populated

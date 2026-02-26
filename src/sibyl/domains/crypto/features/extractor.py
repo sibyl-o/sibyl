@@ -86,6 +86,12 @@ class CryptoFeatureExtractor:
 
         self._liquidity_extractor = LiquidityFeatureExtractor(interval=interval)
 
+        from sibyl.domains.crypto.features.realized_measures import (
+            RealizedMeasuresExtractor,
+        )
+
+        self._realized_extractor = RealizedMeasuresExtractor(interval=interval)
+
     def _bars(self, days: int) -> int:
         """Convert a day-count lookback to bar-count for the configured interval."""
         return max(1, days * self._bpd)
@@ -248,6 +254,9 @@ class CryptoFeatureExtractor:
         # --- Liquidity features (4) ---
         features.update(self._liquidity_features(close, volume))
 
+        # --- Realized measures (5) ---
+        features.update(self._realized_measure_features(close))
+
         # --- Network health features (5) ---
         features.update(self._network_health_features(coinmetrics_data, as_of))
 
@@ -380,6 +389,9 @@ class CryptoFeatureExtractor:
             # Liquidity (Amihud + Roll)
             "amihud_illiquidity_20d", "amihud_illiquidity_60d",
             "roll_spread_20d", "roll_spread_60d",
+            # Realized measures (Barndorff-Nielsen)
+            "realized_vol", "realized_kernel", "bipower_var",
+            "jump_ratio", "jump_detected",
             # Network health (Coin Metrics)
             "nvt_ratio", "mvrv_zscore", "active_addresses_change_7d",
             "realized_cap_change_30d", "supply_active_pct",
@@ -1664,6 +1676,10 @@ class CryptoFeatureExtractor:
         - roll_spread_20d / 60d: effective bid-ask spread from return autocov
         """
         return self._liquidity_extractor.extract(close, volume)
+
+    def _realized_measure_features(self, close: np.ndarray) -> dict[str, float]:
+        """Realized vol, kernel, bipower variation, and jump detection."""
+        return self._realized_extractor.extract(close)
 
     def _network_health_features(
         self,

@@ -371,7 +371,7 @@ class TestEntropyInExtractor:
     def test_feature_count_increased_by_three(self):
         """Total feature count should be 113 (97 previous + 16 new)."""
         extractor = CryptoFeatureExtractor()
-        assert len(extractor.feature_names()) == 113
+        assert len(extractor.feature_names()) == 118
 
     def test_entropy_non_nan_with_sufficient_ohlcv(self):
         """With 100 daily bars, all entropy features should be non-NaN."""
