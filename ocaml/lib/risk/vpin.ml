@@ -1,0 +1,210 @@
+(** Volume-synchronized Probability of Informed Trading (VPIN).
+
+    Measures order flow toxicity via fixed-volume bucket imbalance.
+    High VPIN → informed traders active → suppress new entries.
+
+    Supports two volume classification modes:
+    - Tick rule: trades tagged with side directly
+    - BVC: Bulk Volume Classification via Phi(dP/sigma) *)
+
+open! Core
+open Sibyl_contract.Instrument
+
+type config =
+  { bucket_volume : int         (** Contracts per bucket, default 100 *)
+  ; n_buckets : int             (** Rolling window size, default 50 *)
+  ; toxicity_threshold : float  (** Block above this VPIN, default 0.7 *)
+  ; scale_threshold : float     (** Scale down above this, default 0.5 *)
+  ; min_scale : float           (** Minimum scale factor, default 0.3 *)
+  }
+[@@deriving sexp]
+
+let default_config =
+  { bucket_volume = 100
+  ; n_buckets = 50
+  ; toxicity_threshold = 0.7
+  ; scale_threshold = 0.5
+  ; min_scale = 0.3
+  }
+
+type check_result =
+  { approved : bool
+  ; vpin : float
+  ; reason : string
+  ; scale : float
+  }
+
+(** BVC classifier — estimate buy/sell volume from price changes. *)
+module Bvc = struct
+  type t =
+    { vol_window : int
+    ; mutable price_changes : float array
+    ; mutable write_idx : int
+    ; mutable count : int
+    ; mutable sigma : float
+    }
+
+  let create ~vol_window =
+    { vol_window
+    ; price_changes = Array.create ~len:vol_window 0.0
+    ; write_idx = 0
+    ; count = 0
+    ; sigma = 0.0
+    }
+
+  let update_vol t ~price_change =
+    t.price_changes.(t.write_idx) <- price_change;
+    t.write_idx <- (t.write_idx + 1) mod t.vol_window;
+    t.count <- Int.min (t.count + 1) t.vol_window;
+    (* Compute sigma = std of price changes *)
+    if t.count > 1 then (
+      let n = Float.of_int t.count in
+      let sum = ref 0.0 in
+      let sum_sq = ref 0.0 in
+      for i = 0 to t.count - 1 do
+        let v = t.price_changes.(i) in
+        sum := !sum +. v;
+        sum_sq := !sum_sq +. (v *. v)
+      done;
+      let mean = !sum /. n in
+      let var = (!sum_sq /. n) -. (mean *. mean) in
+      t.sigma <- Float.sqrt (Float.max 0.0 var))
+
+  (** Complementary error function approximation.
+      Uses Abramowitz & Stegun 7.1.26 (max error ~1.5e-7). *)
+  let erfc x =
+    let a1 = 0.254829592 in
+    let a2 = -0.284496736 in
+    let a3 = 1.421413741 in
+    let a4 = -1.453152027 in
+    let a5 = 1.061405429 in
+    let p  = 0.3275911 in
+    let sign = if Float.(x < 0.0) then -1.0 else 1.0 in
+    let ax = Float.abs x in
+    let t = 1.0 /. (1.0 +. p *. ax) in
+    let y = 1.0 -. (((((a5 *. t +. a4) *. t) +. a3) *. t +. a2) *. t +. a1) *. t
+            *. Float.exp (-.(ax *. ax)) in
+    1.0 -. sign *. y
+
+  (** Classify volume into (buy_vol, sell_vol) using BVC.
+      buy_fraction = Phi(dP / sigma) = 0.5 * erfc(-dP / (sigma * sqrt(2))) *)
+  let classify t ~price_change ~volume =
+    if Float.(t.sigma <= 0.0) || t.count < 2 then
+      (* Can't classify — split 50/50 *)
+      let half = Float.of_int volume /. 2.0 in
+      (half, half)
+    else
+      let z = price_change /. t.sigma in
+      (* Phi(z) = 0.5 * erfc(-z / sqrt(2)) *)
+      let buy_frac = 0.5 *. erfc (-.z /. Float.sqrt 2.0) in
+      let vol_f = Float.of_int volume in
+      (buy_frac *. vol_f, (1.0 -. buy_frac) *. vol_f)
+end
+
+type classification = Tick | Bvc_mode of Bvc.t
+
+type t =
+  { config : config
+  ; mutable buy_volume : float
+  ; mutable sell_volume : float
+  ; buckets : float array        (* ring buffer of imbalances *)
+  ; mutable bucket_idx : int
+  ; mutable bucket_count : int
+  ; mutable last_price : int
+  ; classification : classification
+  }
+
+let create ?(config = default_config) ?(classification = `Tick) () =
+  let cls = match classification with
+    | `Tick -> Tick
+    | `Bvc vol_window -> Bvc_mode (Bvc.create ~vol_window)
+  in
+  { config
+  ; buy_volume = 0.0
+  ; sell_volume = 0.0
+  ; buckets = Array.create ~len:config.n_buckets 0.0
+  ; bucket_idx = 0
+  ; bucket_count = 0
+  ; last_price = 0
+  ; classification = cls
+  }
+
+(** Push a completed bucket's imbalance into the ring buffer. *)
+let push_bucket t =
+  let total = t.buy_volume +. t.sell_volume in
+  if Float.(total > 0.0) then (
+    let imbalance = Float.abs (t.buy_volume -. t.sell_volume) /. total in
+    t.buckets.(t.bucket_idx) <- imbalance;
+    t.bucket_idx <- (t.bucket_idx + 1) mod t.config.n_buckets;
+    t.bucket_count <- Int.min (t.bucket_count + 1) t.config.n_buckets);
+  t.buy_volume <- 0.0;
+  t.sell_volume <- 0.0
+
+let update t ~price_cents ~volume ~(side : side option) =
+  if volume <= 0 then ()
+  else (
+    let price_change = Float.of_int (price_cents - t.last_price) in
+    (match t.classification with
+     | Bvc_mode bvc when t.last_price > 0 ->
+       Bvc.update_vol bvc ~price_change;
+       let buy, sell = Bvc.classify bvc ~price_change ~volume in
+       t.buy_volume <- t.buy_volume +. buy;
+       t.sell_volume <- t.sell_volume +. sell
+     | Bvc_mode _ ->
+       (* First trade — can't classify, split 50/50 *)
+       let half = Float.of_int volume /. 2.0 in
+       t.buy_volume <- t.buy_volume +. half;
+       t.sell_volume <- t.sell_volume +. half
+     | Tick ->
+       let vol_f = Float.of_int volume in
+       (match side with
+        | Some Buy -> t.buy_volume <- t.buy_volume +. vol_f
+        | Some Sell -> t.sell_volume <- t.sell_volume +. vol_f
+        | None ->
+          let half = vol_f /. 2.0 in
+          t.buy_volume <- t.buy_volume +. half;
+          t.sell_volume <- t.sell_volume +. half));
+    t.last_price <- price_cents;
+    (* Check if bucket is full *)
+    let total = t.buy_volume +. t.sell_volume in
+    if Float.(total >= Float.of_int t.config.bucket_volume)
+    then push_bucket t)
+
+let vpin t =
+  if t.bucket_count = 0 then Float.nan
+  else
+    let sum = ref 0.0 in
+    for i = 0 to t.bucket_count - 1 do
+      sum := !sum +. t.buckets.(i)
+    done;
+    !sum /. Float.of_int t.bucket_count
+
+let check t =
+  let v = vpin t in
+  if Float.is_nan v then
+    { approved = true; vpin = v; reason = "insufficient data"; scale = 1.0 }
+  else if Float.(v >= t.config.toxicity_threshold) then
+    { approved = false; vpin = v
+    ; reason = sprintf "VPIN %.3f >= threshold %.3f" v t.config.toxicity_threshold
+    ; scale = 0.0 }
+  else if Float.(v >= t.config.scale_threshold) then
+    let range = t.config.toxicity_threshold -. t.config.scale_threshold in
+    let scale =
+      if Float.(range <= 0.0) then t.config.min_scale
+      else
+        let pct = (v -. t.config.scale_threshold) /. range in
+        Float.max t.config.min_scale (1.0 -. pct *. (1.0 -. t.config.min_scale))
+    in
+    { approved = true; vpin = v
+    ; reason = sprintf "VPIN %.3f: scaling to %.2f" v scale
+    ; scale }
+  else
+    { approved = true; vpin = v; reason = "ok"; scale = 1.0 }
+
+let reset t =
+  t.buy_volume <- 0.0;
+  t.sell_volume <- 0.0;
+  Array.fill t.buckets ~pos:0 ~len:t.config.n_buckets 0.0;
+  t.bucket_idx <- 0;
+  t.bucket_count <- 0;
+  t.last_price <- 0

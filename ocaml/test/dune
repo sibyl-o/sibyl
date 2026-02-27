@@ -18,7 +18,9 @@
   test_kill_switch
   test_ipc_bridge
   test_position_limits
-  test_vol_surface_fit)
+  test_vol_surface_fit
+  test_vpin
+  test_almgren_chriss)
  (libraries
   alcotest
   core
