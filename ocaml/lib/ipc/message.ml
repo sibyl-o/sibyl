@@ -60,3 +60,13 @@ type heartbeat =
   ; sibyl_last_seen : string option  [@yojson.option]
   }
 [@@deriving yojson]
+
+(** Regime state from Python HMM — written to regime.json *)
+type regime_ipc =
+  { direction : int               (** 0=bull, 1=neutral, 2=bear *)
+  ; direction_probs : float list  (** [P(bull); P(neutral); P(bear)] *)
+  ; realized_vol_24h : float
+  ; updated_at : string           (** ISO 8601 *)
+  ; source : string               (** "hmm_v1", etc. *)
+  }
+[@@deriving yojson]

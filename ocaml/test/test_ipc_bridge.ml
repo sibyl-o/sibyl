@@ -378,6 +378,92 @@ let test_concurrent_writes_safe () =
     Alcotest.(check int) "qty from second write" 2 p.quantity
   | _ -> Alcotest.fail "expected valid position data"
 
+(* ── Test 21: Read regime missing → None ────── *)
+
+let test_read_regime_missing () =
+  let bridge = make_bridge () in
+  match Sibyl_ipc.Bridge.read_regime bridge with
+  | Ok None -> ()
+  | Ok (Some _) -> Alcotest.fail "expected None"
+  | Error e -> Alcotest.fail e
+
+(* ── Test 22: Read regime parses valid JSON ─── *)
+
+let test_read_regime_valid () =
+  let bridge = make_bridge () in
+  let regime : Sibyl_ipc.Message.regime_ipc =
+    { direction = 0
+    ; direction_probs = [ 0.70; 0.20; 0.10 ]
+    ; realized_vol_24h = 0.42
+    ; updated_at = now_iso ()
+    ; source = "hmm_v1"
+    }
+  in
+  let json = Sibyl_ipc.Message.yojson_of_regime_ipc regime in
+  let path = bridge.base_dir ^/ "regime.json" in
+  Out_channel.write_all path ~data:(Yojson.Safe.pretty_to_string json);
+  match Sibyl_ipc.Bridge.read_regime bridge with
+  | Ok (Some loaded) ->
+    Alcotest.(check int) "direction" 0 loaded.direction;
+    Alcotest.(check int) "3 probs" 3 (List.length loaded.direction_probs);
+    Alcotest.(check (float 0.001)) "vol" 0.42 loaded.realized_vol_24h;
+    Alcotest.(check string) "source" "hmm_v1" loaded.source
+  | Ok None -> Alcotest.fail "expected Some"
+  | Error e -> Alcotest.fail e
+
+(* ── Test 23: Read regime corrupt → Error ───── *)
+
+let test_read_regime_corrupt () =
+  let bridge = make_bridge () in
+  let path = bridge.base_dir ^/ "regime.json" in
+  Out_channel.write_all path ~data:"{ not valid json !!!";
+  match Sibyl_ipc.Bridge.read_regime bridge with
+  | Error _ -> ()
+  | Ok _ -> Alcotest.fail "should be Error for corrupt JSON"
+
+(* ── Test 24: Regime stale with old timestamp ── *)
+
+let test_regime_stale_old () =
+  let bridge = make_bridge () in
+  let regime : Sibyl_ipc.Message.regime_ipc =
+    { direction = 1
+    ; direction_probs = [ 0.20; 0.60; 0.20 ]
+    ; realized_vol_24h = 0.35
+    ; updated_at = "2020-01-01T00:00:00Z"
+    ; source = "hmm_v1"
+    }
+  in
+  let json = Sibyl_ipc.Message.yojson_of_regime_ipc regime in
+  let path = bridge.base_dir ^/ "regime.json" in
+  Out_channel.write_all path ~data:(Yojson.Safe.pretty_to_string json);
+  Alcotest.(check bool) "stale" true
+    (Sibyl_ipc.Bridge.is_regime_stale bridge ~max_age_s:60.0)
+
+(* ── Test 25: Regime fresh with recent timestamp *)
+
+let test_regime_fresh () =
+  let bridge = make_bridge () in
+  let regime : Sibyl_ipc.Message.regime_ipc =
+    { direction = 0
+    ; direction_probs = [ 0.70; 0.20; 0.10 ]
+    ; realized_vol_24h = 0.42
+    ; updated_at = now_iso ()
+    ; source = "hmm_v1"
+    }
+  in
+  let json = Sibyl_ipc.Message.yojson_of_regime_ipc regime in
+  let path = bridge.base_dir ^/ "regime.json" in
+  Out_channel.write_all path ~data:(Yojson.Safe.pretty_to_string json);
+  Alcotest.(check bool) "fresh" false
+    (Sibyl_ipc.Bridge.is_regime_stale bridge ~max_age_s:60.0)
+
+(* ── Test 26: Regime stale when no file ──────── *)
+
+let test_regime_stale_missing () =
+  let bridge = make_bridge () in
+  Alcotest.(check bool) "stale (missing)" true
+    (Sibyl_ipc.Bridge.is_regime_stale bridge ~max_age_s:60.0)
+
 (* ── Runner ─────────────────────────────────── *)
 
 let () =
@@ -411,6 +497,14 @@ let () =
     ; ( "integration"
       , [ Alcotest.test_case "halt_trips_ks" `Quick test_halt_trips_kill_switch
         ; Alcotest.test_case "ks_writes_halt" `Quick test_kill_switch_writes_halt
+        ] )
+    ; ( "regime"
+      , [ Alcotest.test_case "missing" `Quick test_read_regime_missing
+        ; Alcotest.test_case "valid" `Quick test_read_regime_valid
+        ; Alcotest.test_case "corrupt" `Quick test_read_regime_corrupt
+        ; Alcotest.test_case "stale_old" `Quick test_regime_stale_old
+        ; Alcotest.test_case "fresh" `Quick test_regime_fresh
+        ; Alcotest.test_case "stale_missing" `Quick test_regime_stale_missing
         ] )
     ; ( "edge"
       , [ Alcotest.test_case "corrupt_json" `Quick test_corrupt_json_handled

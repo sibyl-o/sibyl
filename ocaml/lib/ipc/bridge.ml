@@ -136,3 +136,20 @@ let check_sibyl_alive t ~max_age_s =
         with _ -> false)
      | None -> false)
   | _ -> false
+
+(* ── Regime state ──────────────────────────── *)
+
+let read_regime t =
+  read_json
+    ~path:(path_of t "regime.json")
+    ~of_yojson:Message.regime_ipc_of_yojson
+
+let is_regime_stale t ~max_age_s =
+  match read_regime t with
+  | Ok (Some r) ->
+    (try
+       let seen = Time_float.of_string_with_utc_offset r.updated_at in
+       let age = Time_float.diff (Time_float.now ()) seen in
+       Float.(Time_float.Span.to_sec age > max_age_s)
+     with _ -> true)
+  | _ -> true
