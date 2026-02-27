@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import logging
 import math
+from pathlib import Path
 from typing import Any
 
 from sibyl.domains.base import ContractMetadata, PredictionModel
@@ -62,13 +63,30 @@ class WeatherPredictionModel(PredictionModel):
         self._max_disagreement = max_forecast_disagreement_f
         self._unreliable = unreliable_cities or DEFAULT_UNRELIABLE_CITIES
         self._min_confidence = min_model_confidence
+        self._bayesian_expert: Any = None
 
         # Try to load saved bias corrections
         if model_dir:
-            from pathlib import Path
-
             bias_path = Path(model_dir) / "bias_corrections.json"
             self._bias.load(bias_path)
+            self._load_bayesian_expert()
+
+    def _load_bayesian_expert(self) -> None:
+        """Load Bayesian expert from model_dir/bayesian/ if available."""
+        if not self._model_dir:
+            return
+        bayesian_dir = Path(self._model_dir) / "bayesian"
+        if not (bayesian_dir / "posterior.json").exists():
+            return
+        try:
+            from sibyl.domains.weather.bayesian_expert import (
+                WeatherBayesianExpert,
+            )
+
+            self._bayesian_expert = WeatherBayesianExpert.load(bayesian_dir)
+            logger.info("Loaded weather Bayesian expert from %s", bayesian_dir)
+        except Exception:
+            logger.warning("Failed to load weather Bayesian expert", exc_info=True)
 
     def predict(
         self,
@@ -150,6 +168,30 @@ class WeatherPredictionModel(PredictionModel):
         else:
             return self._no_prediction("unsupported_type")
 
+        # Blend with Bayesian expert if available
+        bayesian_prob = None
+        model_type = "weather_gfs_bias_corrected"
+        if self._bayesian_expert is not None and self._bayesian_expert.is_fitted:
+            try:
+                bay_features = {
+                    "forecast_temp": float(forecast_temp),
+                    "city": city,
+                    "season": (
+                        "summer"
+                        if 5 <= int(str(target_date).split("-")[1]) <= 9
+                        else "winter"
+                    ),
+                }
+                self._bayesian_expert.city = city
+                self._bayesian_expert.season = bay_features["season"]
+                bayesian_prob = self._bayesian_expert.predict_single(
+                    bay_features, self._bayesian_expert.feature_names,
+                )
+                probability = 0.5 * probability + 0.5 * bayesian_prob
+                model_type = "weather_gfs+bayesian"
+            except Exception:
+                logger.warning("Weather Bayesian prediction failed", exc_info=True)
+
         # Clamp to valid range
         probability = max(0.01, min(0.99, probability))
 
@@ -165,7 +207,7 @@ class WeatherPredictionModel(PredictionModel):
 
         confidence = self._compute_confidence(probability, sigma, n_obs)
 
-        return {
+        result: dict[str, Any] = {
             "probability": probability,
             "confidence": confidence,
             "corrected_temp": corrected_temp,
@@ -175,8 +217,11 @@ class WeatherPredictionModel(PredictionModel):
             "city": city,
             "contract_type": contract_type,
             "bias_n_observations": n_obs,
-            "model_type": "weather_gfs_bias_corrected",
+            "model_type": model_type,
         }
+        if bayesian_prob is not None:
+            result["bayesian_prob"] = bayesian_prob
+        return result
 
     @staticmethod
     def _compute_confidence(
