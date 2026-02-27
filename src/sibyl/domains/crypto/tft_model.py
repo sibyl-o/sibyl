@@ -40,7 +40,7 @@ def _check_torch() -> None:
         )
 
 
-class _TFTNetwork(_BaseModule):  # type: ignore[misc]
+class _TFTNetwork(_BaseModule):  # type: ignore[valid-type, misc]
     """LSTM encoder → multi-head attention → binary output head."""
 
     def __init__(

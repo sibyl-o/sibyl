@@ -71,7 +71,7 @@ class NeuralRegimeConfig:
 _BaseModule = nn.Module if nn is not None else object
 
 
-class _RegimeLSTM(_BaseModule):  # type: ignore[misc]
+class _RegimeLSTM(_BaseModule):  # type: ignore[valid-type, misc]
     """LSTM encoder with 3-class softmax head for regime classification.
 
     Input:  (batch, seq_len, 3)  -- [log_returns, rolling_vol, log_volume]

@@ -44,7 +44,7 @@ def _check_torch() -> None:
         )
 
 
-class _PatchTSTNetwork(_BaseModule):  # type: ignore[misc]
+class _PatchTSTNetwork(_BaseModule):  # type: ignore[valid-type, misc]
     """Channel-independent patch embedding → Transformer encoder → binary head."""
 
     def __init__(
