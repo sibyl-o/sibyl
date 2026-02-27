@@ -1,0 +1,288 @@
+(** Tests for cycle timeout, signal handling, and per-cycle P&L freshness. *)
+
+open! Core
+open! Async
+open Sibyl_contract.Instrument
+
+let run_async f = Thread_safe.block_on_async_exn f
+
+let btc_perp =
+  Future
+    { underlying = "BTC"; expiry = Perpetual
+    ; multiplier = 1; tick_size_cents = 1; exchange = Deribit }
+
+module PaperTrader = Sibyl_trading.Trader.Make(Sibyl_exchange.Paper)
+
+(** Configurable async delay for get_orderbook — non-blocking so Async scheduler
+    can fire timeout timers.  Set to 0.0 for instant response. *)
+let slow_delay_s = ref 0.0
+
+module SlowPaper : Sibyl_exchange.Exchange_intf.EXCHANGE
+  with type connection = Sibyl_exchange.Paper.connection = struct
+  include Sibyl_exchange.Paper
+  let get_orderbook conn instrument =
+    let delay = !slow_delay_s in
+    if Float.(delay > 0.0) then
+      let%bind () = after (sec delay) in
+      Sibyl_exchange.Paper.get_orderbook conn instrument
+    else
+      Sibyl_exchange.Paper.get_orderbook conn instrument
+end
+
+module SlowPaperTrader = Sibyl_trading.Trader.Make(SlowPaper)
+
+let make_ob () =
+  { instrument = btc_perp
+  ; bids = [ { price_cents = 9500_00; quantity = 100 } ]
+  ; asks = [ { price_cents = 9510_00; quantity = 100 } ]
+  ; timestamp = Time_ns.now ()
+  }
+
+let make_strategy () =
+  Sibyl_trading.Strategy_intf.
+    { name = "test"
+    ; on_tick = (fun _obs _regime -> [])
+    ; on_fill = (fun _ -> ())
+    ; portfolio_greeks = (fun () -> Sibyl_contract.Greeks.zero)
+    }
+
+(* ── Test 1: Normal cycle completes within timeout ─── *)
+
+let test_normal_completes () =
+  run_async (fun () ->
+    let%bind result = Sibyl_exchange.Paper.connect () in
+    let conn = Result.ok_exn result in
+    Sibyl_exchange.Paper.inject_orderbook conn (make_ob ());
+    let state = PaperTrader.create_state conn in
+    let kill_switch = Sibyl_risk.Kill_switch.create_simple () in
+    let risk_limits = Sibyl_risk.Greeks_risk.default_limits in
+    let strategy = make_strategy () in
+    let cycle_count = ref 0 in
+    let%bind () =
+      PaperTrader.run_with_strategy state
+        ~instruments:[ btc_perp ] ~strategy ~kill_switch ~risk_limits
+        ~interval:(sec 0.01)
+        ~on_cycle:(fun result ->
+          cycle_count := !cycle_count + 1;
+          Alcotest.(check bool) "no timeout errors" true
+            (not (List.exists result.errors
+               ~f:(String.is_substring ~substring:"timed out")));
+          state.running <- false;
+          return ())
+        ~cycle_timeout_s:5.0
+        ()
+    in
+    Alcotest.(check bool) "ran at least 1 cycle" true (!cycle_count >= 1);
+    return ())
+
+(* ── Test 2: Timeout returns error ──────────────────── *)
+
+let test_timeout_returns_error () =
+  run_async (fun () ->
+    slow_delay_s := 2.0;  (* 2s delay, 0.1s timeout → timeout fires *)
+    let%bind result = Sibyl_exchange.Paper.connect () in
+    let conn = Result.ok_exn result in
+    Sibyl_exchange.Paper.inject_orderbook conn (make_ob ());
+    let state = SlowPaperTrader.create_state conn in
+    let kill_switch = Sibyl_risk.Kill_switch.create_simple () in
+    let risk_limits = Sibyl_risk.Greeks_risk.default_limits in
+    let strategy = make_strategy () in
+    let got_timeout = ref false in
+    let%bind () =
+      SlowPaperTrader.run_with_strategy state
+        ~instruments:[ btc_perp ] ~strategy ~kill_switch ~risk_limits
+        ~interval:(sec 0.01)
+        ~on_cycle:(fun result ->
+          if List.exists result.errors
+               ~f:(String.is_substring ~substring:"timed out")
+          then got_timeout := true;
+          state.running <- false;
+          return ())
+        ~cycle_timeout_s:0.1
+        ()
+    in
+    slow_delay_s := 0.0;
+    Alcotest.(check bool) "got timeout error" true !got_timeout;
+    return ())
+
+(* ── Test 3: Timeout skips checkpoint ───────────────── *)
+
+let test_timeout_skips_checkpoint () =
+  run_async (fun () ->
+    slow_delay_s := 2.0;  (* 2s delay, 0.1s timeout → timeout fires *)
+    let%bind result = Sibyl_exchange.Paper.connect () in
+    let conn = Result.ok_exn result in
+    Sibyl_exchange.Paper.inject_orderbook conn (make_ob ());
+    let state = SlowPaperTrader.create_state conn in
+    let kill_switch = Sibyl_risk.Kill_switch.create_simple () in
+    let risk_limits = Sibyl_risk.Greeks_risk.default_limits in
+    let strategy = make_strategy () in
+    let checkpoint_called = ref false in
+    let%bind () =
+      SlowPaperTrader.run_with_strategy state
+        ~instruments:[ btc_perp ] ~strategy ~kill_switch ~risk_limits
+        ~interval:(sec 0.01)
+        ~on_cycle:(fun _result ->
+          state.running <- false;
+          return ())
+        ~on_checkpoint:(fun () ->
+          checkpoint_called := true;
+          return ())
+        ~cycle_timeout_s:0.1
+        ()
+    in
+    slow_delay_s := 0.0;
+    Alcotest.(check bool) "checkpoint NOT called on timeout" false !checkpoint_called;
+    return ())
+
+(* ── Test 4: Loop continues after timeout ───────────── *)
+
+let test_loop_continues_after_timeout () =
+  run_async (fun () ->
+    slow_delay_s := 2.0;  (* first cycle will timeout *)
+    let%bind result = Sibyl_exchange.Paper.connect () in
+    let conn = Result.ok_exn result in
+    Sibyl_exchange.Paper.inject_orderbook conn (make_ob ());
+    let state = SlowPaperTrader.create_state conn in
+    let kill_switch = Sibyl_risk.Kill_switch.create_simple () in
+    let risk_limits = Sibyl_risk.Greeks_risk.default_limits in
+    let strategy = make_strategy () in
+    let cycle_count = ref 0 in
+    let%bind () =
+      SlowPaperTrader.run_with_strategy state
+        ~instruments:[ btc_perp ] ~strategy ~kill_switch ~risk_limits
+        ~interval:(sec 0.01)
+        ~on_cycle:(fun _result ->
+          cycle_count := !cycle_count + 1;
+          (* After first cycle (timeout), make subsequent cycles fast *)
+          slow_delay_s := 0.0;
+          if !cycle_count >= 2 then state.running <- false;
+          return ())
+        ~cycle_timeout_s:0.1
+        ()
+    in
+    slow_delay_s := 0.0;
+    Alcotest.(check bool) "ran at least 2 cycles" true (!cycle_count >= 2);
+    return ())
+
+(* ── Test 5: No timeout when None ──────────────────── *)
+
+let test_no_timeout_when_none () =
+  run_async (fun () ->
+    let%bind result = Sibyl_exchange.Paper.connect () in
+    let conn = Result.ok_exn result in
+    Sibyl_exchange.Paper.inject_orderbook conn (make_ob ());
+    let state = PaperTrader.create_state conn in
+    let kill_switch = Sibyl_risk.Kill_switch.create_simple () in
+    let risk_limits = Sibyl_risk.Greeks_risk.default_limits in
+    let strategy = make_strategy () in
+    let checkpoint_called = ref false in
+    let%bind () =
+      PaperTrader.run_with_strategy state
+        ~instruments:[ btc_perp ] ~strategy ~kill_switch ~risk_limits
+        ~interval:(sec 0.01)
+        ~on_cycle:(fun _result ->
+          state.running <- false;
+          return ())
+        ~on_checkpoint:(fun () ->
+          checkpoint_called := true;
+          return ())
+        (* No cycle_timeout_s — should work fine *)
+        ()
+    in
+    Alcotest.(check bool) "checkpoint called (no timeout)" true !checkpoint_called;
+    return ())
+
+(* ── Test 6: P&L updated each cycle ────────────────── *)
+
+let test_pnl_updated_each_cycle () =
+  run_async (fun () ->
+    let%bind result = Sibyl_exchange.Paper.connect () in
+    let conn = Result.ok_exn result in
+    conn.balance <-
+      { conn.balance with total_equity_cents = 50_000_00 };
+    Sibyl_exchange.Paper.inject_orderbook conn (make_ob ());
+    let state = PaperTrader.create_state conn in
+    let kill_switch = Sibyl_risk.Kill_switch.create_simple () in
+    let risk_limits = Sibyl_risk.Greeks_risk.default_limits in
+    let strategy = make_strategy () in
+    let pnl_tracker =
+      Sibyl_trading.Pnl_tracker.create ~initial_equity_cents:0 ()
+    in
+    let cycle_count = ref 0 in
+    (* on_cycle mirrors what main.ml does: fetch positions + balance, update P&L *)
+    let on_cycle (_result : Sibyl_trading.Trader.cycle_result) =
+      cycle_count := !cycle_count + 1;
+      let%bind pos_result = Sibyl_exchange.Paper.get_positions conn in
+      let unrealized = match pos_result with
+        | Ok positions ->
+          List.fold positions ~init:0 ~f:(fun acc p -> acc + p.unrealized_pnl_cents)
+        | Error _ -> pnl_tracker.session_unrealized_cents
+      in
+      let%bind bal_result = Sibyl_exchange.Paper.get_balance conn in
+      let equity = match bal_result with
+        | Ok b -> b.total_equity_cents
+        | Error _ -> pnl_tracker.last_equity_cents
+      in
+      Sibyl_trading.Pnl_tracker.update_mark pnl_tracker
+        ~unrealized_cents:unrealized ~equity_cents:equity;
+      if !cycle_count >= 3 then state.running <- false;
+      return ()
+    in
+    let%bind () =
+      PaperTrader.run_with_strategy state
+        ~instruments:[ btc_perp ] ~strategy ~kill_switch ~risk_limits
+        ~interval:(sec 0.01)
+        ~on_cycle ~pnl_tracker ()
+    in
+    Alcotest.(check bool) "equity updated from balance" true
+      (pnl_tracker.last_equity_cents = 50_000_00);
+    return ())
+
+(* ── Test 7: Config defaults ───────────────────────── *)
+
+let test_config_timeout_default () =
+  let config = Sibyl_config.Schema.default in
+  Alcotest.(check (float 0.01)) "cycle_timeout_s" 30.0 config.cycle_timeout_s
+
+(* ── Test 8: Signal sets running false ─────────────── *)
+
+let test_signal_sets_running_false () =
+  run_async (fun () ->
+    let%bind result = Sibyl_exchange.Paper.connect () in
+    let conn = Result.ok_exn result in
+    Sibyl_exchange.Paper.inject_orderbook conn (make_ob ());
+    let state = PaperTrader.create_state conn in
+    let kill_switch = Sibyl_risk.Kill_switch.create_simple () in
+    let risk_limits = Sibyl_risk.Greeks_risk.default_limits in
+    let strategy = make_strategy () in
+    (* Simulate what signal handler does *)
+    state.running <- false;
+    let%bind () =
+      PaperTrader.run_with_strategy state
+        ~instruments:[ btc_perp ] ~strategy ~kill_switch ~risk_limits
+        ~interval:(sec 0.01) ()
+    in
+    (* Loop should exit immediately without running any cycles *)
+    Alcotest.(check int) "no cycles run" 0 state.cycle_count;
+    return ())
+
+(* ── Runner ─────────────────────────────────────────── *)
+
+let () =
+  Alcotest.run
+    "cycle_timeout"
+    [ ( "timeout"
+      , [ Alcotest.test_case "normal_completes" `Quick test_normal_completes
+        ; Alcotest.test_case "timeout_returns_error" `Slow test_timeout_returns_error
+        ; Alcotest.test_case "timeout_skips_checkpoint" `Slow test_timeout_skips_checkpoint
+        ; Alcotest.test_case "loop_continues" `Slow test_loop_continues_after_timeout
+        ; Alcotest.test_case "no_timeout_when_none" `Quick test_no_timeout_when_none
+        ] )
+    ; ( "pnl"
+      , [ Alcotest.test_case "updated_each_cycle" `Quick test_pnl_updated_each_cycle ] )
+    ; ( "config"
+      , [ Alcotest.test_case "default" `Quick test_config_timeout_default ] )
+    ; ( "signal"
+      , [ Alcotest.test_case "sets_running_false" `Quick test_signal_sets_running_false ] )
+    ]

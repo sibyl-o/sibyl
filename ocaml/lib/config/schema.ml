@@ -222,6 +222,8 @@ type t =
   ; signal_consumer : signal_consumer_config option
   ; reconciliation : reconciliation_config option
   ; margin_gate : margin_gate_config option
+  ; cycle_timeout_s : float            (** Max seconds per trading cycle, default 30.0 *)
+  ; ipc_heartbeat_timeout_s : float    (** Max seconds before IPC heartbeat is stale, default 60.0 *)
   }
 [@@deriving sexp]
 
@@ -372,4 +374,6 @@ let default =
   ; signal_consumer = None
   ; reconciliation = None
   ; margin_gate = None
+  ; cycle_timeout_s = 30.0
+  ; ipc_heartbeat_timeout_s = 60.0
   }

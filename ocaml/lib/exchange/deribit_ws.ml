@@ -240,6 +240,18 @@ let subscribe t ~channel ~f =
 let set_on_reconnect t ~f =
   t.on_reconnect <- Some f
 
+(** Re-send subscribe RPCs for all tracked channels after reconnect. *)
+let resubscribe_all t =
+  let channels = Hashtbl.keys t.subscriptions in
+  Deferred.List.iter ~how:`Sequential channels ~f:(fun channel ->
+    let%bind _result =
+      call t
+        ~method_:"public/subscribe"
+        ~params:[ "channels", `List [ `String channel ] ]
+        ()
+    in
+    return ())
+
 (** Reconnect with exponential backoff: 1s → 2s → 4s → ... → 60s max.
     Stops after [max_reconnect_attempts] failures and enters [Failed] state. *)
 let reconnect t =
@@ -259,9 +271,12 @@ let reconnect t =
         start_receive_loop t;
         t.state <- Connected;
         notify_state_change t;
-        (match t.on_reconnect with
-         | Some f -> f ()
-         | None -> return ())
+        let%bind () =
+          match t.on_reconnect with
+          | Some f -> f ()
+          | None -> return ()
+        in
+        resubscribe_all t
       | Error _ ->
         loop (attempt + 1) (Float.min (delay_s *. 2.0) 60.0))
   in

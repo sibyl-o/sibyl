@@ -1,0 +1,46 @@
+(** Exchange error classification — tag string errors as retriable, fatal, or auth failures.
+
+    Uses string prefixes since the EXCHANGE interface returns [(_, string) Result.t].
+    Enables the trading loop to distinguish transient failures from terminal ones. *)
+
+open! Core
+
+type category = Retriable | Fatal | Auth_failed
+[@@deriving sexp, compare, equal]
+
+(** Classify Deribit RPC error code. *)
+let classify_rpc_code code =
+  if code = 13004 || code = 10028 then Retriable        (* rate limit *)
+  else if code = -32600 || code = -32602 then Fatal      (* invalid request/params *)
+  else if code = 13009 || code = 13010 then Auth_failed  (* not authenticated *)
+  else if code >= 10000 && code < 11000 then Fatal       (* exchange-specific *)
+  else Retriable  (* unknown → retriable *)
+
+(** Classify error string by content. *)
+let classify_string err =
+  if String.is_substring err ~substring:"Timeout"
+     || String.is_substring err ~substring:"Not connected"
+     || String.is_substring err ~substring:"Write pipe closed"
+  then Retriable
+  else if String.is_substring err ~substring:"Not authenticated" then Auth_failed
+  else Fatal
+
+(** Tag error string with category prefix. *)
+let tag category msg =
+  let prefix = match category with
+    | Retriable -> "[RETRIABLE]"
+    | Fatal -> "[FATAL]"
+    | Auth_failed -> "[AUTH_FAILED]"
+  in
+  sprintf "%s %s" prefix msg
+
+(** Parse category from tagged error string. *)
+let parse_tag err =
+  if String.is_prefix err ~prefix:"[RETRIABLE]" then Some Retriable
+  else if String.is_prefix err ~prefix:"[FATAL]" then Some Fatal
+  else if String.is_prefix err ~prefix:"[AUTH_FAILED]" then Some Auth_failed
+  else None
+
+(** Check if error is retriable. *)
+let is_retriable err =
+  match parse_tag err with Some Retriable -> true | _ -> false

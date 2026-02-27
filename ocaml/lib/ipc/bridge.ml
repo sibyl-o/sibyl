@@ -144,6 +144,22 @@ let read_regime t =
     ~path:(path_of t "regime.json")
     ~of_yojson:Message.regime_ipc_of_yojson
 
+(* ── File status check ──────────────────────── *)
+
+type ipc_file_status =
+  { signals_present : bool
+  ; regime_present : bool
+  ; halt_present : bool
+  ; heartbeat_present : bool
+  }
+
+let check_files t =
+  { signals_present = Sys_unix.file_exists_exn (path_of t "signals.json")
+  ; regime_present = Sys_unix.file_exists_exn (path_of t "regime.json")
+  ; halt_present = Sys_unix.file_exists_exn (path_of t "halt.json")
+  ; heartbeat_present = Sys_unix.file_exists_exn (path_of t "heartbeat.json")
+  }
+
 let is_regime_stale t ~max_age_s =
   match read_regime t with
   | Ok (Some r) ->

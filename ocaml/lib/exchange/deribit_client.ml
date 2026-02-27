@@ -17,6 +17,7 @@ type connection =
   ; testnet : bool
   ; credentials : Deribit_auth.credentials option
   ; rate_limiter : Rate_limiter.t
+  ; mutable auth_failed_on_reconnect : bool
   }
 
 let exchange_id = Deribit
@@ -56,6 +57,7 @@ let connect () =
       ; testnet
       ; credentials
       ; rate_limiter = Rate_limiter.create ()
+      ; auth_failed_on_reconnect = false
       }
     in
     (* Authenticate if credentials available *)
@@ -79,8 +81,14 @@ let connect () =
       | Some creds ->
         let%bind auth_result = Deribit_auth.authenticate ws creds in
         (match auth_result with
-         | Ok tok -> conn.token <- Some tok; return ()
-         | Error _ -> return ()));
+         | Ok tok ->
+           conn.token <- Some tok;
+           conn.auth_failed_on_reconnect <- false;
+           return ()
+         | Error _e ->
+           conn.token <- None;
+           conn.auth_failed_on_reconnect <- true;
+           return ()));
     return (Ok conn)
 
 let disconnect conn =
@@ -124,13 +132,18 @@ let get_orderbook conn inst =
       ()
   in
   match result with
-  | Error e -> return (Error e)
+  | Error e -> return (Error (Exchange_error.tag (Exchange_error.classify_string e) e))
   | Ok json -> return (parse_orderbook conn inst json)
 
 (** Place an order on Deribit. *)
 let place_order conn (ord : order) =
+  if conn.auth_failed_on_reconnect then
+    return (Error (Exchange_error.tag Auth_failed
+      "Auth failed during reconnect — trip kill switch"))
+  else
   match conn.token with
-  | None -> return (Error "Not authenticated — cannot place orders")
+  | None -> return (Error (Exchange_error.tag Auth_failed
+      "Not authenticated — cannot place orders"))
   | Some _tok ->
     let%bind () = Rate_limiter.acquire_matching conn.rate_limiter in
     let inst_name = instrument_to_string ord.instrument in
@@ -156,7 +169,7 @@ let place_order conn (ord : order) =
         ()
     in
     (match result with
-     | Error e -> return (Error e)
+     | Error e -> return (Error (Exchange_error.tag (Exchange_error.classify_string e) e))
      | Ok json ->
        let open Yojson.Safe.Util in
        try
@@ -177,12 +190,17 @@ let place_order conn (ord : order) =
          in
          return (Ok { ord with id = server_id; status; filled_quantity = filled_qty })
        with
-       | exn -> return (Error (sprintf "Parse order response: %s" (Exn.to_string exn))))
+       | exn -> return (Error (Exchange_error.tag Fatal
+           (sprintf "Parse order response: %s" (Exn.to_string exn)))))
 
 (** Cancel an order by ID. *)
 let cancel_order conn order_id =
+  if conn.auth_failed_on_reconnect then
+    return (Error (Exchange_error.tag Auth_failed
+      "Auth failed during reconnect — trip kill switch"))
+  else
   match conn.token with
-  | None -> return (Error "Not authenticated")
+  | None -> return (Error (Exchange_error.tag Auth_failed "Not authenticated"))
   | Some _tok ->
     let%bind () = Rate_limiter.acquire_matching conn.rate_limiter in
     let%bind result =
@@ -192,13 +210,17 @@ let cancel_order conn order_id =
         ()
     in
     (match result with
-     | Error e -> return (Error e)
+     | Error e -> return (Error (Exchange_error.tag (Exchange_error.classify_string e) e))
      | Ok _ -> return (Ok ()))
 
 (** Get current positions. *)
 let get_positions conn =
+  if conn.auth_failed_on_reconnect then
+    return (Error (Exchange_error.tag Auth_failed
+      "Auth failed during reconnect — trip kill switch"))
+  else
   match conn.token with
-  | None -> return (Error "Not authenticated")
+  | None -> return (Error (Exchange_error.tag Auth_failed "Not authenticated"))
   | Some _tok ->
     let%bind () = Rate_limiter.acquire_non_matching conn.rate_limiter in
     let%bind result =
@@ -208,7 +230,7 @@ let get_positions conn =
         ()
     in
     (match result with
-     | Error e -> return (Error e)
+     | Error e -> return (Error (Exchange_error.tag (Exchange_error.classify_string e) e))
      | Ok json ->
        try
          let positions =
@@ -237,12 +259,17 @@ let get_positions conn =
          in
          return (Ok positions)
        with
-       | exn -> return (Error (sprintf "Parse positions: %s" (Exn.to_string exn))))
+       | exn -> return (Error (Exchange_error.tag Fatal
+           (sprintf "Parse positions: %s" (Exn.to_string exn)))))
 
 (** Get account balance. *)
 let get_balance conn =
+  if conn.auth_failed_on_reconnect then
+    return (Error (Exchange_error.tag Auth_failed
+      "Auth failed during reconnect — trip kill switch"))
+  else
   match conn.token with
-  | None -> return (Error "Not authenticated")
+  | None -> return (Error (Exchange_error.tag Auth_failed "Not authenticated"))
   | Some _tok ->
     let%bind () = Rate_limiter.acquire_non_matching conn.rate_limiter in
     let%bind result =
@@ -252,7 +279,7 @@ let get_balance conn =
         ()
     in
     (match result with
-     | Error e -> return (Error e)
+     | Error e -> return (Error (Exchange_error.tag (Exchange_error.classify_string e) e))
      | Ok json ->
        try
          let open Yojson.Safe.Util in
@@ -278,7 +305,8 @@ let get_balance conn =
            ; currency = BTC
            })
        with
-       | exn -> return (Error (sprintf "Parse balance: %s" (Exn.to_string exn))))
+       | exn -> return (Error (Exchange_error.tag Fatal
+           (sprintf "Parse balance: %s" (Exn.to_string exn)))))
 
 (** Subscribe to real-time orderbook updates for an instrument. *)
 let subscribe_orderbook conn inst ~f =

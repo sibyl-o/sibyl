@@ -464,6 +464,58 @@ let test_regime_stale_missing () =
   Alcotest.(check bool) "stale (missing)" true
     (Sibyl_ipc.Bridge.is_regime_stale bridge ~max_age_s:60.0)
 
+(* ── Test 27: check_files all missing ────────── *)
+
+let test_check_files_all_missing () =
+  let bridge = make_bridge () in
+  let status = Sibyl_ipc.Bridge.check_files bridge in
+  Alcotest.(check bool) "signals" false status.signals_present;
+  Alcotest.(check bool) "regime" false status.regime_present;
+  Alcotest.(check bool) "halt" false status.halt_present;
+  Alcotest.(check bool) "heartbeat" false status.heartbeat_present
+
+(* ── Test 28: check_files signals present ──── *)
+
+let test_check_files_signals_present () =
+  let bridge = make_bridge () in
+  let path = bridge.base_dir ^/ "signals.json" in
+  Out_channel.write_all path ~data:"{\"signals\":[],\"updated_at\":\"now\"}";
+  let status = Sibyl_ipc.Bridge.check_files bridge in
+  Alcotest.(check bool) "signals present" true status.signals_present;
+  Alcotest.(check bool) "regime absent" false status.regime_present
+
+(* ── Test 29: check_files halt present ─────── *)
+
+let test_check_files_halt_present () =
+  let bridge = make_bridge () in
+  (match Sibyl_ipc.Bridge.write_halt bridge ~reason:"test" with
+   | Ok () -> ()
+   | Error e -> Alcotest.fail e);
+  let status = Sibyl_ipc.Bridge.check_files bridge in
+  Alcotest.(check bool) "halt present" true status.halt_present;
+  Alcotest.(check bool) "heartbeat absent" false status.heartbeat_present
+
+(* ── Test 30: heartbeat stale via check_sibyl_alive *)
+
+let test_heartbeat_stale_check () =
+  let bridge = make_bridge () in
+  let old_time =
+    Time_float.sub (Time_float.now ()) (Time_float.Span.of_sec 300.0)
+  in
+  let hb : Sibyl_ipc.Message.heartbeat =
+    { dx_last_seen = None
+    ; sibyl_last_seen =
+        Some (Time_float.to_string_iso8601_basic old_time ~zone:Time_float.Zone.utc)
+    }
+  in
+  let json = Sibyl_ipc.Message.yojson_of_heartbeat hb in
+  let path = bridge.base_dir ^/ "heartbeat.json" in
+  Out_channel.write_all path ~data:(Yojson.Safe.pretty_to_string json);
+  Alcotest.(check bool) "stale at 60s" false
+    (Sibyl_ipc.Bridge.check_sibyl_alive bridge ~max_age_s:60.0);
+  let status = Sibyl_ipc.Bridge.check_files bridge in
+  Alcotest.(check bool) "heartbeat file exists" true status.heartbeat_present
+
 (* ── Runner ─────────────────────────────────── *)
 
 let () =
@@ -505,6 +557,12 @@ let () =
         ; Alcotest.test_case "stale_old" `Quick test_regime_stale_old
         ; Alcotest.test_case "fresh" `Quick test_regime_fresh
         ; Alcotest.test_case "stale_missing" `Quick test_regime_stale_missing
+        ] )
+    ; ( "check_files"
+      , [ Alcotest.test_case "all_missing" `Quick test_check_files_all_missing
+        ; Alcotest.test_case "signals_present" `Quick test_check_files_signals_present
+        ; Alcotest.test_case "halt_present" `Quick test_check_files_halt_present
+        ; Alcotest.test_case "heartbeat_stale" `Quick test_heartbeat_stale_check
         ] )
     ; ( "edge"
       , [ Alcotest.test_case "corrupt_json" `Quick test_corrupt_json_handled

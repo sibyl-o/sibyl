@@ -726,6 +726,20 @@ let paper_command =
            let trader_state = PaperTrader.create_state paper_conn in
            trader_state.cycle_count <- initial_cycle;
            trader_state.total_orders <- initial_orders;
+           (* Signal handlers: SIGTERM/SIGINT → graceful shutdown *)
+           Async.Signal.handle [ Signal.term; Signal.int ] ~f:(fun signal ->
+             Core.eprintf "Received %s, shutting down...\n"
+               (Signal.to_string signal);
+             Sibyl_trading.Log.log_event ctx.logger ~level:Warn
+               ~event:"signal_received"
+               ~fields:[ "signal", `String (Signal.to_string signal) ];
+             trader_state.running <- false);
+           (* SIGUSR1 → status dump *)
+           Async.Signal.handle [ Signal.usr1 ] ~f:(fun _signal ->
+             Sibyl_trading.Log.log_event ctx.logger ~level:Info
+               ~event:"status_dump"
+               ~fields:[ "cycle", `Int trader_state.cycle_count
+                       ; "total_orders", `Int trader_state.total_orders ]);
            (* Log startup *)
            Sibyl_trading.Log.log_startup ctx.logger
              ~instruments:(List.map ctx.instruments ~f:instrument_to_string)
@@ -764,6 +778,26 @@ let paper_command =
                ~orders:result.orders_placed
                ~errors:result.errors
                ~net_delta:greeks.delta;
+             (* Detect auth failure → trip kill switch *)
+             List.iter result.errors ~f:(fun e ->
+               match Sibyl_exchange.Exchange_error.parse_tag e with
+               | Some Sibyl_exchange.Exchange_error.Auth_failed ->
+                 Sibyl_risk.Kill_switch.trip ctx.kill_switch ~reason:e
+               | _ -> ());
+             (* Fresh P&L mark-to-market every cycle *)
+             let%bind pos_result = Sibyl_exchange.Paper.get_positions paper_conn in
+             let unrealized = match pos_result with
+               | Ok positions ->
+                 List.fold positions ~init:0 ~f:(fun acc p -> acc + p.unrealized_pnl_cents)
+               | Error _ -> ctx.pnl_tracker.session_unrealized_cents
+             in
+             let%bind bal_result = Sibyl_exchange.Paper.get_balance paper_conn in
+             let equity = match bal_result with
+               | Ok b -> b.total_equity_cents
+               | Error _ -> ctx.pnl_tracker.last_equity_cents
+             in
+             Sibyl_trading.Pnl_tracker.update_mark ctx.pnl_tracker
+               ~unrealized_cents:unrealized ~equity_cents:equity;
              return ()
            in
            let on_checkpoint () =
@@ -777,13 +811,6 @@ let paper_command =
                ~current_equity_cents:balance.total_equity_cents
                : Sibyl_risk.Kill_switch.event option);
              let ks_snapshot = Sibyl_risk.Kill_switch.snapshot_state ctx.kill_switch in
-             (* Update P&L tracker with current mark-to-market *)
-             let unrealized =
-               List.fold positions ~init:0 ~f:(fun acc p -> acc + p.unrealized_pnl_cents)
-             in
-             Sibyl_trading.Pnl_tracker.update_mark ctx.pnl_tracker
-               ~unrealized_cents:unrealized
-               ~equity_cents:balance.total_equity_cents;
              let greeks_snap =
                let g = ctx.strategy.portfolio_greeks () in
                `Assoc
@@ -838,7 +865,9 @@ let paper_command =
                ?reconciliation_config:ctx.reconciliation_config
                ?margin_gate_config:ctx.margin_gate_config
                ~preflight:ctx.preflight ~logger:ctx.logger
-               ~pnl_tracker:ctx.pnl_tracker ()
+               ~pnl_tracker:ctx.pnl_tracker
+               ~cycle_timeout_s:ctx.config.cycle_timeout_s
+               ~ipc_heartbeat_timeout_s:ctx.config.ipc_heartbeat_timeout_s ()
            in
            (* Graceful shutdown *)
            let%bind () =
@@ -936,6 +965,20 @@ let live_command =
            let module DeribitTrader =
              Sibyl_trading.Trader.Make(Sibyl_exchange.Deribit_client) in
            let trader_state = DeribitTrader.create_state deribit_conn in
+           (* Signal handlers: SIGTERM/SIGINT → graceful shutdown *)
+           Async.Signal.handle [ Signal.term; Signal.int ] ~f:(fun signal ->
+             Core.eprintf "Received %s, shutting down...\n"
+               (Signal.to_string signal);
+             Sibyl_trading.Log.log_event ctx.logger ~level:Warn
+               ~event:"signal_received"
+               ~fields:[ "signal", `String (Signal.to_string signal) ];
+             trader_state.running <- false);
+           (* SIGUSR1 → status dump *)
+           Async.Signal.handle [ Signal.usr1 ] ~f:(fun _signal ->
+             Sibyl_trading.Log.log_event ctx.logger ~level:Info
+               ~event:"status_dump"
+               ~fields:[ "cycle", `Int trader_state.cycle_count
+                       ; "total_orders", `Int trader_state.total_orders ]);
            (* Log startup *)
            Sibyl_trading.Log.log_startup ctx.logger
              ~instruments:(List.map ctx.instruments ~f:instrument_to_string)
@@ -950,6 +993,26 @@ let live_command =
                ~orders:result.orders_placed
                ~errors:result.errors
                ~net_delta:greeks.delta;
+             (* Detect auth failure → trip kill switch *)
+             List.iter result.errors ~f:(fun e ->
+               match Sibyl_exchange.Exchange_error.parse_tag e with
+               | Some Sibyl_exchange.Exchange_error.Auth_failed ->
+                 Sibyl_risk.Kill_switch.trip ctx.kill_switch ~reason:e
+               | _ -> ());
+             (* Fresh P&L mark-to-market every cycle *)
+             let%bind pos_result = Sibyl_exchange.Deribit_client.get_positions deribit_conn in
+             let unrealized = match pos_result with
+               | Ok positions ->
+                 List.fold positions ~init:0 ~f:(fun acc p -> acc + p.unrealized_pnl_cents)
+               | Error _ -> ctx.pnl_tracker.session_unrealized_cents
+             in
+             let%bind bal_result = Sibyl_exchange.Deribit_client.get_balance deribit_conn in
+             let equity = match bal_result with
+               | Ok b -> b.total_equity_cents
+               | Error _ -> ctx.pnl_tracker.last_equity_cents
+             in
+             Sibyl_trading.Pnl_tracker.update_mark ctx.pnl_tracker
+               ~unrealized_cents:unrealized ~equity_cents:equity;
              return ()
            in
            let on_checkpoint () =
@@ -966,12 +1029,6 @@ let live_command =
              let%bind pos_result = Sibyl_exchange.Deribit_client.get_positions deribit_conn in
              let positions = match pos_result with Ok p -> p | Error _ -> [] in
              let ks_snapshot = Sibyl_risk.Kill_switch.snapshot_state ctx.kill_switch in
-             let unrealized =
-               List.fold positions ~init:0 ~f:(fun acc p -> acc + p.unrealized_pnl_cents)
-             in
-             Sibyl_trading.Pnl_tracker.update_mark ctx.pnl_tracker
-               ~unrealized_cents:unrealized
-               ~equity_cents:balance.total_equity_cents;
              let greeks_snap =
                let g = ctx.strategy.portfolio_greeks () in
                `Assoc
@@ -1023,7 +1080,9 @@ let live_command =
                ?reconciliation_config:ctx.reconciliation_config
                ?margin_gate_config:ctx.margin_gate_config
                ~preflight:true ~logger:ctx.logger
-               ~pnl_tracker:ctx.pnl_tracker ()
+               ~pnl_tracker:ctx.pnl_tracker
+               ~cycle_timeout_s:ctx.config.cycle_timeout_s
+               ~ipc_heartbeat_timeout_s:ctx.config.ipc_heartbeat_timeout_s ()
            in
            (* Graceful shutdown *)
            let%bind () =

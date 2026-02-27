@@ -192,6 +192,7 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
     ?(margin_gate_config : Sibyl_risk.Margin_gate.config option)
     ?(pnl_tracker : Pnl_tracker.t option)
     ?(logger : Dx_log.t option)
+    ?(ipc_heartbeat_timeout_s : float option)
     ()
     =
     (* Propagator is threaded through for future impact-aware slicing *)
@@ -257,6 +258,25 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
             ~reason:(sprintf "IPC halt from %s: %s" halt.source halt.reason)
         | _ -> ())
      | None -> ());
+    (* IPC: heartbeat staleness check *)
+    (match bridge, logger with
+     | Some b, Some l ->
+       let max_age = Option.value ipc_heartbeat_timeout_s ~default:60.0 in
+       if not (Sibyl_ipc.Bridge.check_sibyl_alive b ~max_age_s:max_age) then
+         Dx_log.log_event l ~level:Warn ~event:"ipc_heartbeat_stale"
+           ~fields:[ "max_age_s", `Float max_age ]
+     | _ -> ());
+    (* IPC: file presence check (every 10 cycles) *)
+    (match bridge, logger with
+     | Some b, Some l when state.cycle_count > 0 && state.cycle_count % 10 = 0 ->
+       let status = Sibyl_ipc.Bridge.check_files b in
+       if not status.signals_present || not status.regime_present then
+         Dx_log.log_event l ~level:Warn ~event:"ipc_files_missing"
+           ~fields:[ "signals", `Bool status.signals_present
+                   ; "regime", `Bool status.regime_present
+                   ; "halt", `Bool status.halt_present
+                   ; "heartbeat", `Bool status.heartbeat_present ]
+     | _ -> ());
     (* Layer 1: kill switch *)
     match Sibyl_risk.Kill_switch.check kill_switch with
     | Error reason ->
@@ -790,6 +810,8 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
     ?(preflight = false)
     ?(logger : Dx_log.t option)
     ?(pnl_tracker : Pnl_tracker.t option)
+    ?(cycle_timeout_s : float option)
+    ?(ipc_heartbeat_timeout_s : float option)
     ()
     =
     (* Preflight: run connectivity checks before trading loop *)
@@ -816,17 +838,39 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
       if not state.running
       then return (`Finished ())
       else (
-        let%bind result =
+        let cycle_deferred =
           run_strategy_cycle state ~instruments ~strategy ~kill_switch ~risk_limits
             ?bridge ?position_limits ?get_margin ?vpin ?execution_config
             ?kyle_lambda ?propagator ?feed_metrics ?exec_algorithm ?slippage
             ?order_tracker ?margin_cache ?liquidity_config ?data_quality_gate
             ?cvar_gate ?flash_crash ?vol_regime ?bridge_for_regime
             ?regime_max_stale_s ?signal_consumer ?reconciliation_config
-            ?margin_gate_config ?pnl_tracker ?logger ()
+            ?margin_gate_config ?pnl_tracker ?logger ?ipc_heartbeat_timeout_s ()
+        in
+        let%bind result =
+          match cycle_timeout_s with
+          | None -> cycle_deferred
+          | Some timeout_s ->
+            (match%bind
+               Clock.with_timeout (sec timeout_s) cycle_deferred
+             with
+             | `Result r -> return r
+             | `Timeout ->
+               Option.iter logger ~f:(fun l ->
+                 Dx_log.log_event l ~level:Error_ ~event:"cycle_timeout"
+                   ~fields:[ "cycle", `Int state.cycle_count
+                           ; "timeout_s", `Float timeout_s ]);
+               return
+                 { orderbook_ok = false; signals_generated = 0
+                 ; orders_placed = 0
+                 ; errors = [ sprintf "cycle %d timed out after %.0fs"
+                                state.cycle_count timeout_s ] })
         in
         let%bind () = on_cycle result in
-        let%bind () = on_checkpoint () in
+        (* Skip checkpoint on timed-out cycles to prevent stale state *)
+        let is_timeout = List.exists result.errors
+          ~f:(String.is_substring ~substring:"timed out") in
+        let%bind () = if is_timeout then return () else on_checkpoint () in
         (* IPC: write heartbeat *)
         (match bridge with
          | Some b -> ignore (Sibyl_ipc.Bridge.write_heartbeat b : (unit, string) Result.t)

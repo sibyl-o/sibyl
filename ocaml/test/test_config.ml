@@ -107,6 +107,18 @@ let test_default_has_delta_hedge () =
       dh.hedge_tolerance
   | None -> Alcotest.fail "default should have delta_hedge"
 
+(* ── Cycle timeout default ───────────────────── *)
+
+let test_cycle_timeout_default () =
+  let config = Sibyl_config.Schema.default in
+  Alcotest.(check (float 0.01)) "cycle_timeout_s" 30.0 config.cycle_timeout_s
+
+(* ── IPC heartbeat timeout default ──────────── *)
+
+let test_ipc_heartbeat_timeout_default () =
+  let config = Sibyl_config.Schema.default in
+  Alcotest.(check (float 0.01)) "ipc_heartbeat_timeout_s" 60.0 config.ipc_heartbeat_timeout_s
+
 (* ── Runner ─────────────────────────────────── *)
 
 let () =
@@ -119,6 +131,8 @@ let () =
     ; ( "defaults"
       , [ Alcotest.test_case "missing_file" `Quick test_missing_file_defaults
         ; Alcotest.test_case "default_delta_hedge" `Quick test_default_has_delta_hedge
+        ; Alcotest.test_case "cycle_timeout_default" `Quick test_cycle_timeout_default
+        ; Alcotest.test_case "ipc_heartbeat_default" `Quick test_ipc_heartbeat_timeout_default
         ] )
     ; ( "features"
       , [ Alcotest.test_case "instruments" `Quick test_instruments_list

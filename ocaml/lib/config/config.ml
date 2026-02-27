@@ -763,6 +763,18 @@ let load (path : string) : Schema.t =
       Some Schema.{ warn_threshold; block_threshold; min_scale; enabled }
     else None
   in
+  (* Cycle timeout *)
+  let cycle_timeout_s =
+    match find ~section:"general" ~key:"cycle_timeout_s" with
+    | Some s -> (try Float.of_string s with _ -> default.cycle_timeout_s)
+    | None -> default.cycle_timeout_s
+  in
+  (* IPC heartbeat timeout *)
+  let ipc_heartbeat_timeout_s =
+    match find ~section:"ipc" ~key:"heartbeat_timeout_s" with
+    | Some s -> (try Float.of_string s with _ -> default.ipc_heartbeat_timeout_s)
+    | None -> default.ipc_heartbeat_timeout_s
+  in
   (* Signal consumer config *)
   let sc_default = Schema.default_signal_consumer in
   let signal_consumer =
@@ -859,6 +871,8 @@ let load (path : string) : Schema.t =
   ; signal_consumer
   ; reconciliation
   ; margin_gate
+  ; cycle_timeout_s
+  ; ipc_heartbeat_timeout_s
   }
 
 let default = Schema.default

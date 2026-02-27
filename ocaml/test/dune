@@ -53,7 +53,9 @@
   test_preflight
   test_live_wiring
   test_pnl_tracker
-  test_rate_limiter)
+  test_rate_limiter
+  test_cycle_timeout
+  test_exchange_error)
  (libraries
   alcotest
   core
