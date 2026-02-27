@@ -26,13 +26,13 @@ Python Sibyl (ML + domains)          OCaml Sibyl-DX (pricing + hedging)
 | `pricing` | Black-Scholes, implied vol, normal CDF, vol surface (SVI + Nelder-Mead fitter) | 405 |
 | `exchange` | EXCHANGE functor interface, Deribit (REST+WS+auth+state machine), Paper, Backtest, CME/IBKR stubs | 1,470 |
 | `trading` | Async trader loop (functor), strategy dispatch, delta hedge, vol arb, market maker (A-S), A-C/TWAP/VWAP slicing, Kyle's Lambda, propagator, feed metrics, order tracker, slippage metrics, margin cache, position flattening, portfolio, checkpoint, logging | 2,800 |
-| `risk` | Kill switch (auto-triggers + checkpoint), Greeks limits + validator, position limits (4-layer), VPIN estimator, PIN model (Lee-Ready), margin | 1,140 |
-| `config` | TOML parser, config schema (exchange, risk, strategy, VPIN, execution, impact models, market maker, PIN) | 803 |
+| `risk` | Kill switch (auto-triggers + checkpoint), Greeks limits + validator, position limits (4-layer), VPIN estimator, PIN model (Lee-Ready), margin, liquidity gate, data quality gate, CVaR gate (GPD/POT) | 1,570 |
+| `config` | TOML parser, config schema (exchange, risk, strategy, VPIN, execution, impact models, market maker, PIN, liquidity, data quality, CVaR) | 850 |
 | `ipc` | File-based bridge (atomic JSON: positions, signals, halt, heartbeat) | 200 |
 | `backtesting` | Backtest exchange, data loader (JSON + synthetic), result metrics, engine orchestrator | 630 |
-| **Total lib** | | **7,700** |
-| `bin/main.ml` | CLI: `paper` (live trading), `status` (checkpoint viewer), `backtest` (historical sim) | 720 |
-| **Tests** | 37 test files, 520 tests (Alcotest) | 8,900 |
+| **Total lib** | | **8,130** |
+| `bin/main.ml` | CLI: `paper` (live trading), `status` (checkpoint viewer), `backtest` (historical sim) | 740 |
+| **Tests** | 40 test files, 565 tests (Alcotest) | 9,800 |
 
 ## Python Parity Tracker
 
@@ -55,6 +55,9 @@ What has been ported from Python Sibyl, what hasn't, and what's OCaml-native.
 | `execution/kyle_lambda.py` (197 LOC) | `trading/kyle_lambda.ml` (148 LOC) | Streaming 2×2 ridge OLS, ring buffer, checkpoint |
 | `execution/propagator_model.py` (363 LOC) | `trading/propagator.ml` (230 LOC) | Power-law G(v,t), 3×3 Gaussian elimination, auto-recalibrate |
 | `trading/market_maker.py` | `trading/market_maker.ml` (319 LOC) | A-S quoting, inventory risk, adverse selection |
+| `risk/` liquidity gate concept | `risk/liquidity_gate.ml` (95 LOC) | Spread/depth gating, soft scaling zone |
+| `risk/` data quality concept | `risk/data_quality_gate.ml` (130 LOC) | Signal staleness, confidence, OB freshness, price jump |
+| `risk/tail_risk.py` CVaR | `risk/cvar_gate.ml` (200 LOC) | GPD/POT CVaR estimation, method of moments fitting |
 
 ### OCaml-Native (no Python equivalent)
 
@@ -71,6 +74,9 @@ What has been ported from Python Sibyl, what hasn't, and what's OCaml-native.
 | `trading/feed_metrics.ml` | Rolling latency percentiles, fill rate, throughput tracking |
 | `trading/market_maker.ml` | Avellaneda-Stoikov optimal market making (reservation price + spread) |
 | `risk/pin_model.ml` | PIN estimator (VPIN approximation, Lee-Ready classification) |
+| `risk/liquidity_gate.ml` | Orderbook spread/depth gating with soft scaling zone |
+| `risk/data_quality_gate.ml` | Signal staleness, confidence bounds, OB freshness, price jump detection |
+| `risk/cvar_gate.ml` | GPD/POT tail risk estimation with hard/soft thresholds |
 | `risk/greeks_validator.ml` | BS input/output bounds validation (spot, strike, vol, Greeks) |
 | `trading/order_tracker.ml` | Order lifecycle tracking (submit/fill/cancel/stale, snapshot/restore) |
 | `trading/slippage.ml` | Execution slippage metrics (rolling window, per-side BPS tracking) |
@@ -89,7 +95,7 @@ What has been ported from Python Sibyl, what hasn't, and what's OCaml-native.
 | `monitoring/` (24 files) | Observability layer — DuckDB, structured logs, TCA |
 | ~~`execution/` advanced~~ | ~~TWAP/VWAP, propagator~~ **Done** (Phase 7) |
 | `trading/` strategies | Directional, mean reversion, signal ensemble — Python handles signal generation |
-| `risk/` layers 3-6 | CVaR, feature health, drift — ML-dependent, stay in Python |
+| `risk/` layers 4-6 | Feature health, drift gate — ML-dependent, stay in Python |
 
 ### Migration Candidates (potential future ports)
 
@@ -113,7 +119,7 @@ opam install . --deps-only --with-test
 eval $(opam env)
 dune build
 
-# Test (520 tests)
+# Test (565 tests)
 dune test
 
 # Run paper trading
@@ -141,6 +147,7 @@ dune exec bin/main.exe -- status --checkpoint /tmp/sibyl-dx-checkpoint.json
 | 8 | `63f9497` | Market Making: A-S optimal quoting, PIN guard, adverse selection (395 tests) |
 | 9 | `b2ef635` | Production hardening: order tracker, slippage metrics, Greeks validation, margin cache, position flattening (460 tests) |
 | 10 | `51489ac` | Backtesting: timeline exchange, data loader, result metrics, engine orchestrator, CLI (520 tests) |
+| 11 | `d7a5584` | Risk gates: LiquidityGate, DataQualityGate, CVaRGate (GPD/POT), config + trader wiring (565 tests) |
 
 ## Dependencies
 
@@ -175,7 +182,7 @@ ocaml/
 │   ├── config/                    # TOML loader, schema
 │   ├── ipc/                       # Cross-system bridge
 │   └── backtesting/               # Backtest engine, data loader, result metrics
-├── test/                          # 35 unit test suites
+├── test/                          # 38 unit test suites
 │   └── integration/               # 2 integration test suites
 ├── dune-project
 └── sibyl_dx.opam
