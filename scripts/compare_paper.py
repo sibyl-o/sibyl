@@ -76,14 +76,14 @@ def main() -> None:
         header_style="bold cyan",
         title_style="bold",
     )
-    table.add_column("Metric", style="bold", min_width=18)
+    table.add_column("Metric", style="bold", min_width=14)
 
     data: list[tuple[str, dict | None, dict | None]] = []
     for name, ckpt_path, model_dir in MODELS:
         ckpt = load_checkpoint(ckpt_path)
         metrics = load_metrics(model_dir)
         data.append((name, ckpt, metrics))
-        table.add_column(name, justify="right", min_width=12)
+        table.add_column(name, justify="right", min_width=10)
 
     # Model info rows
     rows: list[tuple[str, list[str]]] = []
@@ -99,7 +99,7 @@ def main() -> None:
         for _, _, m in data:
             if m and key in m:
                 v = m[key]
-                vals.append(f"{v:.1%}" if isinstance(v, float) and v < 1 else str(v))
+                vals.append(f"{v:.0%}" if isinstance(v, float) and v < 1 else str(v))
             else:
                 vals.append("—")
         rows.append((label, vals))
@@ -110,12 +110,12 @@ def main() -> None:
         ("Equity", _equity),
         ("Return", _return),
         ("Realized P&L", lambda c: fmt_pnl(c["realized_pnl_cents"])),
-        ("Unrealized P&L", lambda c: fmt_pnl(c["unrealized_pnl_cents"])),
+        ("Unreal. P&L", lambda c: fmt_pnl(c["unrealized_pnl_cents"])),
         ("Trades", lambda c: str(c["trade_count"])),
         ("Win Rate", _win_rate),
-        ("Open Positions", lambda c: str(len(c["positions"]))),
-        ("Max Drawdown", lambda c: f"{c.get('drawdown', {}).get('max_drawdown_pct', 0):.2%}"),
-        ("Kill Switch", lambda c: "ACTIVE" if c.get("kill_switch", {}).get("active") else "OK"),
+        ("Positions", lambda c: str(len(c["positions"]))),
+        ("Max DD", lambda c: f"{c.get('drawdown', {}).get('max_drawdown_pct', 0):.2%}"),
+        ("KS", lambda c: "ACTIVE" if c.get("kill_switch", {}).get("active") else "OK"),
     ]
     for label, fn in live_metrics:
         vals = []
