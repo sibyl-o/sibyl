@@ -98,12 +98,25 @@ class BulkVolumeClassifier:
             not enough observations, falls back to 50/50 split.
         """
         if self._sigma < 1e-15 or len(self._changes) < 2:
+            if self._sigma < 1e-10 and len(self._changes) >= 2:
+                logger.debug(
+                    "BVC sigma near-zero (%.2e) with %d observations — "
+                    "insufficient price movement",
+                    self._sigma, len(self._changes),
+                )
             half = volume / 2.0
             return (half, half)
 
         # Phi(dP / sigma) via erfc: Phi(x) = 0.5 * erfc(-x / sqrt(2))
         z = price_change / self._sigma
         phi = 0.5 * math.erfc(-z / math.sqrt(2.0))
+
+        if abs(z) > 3:
+            logger.debug(
+                "BVC extreme z-score: %.2f (sigma=%.4f, dP=%.4f) — "
+                "heavily directional flow",
+                z, self._sigma, price_change,
+            )
 
         buy_vol = volume * phi
         sell_vol = volume * (1.0 - phi)
@@ -162,6 +175,10 @@ class VPINEstimator:
             buy_v, sell_v = self._bvc.classify(price_change, volume)
             self._buy_volume += buy_v
             self._sell_volume += sell_v
+            logger.debug(
+                "VPIN update (bvc): sigma=%.4f dP=%.2f buy=%.1f sell=%.1f",
+                self._bvc.sigma, price_change, buy_v, sell_v,
+            )
         else:
             if side == "buy":
                 self._buy_volume += volume
@@ -177,6 +194,12 @@ class VPINEstimator:
 
             imbalance = abs(buy_in_bucket - sell_in_bucket) / bucket_total
             self._buckets.append(imbalance)
+            logger.debug(
+                "VPIN bucket complete: imbalance=%.3f n_buckets=%d "
+                "rolling_vpin=%.3f",
+                imbalance, len(self._buckets),
+                sum(self._buckets) / len(self._buckets),
+            )
 
             self._buy_volume -= buy_in_bucket
             self._sell_volume -= sell_in_bucket
@@ -188,6 +211,14 @@ class VPINEstimator:
         """Check current VPIN against thresholds."""
         v = self.vpin
         cfg = self._config
+
+        bvc_sigma = self._bvc.sigma if self._bvc is not None else 0.0
+        logger.info(
+            "VPIN check: vpin=%.3f n_buckets=%d/%d sigma=%.4f mode=%s",
+            v if not math.isnan(v) else -1.0,
+            len(self._buckets), cfg.n_buckets,
+            bvc_sigma, self._classification,
+        )
 
         if math.isnan(v):
             return VPINCheckResult(
@@ -213,6 +244,24 @@ class VPINEstimator:
         return VPINCheckResult(
             approved=True, vpin=v, reason="vpin_ok",
         )
+
+    def diagnostics(self) -> dict:
+        """Return a snapshot of VPIN estimator state for monitoring/debugging.
+
+        Useful for inspecting VPIN behavior without enabling the gate.
+        """
+        bvc_sigma = self._bvc.sigma if self._bvc is not None else 0.0
+        imbalances = list(self._buckets)
+        return {
+            "vpin": self.vpin,
+            "n_buckets": len(self._buckets),
+            "n_buckets_required": self._config.n_buckets,
+            "sigma": bvc_sigma,
+            "buy_volume": self._buy_volume,
+            "sell_volume": self._sell_volume,
+            "classification": self._classification,
+            "last_imbalances": imbalances[-5:] if imbalances else [],
+        }
 
     def reset(self) -> None:
         """Clear all accumulated state."""

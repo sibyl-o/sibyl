@@ -321,6 +321,16 @@ class LiveTrader:
                     self._price_history.record(
                         contract_id, md.last_price_cents, md.volume_24h,
                     )
+                # Feed VPIN estimator from price feed (not just fills)
+                # so it accumulates data even in paper mode with sparse fills
+                if self._vpin_estimator is not None and self._price_history is not None:
+                    pc = self._price_history.last_price_change(contract_id)
+                    if pc != 0.0:
+                        self._vpin_estimator.update(
+                            price_cents=md.last_price_cents,
+                            volume=max(md.volume_24h // 100, 1),
+                            price_change=pc,
+                        )
                 # Feed flash crash detector with mid price and spread
                 if self._flash_crash_detector is not None:
                     self._flash_crash_detector.update_price(md.last_price_cents)

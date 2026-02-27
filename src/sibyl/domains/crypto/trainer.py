@@ -1892,7 +1892,7 @@ class CryptoModelTrainer:
                 )
                 continue
             try:
-                dl_model = model_cls.load(str(model_dir))
+                dl_model = model_cls.load(str(model_dir))  # type: ignore[attr-defined]
                 # Build sequences from val_cal features
                 features = val_cal_calibrate_df[pruned_features].values.astype(
                     np.float32,
