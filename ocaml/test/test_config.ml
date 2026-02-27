@@ -1,0 +1,127 @@
+(** Tests for TOML config loader. *)
+
+open! Core
+
+(* ── Parse valid TOML ──────────────────────── *)
+
+let test_parse_valid_toml () =
+  let path = "/tmp/sibyl_dx_test_config.toml" in
+  Out_channel.write_all path ~data:{|
+# Test config
+[exchange]
+paper_mode = true
+testnet = false
+
+[risk]
+max_abs_delta = 50.0
+initial_balance_cents = 500000
+
+[strategy]
+name = "delta_hedge"
+
+[delta_hedge]
+hedge_tolerance = 1.0
+hedge_instrument = "ETH-PERPETUAL"
+max_hedge_lots = 5
+rebalance_interval_s = 30.0
+
+[general]
+instruments = ["BTC-PERPETUAL", "BTC-28MAR26-100000-C"]
+checkpoint_path = "/tmp/test_ckpt.json"
+log_level = "debug"
+rate = 0.04
+|};
+  (* Clear env vars that would override *)
+  let config = Sibyl_config.Config.load path in
+  Alcotest.(check bool) "paper" true config.exchange.paper_mode;
+  Alcotest.(check (float 0.01)) "delta limit" 50.0 config.risk.max_abs_delta;
+  Alcotest.(check int) "balance" 500000 config.risk.initial_balance_cents;
+  Alcotest.(check string) "strategy" "delta_hedge" config.strategy.name;
+  Alcotest.(check string) "checkpoint" "/tmp/test_ckpt.json" config.checkpoint_path;
+  Alcotest.(check string) "log level" "debug" config.log_level;
+  Alcotest.(check (float 0.001)) "rate" 0.04 config.rate;
+  match config.strategy.delta_hedge with
+  | Some dh ->
+    Alcotest.(check (float 0.01)) "tolerance" 1.0 dh.hedge_tolerance;
+    Alcotest.(check string) "hedge inst" "ETH-PERPETUAL" dh.hedge_instrument;
+    Alcotest.(check int) "max lots" 5 dh.max_hedge_lots;
+    Alcotest.(check (float 0.01)) "interval" 30.0 dh.rebalance_interval_s
+  | None -> Alcotest.fail "expected delta_hedge config"
+
+(* ── Missing file → defaults ───────────────── *)
+
+let test_missing_file_defaults () =
+  let config = Sibyl_config.Config.load "/tmp/nonexistent_config_99999.toml" in
+  let default = Sibyl_config.Schema.default in
+  Alcotest.(check string) "strategy" default.strategy.name config.strategy.name;
+  Alcotest.(check (float 0.01)) "delta" default.risk.max_abs_delta config.risk.max_abs_delta;
+  Alcotest.(check int) "balance" default.risk.initial_balance_cents config.risk.initial_balance_cents
+
+(* ── Instruments list ──────────────────────── *)
+
+let test_instruments_list () =
+  let path = "/tmp/sibyl_dx_test_inst.toml" in
+  Out_channel.write_all path ~data:{|
+[general]
+instruments = ["BTC-PERPETUAL", "ETH-PERPETUAL", "BTC-28MAR26-100000-C"]
+|};
+  let config = Sibyl_config.Config.load path in
+  Alcotest.(check int) "3 instruments" 3 (List.length config.instruments);
+  Alcotest.(check string) "first" "BTC-PERPETUAL" (List.nth_exn config.instruments 0);
+  Alcotest.(check string) "second" "ETH-PERPETUAL" (List.nth_exn config.instruments 1)
+
+(* ── Invalid TOML → defaults (graceful) ────── *)
+
+let test_invalid_toml () =
+  let path = "/tmp/sibyl_dx_test_bad.toml" in
+  Out_channel.write_all path ~data:{|
+this is not valid toml at all !!!
+[[[nested]]]
+garbage = {{{
+|};
+  (* Should not crash — gracefully returns defaults *)
+  let config = Sibyl_config.Config.load path in
+  Alcotest.(check string) "fallback strategy" "delta_hedge" config.strategy.name
+
+(* ── Log path ──────────────────────────────── *)
+
+let test_log_path () =
+  let path = "/tmp/sibyl_dx_test_logpath.toml" in
+  Out_channel.write_all path ~data:{|
+[general]
+log_path = "/tmp/test.jsonl"
+|};
+  let config = Sibyl_config.Config.load path in
+  match config.log_path with
+  | Some p -> Alcotest.(check string) "log path" "/tmp/test.jsonl" p
+  | None -> Alcotest.fail "expected log_path"
+
+(* ── Default delta_hedge always present ────── *)
+
+let test_default_has_delta_hedge () =
+  let config = Sibyl_config.Config.load "/tmp/nonexistent.toml" in
+  match config.strategy.delta_hedge with
+  | Some dh ->
+    Alcotest.(check (float 0.01)) "default tolerance"
+      Sibyl_config.Schema.default_delta_hedge.hedge_tolerance
+      dh.hedge_tolerance
+  | None -> Alcotest.fail "default should have delta_hedge"
+
+(* ── Runner ─────────────────────────────────── *)
+
+let () =
+  Alcotest.run
+    "config"
+    [ ( "parsing"
+      , [ Alcotest.test_case "valid_toml" `Quick test_parse_valid_toml
+        ; Alcotest.test_case "invalid_toml" `Quick test_invalid_toml
+        ] )
+    ; ( "defaults"
+      , [ Alcotest.test_case "missing_file" `Quick test_missing_file_defaults
+        ; Alcotest.test_case "default_delta_hedge" `Quick test_default_has_delta_hedge
+        ] )
+    ; ( "features"
+      , [ Alcotest.test_case "instruments" `Quick test_instruments_list
+        ; Alcotest.test_case "log_path" `Quick test_log_path
+        ] )
+    ]

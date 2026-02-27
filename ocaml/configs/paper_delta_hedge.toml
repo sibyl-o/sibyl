@@ -1,0 +1,31 @@
+# Sibyl-DX Paper Delta Hedge Configuration
+#
+# Usage: sibyl-dx paper -config configs/paper_delta_hedge.toml
+
+[general]
+instruments = ["BTC-PERPETUAL", "BTC-28MAR26-100000-C"]
+checkpoint_path = "data/dx_paper_checkpoint.json"
+log_level = "info"
+log_path = "data/dx_paper.jsonl"
+rate = 0.05
+
+[exchange]
+paper_mode = true
+testnet = true
+# api_key and api_secret read from DERIBIT_CLIENT_ID / DERIBIT_CLIENT_SECRET env vars
+
+[risk]
+max_abs_delta = 100.0
+max_abs_gamma = 50.0
+max_abs_vega = 10000.0
+max_concentration = 0.30
+initial_balance_cents = 1000000
+
+[strategy]
+name = "delta_hedge"
+
+[delta_hedge]
+hedge_tolerance = 0.5
+hedge_instrument = "BTC-PERPETUAL"
+rebalance_interval_s = 10.0
+max_hedge_lots = 10
