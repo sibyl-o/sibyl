@@ -1,14 +1,14 @@
 # Tests
 
-Test suite for Sibyl. 280 unit test files + 8 integration test files, covering 6983 unit tests and 50 integration tests.
+Test suite for Sibyl. 280 unit test files + 12 integration test files, covering 6983 unit tests and 78 integration tests.
 
 ## Stats
 
 ```
   6983 Unit Tests       ████████████████████████████████████████  99%
-    50 Integration      █░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   1%
+    78 Integration      █░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   1%
   ─────────────────────────────────────────────────────────────────
-  7033 Total Tests       280 unit files, 8 integration files
+  7061 Total Tests       280 unit files, 12 integration files
                          All passing, 0 ruff errors
 ```
 
@@ -17,13 +17,17 @@ Test suite for Sibyl. 280 unit test files + 8 integration test files, covering 6
 ```
   tests/
   ├── integration/                    Require external services (opt-in)
-  │   ├── conftest.py                 DB + crypto data fixtures
+  │   ├── conftest.py                 DB + crypto data + shared factories
+  │   ├── test_config_wiring.py       TOML → create_live_trader() assembly
   │   ├── test_crypto_trainer.py      Crypto trainer with real parquet
+  │   ├── test_execution_monitoring.py  Executor → TCA → PnL → DataQuality
   │   ├── test_futures.py             NFL futures model E2E
   │   ├── test_nfl_features.py        NFL feature extraction from DB
   │   ├── test_nfl_pipeline.py        Full NFL prediction pipeline
   │   ├── test_paper_trading.py       Paper trading async loop
+  │   ├── test_risk_cascade.py        6-layer risk hierarchy wired stack
   │   ├── test_schema.py              DB schema validation
+  │   ├── test_settlement_loop.py     SettlementBus → online learning loop
   │   ├── test_temporal_safety.py     Temporal leakage checks
   │   └── test_training.py            NFL training pipeline
   │
@@ -120,6 +124,10 @@ Integration tests require external services and are opt-in:
 | `test_futures.py` | PostgreSQL devdb01 |
 | `test_crypto_trainer.py` | Parquet data in `data/crypto/` |
 | `test_paper_trading.py` | No external deps (async loop test) |
+| `test_settlement_loop.py` | No external deps (in-process pub/sub) |
+| `test_config_wiring.py` | No external deps (TOML config parsing) |
+| `test_risk_cascade.py` | No external deps (risk hierarchy wiring) |
+| `test_execution_monitoring.py` | No external deps (PaperClient + parquet) |
 
 ### Integration Fixtures (`integration/conftest.py`)
 
@@ -131,9 +139,16 @@ def db():
 @pytest.fixture(scope="session")
 def crypto_data_dir():
     """Path to crypto parquet data. Skips if missing."""
+
+# Shared factories (not fixtures — called directly in tests)
+make_settlement_event()    # SettlementEvent with sensible defaults
+make_paper_client()        # PaperMarketClient with registered contracts
+make_signal()              # Signal with sensible defaults
+make_ohlcv()               # Synthetic BTC OHLCV DataFrame
 ```
 
-Both fixtures skip gracefully when their dependencies are unavailable.
+Both session fixtures skip gracefully when their dependencies are unavailable.
+The factory functions require no external services and are used across all 4 new test files.
 
 ## Test Organization Conventions
 
