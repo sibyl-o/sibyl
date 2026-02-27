@@ -7,9 +7,9 @@ OCaml arm of the Sibyl prediction market system, focused on low-latency derivati
 ```
 Python Sibyl (ML + domains)          OCaml Sibyl-DX (pricing + hedging)
   6 domain plugins                     Black-Scholes / Greeks
-  XGBoost / ensemble models            Delta hedge strategy
+  XGBoost / ensemble models            Delta hedge + vol arb strategies
   Risk hierarchy (6 layers)            Position limits (4 layers)
-  15+ trading strategies               Vol arb + delta hedge strategies
+  15+ trading strategies               Strategy dispatch + A-C slicing
            │                                    │
            └──── /tmp/sibyl-dx/ ────────────────┘
                  ├── positions.json   (OCaml writes, Python reads)
@@ -22,16 +22,16 @@ Python Sibyl (ML + domains)          OCaml Sibyl-DX (pricing + hedging)
 
 | Library | Purpose | LOC |
 |---------|---------|-----|
-| `contract` | Instrument types, Greeks, orderbook, order/fill/position records | 293 |
-| `pricing` | Black-Scholes, implied vol, normal CDF, vol surface (SVI + Nelder-Mead fitter) | 405 |
+| `contract` | Instrument types, Greeks, orderbook, order/fill/position records | 470 |
+| `pricing` | Black-Scholes, implied vol, normal CDF, vol surface (SVI + Nelder-Mead fitter) | 420 |
 | `exchange` | EXCHANGE functor interface, Deribit (REST+WS+auth), Paper, CME/IBKR stubs | 1,166 |
-| `trading` | Async trader loop (functor), delta hedge, vol arb, Almgren-Chriss scheduler, portfolio, checkpoint, logging | 1,420 |
+| `trading` | Async trader loop (functor), strategy dispatch, delta hedge, vol arb, Almgren-Chriss scheduler+slicing, portfolio, checkpoint, logging | 1,549 |
 | `risk` | Kill switch (auto-triggers + checkpoint), Greeks limits, position limits (4-layer), VPIN estimator, margin | 838 |
 | `config` | TOML parser, config schema (exchange, risk, strategy, VPIN, execution) | 539 |
 | `ipc` | File-based bridge (atomic JSON: positions, signals, halt, heartbeat) | 200 |
-| **Total lib** | | **4,861** |
-| `bin/main.ml` | CLI: `paper` (live trading), `status` (checkpoint viewer) | 488 |
-| **Tests** | 24 test files, 244 tests (Alcotest) | 4,367 |
+| **Total lib** | | **5,182** |
+| `bin/main.ml` | CLI: `paper` (live trading), `status` (checkpoint viewer) | 473 |
+| **Tests** | 24 test files, 250 tests (Alcotest) | 4,590 |
 
 ## Python Parity Tracker
 
@@ -46,8 +46,8 @@ What has been ported from Python Sibyl, what hasn't, and what's OCaml-native.
 | `risk/kill_switch.py` (349 LOC) | `risk/kill_switch.ml` (260 LOC) | Daily loss, drawdown, consecutive errors, checkpoint/restore |
 | `risk/position_limits.py` | `risk/position_limits.ml` | Adapted: notional-based (not contract count), underlying grouping |
 | `config/` loader + schema | `config/config.ml` + `schema.ml` | Flat TOML parser, env var overrides |
-| `execution/live_trader.py` loop | `trading/trader.ml` | Functor-based, exchange-parameterized, strategy-aware cycle |
-| `trading/` strategies (concept) | `trading/delta_hedge.ml`, `vol_arb.ml` | Delta hedge + vol arb (SVI surface fitting) |
+| `execution/live_trader.py` loop | `trading/trader.ml` | Functor-based, exchange-parameterized, strategy dispatch + A-C slicing |
+| `trading/` strategies (concept) | `trading/delta_hedge.ml`, `vol_arb.ml` | Delta hedge + vol arb with `create_strategy` adapters |
 | `risk/vpin_gate.py` (222 LOC) | `risk/vpin.ml` (210 LOC) | VPIN estimator with tick/BVC classification |
 | `execution/almgren_chriss.py` (287 LOC) | `trading/almgren_chriss.ml` (121 LOC) | Optimal execution scheduler (sinh formula) |
 
@@ -94,7 +94,7 @@ opam install . --deps-only --with-test
 eval $(opam env)
 dune build
 
-# Test (244 tests)
+# Test (250 tests)
 dune test
 
 # Run paper trading
@@ -114,6 +114,7 @@ dune exec bin/main.exe -- status --checkpoint /tmp/sibyl-dx-checkpoint.json
 | 3 | `defe8a0` | Trading loop: delta hedge strategy, checkpoint, structured logging, trader tests (141 tests) |
 | 4 | `321b15c` | Safety: kill switch auto-triggers, IPC bridge, position limits (204 tests) |
 | 5 | `ba8bdaa` | Strategy+risk+execution: vol arb (SVI fitter), VPIN gate, Almgren-Chriss scheduler (244 tests) |
+| 6 | `996f25c` | Strategy refactor: closure record, runtime dispatch, batch OB, Almgren-Chriss execution slicing (250 tests) |
 
 ## Dependencies
 
@@ -135,12 +136,13 @@ OCaml 5.1+, Jane Street Core/Async, Dune 3.0.
 ocaml/
 ├── bin/main.ml                    # CLI entry point
 ├── configs/
-│   └── paper_delta_hedge.toml     # Paper trading config
+│   ├── paper_delta_hedge.toml     # Delta hedge paper config
+│   └── paper_vol_arb.toml        # Vol arb paper config
 ├── lib/
 │   ├── contract/                  # Instrument types, Greeks
 │   ├── pricing/                   # Black-Scholes, vol surface
 │   ├── exchange/                  # EXCHANGE interface, Deribit, Paper
-│   ├── trading/                   # Trader loop, delta hedge, vol arb, A-C scheduler
+│   ├── trading/                   # Trader loop, strategy dispatch, delta hedge, vol arb, A-C slicing
 │   ├── risk/                      # Kill switch, position limits, VPIN, Greeks risk
 │   ├── config/                    # TOML loader, schema
 │   └── ipc/                       # Cross-system bridge
