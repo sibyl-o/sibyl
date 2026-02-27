@@ -34,7 +34,8 @@
   test_margin_cache
   test_backtest_exchange
   test_backtest_engine
-  test_backtest_cli)
+  test_backtest_cli
+  test_liquidity_gate)
  (libraries
   alcotest
   core
