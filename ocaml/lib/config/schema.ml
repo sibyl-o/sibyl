@@ -138,6 +138,9 @@ type t =
   ; propagator : propagator_config option
   ; feed_metrics : feed_metrics_config option
   ; pin_model : pin_model_config option
+  ; stale_order_threshold_s : float  (** Order staleness threshold (default 30.0) *)
+  ; margin_cache_ttl_s : float       (** Margin cache TTL seconds (default 5.0) *)
+  ; flatten_on_shutdown : bool       (** Flatten all positions on shutdown (default true) *)
   }
 [@@deriving sexp]
 
@@ -239,4 +242,7 @@ let default =
   ; propagator = None
   ; feed_metrics = None
   ; pin_model = None
+  ; stale_order_threshold_s = 30.0
+  ; margin_cache_ttl_s = 5.0
+  ; flatten_on_shutdown = true
   }

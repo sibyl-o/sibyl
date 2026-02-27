@@ -438,6 +438,21 @@ let paper_command =
                 | "vwap" -> Some (Sibyl_trading.Trader.VWAP_uniform ec.n_steps)
                 | _ -> Some Sibyl_trading.Trader.AC)
            in
+           (* Order tracker *)
+           let order_tracker =
+             Sibyl_trading.Order_tracker.create
+               ~config:{ stale_threshold_s = config.stale_order_threshold_s
+                       ; max_tracked = 500 } ()
+           in
+           (* Slippage tracker *)
+           let slippage = Sibyl_trading.Slippage.create () in
+           (* Margin cache *)
+           let initial_balance = paper_conn.balance in
+           let margin_cache =
+             Sibyl_trading.Margin_cache.create
+               ~initial_balance
+               ~ttl_s:config.margin_cache_ttl_s ()
+           in
            (* Create trader *)
            let module PaperTrader = Sibyl_trading.Trader.Make(Sibyl_exchange.Paper) in
            let trader_state = PaperTrader.create_state paper_conn in
@@ -500,7 +515,10 @@ let paper_command =
                  ~positions ~balance
                  ~cycle_count:trader_state.cycle_count
                  ~total_orders:trader_state.total_orders
-                 ~kill_switch_state:ks_snapshot ()
+                 ~kill_switch_state:ks_snapshot
+                 ~order_tracker_state:(Sibyl_trading.Order_tracker.snapshot order_tracker)
+                 ~slippage_state:(Sibyl_trading.Slippage.snapshot slippage)
+                 ()
              in
              (match Sibyl_trading.Checkpoint.save ckpt ~path:checkpoint_path with
               | Ok () ->
@@ -519,7 +537,14 @@ let paper_command =
                ~instruments ~strategy ~kill_switch ~risk_limits
                ~interval ~on_cycle ~on_checkpoint ~bridge
                ~position_limits ?vpin ?execution_config
-               ?kyle_lambda ?propagator ?feed_metrics ?exec_algorithm ()
+               ?kyle_lambda ?propagator ?feed_metrics ?exec_algorithm
+               ~slippage ~order_tracker ~margin_cache ()
+           in
+           (* Flatten positions on shutdown if configured *)
+           let%bind () =
+             if config.flatten_on_shutdown then
+               PaperTrader.flatten_positions trader_state ~kill_switch
+             else return ()
            in
            (* Cleanup *)
            Sibyl_trading.Log.close logger;

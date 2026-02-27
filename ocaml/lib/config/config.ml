@@ -516,6 +516,22 @@ let load (path : string) : Schema.t =
     | Some s -> (try Float.of_string s with _ -> default.rate)
     | None -> default.rate
   in
+  let stale_order_threshold_s =
+    match find ~section:"general" ~key:"stale_order_threshold_s" with
+    | Some s -> (try Float.of_string s with _ -> default.stale_order_threshold_s)
+    | None -> default.stale_order_threshold_s
+  in
+  let margin_cache_ttl_s =
+    match find ~section:"general" ~key:"margin_cache_ttl_s" with
+    | Some s -> (try Float.of_string s with _ -> default.margin_cache_ttl_s)
+    | None -> default.margin_cache_ttl_s
+  in
+  let flatten_on_shutdown =
+    match find ~section:"general" ~key:"flatten_on_shutdown" with
+    | Some "false" -> false
+    | Some "true" -> true
+    | _ -> default.flatten_on_shutdown
+  in
   { exchange =
       { exchange = default.exchange.exchange
       ; paper_mode
@@ -556,6 +572,9 @@ let load (path : string) : Schema.t =
   ; propagator
   ; feed_metrics
   ; pin_model
+  ; stale_order_threshold_s
+  ; margin_cache_ttl_s
+  ; flatten_on_shutdown
   }
 
 let default = Schema.default

@@ -174,6 +174,7 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
     ?(exec_algorithm : exec_algorithm option)
     ?(slippage : Slippage.t option)
     ?(order_tracker : Order_tracker.t option)
+    ?(margin_cache : Margin_cache.t option)
     ()
     =
     (* Propagator is threaded through for future impact-aware slicing *)
@@ -186,6 +187,16 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
          (* Stale orders detected — in production, would attempt E.cancel_order *)
          ())
      | None -> ());
+    (* Refresh margin cache once per cycle *)
+    let%bind () = match margin_cache with
+      | Some mc when Margin_cache.is_stale mc ->
+        let%bind bal_res = E.get_balance state.conn in
+        (match bal_res with
+         | Ok bal -> Margin_cache.refresh mc bal
+         | Error _ -> ());
+        return ()
+      | _ -> return ()
+    in
     (* IPC: check halt sentinel from other system *)
     (match bridge with
      | Some b ->
@@ -296,15 +307,26 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
               | Some plc ->
                 let%bind pos_res = E.get_positions state.conn in
                 let positions = match pos_res with Ok p -> p | Error _ -> [] in
-                let%bind bal_res = E.get_balance state.conn in
-                let equity = match bal_res with
-                  | Ok b -> b.total_equity_cents | Error _ -> 0 in
-                let avail_margin =
-                  match get_margin with
-                  | Some f -> f ()
+                let%bind equity, avail_margin =
+                  match margin_cache with
+                  | Some mc ->
+                    let bal = Margin_cache.get mc in
+                    let avail = match get_margin with
+                      | Some f -> f ()
+                      | None -> bal.available_cents
+                    in
+                    return (bal.total_equity_cents, avail)
                   | None ->
-                    (match bal_res with
-                     | Ok b -> b.available_cents | Error _ -> 0)
+                    let%bind bal_res = E.get_balance state.conn in
+                    let equity = match bal_res with
+                      | Ok b -> b.total_equity_cents | Error _ -> 0 in
+                    let avail = match get_margin with
+                      | Some f -> f ()
+                      | None ->
+                        (match bal_res with
+                         | Ok b -> b.available_cents | Error _ -> 0)
+                    in
+                    return (equity, avail)
                 in
                 let order : order =
                   { id = ""; instrument = sig_.instrument; side = sig_.side
@@ -439,6 +461,7 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
     ?(exec_algorithm : exec_algorithm option)
     ?(slippage : Slippage.t option)
     ?(order_tracker : Order_tracker.t option)
+    ?(margin_cache : Margin_cache.t option)
     ()
     =
     Deferred.repeat_until_finished () (fun () ->
@@ -449,7 +472,7 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
           run_strategy_cycle state ~instruments ~strategy ~kill_switch ~risk_limits
             ?bridge ?position_limits ?get_margin ?vpin ?execution_config
             ?kyle_lambda ?propagator ?feed_metrics ?exec_algorithm ?slippage
-            ?order_tracker ()
+            ?order_tracker ?margin_cache ()
         in
         let%bind () = on_cycle result in
         let%bind () = on_checkpoint () in
@@ -513,4 +536,37 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
   (** Clear all pending slices (for emergency stop). *)
   let clear_pending_slices state =
     state.pending_slices <- []
+
+  (** Flatten all positions by generating closing orders.
+      Called during graceful shutdown. *)
+  let flatten_positions state ~kill_switch =
+    let%bind pos_result = E.get_positions state.conn in
+    match pos_result with
+    | Error _e ->
+      return ()
+    | Ok positions ->
+      let%bind () =
+        Deferred.List.iter ~how:`Sequential positions ~f:(fun (pos : position) ->
+          if pos.quantity = 0 then return ()
+          else
+            let close_side = if pos.quantity > 0 then Sell else Buy in
+            let close_qty = Int.abs pos.quantity in
+            let sig_ : Strategy_intf.signal =
+              { instrument = pos.instrument
+              ; side = close_side
+              ; price_cents = pos.avg_price_cents
+              ; quantity = close_qty
+              ; reason = "flatten: graceful shutdown"
+              }
+            in
+            let%bind result = execute_signal state sig_ in
+            (match result with
+             | Ok _filled ->
+               Sibyl_risk.Kill_switch.record_success kill_switch
+             | Error _e ->
+               ignore (Sibyl_risk.Kill_switch.record_error kill_switch
+                 : Sibyl_risk.Kill_switch.event option));
+            return ())
+      in
+      return ()
 end

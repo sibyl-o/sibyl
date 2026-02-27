@@ -30,7 +30,8 @@
   test_pin_model
   test_ws_resilience
   test_execution_quality
-  test_order_tracker)
+  test_order_tracker
+  test_margin_cache)
  (libraries
   alcotest
   core
