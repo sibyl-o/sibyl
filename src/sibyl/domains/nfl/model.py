@@ -68,6 +68,7 @@ class NFLPredictionModel(PredictionModel):
         self._beta_cal: Any = None
         self._venn_abers: Any = None
         self._ensemble_win_prob: list[Any] = []
+        self._bayesian_expert: Any = None
         self.calibration_tracker: BayesianCalibrationTracker | None = None
 
     def set_week(self, season: int, week: int) -> None:
@@ -154,6 +155,16 @@ class NFLPredictionModel(PredictionModel):
             if len(self._ensemble_win_prob) >= 2:
                 logger.info("Ensemble loaded: %d win_prob models", len(self._ensemble_win_prob))
 
+            # Load Bayesian expert if available
+            bayesian_dir = model_path / "bayesian"
+            if (bayesian_dir / "posterior.json").exists():
+                try:
+                    from sibyl.domains.nfl.bayesian_expert import NFLBayesianExpert
+                    self._bayesian_expert = NFLBayesianExpert.load(bayesian_dir)
+                    logger.info("NFL Bayesian expert loaded from %s", bayesian_dir)
+                except Exception:
+                    logger.warning("Failed to load NFL Bayesian expert", exc_info=True)
+
             self._loaded = True
             logger.info(
                 "Loaded NFL models from %s (%d features, spread_std=%.1f, total_std=%.1f)",
@@ -173,6 +184,7 @@ class NFLPredictionModel(PredictionModel):
         self._beta_cal = None
         self._venn_abers = None
         self._ensemble_win_prob = []
+        self._bayesian_expert = None
         self._loaded = False
 
     def predict(self, contract_id: str, metadata: ContractMetadata, **context: Any) -> float:
@@ -228,6 +240,20 @@ class NFLPredictionModel(PredictionModel):
             if self._beta_cal is not None:
                 home_win_prob = self._beta_cal.transform(home_win_prob)
 
+            # Blend with Bayesian expert if available (60/40 XGBoost/Bayesian)
+            bayesian_prob = None
+            if self._bayesian_expert is not None and self._bayesian_expert.is_fitted:
+                try:
+                    bay_features = dict(features)
+                    bay_features["_home_team"] = home_team
+                    bay_features["_away_team"] = away_team
+                    bayesian_prob = self._bayesian_expert.predict_single(
+                        bay_features, self._bayesian_expert.feature_names,
+                    )
+                    home_win_prob = 0.6 * home_win_prob + 0.4 * bayesian_prob
+                except Exception:
+                    logger.warning("NFL Bayesian prediction failed", exc_info=True)
+
             # Convert to contract probability
             prob = self._contract_probability(
                 metadata.contract_type, metadata,
@@ -262,6 +288,8 @@ class NFLPredictionModel(PredictionModel):
             if ensemble_std is not None:
                 result["ensemble_std"] = round(ensemble_std, 6)
                 result["ensemble_uncertainty"] = round(ensemble_std, 6)
+            if bayesian_prob is not None:
+                result["bayesian_prob"] = round(bayesian_prob, 6)
             return result
 
         except Exception:
