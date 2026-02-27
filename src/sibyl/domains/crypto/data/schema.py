@@ -112,6 +112,8 @@ class OptionSummary:
     underlying_price: float
     delta: float | None  # Greek from Deribit
     gamma: float | None  # Greek from Deribit
+    vega: float | None   # Greek from Deribit
+    theta: float | None  # Greek from Deribit
 
 
 @dataclass(frozen=True, slots=True)

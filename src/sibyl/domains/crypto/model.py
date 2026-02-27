@@ -944,6 +944,9 @@ class CryptoPredictionModel(PredictionModel):
                 cross_asset_iv=context.get("cross_asset_iv"),
                 coinmetrics_data=context.get("coinmetrics_data"),
                 exchange_flow_data=context.get("exchange_flow_data"),
+                defi_data=context.get("defi_data"),
+                onchain_data=context.get("onchain_data"),
+                social_sentiment=context.get("social_sentiment"),
             )
 
         # NeuralRegime inference (inject into features dict, NOT into XGBoost)
@@ -968,8 +971,11 @@ class CryptoPredictionModel(PredictionModel):
         xgb_cols = self._xgb_feature_names or self._feature_names
         X = np.array([[features.get(f, float("nan")) for f in xgb_cols]])
 
-        # Skip if too many NaNs (insufficient data)
-        if np.isnan(X).sum() > len(xgb_cols) // 2:
+        # Skip if too many NaNs (insufficient price data).
+        # Threshold is 75% — supplementary features (macro, options, DeFi,
+        # on-chain, social) are NaN when data sources are absent, which is
+        # expected. XGBoost handles NaN natively via learned split directions.
+        if np.isnan(X).sum() > len(xgb_cols) * 3 // 4:
             return None
 
         # Replace inf with NaN — XGBoost handles NaN natively via

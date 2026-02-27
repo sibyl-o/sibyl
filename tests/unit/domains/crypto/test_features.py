@@ -66,7 +66,7 @@ class TestExtract:
         assert set(features.keys()) == set(expected_names)
 
     def test_feature_count(self, extractor):
-        assert len(extractor.feature_names()) == 129
+        assert len(extractor.feature_names()) == 143
 
     def test_insufficient_data_returns_nan(self, extractor):
         prices = _make_prices(1)
@@ -863,6 +863,18 @@ class TestBackwardCompat:
             "llm_news_sentiment", "llm_news_confidence", "llm_event_count",
             "llm_regime_risk_on", "llm_regime_risk_off",
             "llm_regime_regulatory_fear", "llm_regime_neutral",
+            # Phase 1: Fed Funds Rate
+            "fed_funds_rate", "fed_funds_rate_change_60d",
+            # Phase 1: Options Vega/Theta
+            "net_vega", "atm_theta_avg",
+            # Phase 1: DeFi Liquidity
+            "stablecoin_supply_change_7d", "stablecoin_supply_zscore_30d",
+            "eth_tvl_change_7d", "stablecoin_tvl_ratio",
+            # Phase 1: OnChain Mempool/HashRate
+            "hash_rate_change_30d", "mempool_size_zscore_7d", "tx_count_change_7d",
+            # Phase 1: Social Sentiment
+            "reddit_engagement_ratio", "social_volume_change_pct",
+            "social_sentiment_composite",
         }
         assert supplementary == expected_supplementary
 
@@ -1098,3 +1110,240 @@ class TestFrequencyAwareExtraction:
         """Unrecognized interval should default to 1 bar per day."""
         ext = CryptoFeatureExtractor(interval="15m")
         assert ext._bpd == 1
+
+
+# --- Phase 1 "Free Money" feature tests ---
+
+
+class TestFedFundsFeatures:
+    """Fed funds rate features from FRED DFF series."""
+
+    def test_fed_funds_rate_level(self, extractor):
+        prices = _make_prices(100)
+        meta = _make_meta()
+        as_of = datetime(2024, 4, 1, tzinfo=UTC)
+        # Create mock macro data with DFF
+        dates = [datetime(2024, 1, 1, tzinfo=UTC) + timedelta(days=i) for i in range(100)]
+        dff_df = pd.DataFrame({
+            "timestamp": pd.to_datetime(dates, utc=True),
+            "value": [5.33] * 100,  # Constant fed funds rate
+        })
+        features = extractor.extract(prices, meta, as_of, macro={"DFF": dff_df})
+        assert features["fed_funds_rate"] == pytest.approx(5.33)
+
+    def test_fed_funds_rate_change(self, extractor):
+        prices = _make_prices(100)
+        meta = _make_meta()
+        as_of = datetime(2024, 4, 1, tzinfo=UTC)
+        dates = [datetime(2024, 1, 1, tzinfo=UTC) + timedelta(days=i) for i in range(100)]
+        # Rate goes from 4.5 to 5.5 over 100 days
+        values = [4.5 + i * 0.01 for i in range(100)]
+        dff_df = pd.DataFrame({
+            "timestamp": pd.to_datetime(dates, utc=True),
+            "value": values,
+        })
+        features = extractor.extract(prices, meta, as_of, macro={"DFF": dff_df})
+        assert not math.isnan(features["fed_funds_rate_change_60d"])
+        # Change over 60 business days should be about 0.60
+        assert features["fed_funds_rate_change_60d"] == pytest.approx(0.60, abs=0.05)
+
+    def test_fed_funds_nan_without_macro(self, extractor):
+        prices = _make_prices(100)
+        meta = _make_meta()
+        as_of = datetime(2024, 4, 1, tzinfo=UTC)
+        features = extractor.extract(prices, meta, as_of)
+        assert math.isnan(features["fed_funds_rate"])
+        assert math.isnan(features["fed_funds_rate_change_60d"])
+
+
+class TestOptionsVegaThetaFeatures:
+    """Options vega/theta features from Deribit chain data."""
+
+    def test_net_vega_from_chain(self, extractor):
+        prices = _make_prices(100)
+        meta = _make_meta()
+        as_of = datetime(2024, 4, 1, tzinfo=UTC)
+        chain_df = pd.DataFrame({
+            "timestamp": [pd.Timestamp(as_of)],
+            "net_vega": [150.5],
+            "atm_theta_avg": [-0.025],
+            "total_oi": [50000.0],
+            "max_pain_strike": [50000.0],
+            "net_gamma": [0.01],
+            "put_call_oi_ratio": [0.8],
+        })
+        features = extractor.extract(prices, meta, as_of, options_chain=chain_df)
+        assert features["net_vega"] == pytest.approx(150.5)
+
+    def test_atm_theta_from_chain(self, extractor):
+        prices = _make_prices(100)
+        meta = _make_meta()
+        as_of = datetime(2024, 4, 1, tzinfo=UTC)
+        chain_df = pd.DataFrame({
+            "timestamp": [pd.Timestamp(as_of)],
+            "net_vega": [100.0],
+            "atm_theta_avg": [-0.03],
+            "total_oi": [50000.0],
+            "max_pain_strike": [50000.0],
+            "net_gamma": [0.01],
+            "put_call_oi_ratio": [0.8],
+        })
+        features = extractor.extract(prices, meta, as_of, options_chain=chain_df)
+        assert features["atm_theta_avg"] == pytest.approx(-0.03)
+
+    def test_nan_without_chain(self, extractor):
+        prices = _make_prices(100)
+        meta = _make_meta()
+        as_of = datetime(2024, 4, 1, tzinfo=UTC)
+        features = extractor.extract(prices, meta, as_of)
+        assert math.isnan(features["net_vega"])
+        assert math.isnan(features["atm_theta_avg"])
+
+    def test_nan_with_empty_chain(self, extractor):
+        prices = _make_prices(100)
+        meta = _make_meta()
+        as_of = datetime(2024, 4, 1, tzinfo=UTC)
+        features = extractor.extract(prices, meta, as_of, options_chain=pd.DataFrame())
+        assert math.isnan(features["net_vega"])
+        assert math.isnan(features["atm_theta_avg"])
+
+
+class TestDeFiFeatures:
+    """DeFi liquidity features from DeFi Llama data."""
+
+    def _make_defi_data(self) -> dict[str, pd.DataFrame]:
+        dates = [datetime(2024, 1, 1, tzinfo=UTC) + timedelta(days=i) for i in range(100)]
+        supply_df = pd.DataFrame({
+            "timestamp": pd.to_datetime(dates, utc=True),
+            "total_supply_usd": [1e11 + i * 1e8 for i in range(100)],
+        })
+        tvl_df = pd.DataFrame({
+            "timestamp": pd.to_datetime(dates, utc=True),
+            "tvl_usd": [5e10 + i * 5e7 for i in range(100)],
+        })
+        return {"stablecoin_supply": supply_df, "tvl": tvl_df}
+
+    def test_all_four_features(self, extractor):
+        prices = _make_prices(100)
+        meta = _make_meta()
+        as_of = datetime(2024, 4, 1, tzinfo=UTC)
+        defi = self._make_defi_data()
+        features = extractor.extract(prices, meta, as_of, defi_data=defi)
+        assert not math.isnan(features["stablecoin_supply_change_7d"])
+        assert not math.isnan(features["stablecoin_supply_zscore_30d"])
+        assert not math.isnan(features["eth_tvl_change_7d"])
+        assert not math.isnan(features["stablecoin_tvl_ratio"])
+
+    def test_nan_without_data(self, extractor):
+        prices = _make_prices(100)
+        meta = _make_meta()
+        as_of = datetime(2024, 4, 1, tzinfo=UTC)
+        features = extractor.extract(prices, meta, as_of)
+        assert math.isnan(features["stablecoin_supply_change_7d"])
+        assert math.isnan(features["stablecoin_tvl_ratio"])
+
+    def test_supply_change_positive(self, extractor):
+        prices = _make_prices(100)
+        meta = _make_meta()
+        as_of = datetime(2024, 4, 1, tzinfo=UTC)
+        defi = self._make_defi_data()
+        features = extractor.extract(prices, meta, as_of, defi_data=defi)
+        # Supply is monotonically increasing, so 7d change should be positive
+        assert features["stablecoin_supply_change_7d"] > 0
+
+    def test_tvl_ratio_reasonable(self, extractor):
+        prices = _make_prices(100)
+        meta = _make_meta()
+        as_of = datetime(2024, 4, 1, tzinfo=UTC)
+        defi = self._make_defi_data()
+        features = extractor.extract(prices, meta, as_of, defi_data=defi)
+        # supply ~1.1e11, tvl ~5.5e10, ratio ~2.0
+        assert 1.0 < features["stablecoin_tvl_ratio"] < 3.0
+
+
+class TestOnChainFeatures:
+    """On-chain features from Blockchain.com data."""
+
+    def _make_onchain_data(self) -> dict[str, pd.DataFrame]:
+        dates = [datetime(2024, 1, 1, tzinfo=UTC) + timedelta(days=i) for i in range(100)]
+        result: dict[str, pd.DataFrame] = {}
+        for metric in ["hash-rate", "mempool-size", "n-transactions"]:
+            result[metric] = pd.DataFrame({
+                "timestamp": pd.to_datetime(dates, utc=True),
+                "value": [100.0 + i * 0.5 for i in range(100)],
+            })
+        return result
+
+    def test_all_three_features(self, extractor):
+        prices = _make_prices(100)
+        meta = _make_meta()
+        as_of = datetime(2024, 4, 1, tzinfo=UTC)
+        onchain = self._make_onchain_data()
+        features = extractor.extract(prices, meta, as_of, onchain_data=onchain)
+        assert not math.isnan(features["hash_rate_change_30d"])
+        assert not math.isnan(features["mempool_size_zscore_7d"])
+        assert not math.isnan(features["tx_count_change_7d"])
+
+    def test_nan_without_data(self, extractor):
+        prices = _make_prices(100)
+        meta = _make_meta()
+        as_of = datetime(2024, 4, 1, tzinfo=UTC)
+        features = extractor.extract(prices, meta, as_of)
+        assert math.isnan(features["hash_rate_change_30d"])
+        assert math.isnan(features["mempool_size_zscore_7d"])
+        assert math.isnan(features["tx_count_change_7d"])
+
+    def test_hash_rate_positive_growth(self, extractor):
+        prices = _make_prices(100)
+        meta = _make_meta()
+        as_of = datetime(2024, 4, 1, tzinfo=UTC)
+        onchain = self._make_onchain_data()
+        features = extractor.extract(prices, meta, as_of, onchain_data=onchain)
+        # Monotonically increasing hash rate → positive 30d change
+        assert features["hash_rate_change_30d"] > 0
+
+
+class TestSocialSentimentFeatures:
+    """Social sentiment features from CryptoCompare data."""
+
+    def test_engagement_ratio(self, extractor):
+        from types import SimpleNamespace
+
+        prices = _make_prices(100)
+        meta = _make_meta()
+        as_of = datetime(2024, 4, 1, tzinfo=UTC)
+        sentiment = SimpleNamespace(
+            reddit_subscribers=100000,
+            reddit_active_users=5000,
+            social_volume_change_pct=0.15,
+            overall_sentiment=0.6,
+        )
+        features = extractor.extract(prices, meta, as_of, social_sentiment=sentiment)
+        assert features["reddit_engagement_ratio"] == pytest.approx(0.05)
+        assert features["social_volume_change_pct"] == pytest.approx(0.15)
+        assert features["social_sentiment_composite"] == pytest.approx(0.6)
+
+    def test_nan_without_sentiment(self, extractor):
+        prices = _make_prices(100)
+        meta = _make_meta()
+        as_of = datetime(2024, 4, 1, tzinfo=UTC)
+        features = extractor.extract(prices, meta, as_of)
+        assert math.isnan(features["reddit_engagement_ratio"])
+        assert math.isnan(features["social_volume_change_pct"])
+        assert math.isnan(features["social_sentiment_composite"])
+
+    def test_zero_subscribers_gives_nan(self, extractor):
+        from types import SimpleNamespace
+
+        prices = _make_prices(100)
+        meta = _make_meta()
+        as_of = datetime(2024, 4, 1, tzinfo=UTC)
+        sentiment = SimpleNamespace(
+            reddit_subscribers=0,
+            reddit_active_users=0,
+            social_volume_change_pct=0.0,
+            overall_sentiment=0.0,
+        )
+        features = extractor.extract(prices, meta, as_of, social_sentiment=sentiment)
+        # Zero subscribers → NaN engagement ratio (division by zero guard)
+        assert math.isnan(features["reddit_engagement_ratio"])
