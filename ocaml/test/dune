@@ -50,7 +50,8 @@
   test_shutdown
   test_margin_gate
   test_partial_fill
-  test_preflight)
+  test_preflight
+  test_live_wiring)
  (libraries
   alcotest
   core
