@@ -21,6 +21,8 @@ from dataclasses import dataclass
 
 import httpx
 
+from sibyl.log_config import log_timing
+
 logger = logging.getLogger(__name__)
 
 CRYPTOCOMPARE_SOCIAL_URL = "https://min-api.cryptocompare.com/data/social/coin/latest"
@@ -91,23 +93,24 @@ class CryptoSentimentFetcher:
             logger.debug("No CryptoCompare coin ID for %s", asset)
             return SentimentSnapshot()
 
-        try:
-            params: dict[str, int] = {"coinId": coin_id}
-            headers: dict[str, str] = {}
-            if self._api_key:
-                headers["authorization"] = f"Apikey {self._api_key}"
+        with log_timing(logger, "sentiment_fetch", asset=asset):
+            try:
+                params: dict[str, int] = {"coinId": coin_id}
+                headers: dict[str, str] = {}
+                if self._api_key:
+                    headers["authorization"] = f"Apikey {self._api_key}"
 
-            with httpx.Client(timeout=self._timeout) as client:
-                resp = client.get(
-                    CRYPTOCOMPARE_SOCIAL_URL, params=params, headers=headers,
-                )
-                resp.raise_for_status()
-                data = resp.json()
+                with httpx.Client(timeout=self._timeout) as client:
+                    resp = client.get(
+                        CRYPTOCOMPARE_SOCIAL_URL, params=params, headers=headers,
+                    )
+                    resp.raise_for_status()
+                    data = resp.json()
 
-            return self._parse_response(data)
-        except Exception:
-            logger.warning("Sentiment fetch failed for %s", asset, exc_info=True)
-            return SentimentSnapshot()
+                return self._parse_response(data)
+            except Exception:
+                logger.warning("Sentiment fetch failed for %s", asset, exc_info=True)
+                return SentimentSnapshot()
 
     def _parse_response(self, data: dict) -> SentimentSnapshot:
         """Parse CryptoCompare social stats response into a SentimentSnapshot.

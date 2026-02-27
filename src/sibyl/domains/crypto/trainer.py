@@ -174,7 +174,8 @@ class CryptoModelTrainer:
         # Merge dollar bar features (training-time only, 4 extra columns).
         # These are NOT in the live extractor's feature list -- they come from
         # pre-aggregated dollar bars stored in parquet.
-        samples = self._merge_dollar_bar_features(samples, assets or ["BTC", "ETH"])
+        with log_timing(logger, "dollar_bar_merge"):
+            samples = self._merge_dollar_bar_features(samples, assets or ["BTC", "ETH"])
 
         # Temporal split
         val_start = pd.Timestamp(datetime(val_year, 1, 1, tzinfo=UTC))
@@ -259,31 +260,32 @@ class CryptoModelTrainer:
 
         # Optional: De Prado AFML sample uniqueness weighting (Ch.4)
         if use_sample_uniqueness:
-            try:
-                from sibyl.learning.sample_weights import compute_uniqueness
+            with log_timing(logger, "sample_uniqueness"):
+                try:
+                    from sibyl.learning.sample_weights import compute_uniqueness
 
-                # Label span approximated by expiry_days (label horizons overlap
-                # when multiple contracts share overlapping expiry windows)
-                if "expiry_days" in train_df.columns:
-                    label_start = np.arange(len(train_df))
-                    label_end = label_start + train_df["expiry_days"].values
-                    uniqueness = compute_uniqueness(
-                        label_start.astype(np.int64),
-                        label_end.astype(np.int64),
-                    )
-                    weights = weights * uniqueness
-                    logger.info(
-                        "Sample uniqueness: mean=%.3f, min=%.3f, max=%.3f",
-                        float(uniqueness.mean()),
-                        float(uniqueness.min()),
-                        float(uniqueness.max()),
-                    )
-                else:
-                    logger.warning(
-                        "No expiry_days column, skipping sample uniqueness"
-                    )
-            except ImportError:
-                logger.debug("sample_weights not available, skipping uniqueness")
+                    # Label span approximated by expiry_days (label horizons overlap
+                    # when multiple contracts share overlapping expiry windows)
+                    if "expiry_days" in train_df.columns:
+                        label_start = np.arange(len(train_df))
+                        label_end = label_start + train_df["expiry_days"].values
+                        uniqueness = compute_uniqueness(
+                            label_start.astype(np.int64),
+                            label_end.astype(np.int64),
+                        )
+                        weights = weights * uniqueness
+                        logger.info(
+                            "Sample uniqueness: mean=%.3f, min=%.3f, max=%.3f",
+                            float(uniqueness.mean()),
+                            float(uniqueness.min()),
+                            float(uniqueness.max()),
+                        )
+                    else:
+                        logger.warning(
+                            "No expiry_days column, skipping sample uniqueness"
+                        )
+                except ImportError:
+                    logger.debug("sample_weights not available, skipping uniqueness")
 
         # Optional: Savitzky-Golay denoising on training features
         if denoise:
@@ -298,95 +300,98 @@ class CryptoModelTrainer:
 
         # Optional: Tail-GAN augmentation (synthetic tail-risk samples)
         if use_tail_augmentation:
-            try:
-                from sibyl.domains.shared.tail_gan import TailGAN
+            with log_timing(logger, "tail_augmentation"):
+                try:
+                    from sibyl.domains.shared.tail_gan import TailGAN
 
-                n_augment = max(10, int(len(X_train) * tail_augmentation_ratio))
-                gan = TailGAN(n_epochs=200, random_state=42)
-                gan.fit(X_train, y_train, tail_quantile=0.05)
-                X_syn, y_syn = gan.generate(n_augment)
-                X_train = np.vstack([X_train, X_syn])
-                y_train = np.concatenate([y_train, y_syn])
-                # Extend weights: synthetic samples get median weight
-                syn_weight = float(np.median(weights))
-                weights = np.concatenate([weights, np.full(n_augment, syn_weight)])
-                logger.info(
-                    "TailGAN augmentation: +%d synthetic samples (%.1f%% of training)",
-                    n_augment, tail_augmentation_ratio * 100,
-                )
-                # Save GAN for reproducibility
-                gan.save(str(Path(self._output_dir) / "tail_gan"))
-            except ImportError:
-                logger.warning(
-                    "TailGAN requires torch. Install: pip install 'sibyl[deep]'"
-                )
-            except Exception:
-                logger.warning("TailGAN augmentation failed, continuing without", exc_info=True)
+                    n_augment = max(10, int(len(X_train) * tail_augmentation_ratio))
+                    gan = TailGAN(n_epochs=200, random_state=42)
+                    gan.fit(X_train, y_train, tail_quantile=0.05)
+                    X_syn, y_syn = gan.generate(n_augment)
+                    X_train = np.vstack([X_train, X_syn])
+                    y_train = np.concatenate([y_train, y_syn])
+                    # Extend weights: synthetic samples get median weight
+                    syn_weight = float(np.median(weights))
+                    weights = np.concatenate([weights, np.full(n_augment, syn_weight)])
+                    logger.info(
+                        "TailGAN augmentation: +%d synthetic samples (%.1f%% of training)",
+                        n_augment, tail_augmentation_ratio * 100,
+                    )
+                    # Save GAN for reproducibility
+                    gan.save(str(Path(self._output_dir) / "tail_gan"))
+                except ImportError:
+                    logger.warning(
+                        "TailGAN requires torch. Install: pip install 'sibyl[deep]'"
+                    )
+                except Exception:
+                    logger.warning("TailGAN augmentation failed, continuing without", exc_info=True)
 
         # Optional: Fractional differencing (De Prado AFML Ch.5).
         # Applied to both train and val sets (same d values fitted on train).
         # See docstring for design rationale (training-time only).
         frac_diff_model = None
         if use_frac_diff:
-            try:
-                from sibyl.domains.crypto.features.frac_diff import FractionalDifferentiator
+            with log_timing(logger, "fractional_differencing"):
+                try:
+                    from sibyl.domains.crypto.features.frac_diff import FractionalDifferentiator
 
-                # Build a temporary DataFrame to fit on training features
-                train_feature_df = pd.DataFrame(X_train, columns=feature_cols)
-                fd = FractionalDifferentiator()
-                fd.fit(train_feature_df)
+                    # Build a temporary DataFrame to fit on training features
+                    train_feature_df = pd.DataFrame(X_train, columns=feature_cols)
+                    fd = FractionalDifferentiator()
+                    fd.fit(train_feature_df)
 
-                # Transform train and all validation splits
-                X_train = fd.transform(train_feature_df).values
+                    # Transform train and all validation splits
+                    X_train = fd.transform(train_feature_df).values
 
-                X_val_es = fd.transform(
-                    pd.DataFrame(X_val_es, columns=feature_cols)
-                ).values
-                X_val_cal_prune = fd.transform(
-                    pd.DataFrame(X_val_cal_prune, columns=feature_cols)
-                ).values
-                X_val_cal = fd.transform(
-                    pd.DataFrame(X_val_cal, columns=feature_cols)
-                ).values
+                    X_val_es = fd.transform(
+                        pd.DataFrame(X_val_es, columns=feature_cols)
+                    ).values
+                    X_val_cal_prune = fd.transform(
+                        pd.DataFrame(X_val_cal_prune, columns=feature_cols)
+                    ).values
+                    X_val_cal = fd.transform(
+                        pd.DataFrame(X_val_cal, columns=feature_cols)
+                    ).values
 
-                # Propagate NaN from frac-diff window to labels in training set.
-                # Rows with all-NaN features (first window rows) are dropped.
-                valid_mask = ~np.isnan(X_train).all(axis=1)
-                if not valid_mask.all():
-                    n_dropped = int((~valid_mask).sum())
-                    X_train = X_train[valid_mask]
-                    y_train = y_train[valid_mask]
-                    weights = weights[valid_mask]
+                    # Propagate NaN from frac-diff window to labels in training set.
+                    # Rows with all-NaN features (first window rows) are dropped.
+                    valid_mask = ~np.isnan(X_train).all(axis=1)
+                    if not valid_mask.all():
+                        n_dropped = int((~valid_mask).sum())
+                        X_train = X_train[valid_mask]
+                        y_train = y_train[valid_mask]
+                        weights = weights[valid_mask]
+                        logger.info(
+                            "Frac-diff: dropped %d rows from training set (window warmup)",
+                            n_dropped,
+                        )
+
+                    # Replace remaining NaN with 0.0 (XGBoost handles NaN natively,
+                    # but frac-diff NaN indicates window edge — fill with neutral)
+                    X_train = np.nan_to_num(X_train, nan=0.0)
+                    X_val_es = np.nan_to_num(X_val_es, nan=0.0)
+                    X_val_cal_prune = np.nan_to_num(X_val_cal_prune, nan=0.0)
+                    X_val_cal = np.nan_to_num(X_val_cal, nan=0.0)
+
+                    frac_diff_model = fd
                     logger.info(
-                        "Frac-diff: dropped %d rows from training set (window warmup)",
-                        n_dropped,
+                        "Applied fractional differencing to %d features (d values: %s)",
+                        len(fd.d_values),
+                        {k: round(v, 2) for k, v in sorted(fd.d_values.items())},
                     )
-
-                # Replace remaining NaN with 0.0 (XGBoost handles NaN natively,
-                # but frac-diff NaN indicates window edge — fill with neutral)
-                X_train = np.nan_to_num(X_train, nan=0.0)
-                X_val_es = np.nan_to_num(X_val_es, nan=0.0)
-                X_val_cal_prune = np.nan_to_num(X_val_cal_prune, nan=0.0)
-                X_val_cal = np.nan_to_num(X_val_cal, nan=0.0)
-
-                frac_diff_model = fd
-                logger.info(
-                    "Applied fractional differencing to %d features (d values: %s)",
-                    len(fd.d_values),
-                    {k: round(v, 2) for k, v in sorted(fd.d_values.items())},
-                )
-            except Exception:
-                logger.warning(
-                    "Fractional differencing failed, continuing with raw features",
-                    exc_info=True,
-                )
+                except Exception:
+                    logger.warning(
+                        "Fractional differencing failed, continuing with raw features",
+                        exc_info=True,
+                    )
 
         # Hyperparameter selection
         if tune:
             logger.info("Running hyperparameter grid search...")
-            best_params = self._tune_hyperparams(
-                samples, feature_cols, val_year, weights_series=train_df["as_of"],
-            )
+            with log_timing(logger, "hyperparameter_tuning"):
+                best_params = self._tune_hyperparams(
+                    samples, feature_cols, val_year, weights_series=train_df["as_of"],
+                )
             params = {**_DEFAULT_PARAMS, **best_params}
             logger.info("Best params from tuning: %s", best_params)
         else:
@@ -422,71 +427,74 @@ class CryptoModelTrainer:
 
         # Boruta-SHAP feature selection (replaces threshold pruning when enabled)
         if use_boruta:
-            try:
-                from sibyl.learning.boruta_shap import BorutaSHAPSelector
+            with log_timing(logger, "boruta_selection"):
+                try:
+                    from sibyl.learning.boruta_shap import BorutaSHAPSelector
 
-                boruta = BorutaSHAPSelector()
-                boruta_result = boruta.run(X_train, y_train, feature_cols, sample_weight=weights)
-                if len(boruta_result.selected) >= 5:
-                    pruned_features = boruta_result.selected
-                    logger.info(
-                        "Boruta selected %d/%d features (rejected %d, tentative %d)",
-                        len(boruta_result.confirmed), len(feature_cols),
-                        len(boruta_result.rejected), len(boruta_result.tentative),
-                    )
-                    # Skip threshold pruning below — Boruta did the selection
-                    min_feature_importance = 0
-                else:
+                    boruta = BorutaSHAPSelector()
+                    boruta_result = boruta.run(X_train, y_train, feature_cols, sample_weight=weights)
+                    if len(boruta_result.selected) >= 5:
+                        pruned_features = boruta_result.selected
+                        logger.info(
+                            "Boruta selected %d/%d features (rejected %d, tentative %d)",
+                            len(boruta_result.confirmed), len(feature_cols),
+                            len(boruta_result.rejected), len(boruta_result.tentative),
+                        )
+                        # Skip threshold pruning below — Boruta did the selection
+                        min_feature_importance = 0
+                    else:
+                        logger.warning(
+                            "Boruta selected only %d features, falling back to threshold pruning",
+                            len(boruta_result.selected),
+                        )
+                except ImportError:
+                    logger.info("shap not installed, falling back to threshold pruning")
+                except Exception:
                     logger.warning(
-                        "Boruta selected only %d features, falling back to threshold pruning",
-                        len(boruta_result.selected),
+                        "Boruta selection failed, falling back to threshold pruning",
+                        exc_info=True,
                     )
-            except ImportError:
-                logger.info("shap not installed, falling back to threshold pruning")
-            except Exception:
-                logger.warning(
-                    "Boruta selection failed, falling back to threshold pruning",
-                    exc_info=True,
-                )
 
         # Target permutation test (optional, runs before threshold pruning)
         if use_target_permutation:
-            try:
-                from sibyl.domains.shared.feature_testing import target_permutation_test
+            with log_timing(logger, "target_permutation"):
+                try:
+                    from sibyl.domains.shared.feature_testing import target_permutation_test
 
-                perm_result = target_permutation_test(
-                    X_train, y_train, feature_cols,
-                    n_permutations=20,
-                    sample_weight=weights,
-                )
-                sig_features = perm_result.significant
-                if len(sig_features) >= 5:
-                    pruned_features = [f for f in pruned_features if f in sig_features]
-                    logger.info(
-                        "Target permutation kept %d/%d features (p < %.2f)",
-                        len(pruned_features), len(feature_cols),
-                        perm_result.significance_level,
+                    perm_result = target_permutation_test(
+                        X_train, y_train, feature_cols,
+                        n_permutations=20,
+                        sample_weight=weights,
                     )
-            except Exception:
-                logger.warning("Target permutation test failed, skipping", exc_info=True)
+                    sig_features = perm_result.significant
+                    if len(sig_features) >= 5:
+                        pruned_features = [f for f in pruned_features if f in sig_features]
+                        logger.info(
+                            "Target permutation kept %d/%d features (p < %.2f)",
+                            len(pruned_features), len(feature_cols),
+                            perm_result.significance_level,
+                        )
+                except Exception:
+                    logger.warning("Target permutation test failed, skipping", exc_info=True)
 
         # RFE stability selection (optional, complement to Boruta)
         if use_rfe_stability:
-            try:
-                from sibyl.learning.rfe_stability import RFEStabilitySelector
+            with log_timing(logger, "rfe_stability"):
+                try:
+                    from sibyl.learning.rfe_stability import RFEStabilitySelector
 
-                rfe = RFEStabilitySelector()
-                rfe_result = rfe.run(X_train, y_train, feature_cols, sample_weight=weights)
-                if len(rfe_result.selected) >= 5:
-                    pruned_features = rfe_result.selected
-                    min_feature_importance = 0
-                    logger.info(
-                        "RFE stability kept %d/%d features (threshold=%.2f)",
-                        len(pruned_features), len(feature_cols),
-                        rfe_result.threshold,
-                    )
-            except Exception:
-                logger.warning("RFE stability selection failed, skipping", exc_info=True)
+                    rfe = RFEStabilitySelector()
+                    rfe_result = rfe.run(X_train, y_train, feature_cols, sample_weight=weights)
+                    if len(rfe_result.selected) >= 5:
+                        pruned_features = rfe_result.selected
+                        min_feature_importance = 0
+                        logger.info(
+                            "RFE stability kept %d/%d features (threshold=%.2f)",
+                            len(pruned_features), len(feature_cols),
+                            rfe_result.threshold,
+                        )
+                except Exception:
+                    logger.warning("RFE stability selection failed, skipping", exc_info=True)
 
         if min_feature_importance > 0:
             pruned_features = [
@@ -520,12 +528,13 @@ class CryptoModelTrainer:
                 eval_metric="logloss",
                 random_state=42,
             )
-            model.fit(
-                X_train_p, y_train,
-                sample_weight=weights,
-                eval_set=[(X_val_es_p, y_val_es)],
-                verbose=False,
-            )
+            with log_timing(logger, "xgboost_refit", n_features=len(pruned_features)):
+                model.fit(
+                    X_train_p, y_train,
+                    sample_weight=weights,
+                    eval_set=[(X_val_es_p, y_val_es)],
+                    verbose=False,
+                )
 
             # Update importance for pruned model
             importance = {
@@ -562,12 +571,13 @@ class CryptoModelTrainer:
             eval_metric="logloss",
             random_state=43,
         )
-        ens_43.fit(
-            _X_train_ens, y_train,
-            sample_weight=weights,
-            eval_set=[(_X_val_es_ens, y_val_es)],
-            verbose=False,
-        )
+        with log_timing(logger, "ensemble_seed_43"):
+            ens_43.fit(
+                _X_train_ens, y_train,
+                sample_weight=weights,
+                eval_set=[(_X_val_es_ens, y_val_es)],
+                verbose=False,
+            )
         ensemble_learners.append(BaseLearner(ens_43, "xgboost", 43))
 
         # Seed 44: XGBoost shallow (different architecture = diversity)
@@ -581,12 +591,13 @@ class CryptoModelTrainer:
             eval_metric="logloss",
             random_state=44,
         )
-        ens_44.fit(
-            _X_train_ens, y_train,
-            sample_weight=weights,
-            eval_set=[(_X_val_es_ens, y_val_es)],
-            verbose=False,
-        )
+        with log_timing(logger, "ensemble_seed_44"):
+            ens_44.fit(
+                _X_train_ens, y_train,
+                sample_weight=weights,
+                eval_set=[(_X_val_es_ens, y_val_es)],
+                verbose=False,
+            )
         ensemble_learners.append(BaseLearner(ens_44, "xgboost", 44))
 
         # Seed 45: LightGBM (leaf-wise growth, different optimization)
@@ -606,12 +617,13 @@ class CryptoModelTrainer:
                 random_state=45,
                 verbose=-1,
             )
-            lgb_model.fit(
-                _X_train_ens, y_train,
-                sample_weight=weights,
-                eval_set=[(_X_val_es_ens, y_val_es)],
-                callbacks=[lgb.early_stopping(15, verbose=False), lgb.log_evaluation(-1)],
-            )
+            with log_timing(logger, "ensemble_lightgbm"):
+                lgb_model.fit(
+                    _X_train_ens, y_train,
+                    sample_weight=weights,
+                    eval_set=[(_X_val_es_ens, y_val_es)],
+                    callbacks=[lgb.early_stopping(15, verbose=False), lgb.log_evaluation(-1)],
+                )
             ensemble_learners.append(BaseLearner(lgb_model, "lightgbm", 45))
             logger.info("LightGBM ensemble member trained (seed 45)")
         except ImportError:
@@ -646,11 +658,12 @@ class CryptoModelTrainer:
                 early_stopping_rounds=15,
                 eval_metric="Logloss",
             )
-            cb_model.fit(
-                _X_train_ens, y_train,
-                sample_weight=weights,
-                eval_set=(_X_val_es_ens, y_val_es),
-            )
+            with log_timing(logger, "ensemble_catboost"):
+                cb_model.fit(
+                    _X_train_ens, y_train,
+                    sample_weight=weights,
+                    eval_set=(_X_val_es_ens, y_val_es),
+                )
             ensemble_learners.append(BaseLearner(cb_model, "catboost", 46))
             logger.info("CatBoost ensemble member trained (seed 46)")
         except ImportError:
@@ -688,72 +701,80 @@ class CryptoModelTrainer:
 
         # Dirichlet stacker: ML + BS combination weights on val_cal_calibrate
         bs_val_probs = self._compute_bs_validation_probs(val_cal_calibrate_df)
-        dirichlet_stacker = self._fit_dirichlet_stacker(
-            y_pred_proba_cal, bs_val_probs, y_val_cal,
-        )
+        with log_timing(logger, "dirichlet_stacker_fit"):
+            dirichlet_stacker = self._fit_dirichlet_stacker(
+                y_pred_proba_cal, bs_val_probs, y_val_cal,
+            )
 
         # Split conformal predictor on val_cal_calibrate
-        conformal = self._fit_conformal(y_pred_proba_cal, y_val_cal)
+        with log_timing(logger, "conformal_fit"):
+            conformal = self._fit_conformal(y_pred_proba_cal, y_val_cal)
 
         # CatBoost meta-stacker on val_cal_calibrate
-        catboost_stacker = self._fit_catboost_stacker(
-            y_pred_proba_cal, bs_val_probs, y_val_cal,
-            venn_abers, val_cal_calibrate_df,
-        )
+        with log_timing(logger, "catboost_stacker_fit"):
+            catboost_stacker = self._fit_catboost_stacker(
+                y_pred_proba_cal, bs_val_probs, y_val_cal,
+                venn_abers, val_cal_calibrate_df,
+            )
 
         # Regime-aware components (opt-in): retroactively compute HMM labels
         regime_moe_stacker = None
         regime_conformal = None
         if use_regime_moe or use_regime_conformal:
-            regime_labels = self._compute_regime_labels(val_cal_calibrate_df)
+            with log_timing(logger, "hmm_regime_labels"):
+                regime_labels = self._compute_regime_labels(val_cal_calibrate_df)
             has_valid_regimes = not np.all(np.isnan(regime_labels))
 
             if use_regime_moe and has_valid_regimes:
-                regime_moe_stacker = self._fit_regime_moe_stacker(
-                    y_pred_proba_cal, bs_val_probs, y_val_cal,
-                    venn_abers, val_cal_calibrate_df, regime_labels,
-                )
+                with log_timing(logger, "regime_moe_fit"):
+                    regime_moe_stacker = self._fit_regime_moe_stacker(
+                        y_pred_proba_cal, bs_val_probs, y_val_cal,
+                        venn_abers, val_cal_calibrate_df, regime_labels,
+                    )
 
             if use_regime_conformal and has_valid_regimes:
-                regime_conformal = self._fit_regime_conformal(
-                    y_pred_proba_cal, y_val_cal, regime_labels,
-                )
+                with log_timing(logger, "regime_conformal_fit"):
+                    regime_conformal = self._fit_regime_conformal(
+                        y_pred_proba_cal, y_val_cal, regime_labels,
+                    )
 
         # TabPFN expert (optional — auto-detected from installation)
-        tabpfn_expert = self._fit_tabpfn_expert(X_val_cal, y_val_cal)
+        with log_timing(logger, "tabpfn_fit"):
+            tabpfn_expert = self._fit_tabpfn_expert(X_val_cal, y_val_cal)
 
         # Fit and save HMMRegimeDetector for inference-time regime features.
         # This runs unconditionally — the 3 HMM features (hmm_regime,
         # hmm_bull_prob, hmm_bear_prob) should always be populated.
-        try:
-            from sibyl.learning.hmm_regime import HMMRegimeDetector
+        with log_timing(logger, "hmm_detector_fit"):
+            try:
+                from sibyl.learning.hmm_regime import HMMRegimeDetector
 
-            btc_prices = self._store.load("BTC", self._interval)
-            if not btc_prices.empty:
-                btc_close = btc_prices.sort_values("timestamp")["close"].values
-                # Only use training data (before val_start) to avoid leakage
-                if "timestamp" in btc_prices.columns:
-                    btc_train = btc_prices[
-                        btc_prices["timestamp"] < val_start
-                    ].sort_values("timestamp")["close"].values
-                else:
-                    btc_train = btc_close
-                if len(btc_train) >= 60:
-                    hmm_detector = HMMRegimeDetector()
-                    hmm_detector.fit(btc_train)
-                    self._output_dir.mkdir(parents=True, exist_ok=True)
-                    hmm_path = self._output_dir / "hmm_regime.json"
-                    hmm_detector.save(hmm_path)
-                    logger.info("HMMRegimeDetector saved to %s", hmm_path)
-                else:
-                    logger.warning(
-                        "Insufficient BTC prices for HMM (%d < 60)",
-                        len(btc_train),
-                    )
-        except ImportError:
-            logger.debug("hmmlearn not installed, skipping HMM regime save")
-        except Exception:
-            logger.warning("HMM regime detector training failed", exc_info=True)
+                btc_prices = self._store.load("BTC", self._interval)
+                if not btc_prices.empty:
+                    btc_close = btc_prices.sort_values("timestamp")["close"].values
+                    # Only use training data (before val_start) to avoid leakage
+                    if "timestamp" in btc_prices.columns:
+                        btc_train = btc_prices[
+                            btc_prices["timestamp"] < val_start
+                        ].sort_values("timestamp")["close"].values
+                    else:
+                        btc_train = btc_close
+                    if len(btc_train) >= 60:
+                        hmm_detector = HMMRegimeDetector()
+                        hmm_detector.fit(btc_train)
+                        self._output_dir.mkdir(parents=True, exist_ok=True)
+                        hmm_path = self._output_dir / "hmm_regime.json"
+                        hmm_detector.save(hmm_path)
+                        logger.info("HMMRegimeDetector saved to %s", hmm_path)
+                    else:
+                        logger.warning(
+                            "Insufficient BTC prices for HMM (%d < 60)",
+                            len(btc_train),
+                        )
+            except ImportError:
+                logger.debug("hmmlearn not installed, skipping HMM regime save")
+            except Exception:
+                logger.warning("HMM regime detector training failed", exc_info=True)
 
         # Venn-ABERS interval width monitoring
         va_width_metrics = self._compute_va_width_metrics(venn_abers, y_pred_proba_cal)
@@ -783,37 +804,38 @@ class CryptoModelTrainer:
 
         # Optional: CPCV post-hoc diagnostic (PBO + deflated Sharpe)
         if compute_pbo:
-            try:
-                import xgboost as _xgb
+            with log_timing(logger, "cpcv_pbo"):
+                try:
+                    import xgboost as _xgb
 
-                from sibyl.domains.shared.cpcv import CPCVSplitter
+                    from sibyl.domains.shared.cpcv import CPCVSplitter
 
-                # Use pruned features on full dataset for PBO estimation
-                _pbo_feature_cols = pruned_features
-                _pbo_X = samples[_pbo_feature_cols].values
-                _pbo_y = samples["label"].values
-                _pbo_ts = samples["as_of"].values
+                    # Use pruned features on full dataset for PBO estimation
+                    _pbo_feature_cols = pruned_features
+                    _pbo_X = samples[_pbo_feature_cols].values
+                    _pbo_y = samples["label"].values
+                    _pbo_ts = samples["as_of"].values
 
-                def _model_factory():
-                    return _xgb.XGBClassifier(
-                        **params, eval_metric="logloss", random_state=42,
+                    def _model_factory():
+                        return _xgb.XGBClassifier(
+                            **params, eval_metric="logloss", random_state=42,
+                        )
+
+                    splitter = CPCVSplitter(n_groups=6, n_test_groups=2)
+                    cpcv_result = splitter.evaluate(
+                        _pbo_ts, _pbo_X, _pbo_y, _model_factory,
                     )
-
-                splitter = CPCVSplitter(n_groups=6, n_test_groups=2)
-                cpcv_result = splitter.evaluate(
-                    _pbo_ts, _pbo_X, _pbo_y, _model_factory,
-                )
-                metrics["pbo"] = cpcv_result.pbo
-                if cpcv_result.deflated_sharpe is not None:
-                    metrics["deflated_sharpe_ratio"] = cpcv_result.deflated_sharpe
-                logger.info(
-                    "CPCV diagnostic: PBO=%.3f, deflated_sharpe=%s",
-                    cpcv_result.pbo,
-                    f"{cpcv_result.deflated_sharpe:.3f}"
-                    if cpcv_result.deflated_sharpe is not None else "N/A",
-                )
-            except Exception:
-                logger.warning("CPCV/PBO diagnostic failed", exc_info=True)
+                    metrics["pbo"] = cpcv_result.pbo
+                    if cpcv_result.deflated_sharpe is not None:
+                        metrics["deflated_sharpe_ratio"] = cpcv_result.deflated_sharpe
+                    logger.info(
+                        "CPCV diagnostic: PBO=%.3f, deflated_sharpe=%s",
+                        cpcv_result.pbo,
+                        f"{cpcv_result.deflated_sharpe:.3f}"
+                        if cpcv_result.deflated_sharpe is not None else "N/A",
+                    )
+                except Exception:
+                    logger.warning("CPCV/PBO diagnostic failed", exc_info=True)
 
         logger.info(
             "Training complete: accuracy=%.3f, AUC=%.3f, Brier=%.4f",
@@ -848,227 +870,234 @@ class CryptoModelTrainer:
 
         # Optional: Train TFT ensemble expert (requires torch)
         if use_tft:
-            try:
-                from sibyl.domains.crypto.tft_trainer import TFTTrainer
+            with log_timing(logger, "dl_expert_tft"):
+                try:
+                    from sibyl.domains.crypto.tft_trainer import TFTTrainer
 
-                tft_trainer = TFTTrainer()
-                tft_model = tft_trainer.train(
-                    df=samples,
-                    feature_cols=pruned_features,
-                    label_col="label",
-                    lookback=30,
-                    n_epochs=50,
-                    patience=5,
-                )
-                tft_dir = str(self._output_dir / "tft")
-                tft_model.save(tft_dir)
-                logger.info("TFT expert saved to %s", tft_dir)
-            except ImportError:
-                logger.warning("TFT requires torch. Install: pip install 'sibyl[deep]'")
-            except Exception:
-                logger.warning("TFT training failed, continuing without", exc_info=True)
+                    tft_trainer = TFTTrainer()
+                    tft_model = tft_trainer.train(
+                        df=samples,
+                        feature_cols=pruned_features,
+                        label_col="label",
+                        lookback=30,
+                        n_epochs=50,
+                        patience=5,
+                    )
+                    tft_dir = str(self._output_dir / "tft")
+                    tft_model.save(tft_dir)
+                    logger.info("TFT expert saved to %s", tft_dir)
+                except ImportError:
+                    logger.warning("TFT requires torch. Install: pip install 'sibyl[deep]'")
+                except Exception:
+                    logger.warning("TFT training failed, continuing without", exc_info=True)
 
         # Optional: Train ChronosLite expert (requires torch)
         if use_chronos:
-            try:
-                from sibyl.domains.crypto.chronos_lite import ChronosLiteTrainer
+            with log_timing(logger, "dl_expert_chronos"):
+                try:
+                    from sibyl.domains.crypto.chronos_lite import ChronosLiteTrainer
 
-                chronos_trainer = ChronosLiteTrainer()
-                # ChronosLite needs raw OHLCV, not extracted features.
-                # Build aligned OHLCV+label from both assets' price data.
-                _ohlcv_frames = []
-                for _asset in ["BTC", "ETH"]:
-                    _px = self._store.load(_asset, self._interval)
-                    if _px.empty or "timestamp" not in _px.columns:
-                        continue
-                    _px = _px.sort_values("timestamp")
-                    _ohlcv_cols = ["open", "high", "low", "close", "volume"]
-                    _avail = [c for c in _ohlcv_cols if c in _px.columns]
-                    if len(_avail) == len(_ohlcv_cols):
-                        _ohlcv_frames.append(_px[_ohlcv_cols])
-                if not _ohlcv_frames:
-                    raise ValueError("No OHLCV data available for ChronosLite")
-                ohlcv_df = pd.concat(_ohlcv_frames, ignore_index=True)
-                # Labels: use the full samples label column (same length as
-                # samples, not OHLCV). ChronosLiteTrainer builds its own
-                # sliding windows, so pass the longer OHLCV + truncated labels.
-                # For simplicity, generate synthetic labels from close returns.
-                _close = ohlcv_df["close"].values
-                _fwd_ret = np.roll(_close, -1) / np.clip(_close, 1e-10, None) - 1
-                _fwd_ret[-1] = 0.0
-                labels_df = pd.DataFrame({"label": (_fwd_ret > 0).astype(int)})
+                    chronos_trainer = ChronosLiteTrainer()
+                    # ChronosLite needs raw OHLCV, not extracted features.
+                    # Build aligned OHLCV+label from both assets' price data.
+                    _ohlcv_frames = []
+                    for _asset in ["BTC", "ETH"]:
+                        _px = self._store.load(_asset, self._interval)
+                        if _px.empty or "timestamp" not in _px.columns:
+                            continue
+                        _px = _px.sort_values("timestamp")
+                        _ohlcv_cols = ["open", "high", "low", "close", "volume"]
+                        _avail = [c for c in _ohlcv_cols if c in _px.columns]
+                        if len(_avail) == len(_ohlcv_cols):
+                            _ohlcv_frames.append(_px[_ohlcv_cols])
+                    if not _ohlcv_frames:
+                        raise ValueError("No OHLCV data available for ChronosLite")
+                    ohlcv_df = pd.concat(_ohlcv_frames, ignore_index=True)
+                    # Labels: use the full samples label column (same length as
+                    # samples, not OHLCV). ChronosLiteTrainer builds its own
+                    # sliding windows, so pass the longer OHLCV + truncated labels.
+                    # For simplicity, generate synthetic labels from close returns.
+                    _close = ohlcv_df["close"].values
+                    _fwd_ret = np.roll(_close, -1) / np.clip(_close, 1e-10, None) - 1
+                    _fwd_ret[-1] = 0.0
+                    labels_df = pd.DataFrame({"label": (_fwd_ret > 0).astype(int)})
 
-                chronos_model = chronos_trainer.train(
-                    ohlcv_df=ohlcv_df,
-                    labels_df=labels_df,
-                    lookback=64,
-                    n_epochs=50,
-                    patience=5,
-                )
-                if chronos_model is not None:
-                    chronos_dir = str(self._output_dir / "chronos_lite")
-                    chronos_model.save(chronos_dir)
-                    logger.info("ChronosLite expert saved to %s", chronos_dir)
-            except ImportError:
-                logger.warning("ChronosLite requires torch. Install: pip install 'sibyl[deep]'")
-            except Exception:
-                logger.warning("ChronosLite training failed, continuing without", exc_info=True)
+                    chronos_model = chronos_trainer.train(
+                        ohlcv_df=ohlcv_df,
+                        labels_df=labels_df,
+                        lookback=64,
+                        n_epochs=50,
+                        patience=5,
+                    )
+                    if chronos_model is not None:
+                        chronos_dir = str(self._output_dir / "chronos_lite")
+                        chronos_model.save(chronos_dir)
+                        logger.info("ChronosLite expert saved to %s", chronos_dir)
+                except ImportError:
+                    logger.warning("ChronosLite requires torch. Install: pip install 'sibyl[deep]'")
+                except Exception:
+                    logger.warning("ChronosLite training failed, continuing without", exc_info=True)
 
         # Optional: Train NeuralRegimeDetector (requires torch)
         if use_neural_regime:
-            try:
-                from sibyl.learning.neural_regime import NeuralRegimeTrainer
+            with log_timing(logger, "dl_expert_neural_regime"):
+                try:
+                    from sibyl.learning.neural_regime import NeuralRegimeTrainer
 
-                regime_labels = self._compute_regime_labels(samples)
-                if regime_labels is not None and len(regime_labels) == len(samples):
-                    nr_trainer = NeuralRegimeTrainer()
-                    if "ret_1d" in samples.columns:
-                        returns = samples["ret_1d"].values
-                    else:
-                        returns = np.diff(np.log(np.clip(samples["close"].values, 1e-10, None)))
-                        returns = np.concatenate([[0.0], returns])
-                    if "rolling_vol_7d" in samples.columns:
-                        rolling_vol = samples["rolling_vol_7d"].values
-                    else:
-                        rolling_vol = np.array([
-                            np.std(returns[max(0, i - 6) : i + 1])
-                            for i in range(len(returns))
-                        ])
-                    if "volume" in samples.columns:
-                        log_volume = np.log1p(samples["volume"].values)
-                    else:
-                        log_volume = np.zeros(len(returns))
+                    regime_labels = self._compute_regime_labels(samples)
+                    if regime_labels is not None and len(regime_labels) == len(samples):
+                        nr_trainer = NeuralRegimeTrainer()
+                        if "ret_1d" in samples.columns:
+                            returns = samples["ret_1d"].values
+                        else:
+                            returns = np.diff(np.log(np.clip(samples["close"].values, 1e-10, None)))
+                            returns = np.concatenate([[0.0], returns])
+                        if "rolling_vol_7d" in samples.columns:
+                            rolling_vol = samples["rolling_vol_7d"].values
+                        else:
+                            rolling_vol = np.array([
+                                np.std(returns[max(0, i - 6) : i + 1])
+                                for i in range(len(returns))
+                            ])
+                        if "volume" in samples.columns:
+                            log_volume = np.log1p(samples["volume"].values)
+                        else:
+                            log_volume = np.zeros(len(returns))
 
-                    n = min(len(returns), len(rolling_vol), len(log_volume), len(regime_labels))
-                    nr_model = nr_trainer.train(
-                        returns=returns[:n],
-                        rolling_vol=rolling_vol[:n],
-                        log_volume=log_volume[:n],
-                        hmm_labels=regime_labels[:n],
-                        n_epochs=50,
-                        patience=5,
-                        output_dir=str(self._output_dir / "neural_regime"),
-                    )
-                    if nr_model is not None:
-                        logger.info("NeuralRegime detector saved")
-                else:
-                    logger.warning("Could not generate HMM labels for NeuralRegime distillation")
-            except ImportError:
-                logger.warning("NeuralRegime requires torch. Install: pip install 'sibyl[deep]'")
-            except Exception:
-                logger.warning("NeuralRegime training failed, continuing without", exc_info=True)
+                        n = min(len(returns), len(rolling_vol), len(log_volume), len(regime_labels))
+                        nr_model = nr_trainer.train(
+                            returns=returns[:n],
+                            rolling_vol=rolling_vol[:n],
+                            log_volume=log_volume[:n],
+                            hmm_labels=regime_labels[:n],
+                            n_epochs=50,
+                            patience=5,
+                            output_dir=str(self._output_dir / "neural_regime"),
+                        )
+                        if nr_model is not None:
+                            logger.info("NeuralRegime detector saved")
+                    else:
+                        logger.warning("Could not generate HMM labels for NeuralRegime distillation")
+                except ImportError:
+                    logger.warning("NeuralRegime requires torch. Install: pip install 'sibyl[deep]'")
+                except Exception:
+                    logger.warning("NeuralRegime training failed, continuing without", exc_info=True)
 
         # Optional: Train iTransformer expert (requires torch)
         if use_itransformer:
-            try:
-                from sibyl.domains.crypto.itransformer_trainer import (
-                    ITransformerTrainer,
-                )
+            with log_timing(logger, "dl_expert_itransformer"):
+                try:
+                    from sibyl.domains.crypto.itransformer_trainer import (
+                        ITransformerTrainer,
+                    )
 
-                itransformer_trainer = ITransformerTrainer()
-                itransformer_model = itransformer_trainer.train(
-                    df=samples,
-                    feature_cols=pruned_features,
-                    label_col="label",
-                    lookback=24,
-                    n_epochs=50,
-                    patience=5,
-                )
-                itransformer_dir = str(self._output_dir / "itransformer")
-                itransformer_model.save(itransformer_dir)
-                logger.info("iTransformer expert saved to %s", itransformer_dir)
-            except ImportError:
-                logger.warning(
-                    "iTransformer requires torch. Install: pip install 'sibyl[deep]'"
-                )
-            except Exception:
-                logger.warning(
-                    "iTransformer training failed, continuing without",
-                    exc_info=True,
-                )
+                    itransformer_trainer = ITransformerTrainer()
+                    itransformer_model = itransformer_trainer.train(
+                        df=samples,
+                        feature_cols=pruned_features,
+                        label_col="label",
+                        lookback=24,
+                        n_epochs=50,
+                        patience=5,
+                    )
+                    itransformer_dir = str(self._output_dir / "itransformer")
+                    itransformer_model.save(itransformer_dir)
+                    logger.info("iTransformer expert saved to %s", itransformer_dir)
+                except ImportError:
+                    logger.warning(
+                        "iTransformer requires torch. Install: pip install 'sibyl[deep]'"
+                    )
+                except Exception:
+                    logger.warning(
+                        "iTransformer training failed, continuing without",
+                        exc_info=True,
+                    )
 
         # Optional: Train PatchTST expert (requires torch)
         if use_patch_tst:
-            try:
-                from sibyl.domains.crypto.patch_tst_trainer import (
-                    PatchTSTTrainer,
-                )
+            with log_timing(logger, "dl_expert_patch_tst"):
+                try:
+                    from sibyl.domains.crypto.patch_tst_trainer import (
+                        PatchTSTTrainer,
+                    )
 
-                patchtst_trainer = PatchTSTTrainer()
-                patchtst_model = patchtst_trainer.train(
-                    df=samples,
-                    feature_cols=pruned_features,
-                    label_col="label",
-                    lookback=30,
-                    n_epochs=50,
-                    patience=5,
-                )
-                patchtst_dir = str(self._output_dir / "patch_tst")
-                patchtst_model.save(patchtst_dir)
-                logger.info("PatchTST expert saved to %s", patchtst_dir)
-            except ImportError:
-                logger.warning(
-                    "PatchTST requires torch. Install: pip install 'sibyl[deep]'"
-                )
-            except Exception:
-                logger.warning(
-                    "PatchTST training failed, continuing without",
-                    exc_info=True,
-                )
+                    patchtst_trainer = PatchTSTTrainer()
+                    patchtst_model = patchtst_trainer.train(
+                        df=samples,
+                        feature_cols=pruned_features,
+                        label_col="label",
+                        lookback=30,
+                        n_epochs=50,
+                        patience=5,
+                    )
+                    patchtst_dir = str(self._output_dir / "patch_tst")
+                    patchtst_model.save(patchtst_dir)
+                    logger.info("PatchTST expert saved to %s", patchtst_dir)
+                except ImportError:
+                    logger.warning(
+                        "PatchTST requires torch. Install: pip install 'sibyl[deep]'"
+                    )
+                except Exception:
+                    logger.warning(
+                        "PatchTST training failed, continuing without",
+                        exc_info=True,
+                    )
 
         # Optional: Train Mamba expert (requires torch)
         if use_mamba:
-            try:
-                from sibyl.domains.crypto.mamba_trainer import MambaTrainer
+            with log_timing(logger, "dl_expert_mamba"):
+                try:
+                    from sibyl.domains.crypto.mamba_trainer import MambaTrainer
 
-                mamba_trainer = MambaTrainer()
-                mamba_model = mamba_trainer.train(
-                    df=samples,
-                    feature_cols=pruned_features,
-                    label_col="label",
-                    lookback=30,
-                    n_epochs=50,
-                    patience=5,
-                )
-                mamba_dir = str(self._output_dir / "mamba")
-                mamba_model.save(mamba_dir)
-                logger.info("Mamba expert saved to %s", mamba_dir)
-            except ImportError:
-                logger.warning(
-                    "Mamba requires torch. Install: pip install 'sibyl[deep]'"
-                )
-            except Exception:
-                logger.warning(
-                    "Mamba training failed, continuing without",
-                    exc_info=True,
-                )
+                    mamba_trainer = MambaTrainer()
+                    mamba_model = mamba_trainer.train(
+                        df=samples,
+                        feature_cols=pruned_features,
+                        label_col="label",
+                        lookback=30,
+                        n_epochs=50,
+                        patience=5,
+                    )
+                    mamba_dir = str(self._output_dir / "mamba")
+                    mamba_model.save(mamba_dir)
+                    logger.info("Mamba expert saved to %s", mamba_dir)
+                except ImportError:
+                    logger.warning(
+                        "Mamba requires torch. Install: pip install 'sibyl[deep]'"
+                    )
+                except Exception:
+                    logger.warning(
+                        "Mamba training failed, continuing without",
+                        exc_info=True,
+                    )
 
         # Optional: Train KAN expert (requires torch)
         if use_kan:
-            try:
-                from sibyl.domains.crypto.kan_trainer import KANTrainer
+            with log_timing(logger, "dl_expert_kan"):
+                try:
+                    from sibyl.domains.crypto.kan_trainer import KANTrainer
 
-                kan_trainer = KANTrainer()
-                kan_model = kan_trainer.train(
-                    df=samples,
-                    feature_cols=pruned_features,
-                    label_col="label",
-                    lookback=30,
-                    n_epochs=50,
-                    patience=5,
-                )
-                kan_dir = str(self._output_dir / "kan")
-                kan_model.save(kan_dir)
-                logger.info("KAN expert saved to %s", kan_dir)
-            except ImportError:
-                logger.warning(
-                    "KAN requires torch. Install: pip install 'sibyl[deep]'"
-                )
-            except Exception:
-                logger.warning(
-                    "KAN training failed, continuing without",
-                    exc_info=True,
-                )
+                    kan_trainer = KANTrainer()
+                    kan_model = kan_trainer.train(
+                        df=samples,
+                        feature_cols=pruned_features,
+                        label_col="label",
+                        lookback=30,
+                        n_epochs=50,
+                        patience=5,
+                    )
+                    kan_dir = str(self._output_dir / "kan")
+                    kan_model.save(kan_dir)
+                    logger.info("KAN expert saved to %s", kan_dir)
+                except ImportError:
+                    logger.warning(
+                        "KAN requires torch. Install: pip install 'sibyl[deep]'"
+                    )
+                except Exception:
+                    logger.warning(
+                        "KAN training failed, continuing without",
+                        exc_info=True,
+                    )
 
         # Phase 6: Retrain DirichletStacker with all available DL experts
         any_dl_trained = (
@@ -1076,19 +1105,20 @@ class CryptoModelTrainer:
             or use_patch_tst or use_mamba or use_kan
         )
         if any_dl_trained and dirichlet_stacker is not None:
-            retrained_stacker = self._retrain_stacker_with_dl_experts(
-                val_cal_calibrate_df=val_cal_calibrate_df,
-                y_val_cal=y_val_cal,
-                ml_probs=y_pred_proba_cal,
-                bs_probs=bs_val_probs,
-                pruned_features=pruned_features,
-                use_tft=use_tft,
-                use_chronos=use_chronos,
-                use_itransformer=use_itransformer,
-                use_patch_tst=use_patch_tst,
-                use_mamba=use_mamba,
-                use_kan=use_kan,
-            )
+            with log_timing(logger, "stacker_retrain_dl"):
+                retrained_stacker = self._retrain_stacker_with_dl_experts(
+                    val_cal_calibrate_df=val_cal_calibrate_df,
+                    y_val_cal=y_val_cal,
+                    ml_probs=y_pred_proba_cal,
+                    bs_probs=bs_val_probs,
+                    pruned_features=pruned_features,
+                    use_tft=use_tft,
+                    use_chronos=use_chronos,
+                    use_itransformer=use_itransformer,
+                    use_patch_tst=use_patch_tst,
+                    use_mamba=use_mamba,
+                    use_kan=use_kan,
+                )
             if retrained_stacker is not None:
                 dirichlet_stacker = retrained_stacker
 

@@ -25,6 +25,7 @@ from datetime import UTC, datetime
 import httpx
 
 from sibyl.domains.crypto.data.schema import ExchangeFlowPoint
+from sibyl.log_config import log_timing
 
 logger = logging.getLogger(__name__)
 
@@ -94,47 +95,48 @@ class CryptoQuantFetcher:
             "limit": str(limit),
         }
 
-        try:
-            resp = await self._client.get(
-                f"/{asset.lower()}/{path}", params=params,
-            )
-            resp.raise_for_status()
-            data = resp.json()
-        except (httpx.HTTPStatusError, httpx.ConnectError, httpx.TimeoutException) as exc:
-            logger.warning(
-                "CryptoQuant fetch failed for %s/%s: %s", asset, metric, exc,
-            )
-            return []
-
-        # CryptoQuant response: {"status": {...}, "result": {"data": [...]}}
-        result = data.get("result", {})
-        rows = result.get("data", [])
-
-        points: list[ExchangeFlowPoint] = []
-        for row in rows:
+        with log_timing(logger, "cryptoquant_fetch", asset=asset, metric=metric):
             try:
-                ts_raw = row.get("date") or row.get("datetime")
-                if ts_raw is None:
-                    continue
-                if isinstance(ts_raw, (int, float)):
-                    ts = datetime.fromtimestamp(ts_raw / 1000, tz=UTC)
-                else:
-                    ts = datetime.fromisoformat(
-                        str(ts_raw).replace("Z", "+00:00"),
-                    )
-                val = row.get("value")
-                if val is None:
-                    continue
-                points.append(ExchangeFlowPoint(timestamp=ts, value=float(val)))
-            except (ValueError, KeyError, TypeError):
-                continue
+                resp = await self._client.get(
+                    f"/{asset.lower()}/{path}", params=params,
+                )
+                resp.raise_for_status()
+                data = resp.json()
+            except (httpx.HTTPStatusError, httpx.ConnectError, httpx.TimeoutException) as exc:
+                logger.warning(
+                    "CryptoQuant fetch failed for %s/%s: %s", asset, metric, exc,
+                )
+                return []
 
-        points.sort(key=lambda p: p.timestamp)
-        logger.info(
-            "CryptoQuant: fetched %d observations for %s/%s",
-            len(points), asset, metric,
-        )
-        return points
+            # CryptoQuant response: {"status": {...}, "result": {"data": [...]}}
+            result = data.get("result", {})
+            rows = result.get("data", [])
+
+            points: list[ExchangeFlowPoint] = []
+            for row in rows:
+                try:
+                    ts_raw = row.get("date") or row.get("datetime")
+                    if ts_raw is None:
+                        continue
+                    if isinstance(ts_raw, (int, float)):
+                        ts = datetime.fromtimestamp(ts_raw / 1000, tz=UTC)
+                    else:
+                        ts = datetime.fromisoformat(
+                            str(ts_raw).replace("Z", "+00:00"),
+                        )
+                    val = row.get("value")
+                    if val is None:
+                        continue
+                    points.append(ExchangeFlowPoint(timestamp=ts, value=float(val)))
+                except (ValueError, KeyError, TypeError):
+                    continue
+
+            points.sort(key=lambda p: p.timestamp)
+            logger.info(
+                "CryptoQuant: fetched %d observations for %s/%s",
+                len(points), asset, metric,
+            )
+            return points
 
     async def fetch_all(
         self,

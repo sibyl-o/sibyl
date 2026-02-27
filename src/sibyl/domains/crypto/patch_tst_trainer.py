@@ -18,6 +18,8 @@ from typing import TYPE_CHECKING
 import numpy as np
 import pandas as pd
 
+from sibyl.log_config import log_timing
+
 if TYPE_CHECKING:
     from sibyl.domains.crypto.patch_tst_model import PatchTSTModel
 
@@ -99,9 +101,10 @@ class PatchTSTTrainer:
         # Sort by time — critical for temporal integrity
         df_sorted = df.sort_values("as_of").reset_index(drop=True)
 
-        X_seq, y_seq = self._build_sequences(
-            df_sorted, feature_cols, label_col, lookback,
-        )
+        with log_timing(logger, "sequence_build"):
+            X_seq, y_seq = self._build_sequences(
+                df_sorted, feature_cols, label_col, lookback,
+            )
 
         if len(X_seq) < 10:
             raise ValueError(
@@ -145,54 +148,55 @@ class PatchTSTTrainer:
         best_state = None
         final_epoch = 0
 
-        for epoch in range(n_epochs):
-            model._net.train()
-            train_loss = 0.0
-            n_batches = 0
-            for xb, yb in train_loader:
-                optimizer.zero_grad()
-                pred = model._net(xb).squeeze(-1)
-                loss = criterion(pred, yb)
-                loss.backward()
-                optimizer.step()
-                train_loss += loss.item()
-                n_batches += 1
+        with log_timing(logger, "patch_tst_train_loop"):
+            for epoch in range(n_epochs):
+                model._net.train()
+                train_loss = 0.0
+                n_batches = 0
+                for xb, yb in train_loader:
+                    optimizer.zero_grad()
+                    pred = model._net(xb).squeeze(-1)
+                    loss = criterion(pred, yb)
+                    loss.backward()
+                    optimizer.step()
+                    train_loss += loss.item()
+                    n_batches += 1
 
-            avg_train_loss = train_loss / max(n_batches, 1)
+                avg_train_loss = train_loss / max(n_batches, 1)
 
-            model._net.eval()
-            with torch.no_grad():
-                val_pred = model._net(X_val).squeeze(-1)
-                val_loss = criterion(val_pred, y_val).item()
+                model._net.eval()
+                with torch.no_grad():
+                    val_pred = model._net(X_val).squeeze(-1)
+                    val_loss = criterion(val_pred, y_val).item()
 
-            if val_loss < best_val_loss:
-                best_val_loss = val_loss
-                patience_counter = 0
-                best_state = {
-                    k: v.clone() for k, v in model._net.state_dict().items()
-                }
-            else:
-                patience_counter += 1
+                if val_loss < best_val_loss:
+                    best_val_loss = val_loss
+                    patience_counter = 0
+                    best_state = {
+                        k: v.clone() for k, v in model._net.state_dict().items()
+                    }
+                else:
+                    patience_counter += 1
 
-            final_epoch = epoch + 1
+                final_epoch = epoch + 1
 
-            if (epoch + 1) % 10 == 0:
-                logger.info(
-                    "PatchTST epoch %d/%d: train_loss=%.4f, val_loss=%.4f",
-                    epoch + 1,
-                    n_epochs,
-                    avg_train_loss,
-                    val_loss,
-                )
+                if (epoch + 1) % 10 == 0:
+                    logger.info(
+                        "PatchTST epoch %d/%d: train_loss=%.4f, val_loss=%.4f",
+                        epoch + 1,
+                        n_epochs,
+                        avg_train_loss,
+                        val_loss,
+                    )
 
-            if patience_counter >= patience:
-                logger.info("PatchTST early stopping at epoch %d", epoch + 1)
-                break
+                if patience_counter >= patience:
+                    logger.info("PatchTST early stopping at epoch %d", epoch + 1)
+                    break
 
-        if best_state is not None:
-            model._net.load_state_dict(best_state)
+            if best_state is not None:
+                model._net.load_state_dict(best_state)
 
-        model._fitted = True
+            model._fitted = True
 
         # Validation accuracy for logging
         model._net.eval()

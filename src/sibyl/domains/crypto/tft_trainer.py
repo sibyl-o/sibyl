@@ -14,6 +14,8 @@ from typing import TYPE_CHECKING
 import numpy as np
 import pandas as pd
 
+from sibyl.log_config import log_timing
+
 if TYPE_CHECKING:
     from sibyl.domains.crypto.tft_model import TFTCryptoModel
 
@@ -100,9 +102,10 @@ class TFTTrainer:
         df_sorted = df.sort_values("as_of").reset_index(drop=True)
 
         # Build sliding windows
-        X_seq, y_seq = self._build_sequences(
-            df_sorted, feature_cols, label_col, lookback,
-        )
+        with log_timing(logger, "sequence_build"):
+            X_seq, y_seq = self._build_sequences(
+                df_sorted, feature_cols, label_col, lookback,
+            )
 
         if len(X_seq) < 10:
             raise ValueError(
@@ -145,53 +148,54 @@ class TFTTrainer:
         patience_counter = 0
         best_state = None
 
-        for epoch in range(n_epochs):
-            # Train
-            model._net.train()
-            train_loss = 0.0
-            n_batches = 0
-            for xb, yb in train_loader:
-                optimizer.zero_grad()
-                pred = model._net(xb).squeeze(-1)
-                loss = criterion(pred, yb)
-                loss.backward()
-                optimizer.step()
-                train_loss += loss.item()
-                n_batches += 1
+        with log_timing(logger, "tft_train_loop"):
+            for epoch in range(n_epochs):
+                # Train
+                model._net.train()
+                train_loss = 0.0
+                n_batches = 0
+                for xb, yb in train_loader:
+                    optimizer.zero_grad()
+                    pred = model._net(xb).squeeze(-1)
+                    loss = criterion(pred, yb)
+                    loss.backward()
+                    optimizer.step()
+                    train_loss += loss.item()
+                    n_batches += 1
 
-            avg_train_loss = train_loss / max(n_batches, 1)
+                avg_train_loss = train_loss / max(n_batches, 1)
 
-            # Validate
-            model._net.eval()
-            with torch.no_grad():
-                val_pred = model._net(X_val).squeeze(-1)
-                val_loss = criterion(val_pred, y_val).item()
+                # Validate
+                model._net.eval()
+                with torch.no_grad():
+                    val_pred = model._net(X_val).squeeze(-1)
+                    val_loss = criterion(val_pred, y_val).item()
 
-            if val_loss < best_val_loss:
-                best_val_loss = val_loss
-                patience_counter = 0
-                best_state = {k: v.clone() for k, v in model._net.state_dict().items()}
-            else:
-                patience_counter += 1
+                if val_loss < best_val_loss:
+                    best_val_loss = val_loss
+                    patience_counter = 0
+                    best_state = {k: v.clone() for k, v in model._net.state_dict().items()}
+                else:
+                    patience_counter += 1
 
-            if (epoch + 1) % 10 == 0:
-                logger.info(
-                    "TFT epoch %d/%d: train_loss=%.4f, val_loss=%.4f",
-                    epoch + 1, n_epochs, avg_train_loss, val_loss,
-                )
+                if (epoch + 1) % 10 == 0:
+                    logger.info(
+                        "TFT epoch %d/%d: train_loss=%.4f, val_loss=%.4f",
+                        epoch + 1, n_epochs, avg_train_loss, val_loss,
+                    )
 
-            if patience_counter >= patience:
-                logger.info(
-                    "TFT early stopping at epoch %d (patience=%d)",
-                    epoch + 1, patience,
-                )
-                break
+                if patience_counter >= patience:
+                    logger.info(
+                        "TFT early stopping at epoch %d (patience=%d)",
+                        epoch + 1, patience,
+                    )
+                    break
 
-        # Restore best model
-        if best_state is not None:
-            model._net.load_state_dict(best_state)
+            # Restore best model
+            if best_state is not None:
+                model._net.load_state_dict(best_state)
 
-        model._fitted = True
+            model._fitted = True
 
         # Compute val accuracy for logging
         model._net.eval()

@@ -23,6 +23,8 @@ from dataclasses import dataclass
 
 import httpx
 
+from sibyl.log_config import log_timing
+
 logger = logging.getLogger(__name__)
 
 CRYPTOCOMPARE_NEWS_URL = "https://min-api.cryptocompare.com/data/v2/news/"
@@ -102,25 +104,26 @@ class NewsSentimentAnalyzer:
         Returns:
             ``NewsSentimentSnapshot`` with defaults if fetch fails.
         """
-        try:
-            params: dict[str, str] = {
-                "lang": "EN",
-                "categories": asset.upper(),
-            }
-            if self._config.api_key:
-                params["api_key"] = self._config.api_key
+        with log_timing(logger, "news_sentiment_fetch", asset=asset):
+            try:
+                params: dict[str, str] = {
+                    "lang": "EN",
+                    "categories": asset.upper(),
+                }
+                if self._config.api_key:
+                    params["api_key"] = self._config.api_key
 
-            with httpx.Client(timeout=self._config.timeout) as client:
-                resp = client.get(self._config.base_url, params=params)
-                resp.raise_for_status()
-                data = resp.json()
+                with httpx.Client(timeout=self._config.timeout) as client:
+                    resp = client.get(self._config.base_url, params=params)
+                    resp.raise_for_status()
+                    data = resp.json()
 
-            return self._parse_response(data)
-        except Exception:
-            logger.warning(
-                "News sentiment fetch failed for %s", asset, exc_info=True,
-            )
-            return NewsSentimentSnapshot()
+                return self._parse_response(data)
+            except Exception:
+                logger.warning(
+                    "News sentiment fetch failed for %s", asset, exc_info=True,
+                )
+                return NewsSentimentSnapshot()
 
     # ── Scoring ─────────────────────────────────────────────────────
 

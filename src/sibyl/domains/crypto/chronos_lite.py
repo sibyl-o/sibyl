@@ -27,6 +27,8 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from sibyl.log_config import log_timing
+
 logger = logging.getLogger(__name__)
 
 try:
@@ -457,8 +459,9 @@ class ChronosLiteTrainer:
         torch.manual_seed(random_state)
 
         # Build return sequences
-        returns = self._build_ohlcv_returns(ohlcv_df)
-        X_seq, y_seq = self._build_sequences(returns, labels_df, lookback)
+        with log_timing(logger, "sequence_build"):
+            returns = self._build_ohlcv_returns(ohlcv_df)
+            X_seq, y_seq = self._build_sequences(returns, labels_df, lookback)
 
         min_samples = 2 * batch_size
         if len(X_seq) < min_samples:
@@ -506,55 +509,56 @@ class ChronosLiteTrainer:
         patience_counter = 0
         best_state: dict | None = None
 
-        for epoch in range(n_epochs):
-            # Train phase
-            model._net.train()
-            train_loss = 0.0
-            n_batches = 0
-            for xb, yb in train_loader:
-                optimizer.zero_grad()
-                pred = model._net(xb).squeeze(-1)
-                loss = criterion(pred, yb)
-                loss.backward()
-                optimizer.step()
-                train_loss += loss.item()
-                n_batches += 1
+        with log_timing(logger, "chronos_train_loop"):
+            for epoch in range(n_epochs):
+                # Train phase
+                model._net.train()
+                train_loss = 0.0
+                n_batches = 0
+                for xb, yb in train_loader:
+                    optimizer.zero_grad()
+                    pred = model._net(xb).squeeze(-1)
+                    loss = criterion(pred, yb)
+                    loss.backward()
+                    optimizer.step()
+                    train_loss += loss.item()
+                    n_batches += 1
 
-            avg_train_loss = train_loss / max(n_batches, 1)
+                avg_train_loss = train_loss / max(n_batches, 1)
 
-            # Validation phase
-            model._net.eval()
-            with torch.no_grad():
-                val_pred = model._net(X_val).squeeze(-1)
-                val_loss = criterion(val_pred, y_val).item()
+                # Validation phase
+                model._net.eval()
+                with torch.no_grad():
+                    val_pred = model._net(X_val).squeeze(-1)
+                    val_loss = criterion(val_pred, y_val).item()
 
-            if val_loss < best_val_loss:
-                best_val_loss = val_loss
-                patience_counter = 0
-                best_state = {
-                    k: v.clone() for k, v in model._net.state_dict().items()
-                }
-            else:
-                patience_counter += 1
+                if val_loss < best_val_loss:
+                    best_val_loss = val_loss
+                    patience_counter = 0
+                    best_state = {
+                        k: v.clone() for k, v in model._net.state_dict().items()
+                    }
+                else:
+                    patience_counter += 1
 
-            if (epoch + 1) % 10 == 0:
-                logger.info(
-                    "ChronosLite epoch %d/%d: train_loss=%.4f, val_loss=%.4f",
-                    epoch + 1, n_epochs, avg_train_loss, val_loss,
-                )
+                if (epoch + 1) % 10 == 0:
+                    logger.info(
+                        "ChronosLite epoch %d/%d: train_loss=%.4f, val_loss=%.4f",
+                        epoch + 1, n_epochs, avg_train_loss, val_loss,
+                    )
 
-            if patience_counter >= patience:
-                logger.info(
-                    "ChronosLite early stopping at epoch %d (patience=%d)",
-                    epoch + 1, patience,
-                )
-                break
+                if patience_counter >= patience:
+                    logger.info(
+                        "ChronosLite early stopping at epoch %d (patience=%d)",
+                        epoch + 1, patience,
+                    )
+                    break
 
-        # Restore best weights
-        if best_state is not None:
-            model._net.load_state_dict(best_state)
+            # Restore best weights
+            if best_state is not None:
+                model._net.load_state_dict(best_state)
 
-        model._fitted = True
+            model._fitted = True
 
         # Log validation accuracy
         model._net.eval()

@@ -25,6 +25,7 @@ from datetime import datetime
 import httpx
 
 from sibyl.domains.crypto.data.schema import CoinMetricsPoint
+from sibyl.log_config import log_timing
 
 logger = logging.getLogger(__name__)
 
@@ -92,35 +93,36 @@ class CoinMetricsFetcher:
             "page_size": "10000",
         }
 
-        try:
-            resp = await self._client.get(
-                "/timeseries/asset-metrics", params=params,
-            )
-            resp.raise_for_status()
-            data = resp.json()
-        except (httpx.HTTPStatusError, httpx.ConnectError, httpx.TimeoutException) as exc:
-            logger.warning("Coin Metrics fetch failed for %s/%s: %s", asset, metric, exc)
-            return []
-
-        rows = data.get("data", [])
-
-        points: list[CoinMetricsPoint] = []
-        for row in rows:
+        with log_timing(logger, "coinmetrics_fetch", asset=asset, metric=metric):
             try:
-                ts = datetime.fromisoformat(row["time"].replace("Z", "+00:00"))
-                val = row.get(metric)
-                if val is None:
-                    continue
-                points.append(CoinMetricsPoint(timestamp=ts, value=float(val)))
-            except (ValueError, KeyError, TypeError):
-                continue
+                resp = await self._client.get(
+                    "/timeseries/asset-metrics", params=params,
+                )
+                resp.raise_for_status()
+                data = resp.json()
+            except (httpx.HTTPStatusError, httpx.ConnectError, httpx.TimeoutException) as exc:
+                logger.warning("Coin Metrics fetch failed for %s/%s: %s", asset, metric, exc)
+                return []
 
-        points.sort(key=lambda p: p.timestamp)
-        logger.info(
-            "Coin Metrics: fetched %d observations for %s/%s",
-            len(points), asset, metric,
-        )
-        return points
+            rows = data.get("data", [])
+
+            points: list[CoinMetricsPoint] = []
+            for row in rows:
+                try:
+                    ts = datetime.fromisoformat(row["time"].replace("Z", "+00:00"))
+                    val = row.get(metric)
+                    if val is None:
+                        continue
+                    points.append(CoinMetricsPoint(timestamp=ts, value=float(val)))
+                except (ValueError, KeyError, TypeError):
+                    continue
+
+            points.sort(key=lambda p: p.timestamp)
+            logger.info(
+                "Coin Metrics: fetched %d observations for %s/%s",
+                len(points), asset, metric,
+            )
+            return points
 
     async def fetch_all(
         self,
