@@ -28,6 +28,7 @@
   test_feed_metrics
   test_market_maker
   test_pin_model
+  test_regime
   test_ws_resilience
   test_execution_quality
   test_order_tracker
