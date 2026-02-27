@@ -41,7 +41,8 @@
   test_cvar_gate
   test_flash_crash
   test_vol_regime
-  test_regime_adapter)
+  test_regime_adapter
+  test_regime_router)
  (libraries
   alcotest
   core
