@@ -101,7 +101,8 @@ let schedule config ~total_quantity ?(n_steps = config.n_steps) () =
       ; remaining = total_quantity - !cumulative
       }))
 
-(** Expected execution cost (permanent + temporary impact). *)
+(** Expected execution cost under TWAP (uniform schedule) approximation.
+    For the actual optimal schedule cost, sum n_k^2 from [schedule]. *)
 let expected_cost config ~total_quantity =
   let q = Float.of_int total_quantity in
   let n = Float.of_int config.n_steps in
@@ -113,7 +114,7 @@ let expected_cost config ~total_quantity =
   let temp = eta *. q *. q /. n in
   perm +. temp
 
-(** Cost variance (proportional to sigma^2 * Q^2 * T / N). *)
+(** Cost variance under TWAP approximation (sigma^2 * Q^2 * T / N). *)
 let cost_variance config ~total_quantity =
   let q = Float.of_int total_quantity in
   let n = Float.of_int config.n_steps in

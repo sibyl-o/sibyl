@@ -281,6 +281,14 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
                      }
                    in
                    on_fill fill;
+                   (* Feed fills into VPIN estimator for toxicity tracking *)
+                   (match vpin with
+                    | Some v ->
+                      Sibyl_risk.Vpin.update v
+                        ~price_cents:fill.price_cents
+                        ~volume:fill.quantity
+                        ~side:(Some fill.side)
+                    | None -> ());
                    return ()
                  | Error e ->
                    ignore (Sibyl_risk.Kill_switch.record_error kill_switch : Sibyl_risk.Kill_switch.event option);
