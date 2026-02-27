@@ -36,7 +36,7 @@
   "itransformer": {
     "title": "iTransformer: Inverted Attention over Features",
     "category": "deep_learning",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 5,
     "effort": "medium",
     "ev_impact": "significant",

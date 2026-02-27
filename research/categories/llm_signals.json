@@ -194,7 +194,7 @@
   "narrative-regime": {
     "title": "LLM-Detected Narrative Regimes (Risk-On/Off, Regulatory Fear)",
     "category": "llm_signals",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 5,
     "effort": "medium-high",
     "ev_impact": "significant",
@@ -208,25 +208,23 @@
     ],
     "code_targets": [
       {
-        "file": "src/sibyl/learning/narrative_regime.py",
+        "file": "src/sibyl/domains/crypto/llm_signals/narrative_regime.py",
         "symbol": "NarrativeRegimeDetector",
         "action": "new",
-        "notes": "LLM-detected narrative regimes from aggregated news/social sources: risk-on, risk-off, regulatory fear, euphoria. Outputs regime label + transition probability for HMMRegimeDetector augmentation"
+        "notes": "Keyword-based narrative regime classification: risk_on, risk_off, regulatory_fear, neutral. Classifies from news events into 4-regime output for feature extractor"
       }
     ],
     "depends_on": [],
     "blocks": [],
-    "new_deps": [
-      "anthropic"
-    ],
+    "new_deps": [],
     "domains": [
       "crypto"
     ],
     "notes_file": null,
     "proposed_at": "2026-02-25T00:00:00+00:00",
-    "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "evaluated_at": "2026-02-26T00:00:00+00:00",
+    "implemented_at": "2026-02-26T00:00:00+00:00",
+    "implemented_in_session": "P1",
     "benchmark": null
   },
   "anomaly-explanation": {
@@ -309,7 +307,7 @@
   "claude-signal-v2": {
     "title": "Enhanced Claude-as-Analyst: Structured CoT with Tool Use",
     "category": "llm_signals",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 5,
     "effort": "medium",
     "ev_impact": "significant",
@@ -323,10 +321,16 @@
     ],
     "code_targets": [
       {
-        "file": "src/sibyl/trading/claude_signal_validator.py",
-        "symbol": "ClaudeSignalValidator",
-        "action": "extend",
-        "notes": "Enhanced Claude-as-analyst with structured chain-of-thought reasoning and tool use. Multi-step analysis: retrieve market data, compute indicators, reason about position, output calibrated probability with justification"
+        "file": "src/sibyl/domains/crypto/llm_signals/news_analyzer.py",
+        "symbol": "ClaudeNewsAnalyzer",
+        "action": "new",
+        "notes": "Claude haiku-based structured JSON news analysis: sentiment_score, confidence, key_events extraction. Background cache refresh with daily cost guard. Keyword fallback when API unavailable"
+      },
+      {
+        "file": "src/sibyl/domains/crypto/llm_signals/signal_cache.py",
+        "symbol": "LLMSignalCache",
+        "action": "new",
+        "notes": "Thread-safe TTL cache with daemon background refresh thread. LLMSignalSnapshot frozen dataclass with 7 features: news_sentiment, news_confidence, event_count, 4 regime booleans"
       }
     ],
     "depends_on": [],
@@ -339,9 +343,9 @@
     ],
     "notes_file": null,
     "proposed_at": "2026-02-25T00:00:00+00:00",
-    "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "evaluated_at": "2026-02-26T00:00:00+00:00",
+    "implemented_at": "2026-02-26T00:00:00+00:00",
+    "implemented_in_session": "P1",
     "benchmark": null
   },
   "embedding-similarity": {

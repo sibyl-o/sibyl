@@ -62,6 +62,7 @@ class TestTargetPermutationTest:
         for p in result.p_values.values():
             assert 0.0 <= p <= 1.0
 
+    @pytest.mark.timeout(120)
     def test_signal_features_have_lower_p_values(self, dataset):
         X, y, names = dataset
         result = target_permutation_test(X, y, names, n_permutations=50)

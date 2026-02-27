@@ -218,6 +218,13 @@ class DirectionalStrategyConfig:
     unknown_regime_mult: float = 1.0
     unknown_kelly_scale: float = 1.0
 
+    # VolatilityTracker: EWMA realized-vol from settlement P&L
+    use_vol_tracker: bool = False
+    vol_tracker_window: int = 50
+    vol_tracker_halflife: float = 24.0
+    vol_tracker_target_vol: float = 0.10
+    vol_tracker_min_kelly_scale: float = 0.3
+
 
 @dataclass
 class ArbitrageStrategyConfig:

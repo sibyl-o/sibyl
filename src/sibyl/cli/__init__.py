@@ -1033,6 +1033,10 @@ def train(
         False, "--neural-regime",
         help="Train NeuralRegimeDetector via HMM distillation (crypto, requires torch)",
     ),
+    use_itransformer: bool = typer.Option(
+        False, "--itransformer",
+        help="Train iTransformer ensemble expert (crypto, requires torch)",
+    ),
 ) -> None:
     """Train prediction models for a domain."""
     if domain == "crypto":
@@ -1052,6 +1056,7 @@ def train(
             use_tft=use_tft,
             use_chronos=use_chronos,
             use_neural_regime=use_neural_regime,
+            use_itransformer=use_itransformer,
         )
         return
 
@@ -1186,6 +1191,7 @@ def _train_crypto(
     use_tft: bool = False,
     use_chronos: bool = False,
     use_neural_regime: bool = False,
+    use_itransformer: bool = False,
 ) -> None:
     """Train crypto XGBoost model."""
     from sibyl.domains.crypto.trainer import CryptoModelTrainer
@@ -1226,6 +1232,8 @@ def _train_crypto(
         console.print("  Chronos:    [cyan]enabled[/]")
     if use_neural_regime:
         console.print("  NeuralReg:  [cyan]enabled[/]")
+    if use_itransformer:
+        console.print("  iTransfmr:  [cyan]enabled[/]")
     if mlflow:
         console.print(f"  MLflow:     [cyan]{experiment}[/]")
     console.print()
@@ -1272,6 +1280,7 @@ def _train_crypto(
                 use_tft=use_tft,
                 use_chronos=use_chronos,
                 use_neural_regime=use_neural_regime,
+                use_itransformer=use_itransformer,
             )
             if tracker_ctx is not None:
                 with tracker_ctx as tracker:

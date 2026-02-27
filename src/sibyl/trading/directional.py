@@ -221,6 +221,14 @@ class DirectionalConfig(StrategyConfig):
     unknown_regime_mult: float = 1.0
     unknown_kelly_scale: float = 1.0
 
+    # VolatilityTracker: EWMA realized-vol from settlement P&L, reduces Kelly
+    # when vol spikes above target.  Subscribes to SettlementBus.
+    use_vol_tracker: bool = False
+    vol_tracker_window: int = 50
+    vol_tracker_halflife: float = 24.0
+    vol_tracker_target_vol: float = 0.10
+    vol_tracker_min_kelly_scale: float = 0.3
+
 
 @dataclass
 class CachedPrediction:
@@ -353,6 +361,29 @@ class DirectionalStrategy(TradingStrategy):
                 )
             )
             logger.info("Regime execution tactics enabled")
+
+        # VolatilityTracker: EWMA settlement vol → Kelly scaling
+        self._vol_tracker: Any | None = None
+        if cfg.use_vol_tracker:
+            from sibyl.trading.volatility_tracker import (
+                VolatilityTracker,
+                VolatilityTrackerConfig,
+            )
+
+            self._vol_tracker = VolatilityTracker(
+                VolatilityTrackerConfig(
+                    window=cfg.vol_tracker_window,
+                    halflife=cfg.vol_tracker_halflife,
+                    target_vol=cfg.vol_tracker_target_vol,
+                    min_kelly_scale=cfg.vol_tracker_min_kelly_scale,
+                )
+            )
+            logger.info(
+                "VolatilityTracker kelly scaling enabled "
+                "(target_vol=%.3f, min_scale=%.2f)",
+                cfg.vol_tracker_target_vol,
+                cfg.vol_tracker_min_kelly_scale,
+            )
 
         # Calibration regime gate
         self._regime_map: dict[str, str] = {}
@@ -1682,6 +1713,10 @@ class DirectionalStrategy(TradingStrategy):
         ):
             vol_scalar = min(self._config.vol_target / realized_vol, 2.0)
             kelly_capped *= vol_scalar
+
+        # VolatilityTracker: reduce Kelly when realized settlement vol is elevated
+        if self._vol_tracker is not None:
+            kelly_capped *= self._vol_tracker.kelly_scale()
 
         # Scale bankroll by domain weight from BL allocator
         effective_bankroll_cents = self._live_bankroll_cents

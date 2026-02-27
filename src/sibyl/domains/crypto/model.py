@@ -88,6 +88,7 @@ class CryptoPredictionModel(PredictionModel):
         self._chronos_expert: Any = None
         self._patchtst_expert: Any = None
         self._mamba_expert: Any = None
+        self._itransformer_expert: Any = None
         self._correlation_regime: Any = None
         self._hmm_detector: Any = None
         self._neural_regime: Any = None
@@ -396,6 +397,34 @@ class CryptoPredictionModel(PredictionModel):
                 else:
                     self._mamba_expert = None
 
+                # Load iTransformer expert if available (optional dependency)
+                itransformer_dir = Path(self._model_dir) / "itransformer"
+                itransformer_config_path = itransformer_dir / "config.json"
+                if itransformer_config_path.exists():
+                    try:
+                        from sibyl.domains.crypto.itransformer_model import (
+                            ITransformerModel,
+                        )
+
+                        self._itransformer_expert = ITransformerModel.load(
+                            str(itransformer_dir),
+                        )
+                        logger.info(
+                            "iTransformer expert loaded from %s", itransformer_dir,
+                        )
+                    except ImportError:
+                        logger.debug(
+                            "torch not installed, skipping iTransformer expert",
+                        )
+                        self._itransformer_expert = None
+                    except Exception:
+                        logger.debug(
+                            "iTransformer expert load failed", exc_info=True,
+                        )
+                        self._itransformer_expert = None
+                else:
+                    self._itransformer_expert = None
+
                 # Load CorrelationRegimeDetector if saved
                 corr_regime_path = Path(self._model_dir) / "correlation_regime.json"
                 if corr_regime_path.exists():
@@ -480,6 +509,7 @@ class CryptoPredictionModel(PredictionModel):
         self._tft_expert = None
         self._patchtst_expert = None
         self._mamba_expert = None
+        self._itransformer_expert = None
         self._chronos_expert = None
         self._correlation_regime = None
         self._hmm_detector = None
@@ -651,6 +681,25 @@ class CryptoPredictionModel(PredictionModel):
                             "Mamba prediction failed", exc_info=True,
                         )
 
+                # iTransformer expert prediction (optional, needs feature sequence)
+                itransformer_prob: float | None = None
+                if (
+                    self._itransformer_expert is not None
+                    and self._itransformer_expert.is_fitted
+                ):
+                    try:
+                        feature_seq = self._build_feature_sequence(
+                            self._itransformer_expert.lookback, _seq_ctx,
+                        )
+                        itransformer_prob = (
+                            self._itransformer_expert.predict_single(feature_seq)
+                        )
+                        result["itransformer_prob"] = itransformer_prob
+                    except Exception:
+                        logger.debug(
+                            "iTransformer prediction failed", exc_info=True,
+                        )
+
                 # ChronosLite expert prediction (optional, needs OHLCV sequence)
                 chronos_prob: float | None = None
                 if (
@@ -731,6 +780,8 @@ class CryptoPredictionModel(PredictionModel):
                         expert_probs["patch_tst"] = patchtst_prob
                     if mamba_prob is not None:
                         expert_probs["mamba"] = mamba_prob
+                    if itransformer_prob is not None:
+                        expert_probs["itransformer"] = itransformer_prob
 
                     combined = self._stacker.combine(
                         expert_probs, contract_id,

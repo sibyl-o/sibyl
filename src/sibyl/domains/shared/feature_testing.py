@@ -84,6 +84,7 @@ def target_permutation_test(
         "eval_metric": "logloss",
         "verbosity": 0,
         "random_state": random_state,
+        "n_jobs": 1,
     }
     real_model = xgb.XGBClassifier(**params)
     real_model.fit(X, y, sample_weight=sample_weight)

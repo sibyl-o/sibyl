@@ -24,7 +24,9 @@
   test_vol_arb
   test_algo_execution
   test_kyle_lambda
-  test_propagator)
+  test_propagator
+  test_feed_metrics
+  test_ws_resilience)
  (libraries
   alcotest
   core

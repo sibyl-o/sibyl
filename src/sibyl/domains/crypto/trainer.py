@@ -98,6 +98,7 @@ class CryptoModelTrainer:
         use_tft: bool = False,
         use_chronos: bool = False,
         use_neural_regime: bool = False,
+        use_itransformer: bool = False,
     ) -> dict[str, Any]:
         """Train a model on historical crypto data.
 
@@ -930,6 +931,35 @@ class CryptoModelTrainer:
                 logger.warning("NeuralRegime requires torch. Install: pip install 'sibyl[deep]'")
             except Exception:
                 logger.warning("NeuralRegime training failed, continuing without", exc_info=True)
+
+        # Optional: Train iTransformer expert (requires torch)
+        if use_itransformer:
+            try:
+                from sibyl.domains.crypto.itransformer_trainer import (
+                    ITransformerTrainer,
+                )
+
+                itransformer_trainer = ITransformerTrainer()
+                itransformer_model = itransformer_trainer.train(
+                    df=samples,
+                    feature_cols=pruned_features,
+                    label_col="label",
+                    lookback=24,
+                    n_epochs=50,
+                    patience=5,
+                )
+                itransformer_dir = str(self._output_dir / "itransformer")
+                itransformer_model.save(itransformer_dir)
+                logger.info("iTransformer expert saved to %s", itransformer_dir)
+            except ImportError:
+                logger.warning(
+                    "iTransformer requires torch. Install: pip install 'sibyl[deep]'"
+                )
+            except Exception:
+                logger.warning(
+                    "iTransformer training failed, continuing without",
+                    exc_info=True,
+                )
 
         # Log artifacts to MLflow
         if tracker is not None:

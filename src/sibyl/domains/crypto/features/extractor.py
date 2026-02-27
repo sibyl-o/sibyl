@@ -118,6 +118,7 @@ class CryptoFeatureExtractor:
         coinmetrics_data: dict[str, pd.DataFrame] | None = None,
         exchange_flow_data: dict[str, pd.DataFrame] | None = None,
         news_sentiment: object | None = None,
+        llm_signals: object | None = None,
     ) -> dict[str, float]:
         """Extract features at a point in time.
 
@@ -279,6 +280,9 @@ class CryptoFeatureExtractor:
         # --- News sentiment features (2) ---
         features.update(self._news_sentiment_features(news_sentiment))
 
+        # --- LLM signal features (7) ---
+        features.update(self._llm_signal_features(llm_signals))
+
         return features
 
     def feature_names(self) -> list[str]:
@@ -338,6 +342,10 @@ class CryptoFeatureExtractor:
             "fomc_hawkish_score", "fomc_surprise_delta",
             # News sentiment requires CryptoCompare News API
             "news_sentiment_score", "news_sentiment_volume",
+            # LLM signals require Claude API
+            "llm_news_sentiment", "llm_news_confidence", "llm_event_count",
+            "llm_regime_risk_on", "llm_regime_risk_off",
+            "llm_regime_regulatory_fear", "llm_regime_neutral",
         }
         return [n for n in self.feature_names() if n not in supplementary]
 
@@ -423,6 +431,10 @@ class CryptoFeatureExtractor:
             "fomc_hawkish_score", "fomc_surprise_delta",
             # News sentiment (CryptoCompare News API headline scoring)
             "news_sentiment_score", "news_sentiment_volume",
+            # LLM signals (Claude API structured analysis + narrative regime)
+            "llm_news_sentiment", "llm_news_confidence", "llm_event_count",
+            "llm_regime_risk_on", "llm_regime_risk_off",
+            "llm_regime_regulatory_fear", "llm_regime_neutral",
         ]
         return {n: float("nan") for n in names}
 
@@ -1984,4 +1996,40 @@ class CryptoFeatureExtractor:
             "news_sentiment_volume": getattr(
                 news_sentiment, "news_sentiment_volume", nan,
             ),
+        }
+
+    @staticmethod
+    def _llm_signal_features(llm_signals: object | None) -> dict[str, float]:
+        """LLM signal features (7).
+
+        Features:
+            llm_news_sentiment: Claude directional sentiment [-1, 1].
+            llm_news_confidence: Claude confidence [0, 1].
+            llm_event_count: Number of significant events detected.
+            llm_regime_risk_on: Risk-on narrative probability.
+            llm_regime_risk_off: Risk-off narrative probability.
+            llm_regime_regulatory_fear: Regulatory fear probability.
+            llm_regime_neutral: Neutral narrative probability.
+        """
+        nan = float("nan")
+        if llm_signals is None:
+            return {
+                "llm_news_sentiment": nan,
+                "llm_news_confidence": nan,
+                "llm_event_count": nan,
+                "llm_regime_risk_on": nan,
+                "llm_regime_risk_off": nan,
+                "llm_regime_regulatory_fear": nan,
+                "llm_regime_neutral": nan,
+            }
+        return {
+            "llm_news_sentiment": getattr(llm_signals, "news_sentiment", nan),
+            "llm_news_confidence": getattr(llm_signals, "news_confidence", nan),
+            "llm_event_count": float(getattr(llm_signals, "event_count", nan)),
+            "llm_regime_risk_on": getattr(llm_signals, "regime_risk_on", nan),
+            "llm_regime_risk_off": getattr(llm_signals, "regime_risk_off", nan),
+            "llm_regime_regulatory_fear": getattr(
+                llm_signals, "regime_regulatory_fear", nan,
+            ),
+            "llm_regime_neutral": getattr(llm_signals, "regime_neutral", nan),
         }

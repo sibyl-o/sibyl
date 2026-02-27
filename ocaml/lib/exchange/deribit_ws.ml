@@ -8,6 +8,13 @@
 open! Core
 open! Async
 
+type connection_state =
+  | Connected
+  | Reconnecting of int    (** attempt number *)
+  | Failed
+  | RestFallback
+[@@deriving sexp]
+
 type t =
   { url : string
   ; mutable ws_read : string Pipe.Reader.t option
@@ -17,6 +24,11 @@ type t =
   ; subscriptions : (string, Yojson.Safe.t -> unit) Hashtbl.t
   ; mutable connected : bool
   ; mutable on_reconnect : (unit -> unit Deferred.t) option
+  ; mutable state : connection_state
+  ; mutable last_message_at : Time_ns.t
+  ; mutable max_reconnect_attempts : int
+  ; mutable heartbeat_timeout_s : float
+  ; mutable on_state_change : (connection_state -> unit) option
   }
 
 let default_timeout = sec 10.
@@ -123,6 +135,7 @@ let start_receive_loop t =
   | Some pipe_r ->
     don't_wait_for (
       Pipe.iter_without_pushback pipe_r ~f:(fun raw ->
+        t.last_message_at <- Time_ns.now ();
         match Deribit_jsonrpc.decode_incoming raw with
         | Error _ -> ()
         | Ok (Response resp) ->
@@ -149,13 +162,27 @@ let create ~url =
     ; subscriptions = Hashtbl.create (module String)
     ; connected = false
     ; on_reconnect = None
+    ; state = Failed
+    ; last_message_at = Time_ns.epoch
+    ; max_reconnect_attempts = 5
+    ; heartbeat_timeout_s = 30.0
+    ; on_state_change = None
     }
+
+(** Notify state change callback if set. *)
+let notify_state_change t =
+  match t.on_state_change with
+  | Some f -> f t.state
+  | None -> ()
 
 (** Establish connection and start receive loop. *)
 let connect t =
   let%bind result = connect_ws t in
   (match result with
-   | Ok () -> start_receive_loop t
+   | Ok () ->
+     start_receive_loop t;
+     t.state <- Connected;
+     notify_state_change t
    | Error _ -> ());
   return result
 
@@ -213,25 +240,38 @@ let subscribe t ~channel ~f =
 let set_on_reconnect t ~f =
   t.on_reconnect <- Some f
 
-(** Reconnect with exponential backoff: 1s → 2s → 4s → ... → 60s max. *)
+(** Reconnect with exponential backoff: 1s → 2s → 4s → ... → 60s max.
+    Stops after [max_reconnect_attempts] failures and enters [Failed] state. *)
 let reconnect t =
-  let rec loop delay_s =
-    let%bind () = after (sec delay_s) in
-    let%bind result = connect_ws t in
-    match result with
-    | Ok () ->
-      start_receive_loop t;
-      (match t.on_reconnect with
-       | Some f -> f ()
-       | None -> return ())
-    | Error _ ->
-      loop (Float.min (delay_s *. 2.0) 60.0)
+  let rec loop attempt delay_s =
+    if attempt > t.max_reconnect_attempts
+    then (
+      t.state <- Failed;
+      notify_state_change t;
+      return ())
+    else (
+      t.state <- Reconnecting attempt;
+      notify_state_change t;
+      let%bind () = after (sec delay_s) in
+      let%bind result = connect_ws t in
+      match result with
+      | Ok () ->
+        start_receive_loop t;
+        t.state <- Connected;
+        notify_state_change t;
+        (match t.on_reconnect with
+         | Some f -> f ()
+         | None -> return ())
+      | Error _ ->
+        loop (attempt + 1) (Float.min (delay_s *. 2.0) 60.0))
   in
-  loop 1.0
+  loop 1 1.0
 
 (** Close the connection. *)
 let close t =
   t.connected <- false;
+  t.state <- Failed;
+  notify_state_change t;
   (match t.ws_write with
    | Some pipe_w -> Pipe.close pipe_w
    | None -> ());
@@ -241,3 +281,16 @@ let close t =
   return ()
 
 let is_connected t = t.connected
+
+(** Current connection state. *)
+let connection_state t = t.state
+
+(** Register a callback for state transitions. *)
+let set_on_state_change t ~f =
+  t.on_state_change <- Some f
+
+(** True if no message received within heartbeat_timeout_s. *)
+let is_stale t =
+  Float.( > )
+    (Time_ns.Span.to_sec (Time_ns.diff (Time_ns.now ()) t.last_message_at))
+    t.heartbeat_timeout_s
