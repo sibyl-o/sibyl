@@ -85,6 +85,7 @@ class NHLPredictionModel(PredictionModel):
         self._beta_cal: Any = None
         self._venn_abers: Any = None
         self._feature_extractor: NHLFeatureExtractor | None = None
+        self._bayesian_expert: Any = None
         self.calibration_tracker: BayesianCalibrationTracker | None = None
 
     def load(self) -> None:
@@ -153,6 +154,16 @@ class NHLPredictionModel(PredictionModel):
                 self._beta_cal = BetaCalibrator.load(beta_path)
                 logger.info("Beta calibrator loaded from %s", beta_path)
 
+            # Load Bayesian expert if available
+            bayesian_dir = model_path / "bayesian"
+            if (bayesian_dir / "posterior.json").exists():
+                try:
+                    from sibyl.domains.nhl.bayesian_expert import NHLBayesianExpert
+                    self._bayesian_expert = NHLBayesianExpert.load(bayesian_dir)
+                    logger.info("NHL Bayesian expert loaded from %s", bayesian_dir)
+                except Exception:
+                    logger.warning("Failed to load NHL Bayesian expert", exc_info=True)
+
             self._loaded = True
             logger.info(
                 "Loaded NHL models from %s (%d features, puck_std=%.1f, total_std=%.1f)",
@@ -174,6 +185,7 @@ class NHLPredictionModel(PredictionModel):
         self._beta_cal = None
         self._venn_abers = None
         self._feature_extractor = None
+        self._bayesian_expert = None
         self._loaded = False
 
     def predict(self, contract_id: str, metadata: ContractMetadata, **context: Any) -> float:
@@ -243,6 +255,22 @@ class NHLPredictionModel(PredictionModel):
         if self._beta_cal is not None:
             home_win_prob = self._beta_cal.transform(home_win_prob)
 
+        # Blend with Bayesian expert if available (60/40 XGBoost/Bayesian)
+        bayesian_prob = None
+        if self._bayesian_expert is not None and self._bayesian_expert.is_fitted:
+            try:
+                bay_features = dict(features) if extracted else {}
+                bay_features["_home_team"] = game["home_team"]
+                bay_features["_away_team"] = game["away_team"]
+                bay_features["_goalie_home"] = game.get("home_starter_id", "")
+                bay_features["_goalie_away"] = game.get("away_starter_id", "")
+                bayesian_prob = self._bayesian_expert.predict_single(
+                    bay_features, self._bayesian_expert.feature_names,
+                )
+                home_win_prob = 0.6 * home_win_prob + 0.4 * bayesian_prob
+            except Exception:
+                logger.warning("NHL Bayesian prediction failed", exc_info=True)
+
         prob = self._contract_probability(
             metadata.contract_type,
             home_win_prob,
@@ -265,12 +293,15 @@ class NHLPredictionModel(PredictionModel):
 
         confidence = max(0.1, 1.0 - (self._puck_std / 8.0)) if extracted else 0.0
 
-        return {
+        result: dict[str, Any] = {
             "probability": prob,
             "confidence": confidence,
             "prob_lower": prob_lower,
             "prob_upper": prob_upper,
         }
+        if bayesian_prob is not None:
+            result["bayesian_prob"] = round(bayesian_prob, 6)
+        return result
 
     def _extract_features(
         self, game: dict[str, Any], context: dict[str, Any]
