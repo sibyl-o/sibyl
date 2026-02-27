@@ -2,10 +2,10 @@
 
 > Extracted from CLAUDE.md. Full implementation history by session.
 
-## Summary Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D9 + E1-E5 + F1-F4 + G1-G10 + H1-H8 + I1-I4 + J1-J2 + K1 + L1-L3 + M1 + N1-N2 + Phase 8 DL + Pre-v11 Bugfixes + O1-O2 + P1 + v11 Retrain + Q1 + DX11)
+## Summary Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D9 + E1-E5 + F1-F4 + G1-G10 + H1-H8 + I1-I4 + J1-J2 + K1 + L1-L3 + M1 + N1-N2 + Phase 8 DL + Pre-v11 Bugfixes + O1-O2 + P1 + v11 Retrain + Q1 + DX11 + R1)
 
-- 314 source files (304 Python + 7 R + 3 SQL) + 28 deploy files, ~89K LOC src, ~99K LOC tests
-- 6825 unit tests + 50 integration tests (all passing, 50 deselected)
+- 317 source files (307 Python + 7 R + 3 SQL) + 26 deploy files, ~87K LOC src, ~100K LOC tests
+- 6882 unit tests + 50 integration tests (all passing, 50 deselected)
 - Integration tests excluded by default (`addopts`), opt-in via `uv run pytest -m integration`
 - ruff src/ tests/: 0 errors
 - 6 domains: NFL (19 DB tables + 1 view, XGBoost + 5-seed ensemble), Crypto (BS baseline + XGBoost + diverse ensemble (XGB+LGB+CB) + beta calibration + DirichletStacker + MetaLabeler + options-implied 3rd expert, parquet store, EWMA correlation tracker), Economics (rule-based, FRED), MLB (6 DB tables, XGBoost win/spread/total + beta calibration, ~80 features), NHL (5 DB tables, XGBoost win/puck_line/total + beta calibration, ~80+ features, 7 sub-extractors), Weather (bias-corrected GFS, normal CDF, Open-Meteo + NWS APIs)
@@ -202,3 +202,11 @@ OCaml derivatives engine — 3 new risk gates wired into the trader loop:
 - Config schema: Added `liquidity_config`, `data_quality_config`, `cvar_config` types + TOML parsing + defaults.
 - Trader wiring: 3 optional gate params to `run_strategy_cycle` and `run_with_strategy`. Multiplicative scale factors: `final_qty = qty * liq_scale * dq_scale * cvar_scale`.
 - OCaml stats: 52 lib files (8,691 LOC), 40 test files (9,393 LOC), 565 tests across 38 suites (all passing).
+
+### R1: KAN Expert + RFE Stability Selection
+- **KAN (Kolmogorov-Arnold Network)** — 10th DirichletStacker expert (`kan_model.py`, ~280 LOC): B-spline basis functions via Cox-de Boor recursion + residual SiLU stabilization. `_KANLinear` layer replaces fixed activations with learnable splines on each edge. `_KANNetwork` flattens (B,L,F)→KANLinear stack→sigmoid. Configurable grid_size, spline_order, hidden_dims.
+- **KANTrainer** (`kan_trainer.py`, ~210 LOC): sliding-window _build_sequences(), temporal val split, BCELoss + Adam + early stopping. Same pattern as PatchTSTTrainer.
+- **RFE Stability Selection** (`rfe_stability.py`, ~155 LOC): Bootstrap-aggregated RFE — draws n_bootstrap 80% subsamples, runs sklearn RFE with XGBoost on each, keeps features selected in >stability_threshold (default 70%) of runs. Complements BorutaSHAP.
+- CLI: `--kan` and `--rfe-stability` flags on `sibyl train crypto`.
+- Pipeline wiring: KAN load/predict in CryptoPredictionModel, KAN training + stacker retrain in CryptoModelTrainer, RFE stability block after target permutation.
+- Stats: 317 source files (307 Python + 7 R + 3 SQL), 6882 unit tests (+36 new: 26 KAN + 10 RFE). Registry: 116→118 implemented, 27→25 proposed.

@@ -34,8 +34,8 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 - 317 source files (307 Python + 7 R + 3 SQL) + 26 deploy files
 - 6882 unit tests + 50 integration tests (all passing)
 - 6 domains: NFL, Crypto, Economics, MLB, NHL, Weather
-- Research registry: 144 items (116 implemented, 27 proposed, 1 superseded) across 16 categories
-- Crypto features: 129 (with 7 LLM signal features), DirichletStacker: up to 9 experts (all with trainers)
+- Research registry: 144 items (118 implemented, 25 proposed, 1 superseded) across 16 categories
+- Crypto features: 129 (with 7 LLM signal features), DirichletStacker: up to 10 experts (all with trainers)
 - Production models: NFL v3 (418 features, 61.8% acc, 0.661 AUC), Crypto v9 (51 features, 77.47% acc, 0.879 AUC)
 - Experimental: Crypto v6-v8/v10, v11 (31/129, 0.963 AUC), v12 (32/129, 0.879 AUC, PBO 0.810, all 6 DL expert artifacts)
 - Deploy: 14 systemd units, post-receive hook, 3 bootstraps

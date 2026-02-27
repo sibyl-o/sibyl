@@ -147,18 +147,19 @@ Items are organized into 5 priority phases. Higher priority = foundational infra
                                    │
                                    ▼
   ┌─────────────────────────────────────────────────────────────────────┐
-  │ P2: ADVANCED INFERENCE (13 items)                 ALL IMPLEMENTED   │
+  │ P2: ADVANCED INFERENCE (18 items)                 ALL IMPLEMENTED   │
   │─────────────────────────────────────────────────────────────────────│
   │ venn-abers           pca-drift-detection        glicko2-ratings     │
   │ bayesian-kelly       microprice                 per-model-tracker   │
   │ dirichlet-stacking   conformal-prediction       evt-cvar            │
   │ cpcv-backtest        autoencoder-drift          catboost-stacking   │
-  │ black-litterman                                                     │
+  │ black-litterman      event-driven-calendar      mean-reversion-     │
+  │ price-history-tracker settlement-rules-engine   websocket-streaming │
   └─────────────────────────────────────────────────────────────────────┘
                                    │
                                    ▼
   ┌─────────────────────────────────────────────────────────────────────┐
-  │ P3: EXTENDED CAPABILITIES (28 items)       27 impl / 1 superseded    │
+  │ P3: EXTENDED CAPABILITIES (30 items)       29 impl / 1 superseded    │
   │─────────────────────────────────────────────────────────────────────│
   │ IMPLEMENTED:                                                        │
   │   drift-detection        wasserstein-kelly     target-permutation   │
@@ -170,29 +171,32 @@ Items are organized into 5 priority phases. Higher priority = foundational infra
   │   volume-dollar-bars     dynamic-pot-evt       lascal-label-shift   │
   │   covariance-denoising   vol-surface-fitting   tabpfn-ensemble      │
   │   drawdown-prediction    regime-weighted-conf  tail-gan             │
+  │   coinmetrics-network-health  cryptoquant-exchange-flows            │
+  │   crypto-sentiment-pipeline                                        │
   │ SUPERSEDED:                                                         │
   │   stacking-ensemble                                                 │
   └─────────────────────────────────────────────────────────────────────┘
                                    │
                                    ▼
   ┌─────────────────────────────────────────────────────────────────────┐
-  │ P4: FRONTIER RESEARCH (13 items)                    ALL IMPLEMENTED │
+  │ P4: FRONTIER RESEARCH (12 items)                    ALL IMPLEMENTED │
   │─────────────────────────────────────────────────────────────────────│
   │   meta-labeling          contextual-bandits    entropy-features     │
   │   implementation-shortfall propagator-impact   ppo-strategy-tuning  │
   │   tft-crypto             cusum-structural-break                     │
-  │   mean-reversion-strategy settlement-rules-engine                   │
-  │   price-history-tracker  event-driven-calendar websocket-streaming  │
+  │   contract-lifecycle     crypto-seasonality    settlement-risk      │
+  │   variance-ratio-test                                               │
   └─────────────────────────────────────────────────────────────────────┘
                                   │
                                   ▼
   ┌─────────────────────────────────────────────────────────────────────┐
-  │ P5: NEXT-GEN RESEARCH (78 items)             45 impl / 27 proposed │
+  │ P5: NEXT-GEN RESEARCH (72 items)             47 impl / 25 proposed │
   │─────────────────────────────────────────────────────────────────────│
   │                                                                     │
-  │ IMPLEMENTED (45 items):                                             │
+  │ IMPLEMENTED (47 items):                                             │
   │   DEEP LEARNING: foundation-model-finetune, mamba-ssm, patch-tst,  │
-  │     itransformer, neural-calibration, neural-regime-detector        │
+  │     itransformer, neural-calibration, neural-regime-detector,       │
+  │     kan-predictor                                                   │
   │   MICROSTRUCTURE: kyle-lambda, amihud-illiquidity, roll-spread,    │
   │     pin-model, lob-shape-features, queue-position-model,           │
   │     price-discovery-share, realized-measures, spread-decomposition,│
@@ -205,15 +209,13 @@ Items are organized into 5 priority phases. Higher priority = foundational infra
   │     adaptive-aggression, adverse-selection-aware-mm, fill-          │
   │     probability, latency-aware-execution, post-trade-tca,          │
   │     slippage-attribution, vwap-twap-execution                      │
-  │   FEATURE ENG: coinmetrics-network-health, cryptoquant-exchange-   │
-  │     flows, contract-lifecycle-model, crypto-seasonality-features,  │
-  │     variance-ratio-test                                             │
-  │   FEATURE SELECTION: online-feature-selection                       │
+  │   FEATURE SELECTION: online-feature-selection, rfe-stability-       │
+  │     selection                                                       │
   │   PORTFOLIO: correlation-shock-stress, dynamic-portfolio-rebalance │
   │   MONITORING: data-quality-monitoring, live-pnl-attribution        │
   │   REGIME: cross-asset-correlation-regime                            │
   │   CALIBRATION: uncertainty-decomposition                            │
-  │   RISK: tail-dependence-monitoring, settlement-risk-model          │
+  │   RISK: tail-dependence-monitoring                                  │
   │   STRATEGY: regime-execution-tactics                                │
   │   BACKTESTING: multi-domain-backtest                                │
   │                                                                     │
@@ -501,7 +503,7 @@ How the 16 research categories connect through the production trading pipeline:
 
 ```mermaid
 graph LR
-    FE["Feature Eng\n12 items"]:::cat --> FS["Feature Sel\n5 items"]:::cat
+    FE["Feature Eng\n17 items"]:::cat --> FS["Feature Sel\n5 items"]:::cat
     DL["Deep Learning\n15 items"]:::cat --> ENS
     LLM["LLM Signals\n12 items"]:::cat --> FS
     FS --> CAL["Calibration\n9 items"]:::cat
@@ -511,7 +513,7 @@ graph LR
     PORT["Portfolio\n3 items"]:::cat --> SIZ
     SIZ --> EXE["Execution\n28 items"]:::cat
     MON["Monitoring\n3 items"]:::cat --> EXE
-    EXE --> RISK["Risk\n8 items"]:::cat
+    EXE --> RISK["Risk\n9 items"]:::cat
     DRIFT["Drift\n5 items"]:::cat --> RISK
     MICRO["Microstructure\n14 items"]:::cat --> EXE
     RISK --> TRADE(("Trade\nExecuted")):::endpoint
@@ -570,11 +572,11 @@ pie title Research Items by Category
     "Execution" : 28
     "Deep Learning" : 15
     "Microstructure" : 14
-    "Feature Engineering" : 12
+    "Feature Engineering" : 17
     "LLM Signals" : 12
     "Ensemble" : 10
     "Calibration" : 9
-    "Risk" : 8
+    "Risk" : 9
     "Sizing" : 7
     "Drift" : 5
     "Feature Selection" : 5
@@ -688,10 +690,10 @@ Which domains each category primarily serves:
 
 ```mermaid
 graph LR
-    CRYPTO["Crypto\n137 items"]:::domain
-    NFL["NFL\n51 items"]:::domain
-    MLB["MLB\n44 items"]:::domain
-    NHL["NHL\n43 items"]:::domain
+    CRYPTO["Crypto\n143 items"]:::domain
+    NFL["NFL\n52 items"]:::domain
+    MLB["MLB\n45 items"]:::domain
+    NHL["NHL\n44 items"]:::domain
     ECON["Economics\n32 items"]:::domain
     WEATHER["Weather\n6 items"]:::domain
 
@@ -886,7 +888,7 @@ Which research items apply to which prediction domains:
 | embedding-similarity | x | | | | | |
 | multimodal-chart | x | | | | | |
 
-**Coverage by domain**: Crypto (137), NFL (51), MLB (44), NHL (43), Economics (32), Weather (6)
+**Coverage by domain**: Crypto (143), NFL (52), MLB (45), NHL (44), Economics (32), Weather (6)
 
 ## Implementation Timeline
 
@@ -1342,7 +1344,7 @@ Market microstructure analysis: order flow, price impact, spread decomposition, 
 | flash-crash-detector | impl | Easley et al. 2011 | Composite CUSUM+VPIN+spread detector (O1) |
 | vpin-v2 | impl | Abad & Yague 2012 | Enhanced VPIN with BVC classification (N1) |
 
-### LLM Signals (12 items, 7 implemented / 5 proposed)
+### LLM Signals (12 items, 6 implemented / 6 proposed)
 
 Large language model integration for sentiment analysis, event extraction, and alternative data processing. Primarily targets crypto domain with cross-over to economics.
 
@@ -1363,9 +1365,9 @@ Large language model integration for sentiment analysis, event extraction, and a
 
 ## Registry Status
 
-Of 144 total items: 116 implemented (81%), 27 proposed (19%), 1 superseded (stacking-ensemble, replaced by CatBoostMetaStacker + RegimeMOEStacker + DirichletStacker).
+Of 144 total items: 118 implemented (82%), 25 proposed (17%), 1 superseded (stacking-ensemble, replaced by CatBoostMetaStacker + RegimeMOEStacker + DirichletStacker).
 
-Per-section counts verified against `research/categories/*.json` as of P1 session sync, 2026-02-26.
+Per-section counts verified against `research/categories/*.json` as of Q1 session sync, 2026-02-27.
 
 ## Academic References
 

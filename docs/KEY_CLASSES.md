@@ -209,6 +209,14 @@
 - `ITransformerModel` — Inverted attention transformer (Liu et al. 2024, ICLR) for crypto binary prediction: transposes (B,L,F)→(B,F,L), each feature is a token, TransformerEncoder over feature tokens, 9th DirichletStacker expert. predict_proba/predict_single, save/load with config.json + .pt. Default: d_model=64, n_heads=4, n_layers=2
 - `_ITransformerNetwork(nn.Module)` — Internal PyTorch module: token_embed (Linear lookback→d_model) → learnable pos_embed → TransformerEncoder → mean pooling → GELU+Sigmoid head
 - `ITransformerTrainer` — Trains iTransformer on sliding-window sequences from parquet: temporal val split, BCE loss, Adam optimizer, early stopping
+- `PatchTSTTrainer` — Trains PatchTST on sliding-window sequences: same temporal val split + BCE + early stopping pattern as ITransformerTrainer, configurable patch_size/d_model/n_heads
+- `MambaTrainer` — Trains Mamba SSM on sliding-window sequences: same temporal val split + BCE + early stopping pattern as ITransformerTrainer, configurable d_model/d_inner/d_state/conv_kernel
+- `KANModel` — Kolmogorov-Arnold Network with B-spline basis functions (Cox-de Boor recursion) + residual SiLU stabilization, 10th DirichletStacker expert. predict_proba/predict_single, save/load with config.json + kan.pt. Default: grid_size=5, spline_order=3, hidden_dims=[64,32]
+- `_KANLinear(nn.Module)` — Single KAN layer: B-spline basis expansion + learnable spline coefficients + residual SiLU path for training stability
+- `_KANNetwork(nn.Module)` — Flatten (B,L,F) → KANLinear stack with LayerNorm + Dropout → Linear+Sigmoid head
+- `KANTrainer` — Trains KAN on sliding-window sequences: same temporal val split + BCE + early stopping pattern as PatchTSTTrainer, configurable grid_size/spline_order/hidden_dims
+- `RFEStabilityResult` — Dataclass: selected features, per-feature stability scores [0,1], n_bootstrap, threshold
+- `RFEStabilitySelector` — Bootstrap-aggregated RFE: draws n_bootstrap 80% subsamples, runs sklearn RFE with XGBoost on each, keeps features selected in >stability_threshold fraction of runs. Complements BorutaSHAP
 - `ClaudeNewsAnalyzer` — Claude haiku-based structured JSON news analysis: sentiment_score [-1,1], confidence [0,1], key_events extraction. Keyword fallback when API unavailable. Daily cost guard ($5/day default)
 - `NarrativeRegimeDetector` — Keyword-based narrative regime classification from news events: 4-regime output (risk_on, risk_off, regulatory_fear, neutral) with confidence scores
 - `LLMSignalCache` — Thread-safe TTL cache with daemon background refresh thread: LLMSignalSnapshot frozen dataclass with 7 features (news_sentiment, news_confidence, event_count, 4 regime booleans), configurable refresh interval and TTL

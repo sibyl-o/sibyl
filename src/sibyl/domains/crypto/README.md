@@ -190,6 +190,8 @@ Integrated as 3rd expert in DirichletStacker alongside ML and BS.
 | `vol_surface.py` | SVI vol surface fitting (Gatheral 2004): 5 features from Deribit options chains |
 | `itransformer_model.py` | `ITransformerModel` -- inverted attention over features (9th DirichletStacker expert) |
 | `itransformer_trainer.py` | `ITransformerTrainer` -- sliding-window training with temporal val split |
+| `patch_tst_trainer.py` | `PatchTSTTrainer` -- sliding-window training for PatchTST (same pattern as ITransformerTrainer) |
+| `mamba_trainer.py` | `MambaTrainer` -- sliding-window training for Mamba SSM (same pattern as ITransformerTrainer) |
 | `llm_signals/news_analyzer.py` | `ClaudeNewsAnalyzer` -- Claude haiku structured news analysis |
 | `llm_signals/narrative_regime.py` | `NarrativeRegimeDetector` -- 4-regime keyword classification |
 | `llm_signals/signal_cache.py` | `LLMSignalCache` -- thread-safe TTL cache with background refresh |
@@ -201,6 +203,8 @@ Integrated as 3rd expert in DirichletStacker alongside ML and BS.
 | `chronos_lite.py` | `ChronosLiteModel`: tokenized-OHLCV Transformer (~67K params), DirichletStacker expert |
 | `patch_tst_model.py` | `PatchTSTModel`: channel-independent patched Transformer (~200K params), DirichletStacker expert |
 | `mamba_model.py` | `MambaCryptoModel`: selective SSM sequential model (~300K params), DirichletStacker expert |
+| `kan_model.py` | `KANModel`: Kolmogorov-Arnold Network with B-spline basis (~variable params), 10th DirichletStacker expert |
+| `kan_trainer.py` | `KANTrainer`: sliding-window sequences, temporal val split, BCE + early stopping |
 | `neural_regime.py` | `NeuralRegimeDetector`: LSTM soft regime assignment via HMM distillation (~13K params) |
 | `contract_lifecycle.py` | `ContractLifecycle`: 4-stage lifecycle model (inception→active→settlement→expired) |
 | `settlement_risk_model.py` | `SettlementRiskModel`: proximity/oracle/timing/convergence risk scoring |
