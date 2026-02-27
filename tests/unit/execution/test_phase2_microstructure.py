@@ -11,7 +11,6 @@ from __future__ import annotations
 import pytest
 
 from sibyl.domains.crypto.data.bar_aggregators import (
-    AggregatedBar,
     TickImbalanceBarAggregator,
     Trade,
 )
@@ -22,11 +21,9 @@ from sibyl.execution.spread_decomposition import (
     SpreadObservation,
 )
 from sibyl.execution.trade_classifier import (
-    ClassifiedTrade,
     TradeClassifier,
     _sign,
 )
-
 
 # ---------------------------------------------------------------------------
 # SpreadDecomposition (Huang-Stoll) Tests

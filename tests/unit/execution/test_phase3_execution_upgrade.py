@@ -13,6 +13,12 @@ import math
 
 import pytest
 
+from sibyl.execution.adaptive_aggression import (
+    AdaptiveAggressionConfig,
+    AdaptiveAggressionController,
+    AggressionDecision,
+    ExecutionStyle,
+)
 from sibyl.execution.algo_execution import (
     TWAPConfig,
     TWAPExecutor,
@@ -20,12 +26,6 @@ from sibyl.execution.algo_execution import (
     VWAPExecutor,
 )
 from sibyl.execution.almgren_chriss import TradeSlice
-from sibyl.execution.adaptive_aggression import (
-    AdaptiveAggressionConfig,
-    AdaptiveAggressionController,
-    AggressionDecision,
-    ExecutionStyle,
-)
 from sibyl.monitoring.tca import (
     PostTradeTCA,
     PostTradeTCAConfig,
@@ -33,7 +33,6 @@ from sibyl.monitoring.tca import (
     TCAResult,
 )
 from sibyl.trading.avellaneda_stoikov import (
-    ASQuotes,
     AvellanedaStoikov,
     AvellanedaStoikovConfig,
 )
@@ -572,7 +571,10 @@ class TestAvellanedaStoikov:
         k = 0.1
         expected_intensity = (2.0 / gamma) * math.log(1.0 + gamma / k)
         assert quotes.optimal_spread_cents == pytest.approx(
-            max(model.config.min_spread_cents, min(model.config.max_spread_cents, expected_intensity)),
+            max(
+                model.config.min_spread_cents,
+                min(model.config.max_spread_cents, expected_intensity),
+            ),
         )
 
     def test_as_min_max_spread_clamping(self) -> None:

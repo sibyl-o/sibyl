@@ -14,15 +14,12 @@ import numpy as np
 import pytest
 
 from sibyl.domains.crypto.features.lob_features import LOBFeatureConfig, LOBFeatureExtractor
-from sibyl.execution.pin_model import PINModel, PINModelConfig, PINResult, TradePeriod, _poisson_ll
+from sibyl.execution.pin_model import PINModel, PINModelConfig, _poisson_ll
 from sibyl.execution.price_discovery import (
     PriceDiscoveryConfig,
-    PriceDiscoveryResult,
     PriceDiscoveryShare,
-    PricePair,
 )
 from sibyl.markets.base import OrderBook, OrderBookLevel
-
 
 # ---------------------------------------------------------------------------
 # LOBFeatureExtractor Tests

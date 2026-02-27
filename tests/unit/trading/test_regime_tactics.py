@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import math
-
 import pytest
 
 from sibyl.trading.regime_tactics import (
@@ -13,7 +11,6 @@ from sibyl.trading.regime_tactics import (
     RegimeExecutionTactics,
     RegimeTacticsConfig,
 )
-
 
 # ── Config defaults & immutability ──────────────────────────────────────
 

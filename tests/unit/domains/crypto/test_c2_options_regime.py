@@ -595,7 +595,8 @@ class TestPhase2FeatureIntegration:
         assert core.isdisjoint(phase2), f"Phase 2 features in core: {core & phase2}"
 
     def test_core_count_unchanged(self, extractor):
-        """Core features should be 57 (OHLCV + calendar + event + entropy + CUSUM + realized + seasonality)."""
+        """Core features should be 57 (OHLCV + calendar + event + entropy +
+        CUSUM + realized + seasonality)."""
         assert len(extractor.core_feature_names()) == 57
 
     def test_empty_features_all_nan(self, extractor):

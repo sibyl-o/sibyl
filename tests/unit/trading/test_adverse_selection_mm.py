@@ -8,17 +8,15 @@ Covers:
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import pandas as pd
 import pytest
 
-from sibyl.markets.base import MarketData, OrderBook, OrderBookLevel, Side
+from sibyl.markets.base import MarketData, Side
 from sibyl.monitoring.adverse_selection import (
     AdverseSelectionAnalyzer,
     AdverseSelectionResult,
-    DEFAULT_HORIZONS,
-    DEFAULT_SEVERITY_THRESHOLD,
 )
 from sibyl.trading.market_maker import MarketMaker, MarketMakerConfig
 
@@ -195,7 +193,7 @@ class TestAdverseSelectionAnalyzerBasic:
 
     def test_yes_buy_adverse(self):
         """YES buy: mid drops -> positive adverse selection."""
-        base = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
+        base = datetime(2026, 1, 1, 12, 0, 0, tzinfo=UTC)
         fills = _fills_df([{
             "timestamp": base,
             "contract_id": "C-1",
@@ -221,7 +219,7 @@ class TestAdverseSelectionAnalyzerBasic:
 
     def test_yes_buy_favorable(self):
         """YES buy: mid rises -> negative adverse selection (favorable)."""
-        base = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
+        base = datetime(2026, 1, 1, 12, 0, 0, tzinfo=UTC)
         fills = _fills_df([{
             "timestamp": base,
             "contract_id": "C-1",
@@ -242,7 +240,7 @@ class TestAdverseSelectionAnalyzerBasic:
 
     def test_no_buy_adverse(self):
         """NO buy (sell YES): mid rises -> positive adverse selection."""
-        base = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
+        base = datetime(2026, 1, 1, 12, 0, 0, tzinfo=UTC)
         fills = _fills_df([{
             "timestamp": base,
             "contract_id": "C-1",
@@ -263,7 +261,7 @@ class TestAdverseSelectionAnalyzerBasic:
 
     def test_no_buy_favorable(self):
         """NO buy: mid drops -> negative adverse selection (favorable)."""
-        base = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
+        base = datetime(2026, 1, 1, 12, 0, 0, tzinfo=UTC)
         fills = _fills_df([{
             "timestamp": base,
             "contract_id": "C-1",
@@ -288,7 +286,7 @@ class TestAdverseSelectionMultipleFills:
 
     def test_multiple_fills_averaged(self):
         """Summary averages across fills."""
-        base = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
+        base = datetime(2026, 1, 1, 12, 0, 0, tzinfo=UTC)
         fills = _fills_df([
             {
                 "timestamp": base,
@@ -311,9 +309,12 @@ class TestAdverseSelectionMultipleFills:
             {"timestamp": base + timedelta(minutes=15), "contract_id": "C-1", "mid_cents": 58},
             {"timestamp": base + timedelta(minutes=60), "contract_id": "C-1", "mid_cents": 58},
             # Fill 2 5m: adverse = 55 - 51 = 4
-            {"timestamp": base + timedelta(hours=1, minutes=5), "contract_id": "C-1", "mid_cents": 51},
-            {"timestamp": base + timedelta(hours=1, minutes=15), "contract_id": "C-1", "mid_cents": 51},
-            {"timestamp": base + timedelta(hours=1, minutes=60), "contract_id": "C-1", "mid_cents": 51},
+            {"timestamp": base + timedelta(hours=1, minutes=5),
+             "contract_id": "C-1", "mid_cents": 51},
+            {"timestamp": base + timedelta(hours=1, minutes=15),
+             "contract_id": "C-1", "mid_cents": 51},
+            {"timestamp": base + timedelta(hours=1, minutes=60),
+             "contract_id": "C-1", "mid_cents": 51},
         ])
         analyzer = AdverseSelectionAnalyzer.from_dataframes(fills, snaps)
         df = analyzer.analyze()
@@ -326,7 +327,7 @@ class TestAdverseSelectionMultipleFills:
 
     def test_mixed_sides(self):
         """Fills on different sides computed correctly."""
-        base = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
+        base = datetime(2026, 1, 1, 12, 0, 0, tzinfo=UTC)
         fills = _fills_df([
             {
                 "timestamp": base,
@@ -349,9 +350,12 @@ class TestAdverseSelectionMultipleFills:
             {"timestamp": base + timedelta(minutes=15), "contract_id": "C-1", "mid_cents": 58},
             {"timestamp": base + timedelta(minutes=60), "contract_id": "C-1", "mid_cents": 58},
             # Fill 2 (NO): mid at 42 -> adverse = 42-40 = 2
-            {"timestamp": base + timedelta(hours=1, minutes=5), "contract_id": "C-1", "mid_cents": 42},
-            {"timestamp": base + timedelta(hours=1, minutes=15), "contract_id": "C-1", "mid_cents": 42},
-            {"timestamp": base + timedelta(hours=1, minutes=60), "contract_id": "C-1", "mid_cents": 42},
+            {"timestamp": base + timedelta(hours=1, minutes=5),
+             "contract_id": "C-1", "mid_cents": 42},
+            {"timestamp": base + timedelta(hours=1, minutes=15),
+             "contract_id": "C-1", "mid_cents": 42},
+            {"timestamp": base + timedelta(hours=1, minutes=60),
+             "contract_id": "C-1", "mid_cents": 42},
         ])
         analyzer = AdverseSelectionAnalyzer.from_dataframes(fills, snaps)
         df = analyzer.analyze()
@@ -366,7 +370,7 @@ class TestAdverseSelectionCustomHorizons:
 
     def test_single_horizon(self):
         """Single custom horizon produces one column."""
-        base = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
+        base = datetime(2026, 1, 1, 12, 0, 0, tzinfo=UTC)
         fills = _fills_df([{
             "timestamp": base,
             "contract_id": "C-1",
@@ -386,7 +390,7 @@ class TestAdverseSelectionCustomHorizons:
 
     def test_multiple_custom_horizons(self):
         """Multiple custom horizons all produce columns."""
-        base = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
+        base = datetime(2026, 1, 1, 12, 0, 0, tzinfo=UTC)
         fills = _fills_df([{
             "timestamp": base,
             "contract_id": "C-1",
@@ -412,7 +416,7 @@ class TestAdverseSelectionMissingData:
 
     def test_no_snapshots_returns_nan(self):
         """No snapshots -> all adverse columns are NaN."""
-        base = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
+        base = datetime(2026, 1, 1, 12, 0, 0, tzinfo=UTC)
         fills = _fills_df([{
             "timestamp": base,
             "contract_id": "C-1",
@@ -430,7 +434,7 @@ class TestAdverseSelectionMissingData:
 
     def test_no_snapshots_summary(self):
         """No snapshots -> summary means are 0 (NaN dropped)."""
-        base = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
+        base = datetime(2026, 1, 1, 12, 0, 0, tzinfo=UTC)
         fills = _fills_df([{
             "timestamp": base,
             "contract_id": "C-1",
@@ -462,7 +466,7 @@ class TestAdverseSelectionResult:
 
     def test_get_result(self):
         """get_result() returns a frozen AdverseSelectionResult."""
-        base = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
+        base = datetime(2026, 1, 1, 12, 0, 0, tzinfo=UTC)
         fills = _fills_df([{
             "timestamp": base,
             "contract_id": "C-1",
@@ -494,7 +498,7 @@ class TestAdverseSelectionSeverity:
 
     def test_severe_when_above_threshold(self):
         """is_severe=True when worst horizon mean > threshold."""
-        base = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
+        base = datetime(2026, 1, 1, 12, 0, 0, tzinfo=UTC)
         fills = _fills_df([{
             "timestamp": base,
             "contract_id": "C-1",
@@ -516,7 +520,7 @@ class TestAdverseSelectionSeverity:
 
     def test_not_severe_when_below_threshold(self):
         """is_severe=False when all horizons below threshold."""
-        base = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
+        base = datetime(2026, 1, 1, 12, 0, 0, tzinfo=UTC)
         fills = _fills_df([{
             "timestamp": base,
             "contract_id": "C-1",
@@ -542,7 +546,7 @@ class TestAdverseSelectionWorstHorizon:
 
     def test_worst_horizon_15m(self):
         """Worst horizon is 15m when that has highest adverse."""
-        base = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
+        base = datetime(2026, 1, 1, 12, 0, 0, tzinfo=UTC)
         fills = _fills_df([{
             "timestamp": base,
             "contract_id": "C-1",
@@ -551,9 +555,12 @@ class TestAdverseSelectionWorstHorizon:
             "quantity": 10,
         }])
         snaps = _snapshots_df([
-            {"timestamp": base + timedelta(minutes=5), "contract_id": "C-1", "mid_cents": 58},   # adverse=2
-            {"timestamp": base + timedelta(minutes=15), "contract_id": "C-1", "mid_cents": 50},  # adverse=10
-            {"timestamp": base + timedelta(minutes=60), "contract_id": "C-1", "mid_cents": 57},  # adverse=3
+            {"timestamp": base + timedelta(minutes=5),
+             "contract_id": "C-1", "mid_cents": 58},   # adverse=2
+            {"timestamp": base + timedelta(minutes=15),
+             "contract_id": "C-1", "mid_cents": 50},   # adverse=10
+            {"timestamp": base + timedelta(minutes=60),
+             "contract_id": "C-1", "mid_cents": 57},   # adverse=3
         ])
         analyzer = AdverseSelectionAnalyzer.from_dataframes(fills, snaps)
         summary = analyzer.summary()
@@ -561,7 +568,7 @@ class TestAdverseSelectionWorstHorizon:
 
     def test_worst_horizon_60m(self):
         """Worst horizon is 60m when that has highest adverse."""
-        base = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
+        base = datetime(2026, 1, 1, 12, 0, 0, tzinfo=UTC)
         fills = _fills_df([{
             "timestamp": base,
             "contract_id": "C-1",
@@ -570,9 +577,12 @@ class TestAdverseSelectionWorstHorizon:
             "quantity": 10,
         }])
         snaps = _snapshots_df([
-            {"timestamp": base + timedelta(minutes=5), "contract_id": "C-1", "mid_cents": 59},   # adverse=1
-            {"timestamp": base + timedelta(minutes=15), "contract_id": "C-1", "mid_cents": 58},  # adverse=2
-            {"timestamp": base + timedelta(minutes=60), "contract_id": "C-1", "mid_cents": 45},  # adverse=15
+            {"timestamp": base + timedelta(minutes=5),
+             "contract_id": "C-1", "mid_cents": 59},   # adverse=1
+            {"timestamp": base + timedelta(minutes=15),
+             "contract_id": "C-1", "mid_cents": 58},   # adverse=2
+            {"timestamp": base + timedelta(minutes=60),
+             "contract_id": "C-1", "mid_cents": 45},   # adverse=15
         ])
         analyzer = AdverseSelectionAnalyzer.from_dataframes(fills, snaps)
         summary = analyzer.summary()
@@ -584,7 +594,7 @@ class TestAdverseSelectionReset:
 
     def test_reset_clears_cache(self):
         """reset() clears last analysis."""
-        base = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
+        base = datetime(2026, 1, 1, 12, 0, 0, tzinfo=UTC)
         fills = _fills_df([{
             "timestamp": base,
             "contract_id": "C-1",
@@ -610,7 +620,7 @@ class TestAdverseSelectionContractFiltering:
 
     def test_multi_contract(self):
         """Each fill matches snapshots for its own contract."""
-        base = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
+        base = datetime(2026, 1, 1, 12, 0, 0, tzinfo=UTC)
         fills = _fills_df([
             {
                 "timestamp": base,

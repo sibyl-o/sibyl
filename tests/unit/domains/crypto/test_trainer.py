@@ -683,7 +683,7 @@ class TestCUSUMFeatureFlag:
         trainer = CryptoModelTrainer(
             data_dir=str(data_dir), output_dir=str(output_dir),
         )
-        metrics = trainer.train(
+        trainer.train(
             assets=["BTC"], val_year=2024,
             strike_pcts=[0.95, 1.05], expiry_days=[7],
             min_feature_importance=0,
@@ -709,7 +709,7 @@ class TestCUSUMFeatureFlag:
         trainer = CryptoModelTrainer(
             data_dir=str(data_dir), output_dir=str(output_dir),
         )
-        metrics = trainer.train(
+        trainer.train(
             assets=["BTC"], val_year=2024,
             strike_pcts=[0.95, 1.05], expiry_days=[7],
             min_feature_importance=0,
@@ -762,7 +762,7 @@ class TestTailAugmentationFlag:
         trainer = CryptoModelTrainer(
             data_dir=str(data_dir), output_dir=str(output_dir),
         )
-        metrics = trainer.train(
+        trainer.train(
             assets=["BTC"], val_year=2024,
             strike_pcts=[0.95, 1.05], expiry_days=[7],
             min_feature_importance=0,

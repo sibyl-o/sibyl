@@ -17,10 +17,9 @@ Covers:
 
 from __future__ import annotations
 
-import asyncio
 import time
 from dataclasses import FrozenInstanceError
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -31,7 +30,6 @@ from sibyl.execution.smart_router import (
     SmartRouterConfig,
 )
 from sibyl.execution.trade_executor import (
-    CostModel,
     DynamicCostModel,
     TradeExecutor,
 )
@@ -43,7 +41,6 @@ from sibyl.markets.base import (
     Side,
 )
 from sibyl.trading.signal import Signal
-
 
 # ============================================================
 # Helpers

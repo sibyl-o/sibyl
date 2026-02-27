@@ -3,16 +3,13 @@
 from __future__ import annotations
 
 import json
-import math
 
 import pytest
 
 from sibyl.execution.almgren_chriss import (
     AlmgrenChrissConfig,
     AlmgrenChrissScheduler,
-    TradeSlice,
 )
-
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -58,12 +55,16 @@ class TestScheduleBasicProperties:
         total = sum(s.quantity for s in slices)
         assert total == 1000.0
 
-    def test_cumulative_monotonically_increasing(self, default_scheduler: AlmgrenChrissScheduler) -> None:
+    def test_cumulative_monotonically_increasing(
+        self, default_scheduler: AlmgrenChrissScheduler,
+    ) -> None:
         slices = default_scheduler.schedule(100, n_steps=10)
         for i in range(1, len(slices)):
             assert slices[i].cumulative >= slices[i - 1].cumulative
 
-    def test_remaining_monotonically_decreasing(self, default_scheduler: AlmgrenChrissScheduler) -> None:
+    def test_remaining_monotonically_decreasing(
+        self, default_scheduler: AlmgrenChrissScheduler,
+    ) -> None:
         slices = default_scheduler.schedule(100, n_steps=10)
         for i in range(1, len(slices)):
             assert slices[i].remaining <= slices[i - 1].remaining
@@ -143,7 +144,9 @@ class TestScheduleSpecialCases:
 class TestRiskAversionEffects:
     """Verify that risk aversion controls schedule shape."""
 
-    def test_high_risk_aversion_front_loaded(self, high_risk_scheduler: AlmgrenChrissScheduler) -> None:
+    def test_high_risk_aversion_front_loaded(
+        self, high_risk_scheduler: AlmgrenChrissScheduler,
+    ) -> None:
         """High risk aversion should front-load trades (first slice > last slice)."""
         slices = high_risk_scheduler.schedule(100, n_steps=10)
         assert slices[0].quantity > slices[-1].quantity

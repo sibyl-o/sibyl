@@ -22,8 +22,8 @@ import pytest
 
 from sibyl.domains.crypto.data.coinmetrics_fetcher import (
     COINMETRICS_METRICS,
-    CoinMetricsFetcher,
     DEFAULT_ASSETS,
+    CoinMetricsFetcher,
 )
 from sibyl.domains.crypto.data.cryptoquant_fetcher import (
     EXCHANGE_FLOW_METRICS,
@@ -32,7 +32,6 @@ from sibyl.domains.crypto.data.cryptoquant_fetcher import (
 from sibyl.domains.crypto.data.schema import CoinMetricsPoint, ExchangeFlowPoint
 from sibyl.domains.crypto.data.store import CryptoDataStore
 from sibyl.domains.crypto.features.extractor import CryptoFeatureExtractor
-
 
 # ── Fixtures ──────────────────────────────────────────────
 

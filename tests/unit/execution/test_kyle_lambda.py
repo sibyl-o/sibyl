@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import math
 import tempfile
 from pathlib import Path
 
@@ -11,7 +10,6 @@ import numpy as np
 import pytest
 
 from sibyl.execution.kyle_lambda import KyleLambda, KyleLambdaConfig
-
 
 # ---------------------------------------------------------------------------
 # Fixtures

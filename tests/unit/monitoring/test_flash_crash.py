@@ -14,9 +14,8 @@ Covers:
 
 from __future__ import annotations
 
-import math
 import time
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -26,7 +25,6 @@ from sibyl.monitoring.flash_crash import (
     FlashCrashLevel,
     FlashCrashStatus,
 )
-
 
 # ---------------------------------------------------------------------------
 # FlashCrashConfig

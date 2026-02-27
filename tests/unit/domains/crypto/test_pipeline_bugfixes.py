@@ -10,9 +10,8 @@ from __future__ import annotations
 
 import json
 import math
-from datetime import UTC, datetime
-from pathlib import Path
-from unittest.mock import MagicMock, patch
+from datetime import UTC
+from unittest.mock import MagicMock
 
 import numpy as np
 import pandas as pd
@@ -502,7 +501,7 @@ class TestTrainerHMMSave:
     def test_trainer_saves_hmm_file(self, tmp_path):
         """Verify that trainer.train() produces hmm_regime.json."""
         try:
-            from sibyl.learning.hmm_regime import HMMRegimeDetector
+            from sibyl.learning.hmm_regime import HMMRegimeDetector  # noqa: F401
         except ImportError:
             pytest.skip("hmmlearn not installed")
 

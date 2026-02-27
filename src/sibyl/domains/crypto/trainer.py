@@ -902,7 +902,10 @@ class CryptoModelTrainer:
                             np.std(returns[max(0, i - 6) : i + 1])
                             for i in range(len(returns))
                         ])
-                    log_volume = np.log1p(samples["volume"].values) if "volume" in samples.columns else np.zeros(len(returns))
+                    if "volume" in samples.columns:
+                        log_volume = np.log1p(samples["volume"].values)
+                    else:
+                        log_volume = np.zeros(len(returns))
 
                     n = min(len(returns), len(rolling_vol), len(log_volume), len(regime_labels))
                     nr_model = nr_trainer.train(

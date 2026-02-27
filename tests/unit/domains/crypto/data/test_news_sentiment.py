@@ -17,7 +17,6 @@ from sibyl.domains.crypto.data.news_sentiment import (
     NewsSentimentSnapshot,
 )
 
-
 # ── Snapshot tests ──────────────────────────────────────────────────
 
 

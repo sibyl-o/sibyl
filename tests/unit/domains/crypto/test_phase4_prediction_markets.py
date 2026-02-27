@@ -27,15 +27,12 @@ from sibyl.domains.crypto.features.efficiency_test import (
     VarianceRatioConfig,
     VarianceRatioResult,
     VarianceRatioTest,
-    VRStatistic,
 )
 from sibyl.domains.crypto.features.extractor import CryptoFeatureExtractor
 from sibyl.domains.crypto.settlement_risk_model import (
-    SettlementRisk,
     SettlementRiskConfig,
     SettlementRiskModel,
 )
-
 
 # ===========================================================================
 # Helpers

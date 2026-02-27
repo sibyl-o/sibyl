@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 try:
-    import torch
+    import torch  # noqa: F401
     HAS_TORCH = True
 except ImportError:
     HAS_TORCH = False

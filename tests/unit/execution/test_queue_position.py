@@ -10,7 +10,6 @@ from __future__ import annotations
 import json
 import math
 import tempfile
-from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
@@ -18,10 +17,10 @@ import numpy as np
 import pytest
 
 from sibyl.execution.fill_probability import (
+    _LEGACY_N_FEATURES,
     N_FEATURES,
     FillProbabilityModel,
     FillRecord,
-    _LEGACY_N_FEATURES,
 )
 from sibyl.execution.queue_position import (
     QueuePosition,
@@ -30,7 +29,6 @@ from sibyl.execution.queue_position import (
 )
 from sibyl.execution.trade_executor import (
     ExecutorConfig,
-    TrackedOrder,
     TradeExecutor,
 )
 from sibyl.markets.base import (
@@ -656,7 +654,7 @@ class TestExecutorQueueIntegration:
         sig.metadata["maker_max_wait_seconds"] = 0.001
         sig.metadata["maker_max_requotes"] = 3
 
-        order = await executor.submit_signal(sig)
+        await executor.submit_signal(sig)
         import asyncio
         await asyncio.sleep(0.01)
 
@@ -696,7 +694,7 @@ class TestExecutorQueueIntegration:
 
         # Heavy book ahead of us -> queue model says requote
         ob = _orderbook(bids=[(60, 1000), (59, 500), (55, 200)], contract_id="BTC-YES")
-        replacements = await executor.sweep_stale_orders(orderbooks={"BTC-YES": ob})
+        await executor.sweep_stale_orders(orderbooks={"BTC-YES": ob})
 
         # Queue model says bad position -> order cancelled and requoted
         assert client.cancel_order.call_count >= 1
@@ -721,7 +719,7 @@ class TestExecutorQueueIntegration:
         await asyncio.sleep(0.01)
 
         # Provide orderbooks but NOT for our contract
-        replacements = await executor.sweep_stale_orders(orderbooks={"ETH-YES": _orderbook()})
+        await executor.sweep_stale_orders(orderbooks={"ETH-YES": _orderbook()})
 
         # No orderbook for BTC-YES, so queue model can't help -> normal sweep
         assert client.cancel_order.call_count >= 1
@@ -745,7 +743,7 @@ class TestExecutorQueueIntegration:
         import asyncio
         await asyncio.sleep(0.01)
 
-        replacements = await executor.sweep_stale_orders(orderbooks=None)
+        await executor.sweep_stale_orders(orderbooks=None)
         assert client.cancel_order.call_count >= 1
 
     async def test_sweep_backwards_compat_no_args(self) -> None:

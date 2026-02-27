@@ -15,7 +15,6 @@ from sibyl.learning.online_feature_selection import (
 )
 from sibyl.learning.settlement_bus import SettlementEvent
 
-
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------

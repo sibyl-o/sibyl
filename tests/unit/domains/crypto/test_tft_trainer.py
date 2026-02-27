@@ -9,7 +9,7 @@ import pandas as pd
 import pytest
 
 try:
-    import torch
+    import torch  # noqa: F401
     HAS_TORCH = True
 except ImportError:
     HAS_TORCH = False
@@ -135,8 +135,8 @@ class TestTFTTrainer:
 
     def test_save_load_after_train(self, tmp_path):
         """Trained model should be saveable and loadable."""
-        from sibyl.domains.crypto.tft_trainer import TFTTrainer
         from sibyl.domains.crypto.tft_model import TFTCryptoModel
+        from sibyl.domains.crypto.tft_trainer import TFTTrainer
 
         df, feat_cols = _make_sample_df(100)
         trainer = TFTTrainer()
