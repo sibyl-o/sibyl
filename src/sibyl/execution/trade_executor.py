@@ -29,6 +29,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
+from sibyl.log_config import log_timing
 from sibyl.markets.base import (
     ConnectionError as MarketConnectionError,
 )
@@ -199,6 +200,9 @@ class ExecutorConfig:
     max_concurrent_orders: int = 5  # Max parallel order submissions
     use_batch_api: bool = True  # Use batch placement when available
     cost_model: CostModel | None = None  # Slippage + fee model
+    order_timeout_seconds: float = 10.0  # Per-request place_order timeout
+    cancel_timeout_seconds: float = 5.0  # Per-request cancel_order timeout
+    max_pending_signals: int = 20  # Backpressure: skip signals above this
 
 
 # ---------------------------------------------------------------------------
@@ -259,6 +263,20 @@ class TradeExecutor:
         self._semaphore = asyncio.Semaphore(self._config.max_concurrent_orders)
 
     # -------------------------------------------------------------------
+    # Backpressure
+    # -------------------------------------------------------------------
+
+    @property
+    def pending_count(self) -> int:
+        """Number of tracked orders that are still active (open/pending)."""
+        return sum(1 for t in self._tracked.values() if t.order.is_active)
+
+    @property
+    def queue_full(self) -> bool:
+        """True when pending orders >= max_pending_signals threshold."""
+        return self.pending_count >= self._config.max_pending_signals
+
+    # -------------------------------------------------------------------
     # Signal submission
     # -------------------------------------------------------------------
 
@@ -317,17 +335,24 @@ class TradeExecutor:
     # -------------------------------------------------------------------
 
     async def cancel_order(self, order_id: str) -> Order | None:
-        """Cancel a tracked order."""
+        """Cancel a tracked order (with timeout)."""
         tracked = self._tracked.get(order_id)
         if not tracked:
             logger.warning("Order %s not tracked by executor", order_id)
             return None
 
         try:
-            result = await self._client.cancel_order(order_id)
+            async with asyncio.timeout(self._config.cancel_timeout_seconds):
+                result = await self._client.cancel_order(order_id)
             tracked.order = result
             logger.info("Cancelled order %s", order_id[:8])
             return result
+        except TimeoutError:
+            logger.warning(
+                "Cancel timed out for order %s after %.1fs",
+                order_id[:8], self._config.cancel_timeout_seconds,
+            )
+            return None
         except MarketError as e:
             logger.warning("Failed to cancel order %s: %s", order_id[:8], e)
             return None
@@ -572,15 +597,37 @@ class TradeExecutor:
     async def _submit_with_retry(self, order: Order, signal: Signal) -> Order:
         """Submit a single order with retry on transient failures."""
         tracked = self._tracked.get(order.order_id)
+        timeout_s = self._config.order_timeout_seconds
 
         for attempt in range(self._config.max_retries + 1):
             if tracked:
                 tracked.attempts = attempt + 1
 
             try:
-                result = await self._client.place_order(order)
+                with log_timing(logger, "order_submit", contract_id=signal.contract_id):
+                    async with asyncio.timeout(timeout_s):
+                        result = await self._client.place_order(order)
                 self._handle_result(result, signal)
                 return result
+
+            except TimeoutError:
+                logger.warning(
+                    "Order timed out after %.1fs (attempt %d), cancelling",
+                    timeout_s, attempt + 1,
+                )
+                try:
+                    async with asyncio.timeout(self._config.cancel_timeout_seconds):
+                        await self._client.cancel_order(order.order_id)
+                except Exception:
+                    logger.debug("Cancel after timeout failed", exc_info=True)
+                if attempt < self._config.max_retries:
+                    backoff = self._backoff_ms(attempt)
+                    await asyncio.sleep(backoff / 1000)
+                else:
+                    order.status = OrderStatus.REJECTED
+                    if tracked:
+                        tracked.last_error = f"Timed out after {timeout_s}s"
+                    self._handle_result(order, signal)
 
             except RateLimitError:
                 if attempt < self._config.max_retries:
@@ -640,12 +687,20 @@ class TradeExecutor:
             if self.on_fill:
                 self.on_fill(order, signal)
             logger.info(
-                "Filled: %s %dx %s @%d¢ (edge=%d¢)",
+                "order_filled: %s %dx %s @%d¢ (edge=%d¢)",
                 signal.side.value,
                 order.filled_quantity,
                 signal.contract_id[:20],
                 order.avg_fill_price_cents,
                 signal.edge_cents,
+                extra={
+                    "order_id": order.order_id,
+                    "contract_id": signal.contract_id,
+                    "side": signal.side.value,
+                    "fill_qty": order.filled_quantity,
+                    "fill_price": order.avg_fill_price_cents,
+                    "edge_cents": signal.edge_cents,
+                },
             )
 
         elif order.status == OrderStatus.REJECTED:
@@ -655,17 +710,25 @@ class TradeExecutor:
             if self.on_reject:
                 self.on_reject(order, signal, reason)
             logger.warning(
-                "Rejected: %s %dx %s @%d¢ — %s",
+                "order_rejected: %s %dx %s @%d¢ — %s",
                 signal.side.value,
                 signal.quantity,
                 signal.contract_id[:20],
                 signal.price_cents,
                 reason,
+                extra={
+                    "order_id": order.order_id,
+                    "contract_id": signal.contract_id,
+                    "side": signal.side.value,
+                    "qty": signal.quantity,
+                    "price": signal.price_cents,
+                    "reason": reason,
+                },
             )
 
         elif order.status in (OrderStatus.OPEN, OrderStatus.PARTIAL):
             logger.info(
-                "Resting: %s %dx %s @%d¢",
+                "order_resting: %s %dx %s @%d¢",
                 signal.side.value,
                 signal.quantity,
                 signal.contract_id[:20],
@@ -707,3 +770,75 @@ class TradeExecutor:
 
     def get_active_orders(self) -> list[TrackedOrder]:
         return [t for t in self._tracked.values() if t.order.is_active]
+
+    # -------------------------------------------------------------------
+    # Checkpoint persistence
+    # -------------------------------------------------------------------
+
+    def snapshot_tracked_orders(self) -> list[dict]:
+        """Serialize active tracked orders for crash-recovery checkpointing."""
+        result = []
+        for order_id, tracked in self._tracked.items():
+            if not tracked.order.is_active:
+                continue
+            result.append({
+                "order_id": order_id,
+                "contract_id": tracked.signal.contract_id,
+                "side": tracked.signal.side.value,
+                "price_cents": tracked.signal.price_cents,
+                "quantity": tracked.signal.quantity,
+                "edge_cents": getattr(tracked.signal, "edge_cents", 0),
+                "model_prob": getattr(tracked.signal, "model_prob", None),
+                "strategy": getattr(tracked.signal, "strategy", ""),
+                "status": tracked.order.status.value,
+                "submitted_at": tracked.submitted_at.isoformat(),
+                "attempts": tracked.attempts,
+            })
+        return result
+
+    def restore_tracked_orders(self, data: list[dict]) -> int:
+        """Rebuild minimal TrackedOrder entries from checkpoint data.
+
+        Returns number of orders restored.
+        """
+        restored = 0
+        for entry in data:
+            order_id = entry.get("order_id", "")
+            if not order_id or order_id in self._tracked:
+                continue
+
+            signal = Signal(
+                contract_id=entry.get("contract_id", ""),
+                side=Side(entry.get("side", "yes")),
+                quantity=entry.get("quantity", 0),
+                price_cents=entry.get("price_cents", 0),
+                edge_cents=entry.get("edge_cents", 0),
+                model_prob=entry.get("model_prob", 0.5),
+                confidence=0.0,
+                strategy=entry.get("strategy", "restored"),
+            )
+            order = Order(
+                order_id=order_id,
+                contract_id=entry.get("contract_id", ""),
+                side=Side(entry.get("side", "yes")),
+                price_cents=entry.get("price_cents", 0),
+                quantity=entry.get("quantity", 0),
+                status=OrderStatus(entry.get("status", "open")),
+            )
+            submitted_at_str = entry.get("submitted_at")
+            submitted_at = (
+                datetime.fromisoformat(submitted_at_str)
+                if submitted_at_str
+                else datetime.now(UTC)
+            )
+            self._tracked[order_id] = TrackedOrder(
+                signal=signal,
+                order=order,
+                submitted_at=submitted_at,
+                attempts=entry.get("attempts", 0),
+            )
+            restored += 1
+
+        if restored:
+            logger.info("Restored %d tracked orders from checkpoint", restored)
+        return restored

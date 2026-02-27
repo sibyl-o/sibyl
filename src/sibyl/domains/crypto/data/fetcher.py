@@ -14,6 +14,7 @@ from typing import Any
 import httpx
 
 from sibyl.domains.crypto.data.schema import PriceBar
+from sibyl.log_config import log_timing
 
 logger = logging.getLogger(__name__)
 
@@ -77,38 +78,39 @@ class CryptoDataFetcher:
         all_bars: list[PriceBar] = []
         cursor_ms = start_ms
 
-        while cursor_ms < end_ms:
-            params: dict[str, Any] = {
-                "symbol": symbol,
-                "interval": interval,
-                "startTime": cursor_ms,
-                "endTime": end_ms,
-                "limit": _MAX_KLINES,
-            }
+        with log_timing(logger, "binance_klines", asset=asset, interval=interval):
+            while cursor_ms < end_ms:
+                params: dict[str, Any] = {
+                    "symbol": symbol,
+                    "interval": interval,
+                    "startTime": cursor_ms,
+                    "endTime": end_ms,
+                    "limit": _MAX_KLINES,
+                }
 
-            resp = await self._client.get(KLINES_ENDPOINT, params=params)
-            resp.raise_for_status()
-            data = resp.json()
+                resp = await self._client.get(KLINES_ENDPOINT, params=params)
+                resp.raise_for_status()
+                data = resp.json()
 
-            if not data:
-                break
+                if not data:
+                    break
 
-            for kline in data:
-                bar = PriceBar(
-                    timestamp=datetime.fromtimestamp(kline[0] / 1000, tz=UTC),
-                    open=float(kline[1]),
-                    high=float(kline[2]),
-                    low=float(kline[3]),
-                    close=float(kline[4]),
-                    volume=float(kline[5]),
-                )
-                all_bars.append(bar)
+                for kline in data:
+                    bar = PriceBar(
+                        timestamp=datetime.fromtimestamp(kline[0] / 1000, tz=UTC),
+                        open=float(kline[1]),
+                        high=float(kline[2]),
+                        low=float(kline[3]),
+                        close=float(kline[4]),
+                        volume=float(kline[5]),
+                    )
+                    all_bars.append(bar)
 
-            # Move cursor past the last returned kline
-            last_ts_ms = data[-1][0]
-            if last_ts_ms <= cursor_ms:
-                break  # No progress — avoid infinite loop
-            cursor_ms = last_ts_ms + 1
+                # Move cursor past the last returned kline
+                last_ts_ms = data[-1][0]
+                if last_ts_ms <= cursor_ms:
+                    break  # No progress — avoid infinite loop
+                cursor_ms = last_ts_ms + 1
 
         logger.info(
             "Fetched %d %s klines for %s (%s to %s)",

@@ -273,6 +273,13 @@ class PostTradeTCA:
         )
         self._history.append(result)
         self._fill_prices[contract_id] = (fill_price, side)
+        logger.info(
+            "tca_fill %s %s: total=%.1f bps (timing=%.1f spread=%.1f "
+            "impact=%.1f opportunity=%.1f) delay=%.2fs",
+            contract_id, side, result.total_bps, result.timing_bps,
+            result.spread_bps, result.impact_bps, result.opportunity_bps,
+            result.delay_seconds,
+        )
         return result
 
     def record_post_fill_mid(

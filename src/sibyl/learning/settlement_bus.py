@@ -43,8 +43,13 @@ class SettlementBus:
 
     def subscribe(self, subscriber: SettlementSubscriber) -> None:
         self._subscribers.append(subscriber)
+        logger.info("settlement_subscribe %s", type(subscriber).__name__)
 
     def publish(self, event: SettlementEvent) -> None:
+        logger.debug(
+            "settlement_publish %s to %d subscribers",
+            event.contract_id, len(self._subscribers),
+        )
         for sub in self._subscribers:
             try:
                 sub.on_settlement(event)

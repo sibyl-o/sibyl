@@ -25,6 +25,7 @@ import numpy as np
 
 from sibyl.domains.base import ContractMetadata, PredictionModel
 from sibyl.learning.calibration import BayesianCalibrationTracker
+from sibyl.log_config import log_timing
 
 logger = logging.getLogger(__name__)
 
@@ -94,6 +95,7 @@ class CryptoPredictionModel(PredictionModel):
         self._correlation_regime: Any = None
         self._hmm_detector: Any = None
         self._neural_regime: Any = None
+        self._dx_bridge: Any = None  # Optional DXBridge for regime export to OCaml
         self._feature_history: deque[dict[str, float]] = deque(maxlen=30)
         self.calibration_tracker: BayesianCalibrationTracker | None = None
 
@@ -909,20 +911,40 @@ class CryptoPredictionModel(PredictionModel):
             except Exception:
                 logger.debug("HMM regime prediction failed", exc_info=True)
 
-        features = self._extractor.extract(
-            prices, metadata, as_of,
-            funding_rates=context.get("funding_rates"),
-            open_interest=context.get("open_interest"),
-            implied_vol=context.get("implied_vol"),
-            macro=context.get("macro"),
-            cross_asset_prices=context.get("cross_asset_prices"),
-            fear_greed=context.get("fear_greed"),
-            hmm_regime=hmm_regime,
-            options_chain=context.get("options_chain"),
-            cross_asset_iv=context.get("cross_asset_iv"),
-            coinmetrics_data=context.get("coinmetrics_data"),
-            exchange_flow_data=context.get("exchange_flow_data"),
-        )
+        # Export regime state to OCaml DX via IPC bridge
+        if hmm_regime is not None and self._dx_bridge is not None:
+            try:
+                direction = int(hmm_regime.get("regime", 1))
+                probs = [
+                    float(hmm_regime.get("bull_prob", 0.333)),
+                    float(hmm_regime.get("neutral_prob", 0.334)),
+                    float(hmm_regime.get("bear_prob", 0.333)),
+                ]
+                realized_vol = float(hmm_regime.get("realized_vol", 0.0))
+                self._dx_bridge.write_regime(
+                    direction=direction,
+                    probs=probs,
+                    realized_vol=realized_vol,
+                    source="hmm_v1",
+                )
+            except Exception:
+                logger.debug("DX regime export failed", exc_info=True)
+
+        with log_timing(logger, "feature_extraction", level="debug"):
+            features = self._extractor.extract(
+                prices, metadata, as_of,
+                funding_rates=context.get("funding_rates"),
+                open_interest=context.get("open_interest"),
+                implied_vol=context.get("implied_vol"),
+                macro=context.get("macro"),
+                cross_asset_prices=context.get("cross_asset_prices"),
+                fear_greed=context.get("fear_greed"),
+                hmm_regime=hmm_regime,
+                options_chain=context.get("options_chain"),
+                cross_asset_iv=context.get("cross_asset_iv"),
+                coinmetrics_data=context.get("coinmetrics_data"),
+                exchange_flow_data=context.get("exchange_flow_data"),
+            )
 
         # NeuralRegime inference (inject into features dict, NOT into XGBoost)
         if self._neural_regime is not None:

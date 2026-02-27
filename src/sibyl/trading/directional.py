@@ -890,7 +890,7 @@ class DirectionalStrategy(TradingStrategy):
         self._record_signal(contract_id)
 
         logger.info(
-            "Signal: %s %s %dx @%d¢ edge=%d¢ model=%.1f%% meta=%.2f",
+            "signal_emitted: %s %s %dx @%d¢ edge=%d¢ model=%.1f%% meta=%.2f",
             side.value.upper(),
             contract_id,
             quantity,
@@ -898,6 +898,15 @@ class DirectionalStrategy(TradingStrategy):
             options_adjusted_edge,
             model_prob * 100,
             meta_prob,
+            extra={
+                "contract_id": contract_id,
+                "side": side.value,
+                "qty": quantity,
+                "price_cents": price_cents,
+                "edge_cents": options_adjusted_edge,
+                "model_prob": round(model_prob, 4),
+                "meta_prob": round(meta_prob, 4),
+            },
         )
 
         return [signal]

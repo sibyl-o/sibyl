@@ -166,8 +166,12 @@ class ArbOrchestrator:
             orders = await self._executor.submit_signals(approved)
             self._signals_submitted += len(approved)
             logger.info(
-                "Arb cycle: %d signals submitted → %d orders",
+                "arb_cycle_submitted: %d signals → %d orders",
                 len(approved), len(orders),
+                extra={
+                    "signals_submitted": len(approved),
+                    "orders_created": len(orders),
+                },
             )
 
         self._scan_count += 1

@@ -63,6 +63,11 @@ contract_refresh_interval_seconds = 3600.0
 checkpoint_path = "data/live_state.json"
 empty_cycle_warn_threshold = 20
 
+[logging]
+level = "INFO"
+log_dir = "logs"
+domain_levels = { "sibyl.domains.crypto" = "DEBUG", "sibyl.execution" = "DEBUG" }
+
 [monitor]
 enabled = true
 check_interval_seconds = 1800

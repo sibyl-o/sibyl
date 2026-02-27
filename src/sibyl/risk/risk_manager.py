@@ -34,6 +34,8 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+from sibyl.log_config import log_timing
+
 if TYPE_CHECKING:
     from sibyl.learning.autoencoder_drift import AutoencoderDriftDetector
     from sibyl.learning.feature_drift import PCADriftDetector
@@ -185,6 +187,9 @@ class RiskManager:
         # Flash crash detector (optional, enhances kill switch)
         self._flash_crash_detector = flash_crash_detector
 
+        # External positions from OCaml DX (updated per-cycle by LiveTrader)
+        self._external_positions: list[Position] = []
+
         # Stats
         self._total_checks = 0
         self._total_approved = 0
@@ -249,6 +254,9 @@ class RiskManager:
         self._total_checks += 1
         original_qty = signal.quantity
         positions = positions or []
+        # Include external positions (OCaml DX) in exposure calculations
+        if self._external_positions:
+            positions = list(positions) + self._external_positions
         first_block: RiskCheckResult | None = None
         audit_blocks: list[str] = []
 
@@ -507,6 +515,18 @@ class RiskManager:
 
         # All layers passed
         self._total_approved += 1
+        logger.debug(
+            "risk_approved: %s %s %dx @%d¢",
+            working.side, working.contract_id[:20],
+            working.quantity, working.price_cents,
+            extra={
+                "contract_id": working.contract_id,
+                "side": str(working.side),
+                "qty": working.quantity,
+                "original_qty": original_qty,
+                "reduced": working.quantity != original_qty,
+            },
+        )
         return RiskCheckResult(
             approved=True,
             signal=working,
@@ -549,6 +569,10 @@ class RiskManager:
             positions_open=positions_open,
             orders_open=orders_open,
         )
+
+    def update_external_positions(self, positions: list[Position]) -> None:
+        """Update external positions (e.g., from OCaml DX) for consolidated exposure."""
+        self._external_positions = positions
 
     def record_api_success(self) -> None:
         """Record a successful API call (resets error counter)."""
@@ -640,7 +664,8 @@ class RiskManager:
 
     def _run_health_check(self, features: dict[str, float]) -> None:
         """Execute a feature health check and cache the result."""
-        self._last_health_result = self._health_checker.check_features(features)
+        with log_timing(logger, "health_check"):
+            self._last_health_result = self._health_checker.check_features(features)
         self._last_health_check_time = time.monotonic()
 
     def _check_kill_switch(self, signal: Signal) -> RiskCheckResult | None:

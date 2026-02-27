@@ -21,11 +21,13 @@ Usage::
 from __future__ import annotations
 
 import logging
+import logging.handlers
 import os
 import sys
 import time
 from collections.abc import Generator
 from contextlib import contextmanager
+from pathlib import Path
 from typing import Any
 
 import structlog
@@ -47,8 +49,9 @@ def configure_logging(
         json_output: Force JSON (True) or pretty console (False).
                      None = auto-detect from ``SIBYL_LOG_FORMAT`` env var,
                      then ``sys.stderr.isatty()``.
-        log_dir: Directory for file-based log output (unused for now,
-                 reserved for future file handler).
+        log_dir: Directory for JSONL file output.  When non-empty a
+                 ``RotatingFileHandler`` writes machine-readable JSON to
+                 ``{log_dir}/sibyl.jsonl`` (50 MB rotation, 10 backups).
         domain_levels: Per-logger level overrides, e.g.
                        ``{"sibyl.domains.crypto": "DEBUG"}``.
     """
@@ -73,6 +76,7 @@ def configure_logging(
         structlog.contextvars.merge_contextvars,
         structlog.stdlib.add_logger_name,
         structlog.stdlib.add_log_level,
+        structlog.stdlib.ExtraAdder(),  # Merge stdlib extra={} into event dict
         structlog.processors.TimeStamper(fmt="iso"),
         structlog.processors.StackInfoRenderer(),
         structlog.processors.UnicodeDecoder(),
@@ -112,6 +116,25 @@ def configure_logging(
     root.handlers.clear()
     root.addHandler(handler)
     root.setLevel(numeric_level)
+
+    # Persistent JSONL file handler (machine-readable, for LogQueryEngine)
+    if log_dir:
+        log_path = Path(log_dir)
+        log_path.mkdir(parents=True, exist_ok=True)
+        file_handler = logging.handlers.RotatingFileHandler(
+            log_path / "sibyl.jsonl",
+            maxBytes=50 * 1024 * 1024,  # 50 MB
+            backupCount=10,
+        )
+        json_formatter = structlog.stdlib.ProcessorFormatter(
+            processors=[
+                structlog.stdlib.ProcessorFormatter.remove_processors_meta,
+                structlog.processors.JSONRenderer(),
+            ],
+            foreign_pre_chain=shared_processors,
+        )
+        file_handler.setFormatter(json_formatter)
+        root.addHandler(file_handler)
 
     # Per-domain level overrides
     if domain_levels:

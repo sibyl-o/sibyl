@@ -19,8 +19,11 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+import uuid
 from dataclasses import dataclass
 from typing import Any
+
+import structlog.contextvars
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +50,8 @@ class StreamingConfig:
     subscribe_orderbook: bool = False
     reconnect_delay_seconds: float = 5.0
     max_reconnect_attempts: int = 10
+    ws_reboot_interval_seconds: float = 86400.0  # 24h
+    ws_dead_alert_seconds: float = 7200.0  # 2h
 
 
 class StreamingTrader:
@@ -76,6 +81,8 @@ class StreamingTrader:
         self._ws_connected = False
         self._ws_task: asyncio.Task[None] | None = None
         self._reconnect_count = 0
+        self._ws_died_at: float | None = None
+        self._ws_dead_alerted = False
 
         # Store original poll interval for restoration
         if (
@@ -101,6 +108,10 @@ class StreamingTrader:
         base: dict[str, Any] = dict(self._trader.stats)
         base["ws_connected"] = self._ws_connected
         base["ws_reconnect_count"] = self._reconnect_count
+        dead_secs = 0.0
+        if self._ws_died_at is not None:
+            dead_secs = time.monotonic() - self._ws_died_at
+        base["ws_dead_seconds"] = dead_secs
         return base
 
     async def start(self) -> None:
@@ -136,12 +147,15 @@ class StreamingTrader:
     # ------------------------------------------------------------------
 
     async def _ws_loop(self) -> None:
-        """WebSocket connection loop with reconnect."""
+        """WebSocket connection loop with reconnect and periodic reboot."""
         assert self._ws is not None  # caller checks before starting loop
         while True:
             try:
                 await self._connect_ws()
                 self._reconnect_count = 0
+                # Successful connect — clear death state
+                self._ws_died_at = None
+                self._ws_dead_alerted = False
                 # Run until disconnect
                 await self._ws.run_forever()
             except asyncio.CancelledError:
@@ -154,11 +168,39 @@ class StreamingTrader:
 
             self._reconnect_count += 1
             if self._reconnect_count > self._config.max_reconnect_attempts:
-                logger.error(
-                    "Max reconnect attempts (%d) exceeded, staying in REST mode",
+                # Record when WS "died" (all retries exhausted)
+                if self._ws_died_at is None:
+                    self._ws_died_at = time.monotonic()
+
+                reboot_s = self._config.ws_reboot_interval_seconds
+                if reboot_s <= 0:
+                    logger.error(
+                        "Max reconnect attempts (%d) exceeded, "
+                        "staying in REST mode (reboot disabled)",
+                        self._config.max_reconnect_attempts,
+                    )
+                    break
+
+                logger.warning(
+                    "Max reconnect attempts (%d) exceeded, "
+                    "rebooting WS in %.0fs",
                     self._config.max_reconnect_attempts,
+                    reboot_s,
                 )
-                break
+                await asyncio.sleep(reboot_s)
+                self._reconnect_count = 0
+                continue
+
+            # Check dead alert threshold
+            if self._ws_died_at is not None:
+                dead_secs = time.monotonic() - self._ws_died_at
+                alert_threshold = self._config.ws_dead_alert_seconds
+                if dead_secs > alert_threshold and not self._ws_dead_alerted:
+                    self._ws_dead_alerted = True
+                    logger.error(
+                        "WebSocket dead for %.0fs (threshold %.0fs)",
+                        dead_secs, alert_threshold,
+                    )
 
             delay = self._config.reconnect_delay_seconds * (
                 2 ** min(self._reconnect_count - 1, 5)
@@ -213,6 +255,14 @@ class StreamingTrader:
         if now - self._last_signal_time < self._signal_interval:
             return
         self._last_signal_time = now
+
+        # Bind trace context for downstream logging
+        trace_id = uuid.uuid4().hex[:12]
+        contract_id_raw = getattr(data, "contract_id", "") or ""
+        structlog.contextvars.bind_contextvars(
+            trace_id=trace_id, source="ws_ticker",
+            contract_id=contract_id_raw,
+        )
 
         # Feed price history
         if self._price_history is not None:

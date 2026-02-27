@@ -91,6 +91,12 @@ class SignalCorrelationMonitor:
         if len(self._predictions) >= self._config.min_observations:
             report = self.report()
             if report.is_degraded:
+                logger.warning(
+                    "signal_correlation degraded: pearson_r=%.3f brier=%.4f "
+                    "accuracy=%.3f n=%d",
+                    report.pearson_r or 0.0, report.rolling_brier or 0.0,
+                    report.rolling_accuracy or 0.0, report.n_observations,
+                )
                 self._maybe_alert(report)
 
     # -- Public interface -------------------------------------------------

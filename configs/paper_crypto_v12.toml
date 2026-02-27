@@ -81,6 +81,11 @@ kelly_cap_floor = 0.05
 kelly_cap_ceiling = 0.25
 sharpe_window_hours = 24.0
 
+[logging]
+level = "INFO"
+log_dir = "logs"
+domain_levels = { "sibyl.domains.crypto" = "DEBUG", "sibyl.execution" = "DEBUG" }
+
 [monitor]
 enabled = true
 check_interval_seconds = 1800

@@ -16,8 +16,11 @@ Reference:
 
 from __future__ import annotations
 
+import logging
 import time
 from dataclasses import dataclass
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -90,6 +93,12 @@ class CUSUMDetector:
 
         # Check threshold
         if self._pos > self._config.threshold or self._neg > self._config.threshold:
+            direction = "up" if self._pos > self._neg else "down"
+            statistic = max(self._pos, self._neg)
+            logger.warning(
+                "cusum_break detected: direction=%s statistic=%.2f threshold=%.2f n=%d",
+                direction, statistic, self._config.threshold, self._n,
+            )
             # Reset accumulators so detection starts fresh
             self._pos = 0.0
             self._neg = 0.0
@@ -107,7 +116,15 @@ class CUSUMDetector:
         if self._last_break_time is None:
             return False
         elapsed = time.monotonic() - self._last_break_time
-        return elapsed < self._config.cooldown_seconds
+        still_in = elapsed < self._config.cooldown_seconds
+        if not still_in:
+            logger.info(
+                "cusum_cooldown_expired after %.1fs (threshold=%ds)",
+                elapsed, self._config.cooldown_seconds,
+            )
+            # Clear so we only log once per cooldown cycle
+            self._last_break_time = None
+        return still_in
 
     def reset(self) -> None:
         """Clear all accumulated state (statistics, mean, cooldown)."""

@@ -26,6 +26,7 @@ import pandas as pd
 
 from sibyl.domains.crypto.data.store import CryptoDataStore
 from sibyl.domains.crypto.features.extractor import CryptoFeatureExtractor
+from sibyl.log_config import log_timing
 
 logger = logging.getLogger(__name__)
 
@@ -161,10 +162,11 @@ class CryptoModelTrainer:
 
         # Generate training samples
         logger.info("Generating training samples...")
-        samples = self._generate_samples(
-            assets, strike_pcts, expiry_days, progress_cb,
-            include_fear_greed=include_fear_greed,
-        )
+        with log_timing(logger, "sample_generation"):
+            samples = self._generate_samples(
+                assets, strike_pcts, expiry_days, progress_cb,
+                include_fear_greed=include_fear_greed,
+            )
 
         if samples.empty:
             raise ValueError("No training samples generated. Check data availability.")
@@ -398,12 +400,13 @@ class CryptoModelTrainer:
             eval_metric="logloss",
             random_state=42,
         )
-        model.fit(
-            X_train, y_train,
-            sample_weight=weights,
-            eval_set=[(X_val_es, y_val_es)],
-            verbose=False,
-        )
+        with log_timing(logger, "xgboost_fit", n_features=len(feature_cols)):
+            model.fit(
+                X_train, y_train,
+                sample_weight=weights,
+                eval_set=[(X_val_es, y_val_es)],
+                verbose=False,
+            )
 
         best_iteration = getattr(model, "best_iteration", params["n_estimators"])
         logger.info(
@@ -678,9 +681,10 @@ class CryptoModelTrainer:
 
         # All calibrators fitted on val_cal_calibrate — never seen during
         # early stopping OR feature pruning evaluation (no double-dipping)
-        platt_params = self._fit_platt(y_pred_proba_cal, y_val_cal)
-        beta_cal = self._fit_beta_calibration(y_pred_proba_cal, y_val_cal)
-        venn_abers = self._fit_venn_abers(y_pred_proba_cal, y_val_cal)
+        with log_timing(logger, "calibration_fitting"):
+            platt_params = self._fit_platt(y_pred_proba_cal, y_val_cal)
+            beta_cal = self._fit_beta_calibration(y_pred_proba_cal, y_val_cal)
+            venn_abers = self._fit_venn_abers(y_pred_proba_cal, y_val_cal)
 
         # Dirichlet stacker: ML + BS combination weights on val_cal_calibrate
         bs_val_probs = self._compute_bs_validation_probs(val_cal_calibrate_df)
