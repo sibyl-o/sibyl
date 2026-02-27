@@ -626,6 +626,17 @@ let paper_command =
                ; extreme_cvar_cents = cv.extreme_cvar_cents
                ; window_days = cv.window_days; refit_interval = cv.refit_interval
                ; equity_cents = cv.equity_cents }) in
+           let flash_crash = Option.bind config.flash_crash ~f:(fun fc ->
+             if fc.enabled then
+               Some (Sibyl_risk.Flash_crash.create
+                 { cusum_threshold = fc.cusum_threshold
+                 ; cusum_drift = fc.cusum_drift
+                 ; vpin_threshold = fc.vpin_threshold
+                 ; spread_multiplier = fc.spread_multiplier
+                 ; cooldown_s = fc.cooldown_s
+                 ; spread_baseline_window = fc.spread_baseline_window
+                 })
+             else None) in
            (* Create trader *)
            let module PaperTrader = Sibyl_trading.Trader.Make(Sibyl_exchange.Paper) in
            let trader_state = PaperTrader.create_state paper_conn in
@@ -712,7 +723,7 @@ let paper_command =
                ~position_limits ?vpin ?execution_config
                ?kyle_lambda ?propagator ?feed_metrics ?exec_algorithm
                ~slippage ~order_tracker ~margin_cache
-               ?liquidity_config ?data_quality_gate ?cvar_gate ()
+               ?liquidity_config ?data_quality_gate ?cvar_gate ?flash_crash ()
            in
            (* Flatten positions on shutdown if configured *)
            let%bind () =

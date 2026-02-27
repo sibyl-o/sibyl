@@ -178,6 +178,7 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
     ?(liquidity_config : Sibyl_risk.Liquidity_gate.config option)
     ?(data_quality_gate : Sibyl_risk.Data_quality_gate.t option)
     ?(cvar_gate : Sibyl_risk.Cvar_gate.t option)
+    ?(flash_crash : Sibyl_risk.Flash_crash.t option)
     ()
     =
     (* Propagator is threaded through for future impact-aware slicing *)
@@ -241,6 +242,37 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
       let ob_ok = List.is_empty ob_errors in
       let errors = ref ob_errors in
       let orders_total = ref 0 in
+      (* Flash crash detection — after OB, before strategy *)
+      (match flash_crash with
+       | None -> ()
+       | Some fc ->
+         let vpin_val = match vpin with
+           | None -> 0.0
+           | Some v -> (Sibyl_risk.Vpin.check v).vpin
+         in
+         let price, spread_bps = match orderbooks with
+           | ob :: _ ->
+             let mid = match mid_price_cents ob with
+               | Some m -> Float.of_int m /. 100.0
+               | None -> 0.0
+             in
+             let sp = match ob.bids, ob.asks with
+               | b :: _, a :: _ ->
+                 let mid_cents = (b.price_cents + a.price_cents) / 2 in
+                 if mid_cents > 0 then
+                   Float.of_int (a.price_cents - b.price_cents) /. Float.of_int mid_cents *. 10000.0
+                 else 0.0
+               | _ -> 0.0
+             in
+             (mid, sp)
+           | [] -> (0.0, 0.0)
+         in
+         let fc_status = Sibyl_risk.Flash_crash.update fc ~price ~spread_bps ~vpin:vpin_val in
+         (match fc_status.level with
+          | Sibyl_risk.Flash_crash.Critical ->
+            Sibyl_risk.Kill_switch.trip kill_switch
+              ~reason:(sprintf "flash_crash: %s" (String.concat ~sep:"+" fc_status.active_signals))
+          | _ -> ()));
       (* Layer 3: Liquidity gate — check all orderbooks *)
       let liq_scale = match liquidity_config with
         | None -> 1.0
@@ -519,6 +551,7 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
     ?(liquidity_config : Sibyl_risk.Liquidity_gate.config option)
     ?(data_quality_gate : Sibyl_risk.Data_quality_gate.t option)
     ?(cvar_gate : Sibyl_risk.Cvar_gate.t option)
+    ?(flash_crash : Sibyl_risk.Flash_crash.t option)
     ()
     =
     Deferred.repeat_until_finished () (fun () ->
@@ -530,7 +563,7 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
             ?bridge ?position_limits ?get_margin ?vpin ?execution_config
             ?kyle_lambda ?propagator ?feed_metrics ?exec_algorithm ?slippage
             ?order_tracker ?margin_cache ?liquidity_config ?data_quality_gate
-            ?cvar_gate ()
+            ?cvar_gate ?flash_crash ()
         in
         let%bind () = on_cycle result in
         let%bind () = on_checkpoint () in

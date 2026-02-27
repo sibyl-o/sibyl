@@ -143,6 +143,17 @@ type cvar_config =
   }
 [@@deriving sexp]
 
+type flash_crash_config =
+  { cusum_threshold : float
+  ; cusum_drift : float
+  ; vpin_threshold : float
+  ; spread_multiplier : float
+  ; cooldown_s : float
+  ; spread_baseline_window : int
+  ; enabled : bool
+  }
+[@@deriving sexp]
+
 type strategy_config =
   { name : string
   ; params : (string * string) list
@@ -177,6 +188,7 @@ type t =
   ; liquidity : liquidity_config option
   ; data_quality : data_quality_config option
   ; cvar : cvar_config option
+  ; flash_crash : flash_crash_config option
   }
 [@@deriving sexp]
 
@@ -250,6 +262,11 @@ let default_cvar =
   ; elevated_cvar_cents = 5000; extreme_cvar_cents = 10000
   ; window_days = 60; refit_interval = 50; equity_cents = 100_000 }
 
+let default_flash_crash =
+  { cusum_threshold = 8.0; cusum_drift = 0.5; vpin_threshold = 0.8
+  ; spread_multiplier = 3.0; cooldown_s = 600.0; spread_baseline_window = 50
+  ; enabled = false }
+
 let default =
   { exchange =
       { exchange = Deribit
@@ -301,4 +318,5 @@ let default =
   ; liquidity = None
   ; data_quality = None
   ; cvar = None
+  ; flash_crash = None
   }
