@@ -1302,6 +1302,12 @@ def create_live_trader(
                     aux["drawdown"].get("max_drawdown_pct", 0) * 100,
                 )
 
+            # Restore tracked orders from checkpoint
+            if aux.get("tracked_orders"):
+                n = executor.restore_tracked_orders(aux["tracked_orders"])
+                if n:
+                    logger.info("Restored %d tracked orders from checkpoint", n)
+
             # Merge checkpointed position IDs into the active contract list
             # so they continue to receive price updates and exit checks
             position_ids = pnl_tracker.open_position_ids

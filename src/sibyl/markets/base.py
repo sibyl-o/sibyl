@@ -380,17 +380,25 @@ class MarketClient(ABC):
 class MarketError(Exception):
     """Base exception for market operations."""
 
+    transient: bool = False
+
 
 class OrderRejectedError(MarketError):
     """Order was rejected by the exchange."""
+
+    transient: bool = False
 
 
 class InsufficientBalanceError(MarketError):
     """Not enough balance to place order."""
 
+    transient: bool = False
+
 
 class RateLimitError(MarketError):
     """Rate limit exceeded (Kalshi: 20 orders/sec)."""
+
+    transient: bool = True
 
     def __init__(self, retry_after_ms: int = 1000):
         self.retry_after_ms = retry_after_ms
@@ -400,6 +408,10 @@ class RateLimitError(MarketError):
 class ContractNotFoundError(MarketError):
     """Contract ID not found on exchange."""
 
+    transient: bool = False
+
 
 class ConnectionError(MarketError):
     """Lost connection to exchange."""
+
+    transient: bool = True

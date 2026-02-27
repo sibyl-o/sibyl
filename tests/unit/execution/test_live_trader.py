@@ -127,6 +127,9 @@ def _make_trader(
     executor.submit_signal = AsyncMock(return_value=order)
     executor.cancel_all = AsyncMock(return_value=0)
     executor.on_fill = None
+    executor.queue_full = False
+    executor.pending_count = 0
+    executor.snapshot_tracked_orders = MagicMock(return_value=[])
     type(executor).stats = property(lambda self: {
         "submitted": 0, "filled": 0, "rejected": 0,
         "active_orders": 0, "tracked_total": 0,
@@ -377,7 +380,7 @@ class TestReconciliation:
         except asyncio.CancelledError:
             pass
 
-        reconciler.run.assert_called_with(auto_fix=False)
+        reconciler.run.assert_called_with(auto_fix=False, max_fix_quantity=1)
 
     async def test_fallback_without_reconciler(self):
         """Without reconciler, falls back to basic position/balance check."""

@@ -405,6 +405,7 @@ class TestReconnectLogic:
         cfg = StreamingConfig(
             reconnect_delay_seconds=1.0,
             max_reconnect_attempts=3,
+            ws_reboot_interval_seconds=0,
         )
         st = StreamingTrader(live_trader=trader, ws_client=ws, config=cfg)
 
@@ -443,6 +444,7 @@ class TestReconnectLogic:
         cfg = StreamingConfig(
             reconnect_delay_seconds=0.01,
             max_reconnect_attempts=2,
+            ws_reboot_interval_seconds=0,
         )
         st = StreamingTrader(live_trader=trader, ws_client=ws, config=cfg)
 

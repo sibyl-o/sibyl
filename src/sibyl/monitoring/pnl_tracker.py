@@ -377,15 +377,17 @@ class PnLTracker:
         *,
         kill_switch_state: dict | None = None,
         drawdown_state: dict | None = None,
+        tracked_orders: list[dict] | None = None,
     ) -> None:
         """Serialize state to JSON for crash recovery.
 
         Writes atomically (write to temp then rename) to prevent
         corruption from partial writes during a crash.
 
-        Optional ``kill_switch_state`` and ``drawdown_state`` dicts are
-        piggy-backed onto the same checkpoint file so all critical
-        trading state survives restarts in a single atomic write.
+        Optional ``kill_switch_state``, ``drawdown_state``, and
+        ``tracked_orders`` are piggy-backed onto the same checkpoint
+        file so all critical trading state survives restarts in a
+        single atomic write.
         """
         positions = {}
         for cid, pos in self._positions.items():
@@ -411,6 +413,8 @@ class PnLTracker:
             state["kill_switch"] = kill_switch_state
         if drawdown_state is not None:
             state["drawdown"] = drawdown_state
+        if tracked_orders is not None:
+            state["tracked_orders"] = tracked_orders
 
         p = Path(path)
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -466,16 +470,20 @@ class PnLTracker:
         tracker._auxiliary = {
             "kill_switch": state.get("kill_switch"),
             "drawdown": state.get("drawdown"),
+            "tracked_orders": state.get("tracked_orders"),
         }
 
         return tracker
 
     @property
     def auxiliary_state(self) -> dict:
-        """Auxiliary component state from checkpoint (kill_switch, drawdown).
+        """Auxiliary component state from checkpoint.
 
-        Returns a dict with ``"kill_switch"`` and ``"drawdown"`` keys.
-        Values are ``None`` if the checkpoint predates the crash-recovery
-        extension or if the tracker was not loaded from a checkpoint.
+        Returns a dict with ``"kill_switch"``, ``"drawdown"``, and
+        ``"tracked_orders"`` keys.  Values are ``None`` if the
+        checkpoint predates the extension or if the tracker was not
+        loaded from a checkpoint.
         """
-        return getattr(self, "_auxiliary", {"kill_switch": None, "drawdown": None})
+        return getattr(self, "_auxiliary", {
+            "kill_switch": None, "drawdown": None, "tracked_orders": None,
+        })

@@ -475,6 +475,9 @@ class TraderConfig:
     contract_refresh_interval_seconds: float = 0.0  # 0 = disabled
     checkpoint_path: str = ""
     empty_cycle_warn_threshold: int = 10
+    reconciliation_auto_fix: bool = False
+    reconciliation_auto_fix_max_qty: int = 1
+    reconciliation_escalation_threshold: int = 3
 
 
 @dataclass

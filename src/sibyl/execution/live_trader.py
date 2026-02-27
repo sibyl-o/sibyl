@@ -139,6 +139,9 @@ class LiveTrader:
         except ImportError:
             pass
 
+        # Reconciliation escalation counter
+        self._consecutive_recon_critical = 0
+
         # Stats
         self._cycles = 0
         self._signals_generated = 0
@@ -164,10 +167,12 @@ class LiveTrader:
             if self._drawdown_monitor
             else None
         )
+        tracked = self._executor.snapshot_tracked_orders()
         self._pnl_tracker.save_checkpoint(
             self._config.checkpoint_path,
             kill_switch_state=ks_state,
             drawdown_state=dd_state,
+            tracked_orders=tracked,
         )
 
     # ------------------------------------------------------------------
@@ -263,12 +268,15 @@ class LiveTrader:
                     self._sd_notify("WATCHDOG=1")
             except asyncio.CancelledError:
                 break
-            except Exception:
+            except Exception as exc:
                 self._api_errors += 1
                 logger.exception("Error in poll cycle")
-                ks_event = self._risk_manager.record_api_error()
-                if ks_event:
-                    await self._handle_kill_switch(ks_event)
+                if getattr(exc, "transient", False):
+                    self._risk_manager.record_api_success()
+                else:
+                    ks_event = self._risk_manager.record_api_error()
+                    if ks_event:
+                        await self._handle_kill_switch(ks_event)
 
             if self._running:
                 await asyncio.sleep(self._config.poll_interval_seconds)
@@ -341,12 +349,15 @@ class LiveTrader:
                         self._flash_crash_detector.update_spread(float(spread))
                 self._risk_manager.record_api_success()
                 await self._handle_market_data(contract_id, md, ob)
-            except MarketError:
+            except MarketError as exc:
                 self._api_errors += 1
                 logger.warning("API error for %s", contract_id, exc_info=True)
-                ks_event = self._risk_manager.record_api_error()
-                if ks_event:
-                    await self._handle_kill_switch(ks_event)
+                if getattr(exc, "transient", False):
+                    self._risk_manager.record_api_success()
+                else:
+                    ks_event = self._risk_manager.record_api_error()
+                    if ks_event:
+                        await self._handle_kill_switch(ks_event)
 
         # Mark-to-market: update unrealized P&L from collected prices
         if self._market_prices:
@@ -432,6 +443,16 @@ class LiveTrader:
 
         for signal in signals:
             self._signals_generated += 1
+
+            # Backpressure: skip when executor has too many in-flight orders
+            if self._executor.queue_full:
+                self._signals_blocked += 1
+                logger.warning(
+                    "Backpressure: skipping signal for %s (pending=%d)",
+                    signal.contract_id,
+                    self._executor.pending_count,
+                )
+                continue
 
             # Risk check (includes liquidity gate via order book)
             positions = await self._client.get_positions()
@@ -640,18 +661,51 @@ class LiveTrader:
                     break
 
                 if self._reconciler is not None:
-                    report = await self._reconciler.run(auto_fix=False)
+                    auto_fix = getattr(
+                        self._config, "reconciliation_auto_fix", False,
+                    )
+                    max_fix_qty = getattr(
+                        self._config, "reconciliation_auto_fix_max_qty", 1,
+                    )
+                    report = await self._reconciler.run(
+                        auto_fix=auto_fix, max_fix_quantity=max_fix_qty,
+                    )
                     logger.info(
                         "Reconciliation: %s (%d discrepancies)",
                         "CLEAN" if report.clean else "ISSUES",
                         len(report.discrepancies),
                     )
-                    if report.critical_count > 0 and self._alert_manager:
-                        self._alert_manager.alert_risk_breach(
-                            "reconciliation",
-                            f"{report.critical_count} critical discrepancies",
-                            "",
+                    # Escalation tracking
+                    if report.critical_count > 0:
+                        self._consecutive_recon_critical += 1
+                        threshold = getattr(
+                            self._config, "reconciliation_escalation_threshold", 3,
                         )
+                        if self._consecutive_recon_critical >= threshold:
+                            logger.error(
+                                "Reconciliation: %d consecutive critical "
+                                "rounds — triggering kill switch",
+                                self._consecutive_recon_critical,
+                            )
+                            ks = self._risk_manager.kill_switch
+                            if not ks.is_triggered:
+                                ks_event = ks._trigger(
+                                    reason="reconciliation_escalation",
+                                    value=float(self._consecutive_recon_critical),
+                                    threshold=float(threshold),
+                                    positions_open=0,
+                                    orders_open=0,
+                                )
+                                await self._handle_kill_switch(ks_event)
+                        if self._alert_manager:
+                            self._alert_manager.alert_risk_breach(
+                                "reconciliation",
+                                f"{report.critical_count} critical discrepancies "
+                                f"(consecutive={self._consecutive_recon_critical})",
+                                "",
+                            )
+                    else:
+                        self._consecutive_recon_critical = 0
                 else:
                     # Fallback: basic position/balance check
                     positions = await self._client.get_positions()
