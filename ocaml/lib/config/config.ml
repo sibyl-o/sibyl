@@ -309,8 +309,87 @@ let load (path : string) : Schema.t =
         | Some s -> (try Int.of_string s with _ -> exec_default.n_steps)
         | None -> exec_default.n_steps
       in
+      let algorithm =
+        match find ~section:"execution" ~key:"algorithm" with
+        | Some s -> s
+        | None -> exec_default.algorithm
+      in
       Some Schema.{ slice_threshold; risk_aversion; temporary_impact
-                   ; permanent_impact; volatility; n_steps }
+                   ; permanent_impact; volatility; n_steps; algorithm }
+    else None
+  in
+  (* Kyle Lambda config *)
+  let kl_default = Schema.default_kyle_lambda in
+  let kyle_lambda =
+    let has_key = List.exists entries ~f:(fun (s, _, _) -> String.equal s "kyle_lambda") in
+    if has_key then
+      let window =
+        match find ~section:"kyle_lambda" ~key:"window" with
+        | Some s -> (try Int.of_string s with _ -> kl_default.window)
+        | None -> kl_default.window
+      in
+      let min_observations =
+        match find ~section:"kyle_lambda" ~key:"min_observations" with
+        | Some s -> (try Int.of_string s with _ -> kl_default.min_observations)
+        | None -> kl_default.min_observations
+      in
+      let regularization =
+        match find ~section:"kyle_lambda" ~key:"regularization" with
+        | Some s -> (try Float.of_string s with _ -> kl_default.regularization)
+        | None -> kl_default.regularization
+      in
+      Some Schema.{ window; min_observations; regularization }
+    else None
+  in
+  (* Propagator config *)
+  let prop_default = Schema.default_propagator in
+  let propagator =
+    let has_key = List.exists entries ~f:(fun (s, _, _) -> String.equal s "propagator") in
+    if has_key then
+      let eta =
+        match find ~section:"propagator" ~key:"eta" with
+        | Some s -> (try Float.of_string s with _ -> prop_default.eta)
+        | None -> prop_default.eta
+      in
+      let delta =
+        match find ~section:"propagator" ~key:"delta" with
+        | Some s -> (try Float.of_string s with _ -> prop_default.delta)
+        | None -> prop_default.delta
+      in
+      let gamma =
+        match find ~section:"propagator" ~key:"gamma" with
+        | Some s -> (try Float.of_string s with _ -> prop_default.gamma)
+        | None -> prop_default.gamma
+      in
+      let min_calibration_fills =
+        match find ~section:"propagator" ~key:"min_calibration_fills" with
+        | Some s -> (try Int.of_string s with _ -> prop_default.min_calibration_fills)
+        | None -> prop_default.min_calibration_fills
+      in
+      let recalibrate_interval =
+        match find ~section:"propagator" ~key:"recalibrate_interval" with
+        | Some s -> (try Int.of_string s with _ -> prop_default.recalibrate_interval)
+        | None -> prop_default.recalibrate_interval
+      in
+      Some Schema.{ eta; delta; gamma; min_calibration_fills; recalibrate_interval }
+    else None
+  in
+  (* Feed metrics config *)
+  let fm_default = Schema.default_feed_metrics in
+  let feed_metrics =
+    let has_key = List.exists entries ~f:(fun (s, _, _) -> String.equal s "feed_metrics") in
+    if has_key then
+      let window =
+        match find ~section:"feed_metrics" ~key:"window" with
+        | Some s -> (try Int.of_string s with _ -> fm_default.window)
+        | None -> fm_default.window
+      in
+      let report_interval =
+        match find ~section:"feed_metrics" ~key:"report_interval" with
+        | Some s -> (try Int.of_string s with _ -> fm_default.report_interval)
+        | None -> fm_default.report_interval
+      in
+      Some Schema.{ window; report_interval }
     else None
   in
   (* General config *)
@@ -374,6 +453,9 @@ let load (path : string) : Schema.t =
   ; rate
   ; vpin
   ; execution
+  ; kyle_lambda
+  ; propagator
+  ; feed_metrics
   }
 
 let default = Schema.default

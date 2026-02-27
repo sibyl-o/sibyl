@@ -454,6 +454,58 @@ let test_vol_arb_strategy_record () =
   let signals = strategy.on_tick [] in
   Alcotest.(check int) "no signals no surface" 0 (List.length signals)
 
+(* -- TWAP dispatch test -- *)
+
+let test_twap_dispatch () =
+  let config : Sibyl_trading.Algo_execution.twap_config =
+    { n_steps = 5; min_slice_quantity = 1 } in
+  let slices = Sibyl_trading.Algo_execution.twap_schedule config ~total_quantity:50 in
+  Alcotest.(check int) "5 slices" 5 (List.length slices);
+  let total = List.fold slices ~init:0 ~f:(fun acc (s : Sibyl_trading.Almgren_chriss.trade_slice) -> acc + s.quantity) in
+  Alcotest.(check int) "total 50" 50 total
+
+(* -- VWAP dispatch test -- *)
+
+let test_vwap_dispatch () =
+  let config = Sibyl_trading.Algo_execution.default_vwap in
+  let profile = [| 1.0; 2.0; 3.0; 2.0; 1.0 |] in
+  let slices = Sibyl_trading.Algo_execution.vwap_schedule config
+    ~total_quantity:90 ~volume_profile:profile in
+  Alcotest.(check int) "5 slices" 5 (List.length slices);
+  let total = List.fold slices ~init:0 ~f:(fun acc (s : Sibyl_trading.Almgren_chriss.trade_slice) -> acc + s.quantity) in
+  Alcotest.(check int) "total 90" 90 total
+
+(* -- Kyle Lambda integration test -- *)
+
+let test_kyle_lambda_integration () =
+  let kl = Sibyl_trading.Kyle_lambda.create
+    ~config:{ window = 10; min_observations = 3; regularization = 1e-8 } () in
+  List.iter [ (1.0, 10.0); (2.0, 20.0); (3.0, 30.0); (1.5, 15.0); (2.5, 25.0) ]
+    ~f:(fun (dp, v) -> Sibyl_trading.Kyle_lambda.update kl ~price_change:dp ~signed_volume:v);
+  Alcotest.(check bool) "lambda estimated" true
+    (Option.is_some (Sibyl_trading.Kyle_lambda.lambda kl))
+
+(* -- Propagator integration test -- *)
+
+let test_propagator_integration () =
+  let p = Sibyl_trading.Propagator.create
+    ~config:{ Sibyl_trading.Propagator.default_config with
+              min_calibration_fills = 3; recalibrate_interval = 5 } () in
+  let impact = Sibyl_trading.Propagator.predict_impact_bps p
+    ~order_size_frac:0.01 ~time_horizon_s:60.0 in
+  Alcotest.(check bool) "predicts before calibration" true Float.(impact > 0.0)
+
+(* -- Feed metrics integration test -- *)
+
+let test_feed_metrics_integration () =
+  let fm = Sibyl_trading.Feed_metrics.create () in
+  for _ = 1 to 5 do
+    Sibyl_trading.Feed_metrics.record_order fm ~instrument:"BTC-PERPETUAL";
+    Sibyl_trading.Feed_metrics.record_fill fm ~instrument:"BTC-PERPETUAL" ~latency_ms:3.0
+  done;
+  Alcotest.(check (float 0.01)) "100% fill rate" 1.0
+    (Sibyl_trading.Feed_metrics.fill_rate fm)
+
 (* -- Runner --------------------------------- *)
 
 let () =
@@ -482,5 +534,12 @@ let () =
     ; ( "strategy_record"
       , [ Alcotest.test_case "delta_hedge" `Quick test_delta_hedge_strategy_record
         ; Alcotest.test_case "vol_arb" `Quick test_vol_arb_strategy_record
+        ] )
+    ; ( "integration"
+      , [ Alcotest.test_case "twap" `Quick test_twap_dispatch
+        ; Alcotest.test_case "vwap" `Quick test_vwap_dispatch
+        ; Alcotest.test_case "kyle_lambda" `Quick test_kyle_lambda_integration
+        ; Alcotest.test_case "propagator" `Quick test_propagator_integration
+        ; Alcotest.test_case "feed_metrics" `Quick test_feed_metrics_integration
         ] )
     ]

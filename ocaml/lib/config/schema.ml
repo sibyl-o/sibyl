@@ -64,6 +64,29 @@ type execution_config =
   ; permanent_impact : float
   ; volatility : float
   ; n_steps : int
+  ; algorithm : string             (** "almgren_chriss" | "twap" | "vwap" *)
+  }
+[@@deriving sexp]
+
+type kyle_lambda_config =
+  { window : int
+  ; min_observations : int
+  ; regularization : float
+  }
+[@@deriving sexp]
+
+type propagator_config =
+  { eta : float
+  ; delta : float
+  ; gamma : float
+  ; min_calibration_fills : int
+  ; recalibrate_interval : int
+  }
+[@@deriving sexp]
+
+type feed_metrics_config =
+  { window : int
+  ; report_interval : int
   }
 [@@deriving sexp]
 
@@ -86,6 +109,9 @@ type t =
   ; rate : float                   (** Risk-free rate for BS pricing *)
   ; vpin : vpin_config option      (** VPIN toxicity gate config *)
   ; execution : execution_config option  (** Almgren-Chriss execution config *)
+  ; kyle_lambda : kyle_lambda_config option
+  ; propagator : propagator_config option
+  ; feed_metrics : feed_metrics_config option
   }
 [@@deriving sexp]
 
@@ -119,7 +145,18 @@ let default_execution =
   ; permanent_impact = 0.01
   ; volatility = 0.02
   ; n_steps = 10
+  ; algorithm = "almgren_chriss"
   }
+
+let default_kyle_lambda =
+  { window = 100; min_observations = 20; regularization = 1e-8 }
+
+let default_propagator =
+  { eta = 1.0; delta = 0.5; gamma = 0.5
+  ; min_calibration_fills = 20; recalibrate_interval = 100 }
+
+let default_feed_metrics =
+  { window = 100; report_interval = 50 }
 
 let default =
   { exchange =
@@ -157,4 +194,7 @@ let default =
   ; rate = 0.05
   ; vpin = None
   ; execution = None
+  ; kyle_lambda = None
+  ; propagator = None
+  ; feed_metrics = None
   }

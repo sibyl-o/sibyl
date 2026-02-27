@@ -31,6 +31,12 @@ type pending_slice =
   ; reason : string
   }
 
+(** Execution algorithm selector for order slicing. *)
+type exec_algorithm =
+  | AC              (** Almgren-Chriss optimal execution *)
+  | TWAP of int     (** Time-weighted, N steps *)
+  | VWAP_uniform of int  (** Volume-weighted uniform profile, N steps *)
+
 (** Trading loop functor — parameterized over any EXCHANGE. *)
 module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
 
@@ -86,14 +92,27 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
     in
     return (List.rev !obs, List.rev !errors)
 
-  (** Schedule a large order into slices using Almgren-Chriss. *)
-  let schedule_slices (exec_config : Almgren_chriss.config) (sig_ : Strategy_intf.signal)
+  (** Schedule a large order into slices using the configured algorithm. *)
+  let schedule_slices ?(algorithm : exec_algorithm option) (exec_config : Almgren_chriss.config) (sig_ : Strategy_intf.signal)
     : Strategy_intf.signal * pending_slice option
     =
     if sig_.quantity <= exec_config.slice_threshold then
       (sig_, None)
     else
-      let slices = Almgren_chriss.schedule exec_config ~total_quantity:sig_.quantity () in
+      let slices = match algorithm with
+        | Some (TWAP n) ->
+          Algo_execution.twap_schedule
+            { n_steps = n; min_slice_quantity = 1 }
+            ~total_quantity:sig_.quantity
+        | Some (VWAP_uniform n) ->
+          let profile = Array.create ~len:n 1.0 in
+          Algo_execution.vwap_schedule
+            Algo_execution.default_vwap
+            ~total_quantity:sig_.quantity
+            ~volume_profile:profile
+        | Some AC | None ->
+          Almgren_chriss.schedule exec_config ~total_quantity:sig_.quantity ()
+      in
       match slices with
       | [] -> (sig_, None)
       | first :: rest ->
@@ -149,8 +168,14 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
     ?(get_margin : (unit -> int) option)
     ?(vpin : Sibyl_risk.Vpin.t option)
     ?(execution_config : Almgren_chriss.config option)
+    ?(kyle_lambda : Kyle_lambda.t option)
+    ?(propagator : Propagator.t option)
+    ?(feed_metrics : Feed_metrics.t option)
+    ?(exec_algorithm : exec_algorithm option)
     ()
     =
+    (* Propagator is threaded through for future impact-aware slicing *)
+    ignore (propagator : Propagator.t option);
     (* IPC: check halt sentinel from other system *)
     (match bridge with
      | Some b ->
@@ -210,7 +235,7 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
           match execution_config with
           | None -> [ sig_ ]
           | Some ec ->
-            let first, pending_opt = schedule_slices ec sig_ in
+            let first, pending_opt = schedule_slices ?algorithm:exec_algorithm ec sig_ in
             Option.iter pending_opt ~f:(fun ps ->
               state.pending_slices <- ps :: state.pending_slices);
             [ first ])
@@ -298,6 +323,12 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
                     (Float.of_int pos_qty *. vpin_scale)))
                 else pos_qty
               in
+              (* Record order in feed metrics *)
+              (match feed_metrics with
+               | Some fm ->
+                 Feed_metrics.record_order fm
+                   ~instrument:(instrument_to_string sig_.instrument)
+               | None -> ());
               let%bind exec_result = execute_signal state
                 { instrument = sig_.instrument
                 ; side = sig_.side
@@ -321,6 +352,22 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
                    }
                  in
                  strategy.on_fill fill;
+                 (* Update Kyle Lambda with fill data *)
+                 (match kyle_lambda with
+                  | Some kl ->
+                    let signed_vol = Float.of_int fill.quantity
+                      *. (if equal_side fill.side Buy then 1.0 else -1.0) in
+                    Kyle_lambda.update kl
+                      ~price_change:(Float.of_int fill.price_cents *. 0.01)
+                      ~signed_volume:signed_vol
+                  | None -> ());
+                 (* Record fill in feed metrics *)
+                 (match feed_metrics with
+                  | Some fm ->
+                    Feed_metrics.record_fill fm
+                      ~instrument:(instrument_to_string fill.instrument)
+                      ~latency_ms:0.0
+                  | None -> ());
                  (* Feed fills into VPIN estimator for toxicity tracking *)
                  (match vpin with
                   | Some v ->
@@ -360,6 +407,10 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
     ?(get_margin : (unit -> int) option)
     ?(vpin : Sibyl_risk.Vpin.t option)
     ?(execution_config : Almgren_chriss.config option)
+    ?(kyle_lambda : Kyle_lambda.t option)
+    ?(propagator : Propagator.t option)
+    ?(feed_metrics : Feed_metrics.t option)
+    ?(exec_algorithm : exec_algorithm option)
     ()
     =
     Deferred.repeat_until_finished () (fun () ->
@@ -368,7 +419,8 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
       else (
         let%bind result =
           run_strategy_cycle state ~instruments ~strategy ~kill_switch ~risk_limits
-            ?bridge ?position_limits ?get_margin ?vpin ?execution_config ()
+            ?bridge ?position_limits ?get_margin ?vpin ?execution_config
+            ?kyle_lambda ?propagator ?feed_metrics ?exec_algorithm ()
         in
         let%bind () = on_cycle result in
         let%bind () = on_checkpoint () in

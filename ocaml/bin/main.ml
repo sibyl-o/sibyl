@@ -368,6 +368,42 @@ let paper_command =
                ; slice_threshold = ec.slice_threshold
                })
            in
+           (* Kyle Lambda estimator *)
+           let kyle_lambda = match config.kyle_lambda with
+             | None -> None
+             | Some klc ->
+               Some (Sibyl_trading.Kyle_lambda.create
+                 ~config:{ window = klc.window
+                         ; min_observations = klc.min_observations
+                         ; regularization = klc.regularization } ())
+           in
+           (* Propagator impact model *)
+           let propagator = match config.propagator with
+             | None -> None
+             | Some pc ->
+               Some (Sibyl_trading.Propagator.create
+                 ~config:{ eta = pc.eta; delta = pc.delta; gamma = pc.gamma
+                         ; min_calibration_fills = pc.min_calibration_fills
+                         ; recalibrate_interval = pc.recalibrate_interval
+                         ; regularization = 1e-6 } ())
+           in
+           (* Feed metrics tracker *)
+           let feed_metrics = match config.feed_metrics with
+             | None -> None
+             | Some fmc ->
+               Some (Sibyl_trading.Feed_metrics.create
+                 ~config:{ window = fmc.window
+                         ; report_interval = fmc.report_interval } ())
+           in
+           (* Execution algorithm *)
+           let exec_algorithm = match config.execution with
+             | None -> None
+             | Some ec ->
+               (match ec.algorithm with
+                | "twap" -> Some (Sibyl_trading.Trader.TWAP ec.n_steps)
+                | "vwap" -> Some (Sibyl_trading.Trader.VWAP_uniform ec.n_steps)
+                | _ -> Some Sibyl_trading.Trader.AC)
+           in
            (* Create trader *)
            let module PaperTrader = Sibyl_trading.Trader.Make(Sibyl_exchange.Paper) in
            let trader_state = PaperTrader.create_state paper_conn in
@@ -448,7 +484,8 @@ let paper_command =
              PaperTrader.run_with_strategy trader_state
                ~instruments ~strategy ~kill_switch ~risk_limits
                ~interval ~on_cycle ~on_checkpoint ~bridge
-               ~position_limits ?vpin ?execution_config ()
+               ~position_limits ?vpin ?execution_config
+               ?kyle_lambda ?propagator ?feed_metrics ?exec_algorithm ()
            in
            (* Cleanup *)
            Sibyl_trading.Log.close logger;
