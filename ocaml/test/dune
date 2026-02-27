@@ -21,7 +21,10 @@
   test_vol_surface_fit
   test_vpin
   test_almgren_chriss
-  test_vol_arb)
+  test_vol_arb
+  test_algo_execution
+  test_kyle_lambda
+  test_propagator)
  (libraries
   alcotest
   core
