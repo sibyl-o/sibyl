@@ -11,6 +11,7 @@ MODELS = [
     ("v9", "data/paper_state_v9.json", "models/crypto_v9"),
     ("v10", "data/paper_state_v10.json", "models/crypto_v10"),
     ("v11", "data/paper_state_v11.json", "models/crypto_v11"),
+    ("v12", "data/paper_state_v12.json", "models/crypto_v12"),
 ]
 
 
