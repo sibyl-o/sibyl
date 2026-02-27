@@ -735,6 +735,34 @@ let load (path : string) : Schema.t =
       Some Schema.{ max_stale_s; vol_short_window; vol_long_window; enabled }
     else None
   in
+  (* Margin gate config *)
+  let mg_default = Schema.default_margin_gate in
+  let margin_gate =
+    let has_key = List.exists entries ~f:(fun (s, _, _) -> String.equal s "margin_gate") in
+    if has_key then
+      let warn_threshold =
+        match find ~section:"margin_gate" ~key:"warn_threshold" with
+        | Some s -> (try Float.of_string s with _ -> mg_default.warn_threshold)
+        | None -> mg_default.warn_threshold
+      in
+      let block_threshold =
+        match find ~section:"margin_gate" ~key:"block_threshold" with
+        | Some s -> (try Float.of_string s with _ -> mg_default.block_threshold)
+        | None -> mg_default.block_threshold
+      in
+      let min_scale =
+        match find ~section:"margin_gate" ~key:"min_scale" with
+        | Some s -> (try Float.of_string s with _ -> mg_default.min_scale)
+        | None -> mg_default.min_scale
+      in
+      let enabled =
+        match find ~section:"margin_gate" ~key:"enabled" with
+        | Some s -> (try Bool.of_string s with _ -> mg_default.enabled)
+        | None -> mg_default.enabled
+      in
+      Some Schema.{ warn_threshold; block_threshold; min_scale; enabled }
+    else None
+  in
   { exchange =
       { exchange = default.exchange.exchange
       ; paper_mode
@@ -787,6 +815,9 @@ let load (path : string) : Schema.t =
   ; cvar
   ; flash_crash
   ; regime
+  ; signal_consumer = None
+  ; reconciliation = None
+  ; margin_gate
   }
 
 let default = Schema.default

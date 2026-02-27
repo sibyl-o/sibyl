@@ -44,7 +44,13 @@
   test_regime_adapter
   test_regime_router
   test_regime_strategies
-  test_regime_integration)
+  test_regime_integration
+  test_signal_consumer
+  test_reconciliation
+  test_shutdown
+  test_margin_gate
+  test_partial_fill
+  test_preflight)
  (libraries
   alcotest
   core

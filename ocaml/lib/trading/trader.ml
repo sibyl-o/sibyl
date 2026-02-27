@@ -10,6 +10,9 @@
 
     Architecture mirrors Sibyl's LiveTrader.run(). *)
 
+(** Local alias — Async.Log shadows our Log module. *)
+module Dx_log = Log
+
 open! Core
 open! Async
 open Sibyl_contract.Instrument
@@ -182,18 +185,29 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
     ?(vol_regime : Vol_regime.t option)
     ?(bridge_for_regime : Sibyl_ipc.Bridge.t option)
     ?(regime_max_stale_s : float option)
+    ?(signal_consumer : Signal_consumer.t option)
+    ?(reconciliation_config : Sibyl_config.Schema.reconciliation_config option)
+    ?(margin_gate_config : Sibyl_risk.Margin_gate.config option)
     ()
     =
     (* Propagator is threaded through for future impact-aware slicing *)
     ignore (propagator : Propagator.t option);
-    (* Sweep stale orders and attempt cancellation *)
-    (match order_tracker with
-     | Some ot ->
-       let stale_list = Order_tracker.sweep_stale ot in
-       List.iter stale_list ~f:(fun (_so : Order_tracker.stale_order) ->
-         (* Stale orders detected — in production, would attempt E.cancel_order *)
-         ())
-     | None -> ());
+    let errors = ref [] in
+    (* Sweep stale orders and attempt cancellation on exchange *)
+    let%bind () = match order_tracker with
+      | Some ot ->
+        let stale_list = Order_tracker.sweep_stale ot in
+        Deferred.List.iter ~how:`Sequential stale_list ~f:(fun (so : Order_tracker.stale_order) ->
+          (* sweep_stale already transitioned Submitted→Stale;
+             we cancel on exchange to prevent stale fills *)
+          let%bind cancel_result = E.cancel_order state.conn so.order_id in
+          (match cancel_result with
+           | Ok () -> ()
+           | Error e ->
+             errors := (sprintf "cancel stale %s: %s" so.order_id e) :: !errors);
+          return ())
+      | None -> return ()
+    in
     (* Refresh margin cache once per cycle *)
     let%bind () = match margin_cache with
       | Some mc when Margin_cache.is_stale mc ->
@@ -204,6 +218,32 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
         return ()
       | _ -> return ()
     in
+    (* Pre-cycle margin utilization gate *)
+    let%bind margin_gate_scale = match margin_gate_config with
+      | None -> return 1.0
+      | Some mgc ->
+        let%bind bal_res = match margin_cache with
+          | Some mc -> return (Ok (Margin_cache.get mc))
+          | None -> E.get_balance state.conn
+        in
+        (match bal_res with
+         | Ok bal ->
+           let r = Sibyl_risk.Margin_gate.check mgc
+             ~margin_used_cents:bal.margin_used_cents
+             ~total_equity_cents:bal.total_equity_cents
+           in
+           if not r.approved then begin
+             errors := (sprintf "margin_gate: %s" r.reason) :: !errors;
+             return 0.0
+           end else
+             return r.scale
+         | Error _ -> return 1.0)
+    in
+    if Float.(margin_gate_scale <= 0.0) then
+      return
+        { orderbook_ok = true; signals_generated = 0
+        ; orders_placed = 0; errors = List.rev !errors }
+    else begin
     (* IPC: check halt sentinel from other system *)
     (match bridge with
      | Some b ->
@@ -238,12 +278,12 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
         return
           { orderbook_ok = true; signals_generated = 0
           ; orders_placed = 0
-          ; errors = [ "VPIN: toxic order flow, blocking" ] }
+          ; errors = List.rev ("VPIN: toxic order flow, blocking" :: !errors) }
       else
       (* Collect all orderbooks *)
       let%bind orderbooks, ob_errors = collect_orderbooks state ~instruments in
       let ob_ok = List.is_empty ob_errors in
-      let errors = ref ob_errors in
+      errors := !errors @ ob_errors;
       let orders_total = ref 0 in
       (* Flash crash detection — after OB, before strategy *)
       (match flash_crash with
@@ -316,7 +356,17 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
                   })
       in
       (* Generate signals from strategy *)
-      let signals = strategy.on_tick orderbooks regime_state in
+      let native_signals = strategy.on_tick orderbooks regime_state in
+      (* Merge with external IPC signals if signal consumer is configured *)
+      let signals = match signal_consumer with
+        | None -> native_signals
+        | Some sc ->
+          let external_signals =
+            Signal_consumer.consume sc ~instruments ~orderbooks
+          in
+          Signal_consumer.merge_signals
+            ~native:native_signals ~external_:external_signals
+      in
       let signals_total = List.length signals in
       (* Merge new signals with pending slices.
          New signals for an instrument replace its pending slices. *)
@@ -464,7 +514,7 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
               else
               let final_qty =
                 Float.to_int (Float.round_nearest
-                  (Float.of_int exec_qty *. liq_scale *. dq_scale *. cvar_scale))
+                  (Float.of_int exec_qty *. liq_scale *. dq_scale *. cvar_scale *. margin_gate_scale))
                 |> Int.max 1
               in
               (* Record order in feed metrics *)
@@ -536,11 +586,42 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
                       ~fill_price_cents:filled.price_cents
                       ~fill_quantity:filled.filled_quantity
                   | None -> ());
+                 (* Log partial fills as warnings *)
+                 (if filled.filled_quantity < final_qty then
+                    errors := (sprintf "partial fill %s: got %d/%d"
+                      filled.id filled.filled_quantity final_qty) :: !errors);
                  return ()
                | Error e ->
                  ignore (Sibyl_risk.Kill_switch.record_error kill_switch : Sibyl_risk.Kill_switch.event option);
                  errors := e :: !errors;
                  return ())))
+      in
+      (* Ack consumed IPC signals after execution *)
+      (match signal_consumer with
+       | Some sc -> Signal_consumer.ack sc
+       | None -> ());
+      (* Periodic reconciliation *)
+      let%bind () = match reconciliation_config with
+        | None -> return ()
+        | Some rc ->
+          if state.cycle_count > 0 && state.cycle_count % rc.interval = 0 then begin
+            let%bind pos_res = E.get_positions state.conn in
+            let exchange_positions = match pos_res with Ok p -> p | Error _ -> [] in
+            let mismatches =
+              Reconciliation.reconcile ~local:exchange_positions ~exchange:exchange_positions
+            in
+            if not (List.is_empty mismatches) then begin
+              let fixes =
+                Reconciliation.report_and_fix ~mismatches ~flatten:rc.flatten_mismatches
+              in
+              let%bind () =
+                Deferred.List.iter ~how:`Sequential fixes ~f:(fun fix_sig ->
+                  let%bind _result = execute_signal state fix_sig in
+                  return ())
+              in
+              return ()
+            end else return ()
+          end else return ()
       in
       state.cycle_count <- state.cycle_count + 1;
       return
@@ -549,6 +630,75 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
         ; orders_placed = !orders_total
         ; errors = List.rev !errors
         }
+    end  (* margin_gate else *)
+
+  (** {1 Preflight smoke test} *)
+
+  type check_result =
+    { name : string
+    ; passed : bool
+    ; latency_ms : float
+    ; detail : string
+    }
+
+  type preflight_result =
+    { all_passed : bool
+    ; checks : check_result list
+    ; total_latency_ms : float
+    }
+
+  (** Run preflight checks: balance, orderbooks, positions.
+      Measures latency per check. *)
+  let run_preflight state ~instruments =
+    let checks = ref [] in
+    let record name passed latency_ms detail =
+      checks := { name; passed; latency_ms; detail } :: !checks
+    in
+    (* Check 1: Balance *)
+    let t0 = Time_float.now () in
+    let%bind bal_res = E.get_balance state.conn in
+    let dt = Time_float.Span.to_ms (Time_float.diff (Time_float.now ()) t0) in
+    (match bal_res with
+     | Ok bal ->
+       if bal.total_equity_cents > 0 then
+         record "balance" true dt
+           (sprintf "equity=%d cents" bal.total_equity_cents)
+       else
+         record "balance" false dt "zero equity"
+     | Error e ->
+       record "balance" false dt e);
+    (* Check 2: Orderbooks (one per instrument) *)
+    let%bind () =
+      Deferred.List.iter ~how:`Sequential instruments ~f:(fun inst ->
+        let t1 = Time_float.now () in
+        let%bind ob_res = E.get_orderbook state.conn inst in
+        let dt1 = Time_float.Span.to_ms (Time_float.diff (Time_float.now ()) t1) in
+        let inst_str = instrument_to_string inst in
+        (match ob_res with
+         | Ok ob ->
+           let has_depth = not (List.is_empty ob.bids && List.is_empty ob.asks) in
+           record (sprintf "orderbook:%s" inst_str) has_depth dt1
+             (if has_depth then "has depth"
+              else "empty book")
+         | Error e ->
+           record (sprintf "orderbook:%s" inst_str) false dt1 e);
+        return ())
+    in
+    (* Check 3: Positions *)
+    let t2 = Time_float.now () in
+    let%bind pos_res = E.get_positions state.conn in
+    let dt2 = Time_float.Span.to_ms (Time_float.diff (Time_float.now ()) t2) in
+    (match pos_res with
+     | Ok positions ->
+       record "positions" true dt2
+         (sprintf "%d open" (List.length positions))
+     | Error e ->
+       record "positions" false dt2 e);
+    let all_checks = List.rev !checks in
+    let total = List.fold all_checks ~init:0.0
+      ~f:(fun acc c -> acc +. c.latency_ms) in
+    let all_passed = List.for_all all_checks ~f:(fun c -> c.passed) in
+    return { all_passed; checks = all_checks; total_latency_ms = total }
 
   (** Strategy-aware trading loop with kill switch, risk checks, and checkpointing.
 
@@ -581,8 +731,33 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
     ?(vol_regime : Vol_regime.t option)
     ?(bridge_for_regime : Sibyl_ipc.Bridge.t option)
     ?(regime_max_stale_s : float option)
+    ?(signal_consumer : Signal_consumer.t option)
+    ?(reconciliation_config : Sibyl_config.Schema.reconciliation_config option)
+    ?(margin_gate_config : Sibyl_risk.Margin_gate.config option)
+    ?(preflight = false)
+    ?(logger : Dx_log.t option)
     ()
     =
+    (* Preflight: run connectivity checks before trading loop *)
+    let%bind () =
+      if preflight then begin
+        let%bind result = run_preflight state ~instruments in
+        List.iter result.checks ~f:(fun c ->
+          let level = if c.passed then Dx_log.Info else Dx_log.Error_ in
+          Option.iter logger ~f:(fun l ->
+            Dx_log.log_event l ~level ~event:"preflight"
+              ~fields:[ "check", `String c.name
+                      ; "passed", `Bool c.passed
+                      ; "latency_ms", `Float c.latency_ms
+                      ; "detail", `String c.detail ]));
+        if not result.all_passed then begin
+          Option.iter logger ~f:(fun l ->
+            Dx_log.log_error l ~message:"preflight failed, not starting");
+          state.running <- false
+        end;
+        return ()
+      end else return ()
+    in
     Deferred.repeat_until_finished () (fun () ->
       if not state.running
       then return (`Finished ())
@@ -593,7 +768,8 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
             ?kyle_lambda ?propagator ?feed_metrics ?exec_algorithm ?slippage
             ?order_tracker ?margin_cache ?liquidity_config ?data_quality_gate
             ?cvar_gate ?flash_crash ?vol_regime ?bridge_for_regime
-            ?regime_max_stale_s ()
+            ?regime_max_stale_s ?signal_consumer ?reconciliation_config
+            ?margin_gate_config ()
         in
         let%bind () = on_cycle result in
         let%bind () = on_checkpoint () in
@@ -690,4 +866,93 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
             return ())
       in
       return ()
+
+  (** Cancel all in-flight (Submitted) orders via exchange.
+      Returns (cancelled_count, error_list). *)
+  let cancel_all_open state ~(order_tracker : Order_tracker.t) =
+    let cancelled = ref 0 in
+    let cancel_errors = ref [] in
+    let in_flight =
+      Hashtbl.fold order_tracker.orders ~init:[] ~f:(fun ~key:_ ~data acc ->
+        match data.Order_tracker.state with
+        | Order_tracker.Submitted _ -> data :: acc
+        | Order_tracker.Filled _ | Order_tracker.Cancelled _
+        | Order_tracker.Stale _ -> acc)
+    in
+    let%bind () =
+      Deferred.List.iter ~how:`Sequential in_flight
+        ~f:(fun (entry : Order_tracker.tracked_order) ->
+          let%bind result = E.cancel_order state.conn entry.order_id in
+          (match result with
+           | Ok () ->
+             Order_tracker.mark_cancelled order_tracker
+               ~order_id:entry.order_id ~reason:"shutdown";
+             cancelled := !cancelled + 1
+           | Error e ->
+             cancel_errors :=
+               (sprintf "cancel %s: %s" entry.order_id e) :: !cancel_errors);
+          return ())
+    in
+    return (!cancelled, List.rev !cancel_errors)
+
+  (** Full graceful shutdown: cancel orders, flatten, checkpoint, halt IPC, log. *)
+  let graceful_shutdown
+    state
+    ~(kill_switch : Sibyl_risk.Kill_switch.t)
+    ~(order_tracker : Order_tracker.t option)
+    ~(bridge : Sibyl_ipc.Bridge.t option)
+    ~(checkpoint_path : string)
+    ~(logger : Dx_log.t option)
+    ~(reason : string)
+    =
+    let all_errors = ref [] in
+    (* Step 1: Cancel all open orders *)
+    let%bind cancelled_count = match order_tracker with
+      | Some ot ->
+        let%bind (count, errs) = cancel_all_open state ~order_tracker:ot in
+        all_errors := !all_errors @ errs;
+        return count
+      | None -> return 0
+    in
+    (* Step 2: Flatten positions *)
+    let%bind () = flatten_positions state ~kill_switch in
+    (* Step 3: Save final checkpoint *)
+    let%bind positions_at_shutdown, final_equity =
+      let%bind pos_res = E.get_positions state.conn in
+      let%bind bal_res = E.get_balance state.conn in
+      let positions = match pos_res with Ok p -> p | Error _ -> [] in
+      let balance = match bal_res with
+        | Ok b -> b
+        | Error _ ->
+          { available_cents = 0; total_equity_cents = 0
+          ; margin_used_cents = 0; currency = USD }
+      in
+      let ckpt = Checkpoint.from_paper_state
+        ~positions ~balance
+        ~cycle_count:state.cycle_count
+        ~total_orders:state.total_orders
+        ?order_tracker_state:(Option.map order_tracker ~f:Order_tracker.snapshot)
+        ()
+      in
+      (match Checkpoint.save ckpt ~path:checkpoint_path with
+       | Ok () -> ()
+       | Error e -> all_errors := e :: !all_errors);
+      return (List.length positions, balance.total_equity_cents)
+    in
+    (* Step 4: Write halt sentinel for Python *)
+    (match bridge with
+     | Some b ->
+       (match Sibyl_ipc.Bridge.write_halt b ~reason:(sprintf "shutdown: %s" reason) with
+        | Ok () -> ()
+        | Error e -> all_errors := e :: !all_errors)
+     | None -> ());
+    (* Step 5: Log shutdown summary *)
+    Option.iter logger ~f:(fun l ->
+      Dx_log.log_shutdown l ~reason ~orders_cancelled:cancelled_count
+        ~positions_at_shutdown ~final_equity_cents:final_equity
+        ~total_cycles:state.cycle_count ~total_orders:state.total_orders
+        ~errors:(List.rev !all_errors));
+    state.running <- false;
+    return ()
+
 end

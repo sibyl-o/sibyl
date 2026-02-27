@@ -152,3 +152,33 @@ let log_startup (t : t) ~(instruments : string list) ~(strategy : string)
          ; "paper_mode", `Bool paper_mode
          ; "instruments", `List (List.map instruments ~f:(fun i -> `String i))
          ])
+
+(** Log a shutdown summary. *)
+let log_shutdown (t : t) ~(reason : string) ~(orders_cancelled : int)
+    ~(positions_at_shutdown : int) ~(final_equity_cents : int)
+    ~(total_cycles : int) ~(total_orders : int) ~(errors : string list) =
+  if should_log t Info then
+    write_json t
+      (`Assoc
+         [ "timestamp", `String (timestamp ())
+         ; "level", `String "info"
+         ; "event", `String "shutdown"
+         ; "reason", `String reason
+         ; "orders_cancelled", `Int orders_cancelled
+         ; "positions_at_shutdown", `Int positions_at_shutdown
+         ; "final_equity_cents", `Int final_equity_cents
+         ; "total_cycles", `Int total_cycles
+         ; "total_orders", `Int total_orders
+         ; "errors", `List (List.map errors ~f:(fun e -> `String e))
+         ])
+
+(** Log a generic structured event with caller-provided fields. *)
+let log_event (t : t) ~(level : level) ~(event : string)
+    ~(fields : (string * Yojson.Safe.t) list) =
+  if should_log t level then
+    write_json t
+      (`Assoc
+         ([ "timestamp", `String (timestamp ())
+          ; "level", `String (level_to_string level)
+          ; "event", `String event
+          ] @ fields))

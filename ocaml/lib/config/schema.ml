@@ -162,6 +162,27 @@ type regime_config =
   }
 [@@deriving sexp]
 
+type signal_consumer_config =
+  { default_quantity : int        (** Default quantity for low-confidence signals *)
+  ; max_quantity : int            (** Max quantity scaled from confidence *)
+  ; enabled : bool                (** Enable IPC signal consumption, default false *)
+  }
+[@@deriving sexp]
+
+type reconciliation_config =
+  { interval : int                (** Run reconciliation every N cycles, default 10 *)
+  ; flatten_mismatches : bool     (** Generate corrective signals on mismatch, default false *)
+  }
+[@@deriving sexp]
+
+type margin_gate_config =
+  { warn_threshold : float        (** Start scaling, default 0.60 *)
+  ; block_threshold : float       (** Block all new trades, default 0.80 *)
+  ; min_scale : float             (** Floor for scaling, default 0.30 *)
+  ; enabled : bool
+  }
+[@@deriving sexp]
+
 type strategy_config =
   { name : string
   ; params : (string * string) list
@@ -198,6 +219,9 @@ type t =
   ; cvar : cvar_config option
   ; flash_crash : flash_crash_config option
   ; regime : regime_config option
+  ; signal_consumer : signal_consumer_config option
+  ; reconciliation : reconciliation_config option
+  ; margin_gate : margin_gate_config option
   }
 [@@deriving sexp]
 
@@ -279,6 +303,19 @@ let default_flash_crash =
 let default_regime =
   { max_stale_s = 30.0; vol_short_window = 30; vol_long_window = 720; enabled = false }
 
+let default_signal_consumer =
+  { default_quantity = 1; max_quantity = 10; enabled = false }
+
+let default_reconciliation =
+  { interval = 10; flatten_mismatches = false }
+
+let default_margin_gate =
+  { warn_threshold = 0.60
+  ; block_threshold = 0.80
+  ; min_scale = 0.30
+  ; enabled = true
+  }
+
 let default =
   { exchange =
       { exchange = Deribit
@@ -332,4 +369,7 @@ let default =
   ; cvar = None
   ; flash_crash = None
   ; regime = None
+  ; signal_consumer = None
+  ; reconciliation = None
+  ; margin_gate = None
   }

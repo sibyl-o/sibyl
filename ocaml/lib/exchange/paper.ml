@@ -16,6 +16,7 @@ type connection =
   ; mutable balance : balance
   ; mutable next_id : int
   ; orderbooks : (string, orderbook) Hashtbl.t
+  ; mutable partial_fill_pct : float  (** 1.0 = full fill (default), <1.0 = partial *)
   }
 
 let exchange_id = Deribit  (* paper mode simulates Deribit by default *)
@@ -33,7 +34,12 @@ let connect () =
            }
        ; next_id = 1
        ; orderbooks = Hashtbl.create (module String)
+       ; partial_fill_pct = 1.0
        })
+
+(** Set partial fill percentage. 1.0 = full fill, 0.5 = 50% fill, etc. *)
+let set_partial_fill_pct conn pct =
+  conn.partial_fill_pct <- pct
 
 let disconnect _conn = return ()
 
@@ -64,17 +70,25 @@ let place_order conn (ord : order) =
   let id = sprintf "PAPER-%d" conn.next_id in
   conn.next_id <- conn.next_id + 1;
   let price = fill_price_cents conn ord in
+  let fill_qty =
+    if Float.(conn.partial_fill_pct >= 1.0) then ord.quantity
+    else Int.max 1 (Float.to_int (Float.round_down
+           (Float.of_int ord.quantity *. conn.partial_fill_pct)))
+  in
+  let status =
+    if fill_qty >= ord.quantity then Filled else Partially_filled
+  in
   let filled_order =
     { ord with
       id
     ; price_cents = price
-    ; status = Filled
-    ; filled_quantity = ord.quantity
+    ; status
+    ; filled_quantity = fill_qty
     }
   in
   conn.orders <- filled_order :: conn.orders;
   let key = instrument_to_string ord.instrument in
-  let signed_qty = ord.quantity * side_sign ord.side in
+  let signed_qty = fill_qty * side_sign ord.side in
   let pos =
     match Hashtbl.find conn.positions key with
     | Some p ->
