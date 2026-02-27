@@ -1,0 +1,13 @@
+{
+  "min_samples_per_regime": 20,
+  "n_estimators": 200,
+  "max_depth": 4,
+  "lr": 0.03,
+  "seed": 42,
+  "l2_leaf_reg": 3.0,
+  "regime_ids": [
+    0,
+    1,
+    2
+  ]
+}

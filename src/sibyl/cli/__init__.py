@@ -1037,6 +1037,14 @@ def train(
         False, "--itransformer",
         help="Train iTransformer ensemble expert (crypto, requires torch)",
     ),
+    use_patch_tst: bool = typer.Option(
+        False, "--patch-tst",
+        help="Train PatchTST ensemble expert (crypto, requires torch)",
+    ),
+    use_mamba: bool = typer.Option(
+        False, "--mamba",
+        help="Train Mamba SSM ensemble expert (crypto, requires torch)",
+    ),
 ) -> None:
     """Train prediction models for a domain."""
     if domain == "crypto":
@@ -1057,6 +1065,8 @@ def train(
             use_chronos=use_chronos,
             use_neural_regime=use_neural_regime,
             use_itransformer=use_itransformer,
+            use_patch_tst=use_patch_tst,
+            use_mamba=use_mamba,
         )
         return
 
@@ -1192,6 +1202,8 @@ def _train_crypto(
     use_chronos: bool = False,
     use_neural_regime: bool = False,
     use_itransformer: bool = False,
+    use_patch_tst: bool = False,
+    use_mamba: bool = False,
 ) -> None:
     """Train crypto XGBoost model."""
     from sibyl.domains.crypto.trainer import CryptoModelTrainer
@@ -1234,6 +1246,10 @@ def _train_crypto(
         console.print("  NeuralReg:  [cyan]enabled[/]")
     if use_itransformer:
         console.print("  iTransfmr:  [cyan]enabled[/]")
+    if use_patch_tst:
+        console.print("  PatchTST:   [cyan]enabled[/]")
+    if use_mamba:
+        console.print("  Mamba:      [cyan]enabled[/]")
     if mlflow:
         console.print(f"  MLflow:     [cyan]{experiment}[/]")
     console.print()
@@ -1281,6 +1297,8 @@ def _train_crypto(
                 use_chronos=use_chronos,
                 use_neural_regime=use_neural_regime,
                 use_itransformer=use_itransformer,
+                use_patch_tst=use_patch_tst,
+                use_mamba=use_mamba,
             )
             if tracker_ctx is not None:
                 with tracker_ctx as tracker:

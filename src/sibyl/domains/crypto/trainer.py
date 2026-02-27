@@ -99,6 +99,8 @@ class CryptoModelTrainer:
         use_chronos: bool = False,
         use_neural_regime: bool = False,
         use_itransformer: bool = False,
+        use_patch_tst: bool = False,
+        use_mamba: bool = False,
     ) -> dict[str, Any]:
         """Train a model on historical crypto data.
 
@@ -958,6 +960,62 @@ class CryptoModelTrainer:
             except Exception:
                 logger.warning(
                     "iTransformer training failed, continuing without",
+                    exc_info=True,
+                )
+
+        # Optional: Train PatchTST expert (requires torch)
+        if use_patch_tst:
+            try:
+                from sibyl.domains.crypto.patch_tst_trainer import (
+                    PatchTSTTrainer,
+                )
+
+                patchtst_trainer = PatchTSTTrainer()
+                patchtst_model = patchtst_trainer.train(
+                    df=samples,
+                    feature_cols=pruned_features,
+                    label_col="label",
+                    lookback=30,
+                    n_epochs=50,
+                    patience=5,
+                )
+                patchtst_dir = str(self._output_dir / "patch_tst")
+                patchtst_model.save(patchtst_dir)
+                logger.info("PatchTST expert saved to %s", patchtst_dir)
+            except ImportError:
+                logger.warning(
+                    "PatchTST requires torch. Install: pip install 'sibyl[deep]'"
+                )
+            except Exception:
+                logger.warning(
+                    "PatchTST training failed, continuing without",
+                    exc_info=True,
+                )
+
+        # Optional: Train Mamba expert (requires torch)
+        if use_mamba:
+            try:
+                from sibyl.domains.crypto.mamba_trainer import MambaTrainer
+
+                mamba_trainer = MambaTrainer()
+                mamba_model = mamba_trainer.train(
+                    df=samples,
+                    feature_cols=pruned_features,
+                    label_col="label",
+                    lookback=30,
+                    n_epochs=50,
+                    patience=5,
+                )
+                mamba_dir = str(self._output_dir / "mamba")
+                mamba_model.save(mamba_dir)
+                logger.info("Mamba expert saved to %s", mamba_dir)
+            except ImportError:
+                logger.warning(
+                    "Mamba requires torch. Install: pip install 'sibyl[deep]'"
+                )
+            except Exception:
+                logger.warning(
+                    "Mamba training failed, continuing without",
                     exc_info=True,
                 )
 
