@@ -39,3 +39,14 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 - Production models: NFL v3 (418 features, 61.8% acc, 0.661 AUC), Crypto v9 (51 features, 77.47% acc, 0.879 AUC)
 - Experimental: Crypto v6-v8/v10, v11 (31/129, 0.963 AUC), v12 (32/129, 0.879 AUC, PBO 0.810, all 6 DL expert artifacts)
 - Deploy: 14 systemd units, post-receive hook, 3 bootstraps
+
+## OCaml Sibyl-DX (Derivatives Engine)
+- Located in `ocaml/` — runs alongside Python via file-based IPC (`/tmp/sibyl-dx/`)
+- OCaml handles: Black-Scholes pricing, Greeks, delta hedge, vol arb, market maker (A-S), execution (A-C/TWAP/VWAP)
+- Python handles: ML signals, domain logic, model training
+- 52 lib files (8,691 LOC), 40 test files (9,393 LOC), 565 tests across 38 suites
+- Phase 11 complete: 3 risk gates (LiquidityGate, DataQualityGate, CVaRGate) wired into trader loop
+- OCaml risk hierarchy: Kill Switch → VPIN → LiquidityGate → Greeks Risk → Position Limits → DataQualityGate → CVaRGate → Execute
+- Strategies: delta hedge, vol arb (SVI fitter), market maker (Avellaneda-Stoikov)
+- Exchange: Deribit REST+WS+HMAC, Paper, Backtest (timeline-based)
+- Build: `cd ocaml && eval $(opam env) && dune build && dune test`

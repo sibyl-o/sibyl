@@ -71,6 +71,8 @@ uv run sibyl train crypto --tft                           # TFT temporal ensembl
 uv run sibyl train crypto --chronos                       # ChronosLite tokenized-OHLCV Transformer expert
 uv run sibyl train crypto --neural-regime                 # NeuralRegime LSTM soft regime detector
 uv run sibyl train crypto --itransformer                  # iTransformer inverted-attention expert
+uv run sibyl train crypto --patch-tst                     # PatchTST channel-independent transformer expert
+uv run sibyl train crypto --mamba                         # Mamba selective SSM expert
 uv run sibyl train crypto --llm-signals                   # Claude-powered LLM signal features (7 features)
 uv run sibyl train crypto --sample-uniqueness             # De Prado AFML Ch.4 uniqueness weights
 uv run sibyl train crypto --frac-diff                     # Fractional differencing (training-time)
@@ -140,6 +142,25 @@ pip install mlflow>=2.10
 git status
 git log --oneline -20
 git diff
+```
+
+## OCaml Sibyl-DX
+```bash
+# Build + test (must be in ocaml/ dir with opam env)
+cd ocaml && eval $(opam env) && dune build
+dune test                                    # 565 tests across 38 suites
+dune test --force                            # Force re-run (no cache)
+
+# Paper trading
+dune exec bin/main.exe -- paper --config configs/paper_delta_hedge.toml
+dune exec bin/main.exe -- paper --config configs/paper_vol_arb.toml
+dune exec bin/main.exe -- paper --config configs/paper_market_maker.toml
+
+# Backtesting
+dune exec bin/main.exe -- backtest -config configs/backtest_delta_hedge.toml
+
+# View checkpoint
+dune exec bin/main.exe -- status --checkpoint /tmp/sibyl-dx-checkpoint.json
 ```
 
 ## System Utils (Linux - Arch)
