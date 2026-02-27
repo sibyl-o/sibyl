@@ -241,6 +241,78 @@ let load (path : string) : Schema.t =
       Some Schema.{ entry_z; exit_z; max_lots; refit_ticks; hedge_instrument }
     else None
   in
+  (* VPIN config — only Some if [vpin] section has at least one key *)
+  let vpin_default = Schema.default_vpin in
+  let vpin =
+    let has_key = List.exists entries ~f:(fun (s, _, _) -> String.equal s "vpin") in
+    if has_key then
+      let bucket_volume =
+        match find ~section:"vpin" ~key:"bucket_volume" with
+        | Some s -> (try Int.of_string s with _ -> vpin_default.bucket_volume)
+        | None -> vpin_default.bucket_volume
+      in
+      let n_buckets =
+        match find ~section:"vpin" ~key:"n_buckets" with
+        | Some s -> (try Int.of_string s with _ -> vpin_default.n_buckets)
+        | None -> vpin_default.n_buckets
+      in
+      let toxicity_threshold =
+        match find ~section:"vpin" ~key:"toxicity_threshold" with
+        | Some s -> (try Float.of_string s with _ -> vpin_default.toxicity_threshold)
+        | None -> vpin_default.toxicity_threshold
+      in
+      let scale_threshold =
+        match find ~section:"vpin" ~key:"scale_threshold" with
+        | Some s -> (try Float.of_string s with _ -> vpin_default.scale_threshold)
+        | None -> vpin_default.scale_threshold
+      in
+      let min_scale =
+        match find ~section:"vpin" ~key:"min_scale" with
+        | Some s -> (try Float.of_string s with _ -> vpin_default.min_scale)
+        | None -> vpin_default.min_scale
+      in
+      Some Schema.{ bucket_volume; n_buckets; toxicity_threshold; scale_threshold; min_scale }
+    else None
+  in
+  (* Execution config — only Some if [execution] section has at least one key *)
+  let exec_default = Schema.default_execution in
+  let execution =
+    let has_key = List.exists entries ~f:(fun (s, _, _) -> String.equal s "execution") in
+    if has_key then
+      let slice_threshold =
+        match find ~section:"execution" ~key:"slice_threshold" with
+        | Some s -> (try Int.of_string s with _ -> exec_default.slice_threshold)
+        | None -> exec_default.slice_threshold
+      in
+      let risk_aversion =
+        match find ~section:"execution" ~key:"risk_aversion" with
+        | Some s -> (try Float.of_string s with _ -> exec_default.risk_aversion)
+        | None -> exec_default.risk_aversion
+      in
+      let temporary_impact =
+        match find ~section:"execution" ~key:"temporary_impact" with
+        | Some s -> (try Float.of_string s with _ -> exec_default.temporary_impact)
+        | None -> exec_default.temporary_impact
+      in
+      let permanent_impact =
+        match find ~section:"execution" ~key:"permanent_impact" with
+        | Some s -> (try Float.of_string s with _ -> exec_default.permanent_impact)
+        | None -> exec_default.permanent_impact
+      in
+      let volatility =
+        match find ~section:"execution" ~key:"volatility" with
+        | Some s -> (try Float.of_string s with _ -> exec_default.volatility)
+        | None -> exec_default.volatility
+      in
+      let n_steps =
+        match find ~section:"execution" ~key:"n_steps" with
+        | Some s -> (try Int.of_string s with _ -> exec_default.n_steps)
+        | None -> exec_default.n_steps
+      in
+      Some Schema.{ slice_threshold; risk_aversion; temporary_impact
+                   ; permanent_impact; volatility; n_steps }
+    else None
+  in
   (* General config *)
   let instruments =
     match find ~section:"general" ~key:"instruments" with
@@ -300,6 +372,8 @@ let load (path : string) : Schema.t =
   ; log_level
   ; log_path
   ; rate
+  ; vpin
+  ; execution
   }
 
 let default = Schema.default

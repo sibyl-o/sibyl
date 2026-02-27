@@ -141,6 +141,8 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
     ?(bridge : Sibyl_ipc.Bridge.t option)
     ?(position_limits : Sibyl_risk.Position_limits.config option)
     ?(get_margin : (unit -> int) option)
+    ?(vpin : Sibyl_risk.Vpin.t option)
+    ?(_execution_config : Almgren_chriss.config option)
     ()
     =
     (* IPC: check halt sentinel from other system *)
@@ -162,6 +164,23 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
         ; errors = [ sprintf "KILLED: %s" reason ]
         }
     | Ok () ->
+      (* Layer 2.5: VPIN toxicity check *)
+      let vpin_blocked, vpin_scale = match vpin with
+        | None -> (false, 1.0)
+        | Some v ->
+          let result = Sibyl_risk.Vpin.check v in
+          if not result.approved then (true, 0.0)
+          else (false, result.scale)
+      in
+      if vpin_blocked then
+        return
+          { orderbook_ok = true; signals_generated = 0
+          ; orders_placed = 0
+          ; errors = [ "VPIN: toxic order flow, blocking" ] }
+      else
+      (* NOTE: execution_config is accepted here for future queue-based
+         order slicing (Almgren-Chriss). The actual slice queue processing
+         will be added in a follow-up. *)
       let errors = ref [] in
       let signals_total = ref 0 in
       let orders_total = ref 0 in
@@ -231,7 +250,14 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
                 in
                 (match pos_limit_result with
                  | None -> return ()  (* blocked by position limits *)
-                 | Some exec_qty ->
+                 | Some pos_qty ->
+                (* Apply VPIN scale to quantity *)
+                let exec_qty =
+                  if Float.(vpin_scale < 1.0) then
+                    Int.max 1 (Float.to_int (Float.round_nearest
+                      (Float.of_int pos_qty *. vpin_scale)))
+                  else pos_qty
+                in
                 let%bind exec_result = execute_signal state
                   { instrument = sig_.instrument
                   ; side = sig_.side
@@ -286,6 +312,8 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
     ?(bridge : Sibyl_ipc.Bridge.t option)
     ?(position_limits : Sibyl_risk.Position_limits.config option)
     ?(get_margin : (unit -> int) option)
+    ?(vpin : Sibyl_risk.Vpin.t option)
+    ?(_execution_config : Almgren_chriss.config option)
     ()
     =
     Deferred.repeat_until_finished () (fun () ->
@@ -294,7 +322,8 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
       else (
         let%bind result =
           run_strategy_cycle state ~instruments ~kill_switch ~risk_limits
-            ~on_tick ~on_fill ~portfolio_greeks ?bridge ?position_limits ?get_margin ()
+            ~on_tick ~on_fill ~portfolio_greeks ?bridge ?position_limits ?get_margin
+            ?vpin ()
         in
         let%bind () = on_cycle result in
         let%bind () = on_checkpoint () in

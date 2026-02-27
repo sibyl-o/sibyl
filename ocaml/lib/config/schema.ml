@@ -48,6 +48,25 @@ type vol_arb_config =
   }
 [@@deriving sexp]
 
+type vpin_config =
+  { bucket_volume : int
+  ; n_buckets : int
+  ; toxicity_threshold : float
+  ; scale_threshold : float
+  ; min_scale : float
+  }
+[@@deriving sexp]
+
+type execution_config =
+  { slice_threshold : int          (** Orders above this get sliced, default 10 *)
+  ; risk_aversion : float
+  ; temporary_impact : float
+  ; permanent_impact : float
+  ; volatility : float
+  ; n_steps : int
+  }
+[@@deriving sexp]
+
 type strategy_config =
   { name : string
   ; params : (string * string) list
@@ -65,6 +84,8 @@ type t =
   ; log_level : string
   ; log_path : string option       (** JSONL log file path *)
   ; rate : float                   (** Risk-free rate for BS pricing *)
+  ; vpin : vpin_config option      (** VPIN toxicity gate config *)
+  ; execution : execution_config option  (** Almgren-Chriss execution config *)
   }
 [@@deriving sexp]
 
@@ -81,6 +102,23 @@ let default_vol_arb =
   ; max_lots = 5
   ; refit_ticks = 10
   ; hedge_instrument = "BTC-PERPETUAL"
+  }
+
+let default_vpin =
+  { bucket_volume = 100
+  ; n_buckets = 50
+  ; toxicity_threshold = 0.7
+  ; scale_threshold = 0.5
+  ; min_scale = 0.3
+  }
+
+let default_execution =
+  { slice_threshold = 10
+  ; risk_aversion = 1e-6
+  ; temporary_impact = 0.1
+  ; permanent_impact = 0.01
+  ; volatility = 0.02
+  ; n_steps = 10
   }
 
 let default =
@@ -117,4 +155,6 @@ let default =
   ; log_level = "info"
   ; log_path = None
   ; rate = 0.05
+  ; vpin = None
+  ; execution = None
   }

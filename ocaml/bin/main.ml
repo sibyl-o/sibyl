@@ -315,6 +315,32 @@ let paper_command =
              ; min_margin_reserve_pct = config.risk.min_margin_reserve_pct
              }
            in
+           (* VPIN toxicity gate *)
+           let vpin = match config.vpin with
+             | None -> None
+             | Some vc ->
+               let vpin_config : Sibyl_risk.Vpin.config =
+                 { bucket_volume = vc.bucket_volume
+                 ; n_buckets = vc.n_buckets
+                 ; toxicity_threshold = vc.toxicity_threshold
+                 ; scale_threshold = vc.scale_threshold
+                 ; min_scale = vc.min_scale
+                 }
+               in
+               Some (Sibyl_risk.Vpin.create ~config:vpin_config ())
+           in
+           (* Almgren-Chriss execution scheduler config *)
+           let execution_config = match config.execution with
+             | None -> None
+             | Some ec ->
+               Some (Sibyl_trading.Almgren_chriss.{
+                 risk_aversion = ec.risk_aversion
+               ; temporary_impact = ec.temporary_impact
+               ; permanent_impact = ec.permanent_impact
+               ; volatility = ec.volatility
+               ; n_steps = ec.n_steps
+               })
+           in
            (* Create trader *)
            let module PaperTrader = Sibyl_trading.Trader.Make(Sibyl_exchange.Paper) in
            let trader_state = PaperTrader.create_state paper_conn in
@@ -437,7 +463,7 @@ let paper_command =
                ~instruments ~kill_switch ~risk_limits
                ~on_tick ~on_fill ~portfolio_greeks
                ~interval ~on_cycle ~on_checkpoint ~bridge
-               ~position_limits ()
+               ~position_limits ?vpin ?_execution_config:execution_config ()
            in
            (* Cleanup *)
            Sibyl_trading.Log.close logger;
