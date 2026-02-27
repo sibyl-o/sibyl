@@ -138,9 +138,9 @@ dune exec bin/main.exe -- status --checkpoint /tmp/sibyl-dx-checkpoint.json
 | 5 | `ba8bdaa` | Strategy+risk+execution: vol arb (SVI fitter), VPIN gate, Almgren-Chriss scheduler (244 tests) |
 | 6 | `996f25c` | Strategy refactor: closure record, runtime dispatch, batch OB, Almgren-Chriss execution slicing (250 tests) |
 | 7 | `c0b2022` | Execution alpha: TWAP/VWAP schedulers, Kyle's Lambda, Bouchaud propagator, WS state machine, feed metrics (325 tests) |
-| 8 | `<commit>` | Market Making: A-S optimal quoting, PIN guard, adverse selection (395 tests) |
-| 9 | `<commit>` | Production hardening: order tracker, slippage metrics, Greeks validation, margin cache, position flattening (460 tests) |
-| 10 | `<commit>` | Backtesting: timeline exchange, data loader, result metrics, engine orchestrator, CLI (520 tests) |
+| 8 | `63f9497` | Market Making: A-S optimal quoting, PIN guard, adverse selection (395 tests) |
+| 9 | `b2ef635` | Production hardening: order tracker, slippage metrics, Greeks validation, margin cache, position flattening (460 tests) |
+| 10 | `51489ac` | Backtesting: timeline exchange, data loader, result metrics, engine orchestrator, CLI (520 tests) |
 
 ## Dependencies
 
