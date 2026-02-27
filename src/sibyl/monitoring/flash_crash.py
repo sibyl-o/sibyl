@@ -163,8 +163,14 @@ class FlashCrashDetector:
             # Clear the break flag once cooldown expires
             self._cusum_break_active = False
 
-        # Count active signals
-        active = self._count_active_signals()
+        # Compute signal checks once and reuse
+        vpin_elevated = self._check_vpin()
+        spread_blowout = self._check_spread_blowout()
+        active = (
+            int(self._cusum_break_active)
+            + int(vpin_elevated)
+            + int(spread_blowout)
+        )
         level = self._level_from_count(active)
 
         # Track CRITICAL events for cooldown
@@ -175,8 +181,8 @@ class FlashCrashDetector:
             level=level,
             active_signals=active,
             cusum_triggered=self._cusum_break_active,
-            vpin_elevated=self._check_vpin(),
-            spread_blowout=self._check_spread_blowout(),
+            vpin_elevated=vpin_elevated,
+            spread_blowout=spread_blowout,
         )
 
     def update_spread(self, spread_cents: float) -> None:
@@ -188,10 +194,13 @@ class FlashCrashDetector:
             spread_cents: Current bid-ask spread in cents.
         """
         self._spread_history.append(spread_cents)
-        if self._spread_history:
-            self._spread_baseline = (
-                sum(self._spread_history) / len(self._spread_history)
-            )
+        # Baseline excludes latest observation so a spike doesn't inflate
+        # its own threshold (self-referential baseline problem).
+        if len(self._spread_history) > 1:
+            prior = list(self._spread_history)[:-1]
+            self._spread_baseline = sum(prior) / len(prior)
+        elif len(self._spread_history) == 1:
+            self._spread_baseline = spread_cents
 
     def in_cooldown(self) -> bool:
         """Check if the detector is in post-CRITICAL cooldown.
@@ -231,17 +240,6 @@ class FlashCrashDetector:
         return self._cusum
 
     # -- Internal ------------------------------------------------------------
-
-    def _count_active_signals(self) -> int:
-        """Count how many of the 3 crash signals are currently active."""
-        count = 0
-        if self._cusum_break_active:
-            count += 1
-        if self._check_vpin():
-            count += 1
-        if self._check_spread_blowout():
-            count += 1
-        return count
 
     def _check_vpin(self) -> bool:
         """Check if VPIN exceeds the flash-crash threshold."""

@@ -602,7 +602,13 @@ class TestIntrospection:
     def test_spread_baseline_updates(self):
         detector = FlashCrashDetector()
         detector.update_spread(4.0)
+        # Single observation: baseline == that observation
+        assert detector.spread_baseline == pytest.approx(4.0)
         detector.update_spread(6.0)
+        # Baseline excludes latest to prevent self-referential inflation
+        assert detector.spread_baseline == pytest.approx(4.0)
+        detector.update_spread(8.0)
+        # Baseline = mean(4.0, 6.0) = 5.0 (excludes latest 8.0)
         assert detector.spread_baseline == pytest.approx(5.0)
 
     def test_cusum_detector_property(self):
