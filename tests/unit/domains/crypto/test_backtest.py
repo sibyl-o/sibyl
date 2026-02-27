@@ -58,6 +58,7 @@ class TestAddMonths:
         assert result.year == 2024
 
 
+@pytest.mark.slow
 class TestBacktester:
     def test_run_produces_results(self, tmp_path):
         """Walk-forward backtest on synthetic data."""

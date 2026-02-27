@@ -8,6 +8,7 @@ from datetime import UTC, datetime, timedelta
 from unittest.mock import MagicMock
 
 import numpy as np
+import pytest
 
 from sibyl.domains.crypto.data.schema import PriceBar
 from sibyl.domains.crypto.data.store import CryptoDataStore
@@ -181,6 +182,7 @@ class TestSaveModelStacker:
         assert "dirichlet_stacker" in sig.parameters
 
 
+@pytest.mark.slow
 class TestTrainSavesStacker:
     """Integration: full train() saves dirichlet_stacker.json."""
 

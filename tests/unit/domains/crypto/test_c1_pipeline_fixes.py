@@ -87,6 +87,7 @@ def _make_metadata(strike: int = 55000, days: int = 7) -> ContractMetadata:
 
 # ── Phase 0A: val_cal double-dipping fix ─────────────────────────
 
+@pytest.mark.slow
 class TestValCalSplit:
     """Test the 4-way validation split (ES / prune / calibrate)."""
 
@@ -155,6 +156,7 @@ class TestValCalSplit:
 
 # ── Phase 0B: Decay halflife ─────────────────────────────────────
 
+@pytest.mark.slow
 class TestDecayHalflife:
     """Test configurable decay halflife."""
 
@@ -326,6 +328,7 @@ class TestDynamicBSVol:
 
 # ── Phase 0E: Venn-ABERS width monitoring ────────────────────────
 
+@pytest.mark.slow
 class TestVAWidthMonitoring:
     """Test Venn-ABERS interval width metrics."""
 

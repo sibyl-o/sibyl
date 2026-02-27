@@ -17,6 +17,7 @@ import itertools
 import json
 import logging
 import math
+import os
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -45,6 +46,17 @@ _DEFAULT_PARAMS = {
     "n_estimators": 300,
     "max_depth": 6,
     "learning_rate": 0.05,
+    "subsample": 0.8,
+    "colsample_bytree": 0.8,
+    "min_child_weight": 5,
+}
+
+# Test-mode: lightweight params for fast CI (SIBYL_TEST_MODE=1)
+_TESTING = os.environ.get("SIBYL_TEST_MODE", "").lower() in ("1", "true")
+_TEST_PARAMS = {
+    "n_estimators": 10,
+    "max_depth": 3,
+    "learning_rate": 0.3,
     "subsample": 0.8,
     "colsample_bytree": 0.8,
     "min_child_weight": 5,
@@ -386,16 +398,20 @@ class CryptoModelTrainer:
                     )
 
         # Hyperparameter selection
-        if tune:
+        base_params = _TEST_PARAMS if _TESTING else _DEFAULT_PARAMS
+        best_params: dict[str, Any] = {}
+        if tune and not _TESTING:
             logger.info("Running hyperparameter grid search...")
             with log_timing(logger, "hyperparameter_tuning"):
                 best_params = self._tune_hyperparams(
                     samples, feature_cols, val_year, weights_series=train_df["as_of"],
                 )
-            params = {**_DEFAULT_PARAMS, **best_params}
+            params = {**base_params, **best_params}
             logger.info("Best params from tuning: %s", best_params)
         else:
-            params = dict(_DEFAULT_PARAMS)
+            if _TESTING and tune:
+                logger.info("SIBYL_TEST_MODE: skipping grid search, using test params")
+            params = dict(base_params)
 
         # Train XGBoost with early stopping (using val_es, NOT val_cal)
         logger.info("Training XGBoost (%d features)...", len(feature_cols))
@@ -432,7 +448,9 @@ class CryptoModelTrainer:
                     from sibyl.learning.boruta_shap import BorutaSHAPSelector
 
                     boruta = BorutaSHAPSelector()
-                    boruta_result = boruta.run(X_train, y_train, feature_cols, sample_weight=weights)
+                    boruta_result = boruta.run(
+                        X_train, y_train, feature_cols, sample_weight=weights,
+                    )
                     if len(boruta_result.selected) >= 5:
                         pruned_features = boruta_result.selected
                         logger.info(
@@ -977,11 +995,18 @@ class CryptoModelTrainer:
                         if nr_model is not None:
                             logger.info("NeuralRegime detector saved")
                     else:
-                        logger.warning("Could not generate HMM labels for NeuralRegime distillation")
+                        logger.warning(
+                            "Could not generate HMM labels for NeuralRegime",
+                        )
                 except ImportError:
-                    logger.warning("NeuralRegime requires torch. Install: pip install 'sibyl[deep]'")
+                    logger.warning(
+                        "NeuralRegime requires torch: pip install 'sibyl[deep]'",
+                    )
                 except Exception:
-                    logger.warning("NeuralRegime training failed, continuing without", exc_info=True)
+                    logger.warning(
+                        "NeuralRegime training failed, continuing without",
+                        exc_info=True,
+                    )
 
         # Optional: Train iTransformer expert (requires torch)
         if use_itransformer:

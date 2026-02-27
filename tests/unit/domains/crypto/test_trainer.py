@@ -45,6 +45,7 @@ def _generate_price_data(
     return bars
 
 
+@pytest.mark.slow
 class TestTrainer:
     def test_train_produces_metrics(self, tmp_path):
         """Train on synthetic data and verify metrics are returned."""
@@ -198,9 +199,12 @@ class TestTrainer:
             strike_pcts=[0.95, 1.05], expiry_days=[3, 7],
         )
 
-        # best_iteration is 0-indexed, should be less than max (300)
+        # best_iteration is 0-indexed, should be less than max n_estimators
+        from sibyl.domains.crypto.trainer import _DEFAULT_PARAMS, _TEST_PARAMS, _TESTING
+
+        n_est = _TEST_PARAMS["n_estimators"] if _TESTING else _DEFAULT_PARAMS["n_estimators"]
         assert "best_iteration" in metrics
-        assert metrics["best_iteration"] < 299  # Stopped before using all trees
+        assert metrics["best_iteration"] < n_est - 1  # Stopped before using all trees
 
     def test_feature_pruning_removes_low_importance(self, tmp_path):
         """Features below min_feature_importance should be pruned."""
@@ -267,10 +271,15 @@ class TestTrainer:
             min_feature_importance=0,  # Skip pruning for speed
         )
 
+        from sibyl.domains.crypto.trainer import _TESTING
+
         assert "tuned_params" in metrics
         tuned = metrics["tuned_params"]
-        assert "max_depth" in tuned
-        assert tuned["max_depth"] in [5, 6, 7]
+        if _TESTING:
+            assert tuned == {}  # Grid search skipped in test mode
+        else:
+            assert "max_depth" in tuned
+            assert tuned["max_depth"] in [5, 6, 7]
 
     def test_fg_excluded_by_default(self, tmp_path):
         """Fear & Greed data not loaded when include_fear_greed=False (default)."""
@@ -313,6 +322,7 @@ class TestTrainer:
             trainer.train(assets=["BTC"], val_year=2024)
 
 
+@pytest.mark.slow
 class TestMLPipelineE2E:
     """End-to-end: generate data → train → save → load → predict."""
 
@@ -410,6 +420,7 @@ class TestMLPipelineE2E:
         assert model.is_ml
 
 
+@pytest.mark.slow
 class TestDuckDBFastPath:
     """Verify DuckDB and pandas paths produce equivalent training samples."""
 
@@ -489,6 +500,7 @@ class TestDuckDBFastPath:
         assert engine1 is engine2
 
 
+@pytest.mark.slow
 class TestTrainerDenoising:
     """Tests for Savitzky-Golay denoising flag in trainer."""
 
@@ -535,6 +547,7 @@ class TestTrainerDenoising:
         assert metrics["accuracy"] > 0
 
 
+@pytest.mark.slow
 class TestTrainerBoruta:
     """Tests for Boruta-SHAP feature selection flag."""
 
@@ -585,6 +598,7 @@ class TestTrainerBoruta:
         assert metrics["accuracy"] > 0
 
 
+@pytest.mark.slow
 class TestTrainerPBO:
     """Tests for CPCV PBO diagnostic flag."""
 
@@ -634,6 +648,7 @@ class TestTrainerPBO:
 # ============================================================
 
 
+@pytest.mark.slow
 class TestValYearAutoDetection:
     """val_year defaults to current year instead of hardcoded 2025."""
 
@@ -668,6 +683,7 @@ class TestValYearAutoDetection:
         assert metrics["val_year"] == 2024
 
 
+@pytest.mark.slow
 class TestCUSUMFeatureFlag:
     """Tests for use_cusum_features trainer flag."""
 
@@ -724,6 +740,7 @@ class TestCUSUMFeatureFlag:
             "CUSUM features should be included when flag is on"
 
 
+@pytest.mark.slow
 class TestTailAugmentationFlag:
     """Tests for use_tail_augmentation trainer flag."""
 

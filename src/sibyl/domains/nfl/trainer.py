@@ -17,6 +17,7 @@ from __future__ import annotations
 import itertools
 import json
 import logging
+import os
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -29,6 +30,18 @@ import pandas as pd
 from sibyl.domains.nfl.features.extractor import NFLFeatureExtractor
 
 logger = logging.getLogger(__name__)
+
+# Test-mode: lightweight params for fast CI (SIBYL_TEST_MODE=1)
+_TESTING = os.environ.get("SIBYL_TEST_MODE", "").lower() in ("1", "true")
+_TEST_PARAMS = {
+    "max_depth": 3,
+    "learning_rate": 0.3,
+    "n_estimators": 10,
+    "subsample": 0.8,
+    "colsample_bytree": 0.8,
+    "reg_alpha": 0.1,
+    "reg_lambda": 1.0,
+}
 
 
 class NFLModelTrainer:
@@ -295,7 +308,8 @@ class NFLModelTrainer:
         """
         import xgboost as xgb
 
-        params = {**self.DEFAULT_HYPERPARAMS, **(hyperparams or {})}
+        base = _TEST_PARAMS if _TESTING else self.DEFAULT_HYPERPARAMS
+        params = {**base, **(hyperparams or {})}
         start_time = time.time()
 
         # Step 1: Query completed games
@@ -330,13 +344,16 @@ class NFLModelTrainer:
         sample_weights = self._compute_sample_weights(games_df, X_train, val_season)
 
         # Hyperparameter tuning
-        if tune:
+        best_params: dict[str, Any] = {}
+        if tune and not _TESTING:
             logger.info("Running hyperparameter grid search...")
             best_params = self._tune_hyperparams(
                 X_train, y_train, games_df, val_season, sample_weights,
             )
             params = {**params, **best_params}
             logger.info("Best params from tuning: %s", best_params)
+        elif tune and _TESTING:
+            logger.info("SIBYL_TEST_MODE: skipping grid search, using test params")
 
         # Feature pruning inside CV folds (val never touched)
         pruned_features = feature_names

@@ -158,6 +158,7 @@ class TestSaveModelVennAbers:
         assert "venn_abers" in sig.parameters
 
 
+@pytest.mark.slow
 class TestTrainSavesVennAbers:
     """Integration: full train() saves venn_abers.json."""
 
