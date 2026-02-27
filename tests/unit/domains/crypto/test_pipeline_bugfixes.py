@@ -671,3 +671,319 @@ class TestFeatureShapeMismatch:
         model._xgb_feature_names = ["a", "b"]
         model.unload()
         assert model._xgb_feature_names is None
+
+
+# ======================================================================
+# Fix 6: DL Inference Wiring (PatchTST + Mamba)
+# ======================================================================
+
+
+def _make_model_with_features(tmp_path, features=None):
+    """Create a minimal model dir with XGBoost model + features.json."""
+    import xgboost as xgb
+
+    if features is None:
+        features = ["ret_1d", "vol_7d", "moneyness"]
+
+    model_dir = tmp_path / "model"
+    model_dir.mkdir(exist_ok=True)
+
+    m = xgb.XGBClassifier(n_estimators=2, max_depth=1)
+    X = np.random.default_rng(42).normal(size=(20, len(features)))
+    y = np.random.default_rng(42).integers(0, 2, size=20)
+    m.fit(X, y)
+    m.save_model(str(model_dir / "model.json"))
+    (model_dir / "features.json").write_text(json.dumps(features))
+    return model_dir
+
+
+def _mock_dl_expert(*, lookback=10, prob=0.72):
+    """Create a mock DL expert with the standard interface."""
+    expert = MagicMock()
+    expert.is_fitted = True
+    expert.lookback = lookback
+    expert.predict_single.return_value = prob
+    return expert
+
+
+class TestDLInferenceWiring:
+    """PatchTST and Mamba loaded, called, and fed into DirichletStacker."""
+
+    # --- Field initialization ---
+
+    def test_patchtst_field_initialized(self):
+        model = CryptoPredictionModel(model_dir="nonexistent")
+        assert model._patchtst_expert is None
+
+    def test_mamba_field_initialized(self):
+        model = CryptoPredictionModel(model_dir="nonexistent")
+        assert model._mamba_expert is None
+
+    # --- Loading from model dir ---
+
+    def test_patchtst_loaded_from_model_dir(self, tmp_path):
+        model_dir = _make_model_with_features(tmp_path)
+        try:
+            from sibyl.domains.crypto.patch_tst_model import PatchTSTModel
+        except ImportError:
+            pytest.skip("torch not installed")
+
+        ptst_dir = model_dir / "patch_tst"
+        expert = PatchTSTModel(input_dim=3, lookback=10)
+        expert._fitted = True
+        expert.save(str(ptst_dir))
+
+        model = CryptoPredictionModel(model_dir=str(model_dir))
+        model.load()
+        assert model._patchtst_expert is not None
+
+    def test_mamba_loaded_from_model_dir(self, tmp_path):
+        model_dir = _make_model_with_features(tmp_path)
+        try:
+            from sibyl.domains.crypto.mamba_model import MambaCryptoModel
+        except ImportError:
+            pytest.skip("torch not installed")
+
+        mamba_dir = model_dir / "mamba"
+        expert = MambaCryptoModel(input_dim=3, lookback=10)
+        expert._fitted = True
+        expert.save(str(mamba_dir))
+
+        model = CryptoPredictionModel(model_dir=str(model_dir))
+        model.load()
+        assert model._mamba_expert is not None
+
+    def test_patchtst_skipped_when_no_config(self, tmp_path):
+        """No patch_tst/ dir → _patchtst_expert stays None."""
+        model_dir = _make_model_with_features(tmp_path)
+        model = CryptoPredictionModel(model_dir=str(model_dir))
+        model.load()
+        assert model._patchtst_expert is None
+
+    def test_mamba_skipped_when_no_config(self, tmp_path):
+        """No mamba/ dir → _mamba_expert stays None."""
+        model_dir = _make_model_with_features(tmp_path)
+        model = CryptoPredictionModel(model_dir=str(model_dir))
+        model.load()
+        assert model._mamba_expert is None
+
+    # --- Prediction wiring (mock experts, real pipeline) ---
+
+    def test_patchtst_predict_uses_feature_history(self, tmp_path):
+        """PatchTST expert receives sequence from _build_feature_sequence."""
+        model_dir = _make_model_with_features(tmp_path)
+        model = CryptoPredictionModel(model_dir=str(model_dir))
+        model.load()
+
+        # Set up mock expert
+        model._patchtst_expert = _mock_dl_expert(lookback=3, prob=0.65)
+
+        # Mock extractor
+        model._extractor = MagicMock()
+        model._extractor.extract.return_value = {
+            "ret_1d": 0.01, "vol_7d": 0.3, "moneyness": 1.0,
+        }
+
+        prices = _make_prices(50)
+        meta = _btc_metadata()
+
+        # Fill feature history (need >= lookback=3 calls) via predict_full
+        # (DL expert blocks are in predict_full, not _predict_ml)
+        for _ in range(4):
+            model.predict_full("KXBTC-test-T100000", meta, prices=prices)
+
+        # Verify the expert was called
+        model._patchtst_expert.predict_single.assert_called()
+        call_arg = model._patchtst_expert.predict_single.call_args[0][0]
+        assert call_arg.shape == (3, 3)  # (lookback=3, features=3)
+
+    def test_mamba_predict_uses_feature_history(self, tmp_path):
+        """Mamba expert receives sequence from _build_feature_sequence."""
+        model_dir = _make_model_with_features(tmp_path)
+        model = CryptoPredictionModel(model_dir=str(model_dir))
+        model.load()
+
+        model._mamba_expert = _mock_dl_expert(lookback=3, prob=0.58)
+
+        model._extractor = MagicMock()
+        model._extractor.extract.return_value = {
+            "ret_1d": 0.02, "vol_7d": 0.25, "moneyness": 0.98,
+        }
+
+        prices = _make_prices(50)
+        meta = _btc_metadata()
+
+        for _ in range(4):
+            model.predict_full("KXBTC-test-T100000", meta, prices=prices)
+
+        model._mamba_expert.predict_single.assert_called()
+        call_arg = model._mamba_expert.predict_single.call_args[0][0]
+        assert call_arg.shape == (3, 3)
+
+    def test_patchtst_added_to_expert_probs(self, tmp_path):
+        """PatchTST prob appears in DirichletStacker input."""
+        model_dir = _make_model_with_features(tmp_path)
+        model = CryptoPredictionModel(model_dir=str(model_dir))
+        model.load()
+
+        model._patchtst_expert = _mock_dl_expert(lookback=2, prob=0.71)
+
+        # Set up a mock Dirichlet stacker to capture expert_probs
+        mock_stacker = MagicMock()
+        mock_stacker.combine.return_value = 0.65
+        mock_stacker.weights.return_value = {}
+        model._stacker = mock_stacker
+
+        model._extractor = MagicMock()
+        model._extractor.extract.return_value = {
+            "ret_1d": 0.01, "vol_7d": 0.3, "moneyness": 1.0,
+        }
+
+        prices = _make_prices(50)
+        meta = _btc_metadata()
+
+        # Call enough times to fill history
+        for _ in range(3):
+            model.predict_full("KXBTC-test-T100000", meta, prices=prices)
+
+        # Check that stacker.combine was called with patch_tst key
+        combine_call = mock_stacker.combine.call_args
+        expert_probs = combine_call[0][0]
+        assert "patch_tst" in expert_probs
+        assert expert_probs["patch_tst"] == pytest.approx(0.71)
+
+    def test_mamba_added_to_expert_probs(self, tmp_path):
+        """Mamba prob appears in DirichletStacker input."""
+        model_dir = _make_model_with_features(tmp_path)
+        model = CryptoPredictionModel(model_dir=str(model_dir))
+        model.load()
+
+        model._mamba_expert = _mock_dl_expert(lookback=2, prob=0.63)
+
+        mock_stacker = MagicMock()
+        mock_stacker.combine.return_value = 0.60
+        mock_stacker.weights.return_value = {}
+        model._stacker = mock_stacker
+
+        model._extractor = MagicMock()
+        model._extractor.extract.return_value = {
+            "ret_1d": 0.01, "vol_7d": 0.3, "moneyness": 1.0,
+        }
+
+        prices = _make_prices(50)
+        meta = _btc_metadata()
+
+        for _ in range(3):
+            model.predict_full("KXBTC-test-T100000", meta, prices=prices)
+
+        combine_call = mock_stacker.combine.call_args
+        expert_probs = combine_call[0][0]
+        assert "mamba" in expert_probs
+        assert expert_probs["mamba"] == pytest.approx(0.63)
+
+    # --- _build_feature_sequence helper ---
+
+    def test_build_feature_sequence_sufficient_history(self):
+        """Returns (lookback, n_features) from feature history."""
+        model = CryptoPredictionModel(model_dir="nonexistent")
+        model._feature_names = ["a", "b", "c"]
+        # Fill history with 10 entries
+        for i in range(10):
+            model._feature_history.append({"a": float(i), "b": 0.5, "c": 0.1})
+
+        seq = model._build_feature_sequence(5, {})
+        assert seq.shape == (5, 3)
+        # Last 5 entries: a=5,6,7,8,9
+        assert seq[0, 0] == pytest.approx(5.0)
+        assert seq[-1, 0] == pytest.approx(9.0)
+
+    def test_build_feature_sequence_insufficient_history_uses_context(self):
+        """Falls back to context _feature_sequence when history too short."""
+        model = CryptoPredictionModel(model_dir="nonexistent")
+        model._feature_names = ["a", "b"]
+        # Only 2 entries, but need 5
+        model._feature_history.append({"a": 1.0, "b": 2.0})
+        model._feature_history.append({"a": 3.0, "b": 4.0})
+
+        ctx_seq = np.ones((5, 2), dtype=np.float32) * 99.0
+        seq = model._build_feature_sequence(5, {"_feature_sequence": ctx_seq})
+        assert seq.shape == (5, 2)
+        np.testing.assert_array_equal(seq, ctx_seq)
+
+    def test_build_feature_sequence_cold_start_tile(self):
+        """Cold start: tiles current features when no history or context."""
+        model = CryptoPredictionModel(model_dir="nonexistent")
+        model._feature_names = ["x", "y"]
+
+        ctx = {"_current_features": {"x": 1.5, "y": 2.5}}
+        seq = model._build_feature_sequence(4, ctx)
+        assert seq.shape == (4, 2)
+        # All rows should be [1.5, 2.5]
+        for row in range(4):
+            assert seq[row, 0] == pytest.approx(1.5)
+            assert seq[row, 1] == pytest.approx(2.5)
+
+    # --- Cleanup ---
+
+    def test_dl_experts_cleaned_on_unload(self):
+        model = CryptoPredictionModel(model_dir="nonexistent")
+        model._patchtst_expert = "something"
+        model._mamba_expert = "something"
+        model._chronos_expert = "something"
+        model._tft_expert = "something"
+        model.unload()
+        assert model._patchtst_expert is None
+        assert model._mamba_expert is None
+        assert model._chronos_expert is None
+        assert model._tft_expert is None
+
+    # --- Error handling ---
+
+    def test_patchtst_failure_doesnt_crash_predict(self, tmp_path):
+        """PatchTST exception caught — prediction still returns result."""
+        model_dir = _make_model_with_features(tmp_path)
+        model = CryptoPredictionModel(model_dir=str(model_dir))
+        model.load()
+
+        model._patchtst_expert = _mock_dl_expert(lookback=2, prob=0.7)
+        model._patchtst_expert.predict_single.side_effect = RuntimeError("boom")
+
+        model._extractor = MagicMock()
+        model._extractor.extract.return_value = {
+            "ret_1d": 0.01, "vol_7d": 0.3, "moneyness": 1.0,
+        }
+
+        prices = _make_prices(50)
+        meta = _btc_metadata()
+
+        for _ in range(3):
+            result = model._predict_ml(meta, prices=prices)
+
+        # Should still get a result (PatchTST failure silently caught)
+        assert result is not None
+        assert "probability" in result
+        assert "patchtst_prob" not in result
+
+    def test_mamba_failure_doesnt_crash_predict(self, tmp_path):
+        """Mamba exception caught — prediction still returns result."""
+        model_dir = _make_model_with_features(tmp_path)
+        model = CryptoPredictionModel(model_dir=str(model_dir))
+        model.load()
+
+        model._mamba_expert = _mock_dl_expert(lookback=2, prob=0.6)
+        model._mamba_expert.predict_single.side_effect = RuntimeError("explode")
+
+        model._extractor = MagicMock()
+        model._extractor.extract.return_value = {
+            "ret_1d": 0.01, "vol_7d": 0.3, "moneyness": 1.0,
+        }
+
+        prices = _make_prices(50)
+        meta = _btc_metadata()
+
+        for _ in range(3):
+            result = model._predict_ml(meta, prices=prices)
+
+        assert result is not None
+        assert "probability" in result
+        assert "mamba_prob" not in result
