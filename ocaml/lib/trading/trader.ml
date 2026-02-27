@@ -258,7 +258,7 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
                ; orders_placed = 0; errors = List.rev !errors }
       else
       (* Generate signals from strategy *)
-      let signals = strategy.on_tick orderbooks in
+      let signals = strategy.on_tick orderbooks None in
       let signals_total = List.length signals in
       (* Merge new signals with pending slices.
          New signals for an instrument replace its pending slices. *)
@@ -549,7 +549,7 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
     let%bind orderbooks, ob_errors = collect_orderbooks state ~instruments in
     errors := ob_errors;
     let ob_ok = List.is_empty ob_errors in
-    let signals = strategy.on_tick orderbooks in
+    let signals = strategy.on_tick orderbooks None in
     let signals_total = List.length signals in
     let%bind () =
       Deferred.List.iter ~how:`Sequential signals ~f:(fun sig_ ->

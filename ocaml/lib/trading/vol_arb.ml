@@ -323,7 +323,7 @@ let create_strategy
   =
   let state = ref (create config ~spot_price) in
   { Strategy_intf.name
-  ; on_tick = (fun orderbooks ->
+  ; on_tick = (fun orderbooks _regime ->
       let signals, new_state = on_tick !state orderbooks in
       state := new_state;
       signals)

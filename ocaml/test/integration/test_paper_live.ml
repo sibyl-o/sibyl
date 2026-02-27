@@ -82,7 +82,7 @@ let () =
       let cycle_count = ref 0 in
       let strategy : Sibyl_trading.Strategy_intf.strategy =
         { name = "delta_hedge"
-        ; on_tick = (fun orderbooks ->
+        ; on_tick = (fun orderbooks _regime ->
             let spot = Sibyl_trading.Live_feed.spot_price feed in
             if Float.(spot > 0.0) then
               dh_state := Sibyl_trading.Delta_hedge.update_spot !dh_state ~spot_price:spot;

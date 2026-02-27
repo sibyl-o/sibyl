@@ -291,7 +291,7 @@ let name = "market_maker"
 let create_strategy ~(config : config) ?pin_model () : Strategy_intf.strategy =
   let state = ref (create config) in
   { Strategy_intf.name
-  ; on_tick = (fun orderbooks ->
+  ; on_tick = (fun orderbooks _regime ->
       let ob_opt =
         List.find orderbooks ~f:(fun ob ->
           [%compare.equal: instrument] ob.instrument config.instrument)

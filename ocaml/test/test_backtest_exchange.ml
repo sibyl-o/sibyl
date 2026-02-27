@@ -301,7 +301,7 @@ module BT_trader = Sibyl_trading.Trader.Make(BT)
 let always_buy_strategy inst =
   Sibyl_trading.Strategy_intf.
     { name = "test_always_buy"
-    ; on_tick = (fun obs ->
+    ; on_tick = (fun obs _regime ->
         match List.find obs ~f:(fun ob ->
           [%compare.equal: instrument] ob.instrument inst) with
         | Some ob ->
@@ -365,7 +365,7 @@ let test_strategy_gets_orderbook () =
     let received_obs = ref [] in
     let strategy = Sibyl_trading.Strategy_intf.
       { name = "test_observer"
-      ; on_tick = (fun obs ->
+      ; on_tick = (fun obs _regime ->
           received_obs := obs;
           [])
       ; on_fill = (fun _ -> ())

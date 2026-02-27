@@ -197,7 +197,7 @@ let test_wrong_instrument_no_signals () =
   (* create_strategy filters for btc_perp, pass eth orderbooks *)
   let strat = Sibyl_trading.Market_maker.create_strategy ~config:default_config () in
   let eth_ob = make_ob ~inst:eth_perp ~bid:350000 ~ask:351000 () in
-  let signals = strat.on_tick [ eth_ob ] in
+  let signals = strat.on_tick [ eth_ob ] None in
   Alcotest.(check int) "wrong instrument → no signals" 0 (List.length signals)
 
 let test_bid_ask_symmetric_at_zero_inventory () =
@@ -382,7 +382,7 @@ let test_create_strategy_interface () =
   let strat = Sibyl_trading.Market_maker.create_strategy ~config:default_config () in
   Alcotest.(check string) "name" "market_maker" strat.name;
   let ob = make_ob ~bid:9499000 ~ask:9501000 () in
-  let signals = strat.on_tick [ ob ] in
+  let signals = strat.on_tick [ ob ] None in
   Alcotest.(check bool) "signals produced" true (List.length signals > 0)
 
 (* ── Runner ─────────────────────────────────── *)

@@ -125,7 +125,7 @@ let create_strategy
   =
   let state = ref (create config ~positions ~spot_price) in
   { Strategy_intf.name
-  ; on_tick = (fun orderbooks ->
+  ; on_tick = (fun orderbooks _regime ->
       (* Delta hedge only cares about the hedge instrument's orderbook *)
       let ob_opt = List.find orderbooks ~f:(fun ob ->
         [%compare.equal: instrument] ob.instrument config.hedge_instrument) in

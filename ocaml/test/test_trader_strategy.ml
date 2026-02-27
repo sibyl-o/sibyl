@@ -24,7 +24,7 @@ let make_ob () =
 let make_strategy ?(fill_cb = fun _ -> ()) signals =
   Sibyl_trading.Strategy_intf.
     { name = "test"
-    ; on_tick = (fun _obs -> signals)
+    ; on_tick = (fun _obs _regime -> signals)
     ; on_fill = fill_cb
     ; portfolio_greeks = (fun () -> Sibyl_contract.Greeks.zero)
     }
@@ -41,7 +41,7 @@ let test_kill_switch_blocks () =
     let tick_called = ref false in
     let strategy = Sibyl_trading.Strategy_intf.
       { name = "test"
-      ; on_tick = (fun _ -> tick_called := true; [])
+      ; on_tick = (fun _ _regime -> tick_called := true; [])
       ; on_fill = (fun _ -> ())
       ; portfolio_greeks = (fun () -> Sibyl_contract.Greeks.zero)
       } in
@@ -70,7 +70,7 @@ let test_risk_violation_blocks () =
       ; max_abs_vega = 10000.0; max_concentration = 0.30 } in
     let strategy = Sibyl_trading.Strategy_intf.
       { name = "test"
-      ; on_tick = (fun _ ->
+      ; on_tick = (fun _ _regime ->
           [ { instrument = btc_perp; side = Buy; price_cents = 9510_00
             ; quantity = 1; reason = "test" } ])
       ; on_fill = (fun _ -> ())
@@ -103,7 +103,7 @@ let test_normal_cycle () =
     let fill_called = ref false in
     let strategy = Sibyl_trading.Strategy_intf.
       { name = "test"
-      ; on_tick = (fun _obs ->
+      ; on_tick = (fun _obs _regime ->
           tick_called := true;
           [ { instrument = btc_perp; side = Buy; price_cents = 9510_00
             ; quantity = 1; reason = "test signal" } ])
@@ -193,7 +193,7 @@ let test_multiple_instruments () =
     let obs_received = ref 0 in
     let strategy = Sibyl_trading.Strategy_intf.
       { name = "test"
-      ; on_tick = (fun obs ->
+      ; on_tick = (fun obs _regime ->
           obs_received := List.length obs;
           [])
       ; on_fill = (fun _ -> ())
@@ -220,7 +220,7 @@ let test_fill_record () =
     let received_fill = ref None in
     let strategy = Sibyl_trading.Strategy_intf.
       { name = "test"
-      ; on_tick = (fun _ ->
+      ; on_tick = (fun _ _regime ->
           [ { instrument = btc_perp; side = Buy; price_cents = 9510_00
             ; quantity = 2; reason = "test" } ])
       ; on_fill = (fun fill -> received_fill := Some fill)
@@ -310,7 +310,7 @@ let test_slices_drain () =
     let first_cycle = ref true in
     let strategy = Sibyl_trading.Strategy_intf.
       { name = "test"
-      ; on_tick = (fun _ ->
+      ; on_tick = (fun _ _regime ->
           if !first_cycle then (
             first_cycle := false;
             [ { Sibyl_trading.Strategy_intf.instrument = btc_perp; side = Buy
@@ -401,7 +401,7 @@ let test_new_signal_replaces_pending () =
     let cycle = ref 0 in
     let strategy = Sibyl_trading.Strategy_intf.
       { name = "test"
-      ; on_tick = (fun _ ->
+      ; on_tick = (fun _ _regime ->
           cycle := !cycle + 1;
           (* Every cycle generates a new large order *)
           [ { Sibyl_trading.Strategy_intf.instrument = btc_perp; side = Buy
@@ -440,7 +440,7 @@ let test_delta_hedge_strategy_record () =
             ; max_hedge_lots = 10; rate = 0.05; vol_override = Some 0.65 }
     ~positions:[] ~spot_price:95000.0 in
   Alcotest.(check string) "name" "delta_hedge" strategy.name;
-  let signals = strategy.on_tick [] in
+  let signals = strategy.on_tick [] None in
   Alcotest.(check int) "no signals empty OB" 0 (List.length signals)
 
 (* -- Vol arb create_strategy -- *)
@@ -451,7 +451,7 @@ let test_vol_arb_strategy_record () =
             ; instrument = btc_perp; rate = 0.05 }
     ~spot_price:95000.0 in
   Alcotest.(check string) "name" "vol_arb" strategy.name;
-  let signals = strategy.on_tick [] in
+  let signals = strategy.on_tick [] None in
   Alcotest.(check int) "no signals no surface" 0 (List.length signals)
 
 (* -- TWAP dispatch test -- *)
@@ -533,7 +533,7 @@ let test_mm_creates_two_signals () =
     Sibyl_trading.Market_maker.create_strategy ~config:mm_default_config ()
   in
   let ob = make_ob () in
-  let signals = strat.on_tick [ ob ] in
+  let signals = strat.on_tick [ ob ] None in
   Alcotest.(check int) "2 signals (bid + ask)" 2 (List.length signals)
 
 (* -- MM integration: fill updates inventory --- *)
@@ -546,14 +546,14 @@ let test_mm_fill_updates_inventory () =
   in
   let ob = make_ob () in
   (* First tick: get baseline signals *)
-  let signals_before = strat.on_tick [ ob ] in
+  let signals_before = strat.on_tick [ ob ] None in
   Alcotest.(check int) "2 signals before fill" 2 (List.length signals_before);
   (* Process several buy fills to build significant inventory *)
   for _ = 1 to 5 do
     strat.on_fill (make_fill ~side:Buy ~price:9500_00 ~qty:1)
   done;
   (* Next tick: bid should shift down due to long inventory *)
-  let signals_after = strat.on_tick [ ob ] in
+  let signals_after = strat.on_tick [ ob ] None in
   Alcotest.(check int) "still 2 signals" 2 (List.length signals_after);
   (* With positive inventory and high gamma, bid should be lower than before *)
   let bid_before =
@@ -575,10 +575,10 @@ let test_mm_at_max_position_one_signal () =
   let ob = make_ob () in
   (* Fill to max position *)
   for _ = 1 to 3 do
-    ignore (strat.on_tick [ ob ] : Sibyl_trading.Strategy_intf.signal list);
+    ignore (strat.on_tick [ ob ] None : Sibyl_trading.Strategy_intf.signal list);
     strat.on_fill (make_fill ~side:Buy ~price:9500_00 ~qty:1)
   done;
-  let signals = strat.on_tick [ ob ] in
+  let signals = strat.on_tick [ ob ] None in
   Alcotest.(check int) "1 signal (sell only)" 1 (List.length signals);
   let signal = List.hd_exn signals in
   Alcotest.(check bool) "sell side" true (equal_side signal.side Sell)
@@ -606,7 +606,7 @@ let test_mm_pin_pauses_quoting () =
     strat.on_fill fill
   done;
   (* PIN should be high now — all buys *)
-  let signals = strat.on_tick [ ob ] in
+  let signals = strat.on_tick [ ob ] None in
   Alcotest.(check int) "paused — no signals" 0 (List.length signals)
 
 (* -- MM integration: PIN resumes ------------- *)
@@ -623,7 +623,7 @@ let test_mm_pin_resumes () =
   in
   let ob = make_ob () in
   (* First tick to set mid_price_cents so Lee-Ready classification works *)
-  ignore (strat.on_tick [ ob ] : Sibyl_trading.Strategy_intf.signal list);
+  ignore (strat.on_tick [ ob ] None : Sibyl_trading.Strategy_intf.signal list);
   (* Feed balanced trades: alternate above and below mid (9505_00) *)
   for i = 1 to 8 do
     let side = if i mod 2 = 0 then Sell else Buy in
@@ -637,7 +637,7 @@ let test_mm_pin_resumes () =
     strat.on_fill fill
   done;
   (* Balanced flow → PIN should be ~0 → not paused *)
-  let signals = strat.on_tick [ ob ] in
+  let signals = strat.on_tick [ ob ] None in
   Alcotest.(check int) "resumed — 2 signals" 2 (List.length signals)
 
 (* -- MM integration: adverse spread mult ------ *)
@@ -708,7 +708,7 @@ let test_mm_bid_ask_ordering () =
       ; asks = [ { price_cents = ask; quantity = 100 } ]
       ; timestamp = Time_ns.now () }
     in
-    let signals = strat.on_tick [ ob ] in
+    let signals = strat.on_tick [ ob ] None in
     if List.length signals = 2 then begin
       let buy_s = List.find_exn signals ~f:(fun s -> equal_side s.side Buy) in
       let sell_s = List.find_exn signals ~f:(fun s -> equal_side s.side Sell) in
@@ -727,7 +727,7 @@ let test_mm_spread_floor () =
     Sibyl_trading.Market_maker.create_strategy ~config ()
   in
   let ob = make_ob () in
-  let signals = strat.on_tick [ ob ] in
+  let signals = strat.on_tick [ ob ] None in
   Alcotest.(check int) "2 signals" 2 (List.length signals);
   let buy_s = List.find_exn signals ~f:(fun s -> equal_side s.side Buy) in
   let sell_s = List.find_exn signals ~f:(fun s -> equal_side s.side Sell) in
@@ -746,7 +746,7 @@ let test_mm_zero_inventory_symmetric () =
     ; asks = [ { price_cents = 10010_00; quantity = 100 } ]
     ; timestamp = Time_ns.now () }
   in
-  let signals = strat.on_tick [ ob ] in
+  let signals = strat.on_tick [ ob ] None in
   Alcotest.(check int) "2 signals" 2 (List.length signals);
   let buy_s = List.find_exn signals ~f:(fun s -> equal_side s.side Buy) in
   let sell_s = List.find_exn signals ~f:(fun s -> equal_side s.side Sell) in
@@ -778,7 +778,7 @@ let test_mm_wrong_instrument_ignored () =
     ; asks = [ { price_cents = 3510_00; quantity = 100 } ]
     ; timestamp = Time_ns.now () }
   in
-  let signals = strat.on_tick [ ob ] in
+  let signals = strat.on_tick [ ob ] None in
   Alcotest.(check int) "no signals for wrong instrument" 0 (List.length signals)
 
 (* -- MM integration: empty orderbook ---------- *)
@@ -792,7 +792,7 @@ let test_mm_empty_orderbook () =
     ; bids = []; asks = []
     ; timestamp = Time_ns.now () }
   in
-  let signals = strat.on_tick [ ob ] in
+  let signals = strat.on_tick [ ob ] None in
   Alcotest.(check int) "no signals for empty OB" 0 (List.length signals)
 
 (* -- Runner --------------------------------- *)

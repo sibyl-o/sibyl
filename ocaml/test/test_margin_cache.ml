@@ -36,7 +36,7 @@ let make_ob ?(inst = btc_perp) () =
 let make_strategy ?(fill_cb = fun _ -> ()) signals =
   Sibyl_trading.Strategy_intf.
     { name = "test"
-    ; on_tick = (fun _obs -> signals)
+    ; on_tick = (fun _obs _regime -> signals)
     ; on_fill = fill_cb
     ; portfolio_greeks = (fun () -> Sibyl_contract.Greeks.zero)
     }

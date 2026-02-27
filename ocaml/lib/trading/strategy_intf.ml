@@ -19,7 +19,7 @@ type signal =
 (** A strategy instance. State lives inside the closures. *)
 type strategy =
   { name : string
-  ; on_tick : orderbook list -> signal list
+  ; on_tick : orderbook list -> Regime.regime_state option -> signal list
   ; on_fill : fill -> unit
   ; portfolio_greeks : unit -> Sibyl_contract.Greeks.t
   }

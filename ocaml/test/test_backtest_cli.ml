@@ -25,7 +25,7 @@ let btc_perp =
 let always_buy_strategy () =
   let inst = btc_perp in
   { Sibyl_trading.Strategy_intf.name = "test_always_buy"
-  ; on_tick = (fun obs ->
+  ; on_tick = (fun obs _regime ->
       match List.find obs ~f:(fun ob ->
         [%compare.equal: instrument] ob.instrument inst) with
       | Some ob ->
@@ -42,7 +42,7 @@ let always_buy_strategy () =
 (** Strategy that does nothing. *)
 let passive_strategy () =
   { Sibyl_trading.Strategy_intf.name = "test_passive"
-  ; on_tick = (fun _ -> [])
+  ; on_tick = (fun _ _regime -> [])
   ; on_fill = (fun _ -> ())
   ; portfolio_greeks = (fun () -> Sibyl_contract.Greeks.zero)
   }
