@@ -16,16 +16,18 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 
 async def main() -> None:
+    from datetime import UTC, datetime
+
+    from sibyl.domains.crypto.contract_generator import generate_paper_contracts
     from sibyl.domains.crypto.data.fetcher import CryptoDataFetcher
     from sibyl.domains.crypto.data.price_service import CryptoPriceService
     from sibyl.domains.crypto.data.store import CryptoDataStore
     from sibyl.domains.crypto.model import CryptoPredictionModel
     from sibyl.domains.crypto.parser import CryptoContractParser
-    from sibyl.domains.crypto.contract_generator import generate_paper_contracts
-    from sibyl.execution.price_feed import PaperPriceFeed, _bs_prob, _DEFAULT_VOL, _DEFAULT_RISK_FREE
-    from sibyl.markets.paper_client import PaperMarketClient
-    from datetime import UTC, datetime
-    import math
+    from sibyl.execution.price_feed import (
+        _DEFAULT_VOL,
+        _bs_prob,
+    )
 
     print("=" * 70)
     print("SIBYL PAPER TRADING DIAGNOSTIC")
@@ -38,7 +40,7 @@ async def main() -> None:
     service = CryptoPriceService(store, fetcher, interval="1h")
 
     for asset in ("BTC", "ETH"):
-        n = await service.refresh(asset)
+        await service.refresh(asset)
         prices = service.get_prices(asset)
         if prices.empty:
             print(f"  {asset}: NO DATA - price service empty!")
@@ -87,8 +89,8 @@ async def main() -> None:
     # --- Step 5: Test via REGISTRY path (mimics actual live trader) ---
     print("\n[5] Testing via DomainRegistry path (mimics live trader)...")
 
-    from sibyl.config.loader import load_config
     from sibyl.cli.factory import create_domain_registry
+    from sibyl.config.loader import load_config
 
     config = load_config("configs/paper_crypto.toml")
     registry = create_domain_registry(config, ["crypto"], price_service=service)
@@ -137,7 +139,6 @@ async def main() -> None:
             continue
 
         model_prob = result.get("probability", 0.5)
-        model_conf = result.get("confidence", 0.0)
         model_type = result.get("model_type", "?")
 
         # Market price (BS from PaperPriceFeed)
@@ -165,7 +166,10 @@ async def main() -> None:
 
         flag = " <-- TRADEABLE" if abs(edge) >= 5 else ""
         extra = f" [prices={prices_len}]" if model_type == "crypto_baseline" else ""
-        print(f"  {contract_id:<35} {model_cents:>5}¢  {market_cents:>5}¢  {edge:>+5}¢  {model_type:>10}{flag}{extra}")
+        print(
+            f"  {contract_id:<35} {model_cents:>5}¢  {market_cents:>5}¢  "
+            f"{edge:>+5}¢  {model_type:>10}{flag}{extra}"
+        )
 
     # --- Step 6: Summary ---
     print("\n" + "=" * 70)

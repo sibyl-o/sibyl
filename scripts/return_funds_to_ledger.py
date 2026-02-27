@@ -200,8 +200,9 @@ async def main() -> int:
         if pol_to_send > 0:
             print(f"  POL to send:   {_fmt_pol(pol_to_send)}")
         else:
-            print(f"  POL to send:   0 (keeping all for gas)")
-        print(f"  Gas cost:      {_fmt_pol(total_gas_cost)} (~${total_gas_cost / 10**18 * 0.25:.4f})")
+            print("  POL to send:   0 (keeping all for gas)")
+        gas_usd = total_gas_cost / 10**18 * 0.25
+        print(f"  Gas cost:      {_fmt_pol(total_gas_cost)} (~${gas_usd:.4f})")
         print()
 
         if not execute:
@@ -210,7 +211,7 @@ async def main() -> int:
             print(f"  Would send {_fmt_usdc(usdc_balance)} USDC", end="")
             if pol_to_send > 0:
                 print(f" + {_fmt_pol(pol_to_send)} POL", end="")
-            print(f" to Ledger")
+            print(" to Ledger")
             print()
             print("  To execute for real:")
             print("    uv run python scripts/return_funds_to_ledger.py --execute")
@@ -291,7 +292,7 @@ async def main() -> int:
                 print(f"  {_green('OK')} POL sent (gas used: {gas_used})")
                 print()
             else:
-                print(f"  Skipping — not enough POL left after gas")
+                print("  Skipping — not enough POL left after gas")
                 print()
 
         # ── Final balances ─────────────────────────────────────────
@@ -301,14 +302,14 @@ async def main() -> int:
         new_usdc = await _get_erc20_balance(http, NATIVE_USDC, address)
         new_pol = await _get_pol_balance(http, address)
 
-        print(f"  Sibyl wallet:")
+        print("  Sibyl wallet:")
         print(f"    USDC: {_fmt_usdc(new_usdc)}")
         print(f"    POL:  {_fmt_pol(new_pol)}")
 
         ledger_usdc = await _get_erc20_balance(http, NATIVE_USDC, LEDGER_ADDRESS)
         ledger_pol = await _get_pol_balance(http, LEDGER_ADDRESS)
 
-        print(f"  Ledger wallet:")
+        print("  Ledger wallet:")
         print(f"    USDC: {_fmt_usdc(ledger_usdc)}")
         print(f"    POL:  {_fmt_pol(ledger_pol)}")
         print()

@@ -410,7 +410,7 @@ async def main() -> int:
 
         print("=" * 60)
         print(f"  {_green('SWAP COMPLETE!')}")
-        print(f"  Next: uv run python scripts/test_polymarket_connection.py")
+        print("  Next: uv run python scripts/test_polymarket_connection.py")
         print("=" * 60)
 
     return 0

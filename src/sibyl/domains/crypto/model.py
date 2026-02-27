@@ -86,6 +86,8 @@ class CryptoPredictionModel(PredictionModel):
         self._tabpfn_expert: Any = None
         self._tft_expert: Any = None
         self._chronos_expert: Any = None
+        self._patchtst_expert: Any = None
+        self._mamba_expert: Any = None
         self._correlation_regime: Any = None
         self._hmm_detector: Any = None
         self._neural_regime: Any = None
@@ -360,6 +362,40 @@ class CryptoPredictionModel(PredictionModel):
                 else:
                     self._chronos_expert = None
 
+                # Load PatchTST expert if available (optional dependency)
+                patchtst_dir = Path(self._model_dir) / "patch_tst"
+                patchtst_config_path = patchtst_dir / "config.json"
+                if patchtst_config_path.exists():
+                    try:
+                        from sibyl.domains.crypto.patch_tst_model import PatchTSTModel
+                        self._patchtst_expert = PatchTSTModel.load(str(patchtst_dir))
+                        logger.info("PatchTST expert loaded from %s", patchtst_dir)
+                    except ImportError:
+                        logger.debug("torch not installed, skipping PatchTST expert")
+                        self._patchtst_expert = None
+                    except Exception:
+                        logger.debug("PatchTST expert load failed", exc_info=True)
+                        self._patchtst_expert = None
+                else:
+                    self._patchtst_expert = None
+
+                # Load Mamba expert if available (optional dependency)
+                mamba_dir = Path(self._model_dir) / "mamba"
+                mamba_config_path = mamba_dir / "config.json"
+                if mamba_config_path.exists():
+                    try:
+                        from sibyl.domains.crypto.mamba_model import MambaCryptoModel
+                        self._mamba_expert = MambaCryptoModel.load(str(mamba_dir))
+                        logger.info("Mamba expert loaded from %s", mamba_dir)
+                    except ImportError:
+                        logger.debug("torch not installed, skipping Mamba expert")
+                        self._mamba_expert = None
+                    except Exception:
+                        logger.debug("Mamba expert load failed", exc_info=True)
+                        self._mamba_expert = None
+                else:
+                    self._mamba_expert = None
+
                 # Load CorrelationRegimeDetector if saved
                 corr_regime_path = Path(self._model_dir) / "correlation_regime.json"
                 if corr_regime_path.exists():
@@ -442,6 +478,9 @@ class CryptoPredictionModel(PredictionModel):
         self._regime_conformal = None
         self._tabpfn_expert = None
         self._tft_expert = None
+        self._patchtst_expert = None
+        self._mamba_expert = None
+        self._chronos_expert = None
         self._correlation_regime = None
         self._hmm_detector = None
         self._neural_regime = None
@@ -467,6 +506,36 @@ class CryptoPredictionModel(PredictionModel):
     def set_volatility(self, asset: str, vol: float) -> None:
         """Update the volatility for an asset."""
         self._vols[asset.upper()] = vol
+
+    def _build_feature_sequence(
+        self, lookback: int, context: dict[str, Any],
+    ) -> np.ndarray:
+        """Build (lookback, features) array for DL expert inference.
+
+        Priority: feature_history deque → context _feature_sequence → cold-start tile.
+        Always returns a valid array (never None) so callers can pass directly to
+        predict_single().
+        """
+        # Priority 1: build from accumulated feature history
+        if len(self._feature_history) >= lookback:
+            rows = [
+                [fh.get(f, float("nan")) for f in self._feature_names]
+                for fh in list(self._feature_history)[-lookback:]
+            ]
+            return np.array(rows, dtype=np.float32)
+
+        # Priority 2: context-provided sequence (from plugin)
+        ctx_seq = context.get("_feature_sequence")
+        if ctx_seq is not None:
+            return np.asarray(ctx_seq)
+
+        # Priority 3: cold start — tile current features (degraded mode)
+        feat_dict = context.get("_current_features", {})
+        feat_vec = np.array(
+            [feat_dict.get(f, float("nan")) for f in self._feature_names],
+            dtype=np.float32,
+        )
+        return np.tile(feat_vec, (lookback, 1))
 
     def predict(
         self, contract_id: str, metadata: ContractMetadata, **context: Any
@@ -523,6 +592,10 @@ class CryptoPredictionModel(PredictionModel):
                             "TabPFN prediction failed", exc_info=True,
                         )
 
+                # Prepare context dict for _build_feature_sequence
+                _seq_ctx: dict[str, Any] = dict(context)
+                _seq_ctx["_current_features"] = result.get("_features", {})
+
                 # TFT expert prediction (optional, needs feature sequence)
                 tft_prob: float | None = None
                 if (
@@ -530,39 +603,52 @@ class CryptoPredictionModel(PredictionModel):
                     and self._tft_expert.is_fitted
                 ):
                     try:
-                        lookback = self._tft_expert.lookback
-                        feature_seq = None
-
-                        # Priority 1: build from accumulated feature history
-                        if len(self._feature_history) >= lookback:
-                            rows = []
-                            for fh in list(self._feature_history)[-lookback:]:
-                                rows.append([
-                                    fh.get(f, float("nan"))
-                                    for f in self._feature_names
-                                ])
-                            feature_seq = np.array(rows, dtype=np.float32)
-
-                        # Priority 2: context-provided sequence
-                        if feature_seq is None:
-                            feature_seq = context.get("_feature_sequence")
-
-                        if feature_seq is not None:
-                            tft_prob = self._tft_expert.predict_single(feature_seq)
-                        else:
-                            # Cold start: repeat current features (degraded mode)
-                            feat_dict = result.get("_features", {})
-                            feat_vec = np.array(
-                                [feat_dict.get(f, float("nan"))
-                                 for f in self._feature_names],
-                                dtype=np.float32,
-                            )
-                            seq = np.tile(feat_vec, (lookback, 1))
-                            tft_prob = self._tft_expert.predict_single(seq)
+                        feature_seq = self._build_feature_sequence(
+                            self._tft_expert.lookback, _seq_ctx,
+                        )
+                        tft_prob = self._tft_expert.predict_single(feature_seq)
                         result["tft_prob"] = tft_prob
                     except Exception:
                         logger.debug(
                             "TFT prediction failed", exc_info=True,
+                        )
+
+                # PatchTST expert prediction (optional, needs feature sequence)
+                patchtst_prob: float | None = None
+                if (
+                    self._patchtst_expert is not None
+                    and self._patchtst_expert.is_fitted
+                ):
+                    try:
+                        feature_seq = self._build_feature_sequence(
+                            self._patchtst_expert.lookback, _seq_ctx,
+                        )
+                        patchtst_prob = self._patchtst_expert.predict_single(
+                            feature_seq,
+                        )
+                        result["patchtst_prob"] = patchtst_prob
+                    except Exception:
+                        logger.debug(
+                            "PatchTST prediction failed", exc_info=True,
+                        )
+
+                # Mamba expert prediction (optional, needs feature sequence)
+                mamba_prob: float | None = None
+                if (
+                    self._mamba_expert is not None
+                    and self._mamba_expert.is_fitted
+                ):
+                    try:
+                        feature_seq = self._build_feature_sequence(
+                            self._mamba_expert.lookback, _seq_ctx,
+                        )
+                        mamba_prob = self._mamba_expert.predict_single(
+                            feature_seq,
+                        )
+                        result["mamba_prob"] = mamba_prob
+                    except Exception:
+                        logger.debug(
+                            "Mamba prediction failed", exc_info=True,
                         )
 
                 # ChronosLite expert prediction (optional, needs OHLCV sequence)
@@ -641,6 +727,10 @@ class CryptoPredictionModel(PredictionModel):
                         expert_probs["tft"] = tft_prob
                     if chronos_prob is not None:
                         expert_probs["chronos_lite"] = chronos_prob
+                    if patchtst_prob is not None:
+                        expert_probs["patch_tst"] = patchtst_prob
+                    if mamba_prob is not None:
+                        expert_probs["mamba"] = mamba_prob
 
                     combined = self._stacker.combine(
                         expert_probs, contract_id,

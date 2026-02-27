@@ -52,7 +52,8 @@ def main() -> None:
     sig_type = int(sig_type_str)
 
     # Get funder address (only needed for proxy wallets, but good to have)
-    funder = input("Funder address (from polymarket.com/settings, or press Enter to skip): ").strip() or None
+    prompt = "Funder address (from polymarket.com/settings, or press Enter to skip): "
+    funder = input(prompt).strip() or None
 
     print("\nDeriving credentials...")
 

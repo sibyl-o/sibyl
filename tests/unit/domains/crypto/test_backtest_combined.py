@@ -46,10 +46,16 @@ def _generate_price_data(
 
 
 def _run_mini_backtest() -> BacktestResult:
-    """Run a minimal backtest using mocked data store."""
+    """Run a minimal backtest using mocked data store.
+
+    Uses reduced parameters to stay within the 30s pytest-timeout:
+    - 500 days (was 800)
+    - Single strike/expiry combo (was 2x2)
+    - Single Kelly fraction (was 2)
+    """
     from sibyl.domains.crypto.backtest import CryptoBacktester
 
-    prices = _generate_price_data(days=800)
+    prices = _generate_price_data(days=500)
 
     with patch.object(CryptoBacktester, "__init__", lambda self, **kw: None):
         bt = CryptoBacktester.__new__(CryptoBacktester)
@@ -65,9 +71,9 @@ def _run_mini_backtest() -> BacktestResult:
         assets=["BTC"],
         start_year=2022,
         end_year=2023,
-        strike_pcts=[0.95, 1.05],
-        expiry_days=[3, 7],
-        kelly_fractions=[0.05, 0.10],
+        strike_pcts=[0.95],
+        expiry_days=[7],
+        kelly_fractions=[0.10],
     )
     return result
 

@@ -110,7 +110,7 @@ async def main() -> int:
 
             # Fetch orderbook
             resp = await http.get(
-                f"https://clob.polymarket.com/book",
+                "https://clob.polymarket.com/book",
                 params={"token_id": token_id},
             )
             resp.raise_for_status()
@@ -165,11 +165,11 @@ async def main() -> int:
         async with httpx.AsyncClient(timeout=30) as http:
             scanner = PolymarketCryptoScanner(gamma_http=http)
             summary = await scanner.scan(active_only=True)
-            check(
-                "Polymarket scanner",
-                True,
-                f"found {summary.markets_found} crypto markets across {summary.events_searched} events",
+            msg = (
+                f"found {summary.markets_found} crypto markets across "
+                f"{summary.events_searched} events"
             )
+            check("Polymarket scanner", True, msg)
     except Exception as e:
         check("Polymarket scanner", False, str(e))
         failures += 1
