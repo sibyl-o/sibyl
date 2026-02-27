@@ -2,10 +2,10 @@
 
 > Extracted from CLAUDE.md. Full implementation history by session.
 
-## Summary Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D9 + E1-E5 + F1-F4 + G1-G10 + H1-H8 + I1-I4 + J1-J2 + K1 + L1-L3 + M1 + N1-N2 + Phase 8 DL + Pre-v11 Bugfixes + O1-O2 + P1 + v11 Retrain + Q1 + DX11 + R1 + DX12 + S2)
+## Summary Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D9 + E1-E5 + F1-F4 + G1-G10 + H1-H8 + I1-I4 + J1-J2 + K1 + L1-L3 + M1 + N1-N2 + Phase 8 DL + Pre-v11 Bugfixes + O1-O2 + P1 + v11 Retrain + Q1 + DX11 + R1 + DX12 + S2 + Integration Testing)
 
-- 337 source files (314 Python + 19 R + 3 SQL + 1 Stan) + 26 deploy files, ~89K LOC src, ~101K LOC tests
-- 6973 unit tests + 50 integration tests (all passing, 50 deselected)
+- 340 source files (317 Python + 19 R + 3 SQL + 1 Stan) + 26 deploy files, ~90K LOC src, ~104K LOC tests
+- 7046 unit tests + 78 integration tests (all passing, 78 deselected)
 - Integration tests excluded by default (`addopts`), opt-in via `uv run pytest -m integration`
 - ruff src/ tests/: 0 errors
 - 6 domains: NFL (19 DB tables + 1 view, XGBoost + 5-seed ensemble), Crypto (BS baseline + XGBoost + diverse ensemble (XGB+LGB+CB) + beta calibration + DirichletStacker + MetaLabeler + options-implied 3rd expert, parquet store, EWMA correlation tracker), Economics (rule-based, FRED), MLB (6 DB tables, XGBoost win/spread/total + beta calibration, ~80 features), NHL (5 DB tables, XGBoost win/puck_line/total + beta calibration, ~80+ features, 7 sub-extractors), Weather (bias-corrected GFS, normal CDF, Open-Meteo + NWS APIs)
@@ -229,3 +229,12 @@ OCaml derivatives engine — regime-aware execution:
 - **Phase 2**: `WeatherBayesianExpert` (`src/sibyl/domains/weather/bayesian_expert.py`, ~400 LOC) — conjugate normal-normal updating for temperature/precipitation bias correction. Per-city, per-variable posterior tracking. Integrates with WeatherPredictionModel via `_bayesian_adjust()`.
 - Domain bayesian experts for NFL, Crypto, MLB, NHL — each with R training + export scripts in `bayesian/` subdirectories.
 - Stats: 337 source files (314 Python + 19 R + 3 SQL + 1 Stan), 6973 unit tests (+91 new bayesian tests).
+
+### Integration Testing Strengthening
+- 4 new integration test files, 28 tests total, all using PaperMarketClient (no external deps):
+  - `test_settlement_loop.py` (8 tests) — SettlementBus → DirichletStacker weight updates, ADWIN drift detection, PerModelTracker accumulation, SignalCorrelationMonitor, subscriber wiring via factory
+  - `test_config_wiring.py` (6 tests) — TOML → `load_config()` → `create_live_trader()` assembly, risk config passthrough, unknown-key resilience
+  - `test_risk_cascade.py` (7 tests) — FlashCrash→KillSwitch chain, CVaR GPD scaling, 6-layer short-circuit ordering, audit mode, VPIN toxic flow blocking
+  - `test_execution_monitoring.py` (7 tests) — TradeExecutor→TCA lifecycle, stale order sweep, PnLTracker opening/closing fills, DataQualityMonitor on real parquet
+- Shared factories in `conftest.py`: `make_ohlcv()`, `make_settlement_event()`, `make_paper_client()`, `make_signal()`
+- Stats: 340 source files (317 Python + 19 R + 3 SQL + 1 Stan), 7046 unit + 78 integration tests (+28 new integration).

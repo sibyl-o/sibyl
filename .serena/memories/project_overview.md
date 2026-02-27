@@ -31,8 +31,8 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 - **systemd ready**: LiveTrader has sd_notify watchdog, SIGTERM/SIGUSR1 signal handlers
 
 ## Stats (as of S2 session, 2026-02-27)
-- 337 source files (314 Python + 19 R + 3 SQL + 1 Stan) + 26 deploy files
-- 6973 unit tests + 50 integration tests (all passing)
+- 340 source files (317 Python + 19 R + 3 SQL + 1 Stan) + 26 deploy files
+- 7046 unit tests + 78 integration tests (all passing)
 - 6 domains: NFL, Crypto, Economics, MLB, NHL, Weather
 - Research registry: 144 items (118 implemented, 25 proposed, 1 superseded) across 16 categories
 - Crypto features: 129 (with 7 LLM signal features), DirichletStacker: up to 10 experts (all with trainers)
