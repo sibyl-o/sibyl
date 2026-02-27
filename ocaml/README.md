@@ -25,14 +25,14 @@ Python Sibyl (ML + domains)          OCaml Sibyl-DX (pricing + hedging)
 | `contract` | Instrument types, Greeks, orderbook, order/fill/position records | 293 |
 | `pricing` | Black-Scholes, implied vol, normal CDF, vol surface (SVI + Nelder-Mead fitter) | 405 |
 | `exchange` | EXCHANGE functor interface, Deribit (REST+WS+auth+state machine), Paper, Backtest, CME/IBKR stubs | 1,470 |
-| `trading` | Async trader loop (functor), strategy dispatch, delta hedge, vol arb, market maker (A-S), A-C/TWAP/VWAP slicing, Kyle's Lambda, propagator, feed metrics, order tracker, slippage metrics, margin cache, position flattening, portfolio, checkpoint, logging | 2,800 |
-| `risk` | Kill switch (auto-triggers + checkpoint), Greeks limits + validator, position limits (4-layer), VPIN estimator, PIN model (Lee-Ready), margin, liquidity gate, data quality gate, CVaR gate (GPD/POT) | 1,570 |
+| `trading` | Async trader loop (functor), strategy dispatch, delta hedge, vol arb, market maker (A-S), A-C/TWAP/VWAP slicing, Kyle's Lambda, propagator, feed metrics, order tracker, slippage metrics, margin cache, position flattening, portfolio, checkpoint, logging, regime types, vol regime (rolling percentile), regime adapter (3x3 lookup), regime router (IPC+native) | 3,100 |
+| `risk` | Kill switch (auto-triggers + checkpoint), Greeks limits + validator, position limits (4-layer), VPIN estimator, PIN model (Lee-Ready), margin, liquidity gate, data quality gate, CVaR gate (GPD/POT), flash crash detector (CUSUM+VPIN+spread) | 1,720 |
 | `config` | TOML parser, config schema (exchange, risk, strategy, VPIN, execution, impact models, market maker, PIN, liquidity, data quality, CVaR) | 850 |
 | `ipc` | File-based bridge (atomic JSON: positions, signals, halt, heartbeat) | 200 |
 | `backtesting` | Backtest exchange, data loader (JSON + synthetic), result metrics, engine orchestrator | 630 |
-| **Total lib** | | **8,130** |
+| **Total lib** | | **8,580** |
 | `bin/main.ml` | CLI: `paper` (live trading), `status` (checkpoint viewer), `backtest` (historical sim) | 740 |
-| **Tests** | 40 test files, 565 tests (Alcotest) | 9,800 |
+| **Tests** | 45 test files, 645 tests (Alcotest) | 11,200 |
 
 ## Python Parity Tracker
 
@@ -58,6 +58,7 @@ What has been ported from Python Sibyl, what hasn't, and what's OCaml-native.
 | `risk/` liquidity gate concept | `risk/liquidity_gate.ml` (95 LOC) | Spread/depth gating, soft scaling zone |
 | `risk/` data quality concept | `risk/data_quality_gate.ml` (130 LOC) | Signal staleness, confidence, OB freshness, price jump |
 | `risk/tail_risk.py` CVaR | `risk/cvar_gate.ml` (200 LOC) | GPD/POT CVaR estimation, method of moments fitting |
+| `monitoring/flash_crash.py` | `risk/flash_crash.ml` (213 LOC) | Composite CUSUM+VPIN+spread detector, cooldown period |
 
 ### OCaml-Native (no Python equivalent)
 
@@ -77,6 +78,7 @@ What has been ported from Python Sibyl, what hasn't, and what's OCaml-native.
 | `risk/liquidity_gate.ml` | Orderbook spread/depth gating with soft scaling zone |
 | `risk/data_quality_gate.ml` | Signal staleness, confidence bounds, OB freshness, price jump detection |
 | `risk/cvar_gate.ml` | GPD/POT tail risk estimation with hard/soft thresholds |
+| `risk/flash_crash.ml` | Flash crash detection (CUSUM+VPIN+spread composite, cooldown) |
 | `risk/greeks_validator.ml` | BS input/output bounds validation (spot, strike, vol, Greeks) |
 | `trading/order_tracker.ml` | Order lifecycle tracking (submit/fill/cancel/stale, snapshot/restore) |
 | `trading/slippage.ml` | Execution slippage metrics (rolling window, per-side BPS tracking) |
@@ -85,6 +87,10 @@ What has been ported from Python Sibyl, what hasn't, and what's OCaml-native.
 | `backtesting/data_loader.ml` | JSON + synthetic GBM timeline generation |
 | `backtesting/result.ml` | PnL, Sharpe, drawdown, trade statistics |
 | `backtesting/engine.ml` | Backtest orchestrator (Trader functor + timeline loop) |
+| `trading/regime.ml` | Two-axis regime state types (direction x vol_level) |
+| `trading/vol_regime.ml` | Rolling realized vol percentile classification (native) |
+| `trading/regime_adapter.ml` | 3x3 matrix lookup for regime-conditional parameter scaling |
+| `trading/regime_router.ml` | IPC direction + native vol fallback resolver |
 
 ### Not Ported (Python-only, by design)
 
@@ -106,7 +112,7 @@ What has been ported from Python Sibyl, what hasn't, and what's OCaml-native.
 | ~~Almgren-Chriss scheduler~~ | ~~Medium~~ | **Done** (Phase 5) — sinh optimal execution schedule |
 | ~~Propagator impact model~~ | ~~Medium~~ | **Done** (Phase 7) — Bouchaud power-law + self-calibration |
 | ~~Kyle's Lambda~~ | ~~Low~~ | **Done** (Phase 7) — streaming 2×2 ridge OLS |
-| Regime detection (HMM) | Low | Batch operation, Python adequate |
+| ~~Regime detection (HMM)~~ | ~~Low~~ | **Partial** (Phase 12) — native vol regime + IPC-based direction from Python HMM; full HMM stays in Python |
 
 ## Build & Test
 
@@ -119,7 +125,7 @@ opam install . --deps-only --with-test
 eval $(opam env)
 dune build
 
-# Test (565 tests)
+# Test (645 tests)
 dune test
 
 # Run paper trading
@@ -148,6 +154,7 @@ dune exec bin/main.exe -- status --checkpoint /tmp/sibyl-dx-checkpoint.json
 | 9 | `b2ef635` | Production hardening: order tracker, slippage metrics, Greeks validation, margin cache, position flattening (460 tests) |
 | 10 | `51489ac` | Backtesting: timeline exchange, data loader, result metrics, engine orchestrator, CLI (520 tests) |
 | 11 | `d7a5584` | Risk gates: LiquidityGate, DataQualityGate, CVaRGate (GPD/POT), config + trader wiring (565 tests) |
+| 12 | `2a6da58` | Regime-aware strategies (2-axis direction x vol), flash crash detection (CUSUM+VPIN+spread), native vol regime (645 tests) |
 
 ## Dependencies
 
@@ -177,12 +184,12 @@ ocaml/
 │   ├── contract/                  # Instrument types, Greeks
 │   ├── pricing/                   # Black-Scholes, vol surface
 │   ├── exchange/                  # EXCHANGE interface, Deribit, Paper, Backtest
-│   ├── trading/                   # Trader loop, strategy dispatch, delta hedge, vol arb, market maker, A-C/TWAP/VWAP slicing, impact models, feed metrics
-│   ├── risk/                      # Kill switch, position limits, VPIN, PIN model, Greeks risk
+│   ├── trading/                   # Trader loop, strategy dispatch, delta hedge, vol arb, market maker, A-C/TWAP/VWAP slicing, impact models, feed metrics, regime (types, vol, adapter, router)
+│   ├── risk/                      # Kill switch, position limits, VPIN, PIN model, Greeks risk, flash crash detector
 │   ├── config/                    # TOML loader, schema
 │   ├── ipc/                       # Cross-system bridge
 │   └── backtesting/               # Backtest engine, data loader, result metrics
-├── test/                          # 38 unit test suites
+├── test/                          # 42 unit test suites + 1 integration
 │   └── integration/               # 2 integration test suites
 ├── dune-project
 └── sibyl_dx.opam

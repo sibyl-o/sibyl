@@ -43,7 +43,8 @@
   test_vol_regime
   test_regime_adapter
   test_regime_router
-  test_regime_strategies)
+  test_regime_strategies
+  test_regime_integration)
  (libraries
   alcotest
   core
