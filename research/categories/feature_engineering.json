@@ -714,6 +714,165 @@
     "benchmark": null,
     "session": "M1 (Phase 4 Prediction Market Modeling: cosine calendar + seasonal return z-scores, 6 features)"
   },
+  "fed-funds-rate-feature": {
+    "title": "Fed Funds Rate Feature (FOMC-aware macro signal)",
+    "category": "feature_engineering",
+    "status": "implemented",
+    "priority": 3,
+    "effort": "low",
+    "ev_impact": "moderate",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/crypto/features/extractor.py",
+        "symbol": "CryptoFeatureExtractor",
+        "action": "extend",
+        "notes": "Fed funds rate as macro feature for crypto models, integrated with FOMC calendar"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-27T00:00:00+00:00",
+    "evaluated_at": "2026-02-27T00:00:00+00:00",
+    "implemented_at": "2026-02-27",
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "options-vega-theta-features": {
+    "title": "Options Vega/Theta Features (Greeks-derived signals)",
+    "category": "feature_engineering",
+    "status": "implemented",
+    "priority": 3,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/crypto/features/extractor.py",
+        "symbol": "CryptoFeatureExtractor",
+        "action": "extend",
+        "notes": "Vega and theta Greeks from options chain as directional/volatility features"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-27T00:00:00+00:00",
+    "evaluated_at": "2026-02-27T00:00:00+00:00",
+    "implemented_at": "2026-02-27",
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "defi-liquidity-features": {
+    "title": "DeFi Liquidity Features (TVL, pool depth, yield signals)",
+    "category": "feature_engineering",
+    "status": "implemented",
+    "priority": 3,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/crypto/data/defi_fetcher.py",
+        "symbol": "DeFiLiquidityFetcher",
+        "action": "new",
+        "notes": "DeFi TVL, liquidity pool depth, and yield curve signals as crypto features"
+      },
+      {
+        "file": "src/sibyl/domains/crypto/features/extractor.py",
+        "symbol": "CryptoFeatureExtractor",
+        "action": "extend",
+        "notes": "DeFi liquidity features integrated into feature extraction pipeline"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-27T00:00:00+00:00",
+    "evaluated_at": "2026-02-27T00:00:00+00:00",
+    "implemented_at": "2026-02-27",
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "onchain-mempool-hashrate-features": {
+    "title": "On-Chain Mempool & Hashrate Features",
+    "category": "feature_engineering",
+    "status": "implemented",
+    "priority": 3,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/crypto/features/extractor.py",
+        "symbol": "CryptoFeatureExtractor",
+        "action": "extend",
+        "notes": "Mempool congestion and hashrate change signals as on-chain features"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-27T00:00:00+00:00",
+    "evaluated_at": "2026-02-27T00:00:00+00:00",
+    "implemented_at": "2026-02-27",
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "social-sentiment-wiring": {
+    "title": "Social Sentiment Wiring (Reddit/Twitter/Telegram aggregation)",
+    "category": "feature_engineering",
+    "status": "implemented",
+    "priority": 3,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/crypto/data/sentiment_fetcher.py",
+        "symbol": "CryptoSentimentFetcher",
+        "action": "extend",
+        "notes": "Expanded social sentiment wiring across Reddit, Twitter, Telegram sources"
+      },
+      {
+        "file": "src/sibyl/domains/crypto/features/extractor.py",
+        "symbol": "CryptoFeatureExtractor",
+        "action": "extend",
+        "notes": "Social sentiment aggregation features in extraction pipeline"
+      }
+    ],
+    "depends_on": [
+      "crypto-sentiment-pipeline"
+    ],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-27T00:00:00+00:00",
+    "evaluated_at": "2026-02-27T00:00:00+00:00",
+    "implemented_at": "2026-02-27",
+    "implemented_in_session": null,
+    "benchmark": null
+  },
   "variance-ratio-test": {
     "title": "Variance Ratio Test (Lo-MacKinlay 1988)",
     "category": "feature_engineering",

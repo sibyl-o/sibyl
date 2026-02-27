@@ -78,6 +78,8 @@ class OptionsFetcher:
             greeks = item.get("greeks") or {}
             delta = greeks.get("delta")
             gamma = greeks.get("gamma")
+            vega = greeks.get("vega")
+            theta = greeks.get("theta")
 
             summaries.append(
                 OptionSummary(
@@ -91,6 +93,8 @@ class OptionsFetcher:
                     underlying_price=float(item.get("underlying_price", 0)),
                     delta=float(delta) if delta is not None else None,
                     gamma=float(gamma) if gamma is not None else None,
+                    vega=float(vega) if vega is not None else None,
+                    theta=float(theta) if theta is not None else None,
                 ),
             )
 
@@ -266,3 +270,39 @@ class OptionsFetcher:
             else:
                 net -= approx_gamma * s.open_interest
         return net
+
+    @staticmethod
+    def _compute_net_vega(summaries: list[OptionSummary]) -> float:
+        """Compute net dealer vega exposure.
+
+        net_vega = sum(call_vega * call_OI - put_vega * put_OI)
+
+        Positive net vega means dealers benefit from IV increases;
+        negative means they're short vol and may hedge by selling.
+        Returns 0.0 if no vega data available.
+        """
+        net = 0.0
+        for s in summaries:
+            if s.vega is None:
+                continue
+            if s.option_type == "call":
+                net += s.vega * s.open_interest
+            else:
+                net -= s.vega * s.open_interest
+        return net
+
+    @staticmethod
+    def _compute_avg_theta_atm(summaries: list[OptionSummary]) -> float:
+        """Compute average theta for near-ATM options.
+
+        ATM defined as |log(underlying/strike)| < 0.05.
+        Returns NaN if no ATM options with theta data.
+        """
+        thetas: list[float] = []
+        for s in summaries:
+            if s.theta is None or s.underlying_price <= 0 or s.strike <= 0:
+                continue
+            moneyness = abs(math.log(s.underlying_price / s.strike))
+            if moneyness < 0.05:
+                thetas.append(s.theta)
+        return sum(thetas) / len(thetas) if thetas else float("nan")

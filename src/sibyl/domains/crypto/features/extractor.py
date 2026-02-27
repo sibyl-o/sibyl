@@ -1,6 +1,6 @@
 """Crypto feature extractor for ML model training.
 
-Computes ~120 features from OHLCV + supplementary data for a given point in time.
+Computes ~143 features from OHLCV + supplementary data for a given point in time.
 
 Feature groups:
     - Momentum (8): returns at 1h, 4h, 1d, 3d, 7d, 14d, 30d, 90d
@@ -119,6 +119,9 @@ class CryptoFeatureExtractor:
         exchange_flow_data: dict[str, pd.DataFrame] | None = None,
         news_sentiment: object | None = None,
         llm_signals: object | None = None,
+        defi_data: dict[str, pd.DataFrame] | None = None,
+        onchain_data: dict[str, pd.DataFrame] | None = None,
+        social_sentiment: object | None = None,
     ) -> dict[str, float]:
         """Extract features at a point in time.
 
@@ -230,6 +233,9 @@ class CryptoFeatureExtractor:
             self._options_gex_features(options_chain, current_price, as_of),
         )
 
+        # --- Options vega/theta features (2) ---
+        features.update(self._options_vega_theta_features(options_chain))
+
         # --- HMM regime features (3) ---
         if hmm_regime is not None:
             features.update({
@@ -283,6 +289,15 @@ class CryptoFeatureExtractor:
         # --- LLM signal features (7) ---
         features.update(self._llm_signal_features(llm_signals))
 
+        # --- DeFi liquidity features (4) ---
+        features.update(self._defi_features(defi_data, as_of))
+
+        # --- On-chain features (3) ---
+        features.update(self._onchain_features(onchain_data, as_of))
+
+        # --- Social sentiment features (3) ---
+        features.update(self._social_sentiment_features(social_sentiment))
+
         return features
 
     def feature_names(self) -> list[str]:
@@ -307,6 +322,7 @@ class CryptoFeatureExtractor:
             "vix", "vix_change_7d", "dxy", "yield_10y", "yield_curve",
             "yield_curve_spread", "fed_balance_sheet_change_4w",
             "m2_growth_rate", "hy_spread_change_4w",
+            "fed_funds_rate", "fed_funds_rate_change_60d",
             # VRP requires implied vol
             "vrp_regime", "vrp_zscore", "vrp_momentum",
             # Cross-asset requires the other asset's data
@@ -322,6 +338,8 @@ class CryptoFeatureExtractor:
             # Options/GEX requires Deribit options chain data
             "dealer_gamma_net", "gamma_flip_distance",
             "max_pain_distance", "total_options_oi",
+            # Options vega/theta require Deribit options chain data
+            "net_vega", "atm_theta_avg",
             # HMM regime requires pre-fitted HMMRegimeDetector
             "hmm_regime", "hmm_bull_prob", "hmm_bear_prob",
             # Vol surface requires options chain with per-strike IV
@@ -346,6 +364,14 @@ class CryptoFeatureExtractor:
             "llm_news_sentiment", "llm_news_confidence", "llm_event_count",
             "llm_regime_risk_on", "llm_regime_risk_off",
             "llm_regime_regulatory_fear", "llm_regime_neutral",
+            # DeFi liquidity requires DeFi Llama API data
+            "stablecoin_supply_change_7d", "stablecoin_supply_zscore_30d",
+            "eth_tvl_change_7d", "stablecoin_tvl_ratio",
+            # On-chain requires Blockchain.com API data (BTC only)
+            "hash_rate_change_30d", "mempool_size_zscore_7d", "tx_count_change_7d",
+            # Social sentiment requires CryptoCompare social API
+            "reddit_engagement_ratio", "social_volume_change_pct",
+            "social_sentiment_composite",
         }
         return [n for n in self.feature_names() if n not in supplementary]
 
@@ -380,6 +406,7 @@ class CryptoFeatureExtractor:
             "vix", "vix_change_7d", "dxy", "yield_10y", "yield_curve",
             "yield_curve_spread", "fed_balance_sheet_change_4w",
             "m2_growth_rate", "hy_spread_change_4w",
+            "fed_funds_rate", "fed_funds_rate_change_60d",
             # VRP (volatility risk premium)
             "vrp_regime", "vrp_zscore", "vrp_momentum",
             # Event calendar
@@ -400,6 +427,8 @@ class CryptoFeatureExtractor:
             # Options/GEX (Phase 2A)
             "dealer_gamma_net", "gamma_flip_distance",
             "max_pain_distance", "total_options_oi",
+            # Options vega/theta (dealer exposure)
+            "net_vega", "atm_theta_avg",
             # HMM Regime (Phase 2C)
             "hmm_regime", "hmm_bull_prob", "hmm_bear_prob",
             # Entropy (Phase 3C)
@@ -435,6 +464,14 @@ class CryptoFeatureExtractor:
             "llm_news_sentiment", "llm_news_confidence", "llm_event_count",
             "llm_regime_risk_on", "llm_regime_risk_off",
             "llm_regime_regulatory_fear", "llm_regime_neutral",
+            # DeFi liquidity (DeFi Llama stablecoin supply + TVL)
+            "stablecoin_supply_change_7d", "stablecoin_supply_zscore_30d",
+            "eth_tvl_change_7d", "stablecoin_tvl_ratio",
+            # On-chain (Blockchain.com — BTC only)
+            "hash_rate_change_30d", "mempool_size_zscore_7d", "tx_count_change_7d",
+            # Social sentiment (CryptoCompare social stats)
+            "reddit_engagement_ratio", "social_volume_change_pct",
+            "social_sentiment_composite",
         ]
         return {n: float("nan") for n in names}
 
@@ -766,6 +803,8 @@ class CryptoFeatureExtractor:
             "fed_balance_sheet_change_4w": float("nan"),
             "m2_growth_rate": float("nan"),
             "hy_spread_change_4w": float("nan"),
+            "fed_funds_rate": float("nan"),
+            "fed_funds_rate_change_60d": float("nan"),
         }
 
         if macro is None:
@@ -840,6 +879,14 @@ class CryptoFeatureExtractor:
         hy_change = _change("BAMLH0A0HYM2", 20)
         if hy_change is not None:
             features["hy_spread_change_4w"] = hy_change
+
+        # Fed funds effective rate (DFF) — monetary policy stance
+        dff = _latest("DFF")
+        if dff is not None:
+            features["fed_funds_rate"] = dff
+        dff_change = _change("DFF", 60)  # ~60 business days ≈ 3 months
+        if dff_change is not None:
+            features["fed_funds_rate_change_60d"] = dff_change
 
         return features
 
@@ -1425,6 +1472,39 @@ class CryptoFeatureExtractor:
             oi_val = float(total_oi)
             if oi_val > 0:
                 features["total_options_oi"] = math.log(oi_val)
+
+        return features
+
+    @staticmethod
+    def _options_vega_theta_features(
+        options_chain: pd.DataFrame | None,
+    ) -> dict[str, float]:
+        """Vega/theta features from Deribit options chain.
+
+        Features (2):
+            net_vega: Aggregate dealer vega exposure (vol sensitivity).
+            atm_theta_avg: Average ATM theta (time decay pressure).
+
+        Both require the ``net_vega`` and ``atm_theta_avg`` columns in
+        the options_chain DataFrame, computed by ``OptionsFetcher``.
+        Returns NaN when data is unavailable.
+        """
+        nan = float("nan")
+        features: dict[str, float] = {
+            "net_vega": nan,
+            "atm_theta_avg": nan,
+        }
+
+        if options_chain is None or options_chain.empty:
+            return features
+
+        latest = options_chain.iloc[-1]
+        nv = latest.get("net_vega")
+        if nv is not None and not (isinstance(nv, float) and math.isnan(nv)):
+            features["net_vega"] = float(nv)
+        at = latest.get("atm_theta_avg")
+        if at is not None and not (isinstance(at, float) and math.isnan(at)):
+            features["atm_theta_avg"] = float(at)
 
         return features
 
@@ -2032,4 +2112,170 @@ class CryptoFeatureExtractor:
                 llm_signals, "regime_regulatory_fear", nan,
             ),
             "llm_regime_neutral": getattr(llm_signals, "regime_neutral", nan),
+        }
+
+    def _defi_features(
+        self,
+        defi_data: dict[str, pd.DataFrame] | None,
+        as_of: datetime,
+    ) -> dict[str, float]:
+        """DeFi liquidity features from DeFi Llama data.
+
+        Features (4):
+            stablecoin_supply_change_7d: 7d pct change in USDT+USDC supply.
+            stablecoin_supply_zscore_30d: 30d z-score of stablecoin supply.
+            eth_tvl_change_7d: 7d pct change in Ethereum TVL.
+            stablecoin_tvl_ratio: supply / TVL (liquidity depth).
+        """
+        nan = float("nan")
+        features: dict[str, float] = {
+            "stablecoin_supply_change_7d": nan,
+            "stablecoin_supply_zscore_30d": nan,
+            "eth_tvl_change_7d": nan,
+            "stablecoin_tvl_ratio": nan,
+        }
+
+        if not defi_data:
+            return features
+
+        b7 = self._bars(7)
+        b30 = self._bars(30)
+
+        # Stablecoin supply features
+        supply_df = defi_data.get("stablecoin_supply")
+        if supply_df is not None and not supply_df.empty:
+            as_of_ts = _ensure_ts(as_of, supply_df["timestamp"])
+            s = supply_df[supply_df["timestamp"] <= as_of_ts]
+            col = "total_supply_usd"
+            if not s.empty and col in s.columns:
+                vals = s[col].values
+                if len(vals) > b7 and vals[-b7 - 1] > 0:
+                    features["stablecoin_supply_change_7d"] = (
+                        (vals[-1] - vals[-b7 - 1]) / vals[-b7 - 1]
+                    )
+                if len(vals) > b30:
+                    window = vals[-b30:]
+                    std = float(np.std(window))
+                    if std > 1e-10:
+                        features["stablecoin_supply_zscore_30d"] = (
+                            (float(vals[-1]) - float(np.mean(window))) / std
+                        )
+
+        # TVL features
+        tvl_df = defi_data.get("tvl")
+        latest_supply = nan
+        latest_tvl = nan
+        if tvl_df is not None and not tvl_df.empty:
+            as_of_ts = _ensure_ts(as_of, tvl_df["timestamp"])
+            t = tvl_df[tvl_df["timestamp"] <= as_of_ts]
+            col = "tvl_usd"
+            if not t.empty and col in t.columns:
+                vals = t[col].values
+                latest_tvl = float(vals[-1])
+                if len(vals) > b7 and vals[-b7 - 1] > 0:
+                    features["eth_tvl_change_7d"] = (
+                        (vals[-1] - vals[-b7 - 1]) / vals[-b7 - 1]
+                    )
+
+        # Ratio: supply / TVL
+        if supply_df is not None and not supply_df.empty:
+            as_of_ts = _ensure_ts(as_of, supply_df["timestamp"])
+            s = supply_df[supply_df["timestamp"] <= as_of_ts]
+            if not s.empty and "total_supply_usd" in s.columns:
+                latest_supply = float(s["total_supply_usd"].iloc[-1])
+        if not math.isnan(latest_supply) and not math.isnan(latest_tvl) and latest_tvl > 0:
+            features["stablecoin_tvl_ratio"] = latest_supply / latest_tvl
+
+        return features
+
+    def _onchain_features(
+        self,
+        onchain_data: dict[str, pd.DataFrame] | None,
+        as_of: datetime,
+    ) -> dict[str, float]:
+        """On-chain features from Blockchain.com (BTC only).
+
+        Features (3):
+            hash_rate_change_30d: 30d pct change in network hash rate.
+            mempool_size_zscore_7d: 7d z-score of mempool size (congestion).
+            tx_count_change_7d: 7d pct change in confirmed transactions.
+        """
+        nan = float("nan")
+        features: dict[str, float] = {
+            "hash_rate_change_30d": nan,
+            "mempool_size_zscore_7d": nan,
+            "tx_count_change_7d": nan,
+        }
+
+        if not onchain_data:
+            return features
+
+        b7 = self._bars(7)
+        b30 = self._bars(30)
+
+        def _pct_change(df: pd.DataFrame, lookback: int) -> float:
+            as_of_ts = _ensure_ts(as_of, df["timestamp"])
+            filtered = df[df["timestamp"] <= as_of_ts]
+            if len(filtered) <= lookback or float(filtered["value"].iloc[-lookback - 1]) == 0:
+                return nan
+            cur = float(filtered["value"].iloc[-1])
+            prev = float(filtered["value"].iloc[-lookback - 1])
+            return (cur - prev) / prev
+
+        def _zscore(df: pd.DataFrame, window: int) -> float:
+            as_of_ts = _ensure_ts(as_of, df["timestamp"])
+            filtered = df[df["timestamp"] <= as_of_ts]
+            if len(filtered) <= window:
+                return nan
+            vals = filtered["value"].values[-window:]
+            std = float(np.std(vals))
+            if std < 1e-10:
+                return nan
+            return (float(vals[-1]) - float(np.mean(vals))) / std
+
+        hr_df = onchain_data.get("hash-rate")
+        if hr_df is not None and not hr_df.empty:
+            features["hash_rate_change_30d"] = _pct_change(hr_df, b30)
+
+        mp_df = onchain_data.get("mempool-size")
+        if mp_df is not None and not mp_df.empty:
+            features["mempool_size_zscore_7d"] = _zscore(mp_df, b7)
+
+        tx_df = onchain_data.get("n-transactions")
+        if tx_df is not None and not tx_df.empty:
+            features["tx_count_change_7d"] = _pct_change(tx_df, b7)
+
+        return features
+
+    @staticmethod
+    def _social_sentiment_features(
+        social_sentiment: object | None,
+    ) -> dict[str, float]:
+        """Social sentiment features from CryptoCompare social API.
+
+        Features (3):
+            reddit_engagement_ratio: active_users / subscribers (spike = contrarian).
+            social_volume_change_pct: 24h social volume change.
+            social_sentiment_composite: overall sentiment [-1, 1].
+        """
+        nan = float("nan")
+        if social_sentiment is None:
+            return {
+                "reddit_engagement_ratio": nan,
+                "social_volume_change_pct": nan,
+                "social_sentiment_composite": nan,
+            }
+
+        subscribers = getattr(social_sentiment, "reddit_subscribers", 0)
+        active = getattr(social_sentiment, "reddit_active_users", 0)
+        engagement = float(active) / float(subscribers) if subscribers > 0 else nan
+
+        return {
+            "reddit_engagement_ratio": engagement,
+            "social_volume_change_pct": getattr(
+                social_sentiment, "social_volume_change_pct", nan,
+            ),
+            "social_sentiment_composite": getattr(
+                social_sentiment, "overall_sentiment", nan,
+            ),
         }

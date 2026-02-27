@@ -41,6 +41,45 @@
     "benchmark": null,
     "session": "F1 (Probability mean-reversion strategy)"
   },
+  "favorite-longshot-bias": {
+    "title": "Favorite-Longshot Bias Exploitation",
+    "category": "strategy",
+    "status": "implemented",
+    "priority": 3,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Explaining the Favorite-Long Shot Bias: Is It Risk-Love or Misperceptions?",
+        "authors": "Snowberg, E. & Wolfers, J.",
+        "year": "2010",
+        "url": "https://doi.org/10.1086/648584"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/trading/longshot_fader.py",
+        "symbol": "LongshotFaderStrategy",
+        "action": "extend",
+        "notes": "Exploit systematic overpricing of low-probability contracts and underpricing of favorites in prediction markets"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "nfl",
+      "mlb",
+      "nhl"
+    ],
+    "notes_file": "research/papers/favorite-longshot-bias.md",
+    "proposed_at": "2026-02-27T00:00:00+00:00",
+    "evaluated_at": "2026-02-27T00:00:00+00:00",
+    "implemented_at": "2026-02-27",
+    "implemented_in_session": null,
+    "benchmark": null
+  },
   "regime-execution-tactics": {
     "title": "Regime Execution Tactics",
     "category": "strategy",

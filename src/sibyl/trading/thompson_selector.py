@@ -30,6 +30,7 @@ class StrategyArm:
     beta: float = 1.0  # Prior failures + 1
     total_trades: int = 0
     total_wins: int = 0
+    gamma: float = 1.0  # Discount factor (1.0 = no decay, <1.0 = geometric)
 
     @property
     def win_rate(self) -> float:
@@ -48,13 +49,16 @@ class StrategyArm:
         return float(gen.beta(self.alpha, self.beta))
 
     def update(self, reward: bool) -> None:
-        """Update posterior with binary outcome."""
+        """Update posterior with binary outcome.
+
+        When gamma < 1.0, applies geometric discount before adding the new
+        observation — recent performance is weighted more heavily.
+        """
         self.total_trades += 1
+        self.alpha = self.gamma * self.alpha + (1.0 if reward else 0.0)
+        self.beta = self.gamma * self.beta + (0.0 if reward else 1.0)
         if reward:
-            self.alpha += 1.0
             self.total_wins += 1
-        else:
-            self.beta += 1.0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -63,6 +67,7 @@ class StrategyArm:
             "beta": self.beta,
             "total_trades": self.total_trades,
             "total_wins": self.total_wins,
+            "gamma": self.gamma,
         }
 
     @classmethod
@@ -73,6 +78,7 @@ class StrategyArm:
             beta=float(d["beta"]),
             total_trades=int(d.get("total_trades", 0)),
             total_wins=int(d.get("total_wins", 0)),
+            gamma=float(d.get("gamma", 1.0)),
         )
 
 
@@ -103,9 +109,11 @@ class ThompsonStrategySelector:
         strategy_names: list[str] | None = None,
         arms: list[StrategyArm] | None = None,
         seed: int | None = None,
+        gamma: float = 1.0,
     ) -> None:
         self._rng = np.random.default_rng(seed)
         self._arms: dict[str, StrategyArm] = {}
+        self._gamma = gamma
         # Maps contract_id -> strategy name for settlement attribution.
         self._contract_strategy: dict[str, str] = {}
 
@@ -114,7 +122,7 @@ class ThompsonStrategySelector:
                 self._arms[arm.name] = arm
         elif strategy_names is not None:
             for name in strategy_names:
-                self._arms[name] = StrategyArm(name=name)
+                self._arms[name] = StrategyArm(name=name, gamma=gamma)
 
     @property
     def arms(self) -> dict[str, StrategyArm]:
@@ -194,7 +202,7 @@ class ThompsonStrategySelector:
 
     def add_strategy(self, name: str, alpha: float = 1.0, beta: float = 1.0) -> None:
         """Register a new strategy arm (or reset an existing one)."""
-        self._arms[name] = StrategyArm(name=name, alpha=alpha, beta=beta)
+        self._arms[name] = StrategyArm(name=name, alpha=alpha, beta=beta, gamma=self._gamma)
 
     def summary(self) -> list[dict[str, Any]]:
         """Return summary stats for all arms, sorted by win rate descending."""

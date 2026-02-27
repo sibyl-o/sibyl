@@ -1242,6 +1242,15 @@ class CryptoModelTrainer:
         # Fear & Greed data — asset-independent, load once (opt-in)
         fear_greed_df = self._store.load_fear_greed() if include_fear_greed else pd.DataFrame()
 
+        # DeFi liquidity data — asset-independent, load once
+        defi_data: dict[str, pd.DataFrame] = {}
+        stablecoin_df = self._store.load_stablecoin_supply()
+        if not stablecoin_df.empty:
+            defi_data["stablecoin_supply"] = stablecoin_df
+        tvl_df = self._store.load_tvl()
+        if not tvl_df.empty:
+            defi_data["tvl"] = tvl_df
+
         # Pre-load all asset prices for cross-asset features
         all_prices: dict[str, pd.DataFrame] = {}
         for asset in assets:
@@ -1269,6 +1278,15 @@ class CryptoModelTrainer:
             oi_df = self._store.load_open_interest(asset)
             iv_df = self._store.load_iv(asset)
 
+            # On-chain data (BTC only — Blockchain.com API is Bitcoin-specific)
+            onchain_data: dict[str, pd.DataFrame] | None = None
+            if asset == "BTC":
+                onchain_data = {}
+                for metric in ["hash-rate", "mempool-size", "n-transactions"]:
+                    odf = self._store.load_onchain(metric)
+                    if not odf.empty:
+                        onchain_data[metric] = odf
+
             start_idx = 90
 
             if query_engine is not None:
@@ -1278,6 +1296,7 @@ class CryptoModelTrainer:
                     start_idx, macro_data, fear_greed_df,
                     cross_asset_df, funding_df, oi_df, iv_df,
                     progress_cb, include_fear_greed,
+                    defi_data=defi_data, onchain_data=onchain_data,
                 ))
             else:
                 # Pandas fallback: nested Python loops
@@ -1286,6 +1305,7 @@ class CryptoModelTrainer:
                     start_idx, macro_data, fear_greed_df,
                     cross_asset_df, funding_df, oi_df, iv_df,
                     progress_cb, include_fear_greed,
+                    defi_data=defi_data, onchain_data=onchain_data,
                 ))
 
         if not all_rows:
@@ -1318,6 +1338,9 @@ class CryptoModelTrainer:
         iv_df: pd.DataFrame,
         progress_cb: Any,
         include_fear_greed: bool,
+        *,
+        defi_data: dict[str, pd.DataFrame] | None = None,
+        onchain_data: dict[str, pd.DataFrame] | None = None,
     ) -> list[dict[str, Any]]:
         """Fast label generation via DuckDB LEAD(), then feature extraction."""
         from sibyl.domains.base import ContractMetadata
@@ -1405,6 +1428,8 @@ class CryptoModelTrainer:
                     macro=macro_slice,
                     cross_asset_prices=cross_slice,
                     fear_greed=fear_greed_slice,
+                    defi_data=defi_data,
+                    onchain_data=onchain_data,
                 )
                 row: dict[str, Any] = {**features}
                 row["label"] = label
@@ -1439,6 +1464,9 @@ class CryptoModelTrainer:
         iv_df: pd.DataFrame,
         progress_cb: Any,
         include_fear_greed: bool,
+        *,
+        defi_data: dict[str, pd.DataFrame] | None = None,
+        onchain_data: dict[str, pd.DataFrame] | None = None,
     ) -> list[dict[str, Any]]:
         """Original pandas-based label generation (fallback when no DuckDB)."""
         from sibyl.domains.base import ContractMetadata
@@ -1528,6 +1556,8 @@ class CryptoModelTrainer:
                         macro=macro_slice,
                         cross_asset_prices=cross_slice,
                         fear_greed=fear_greed_slice,
+                        defi_data=defi_data,
+                        onchain_data=onchain_data,
                     )
                     row: dict[str, Any] = {**features}
                     row["label"] = label
