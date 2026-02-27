@@ -712,6 +712,7 @@ def create_risk_manager(
     autoencoder_detector: Any | None = None,
     autoencoder_feature_names: list[str] | None = None,
     registry: DomainRegistry | None = None,
+    online_selector: Any | None = None,
 ) -> tuple[RiskManager, Any]:
     """Create a risk manager from config.
 
@@ -789,6 +790,7 @@ def create_risk_manager(
         cvar_gate=cvar_gate,
         vpin_estimator=vpin_estimator,
         group_resolver=group_resolver,
+        online_selector=online_selector,
     )
     return rm, vpin_estimator
 
@@ -1079,12 +1081,34 @@ def create_live_trader(
             config.risk.drawdown_kelly_min_scale,
         )
 
+    # Online feature selection (informational only -- subscribes to settlement bus)
+    online_selector = None
+    online_feature_selection_enabled = False
+    for dname in domain_names:
+        dcfg = config.domains.get(dname)
+        if dcfg and dcfg.extra.get("online_feature_selection", False):
+            online_feature_selection_enabled = True
+            break
+    if online_feature_selection_enabled:
+        try:
+            from sibyl.learning.online_feature_selection import (
+                OnlineFeatureSelector,
+                OnlineFeatureSelectorConfig,
+            )
+
+            online_selector = OnlineFeatureSelector(OnlineFeatureSelectorConfig())
+            settlement_bus.subscribe(online_selector)
+            logger.info("Online feature selector subscribed to settlement bus")
+        except Exception:
+            logger.warning("Failed to create online feature selector", exc_info=True)
+
     # Risk
     risk_mgr, vpin_estimator = create_risk_manager(
         config, feature_groups, drift_gate=drift_gate, cvar_gate=cvar_gate,
         pca_detector=pca_detector, pca_feature_names=pca_feature_names,
         autoencoder_detector=ae_detector, autoencoder_feature_names=ae_feature_names,
         registry=registry,
+        online_selector=online_selector,
     )
 
     # Execution — wire appropriate CostModel per exchange
@@ -1500,7 +1524,31 @@ def create_arb_trader(
         poly_client,
         config=ExecutorConfig(cost_model=POLYMARKET_COSTS),
     )
-    dual_executor = DualExchangeExecutor(kalshi_executor, poly_executor)
+    # Use SmartOrderRouter if smart routing is enabled
+    if config.smart_router.enabled:
+        from sibyl.execution.smart_router import SmartOrderRouter
+        from sibyl.execution.smart_router import SmartRouterConfig as _SmartCfg
+        from sibyl.execution.trade_executor import KALSHI_DYNAMIC_COSTS, POLYMARKET_DYNAMIC_COSTS
+
+        smart_cfg = _SmartCfg(
+            use_smart_routing=True,
+            min_price_advantage_cents=config.smart_router.min_price_advantage_cents,
+            cache_ttl_seconds=config.smart_router.cache_ttl_seconds,
+            use_price_discovery_tiebreak=config.smart_router.use_price_discovery_tiebreak,
+            min_is_advantage=config.smart_router.min_is_advantage,
+            use_latency_adjustment=config.smart_router.use_latency_adjustment,
+        )
+        dual_executor = SmartOrderRouter(
+            kalshi_executor,
+            poly_executor,
+            smart_cfg,
+            cost_model_kalshi=KALSHI_DYNAMIC_COSTS,
+            cost_model_poly=POLYMARKET_DYNAMIC_COSTS,
+        )
+        logger.info("Smart order routing enabled (min_advantage=%d cents)",
+                     config.smart_router.min_price_advantage_cents)
+    else:
+        dual_executor = DualExchangeExecutor(kalshi_executor, poly_executor)
 
     # Create scanners
     from typing import cast

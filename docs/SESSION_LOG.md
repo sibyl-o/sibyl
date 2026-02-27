@@ -2,10 +2,10 @@
 
 > Extracted from CLAUDE.md. Full implementation history by session.
 
-## Summary Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D9 + E1-E5 + F1-F4 + G1-G10 + H1-H8 + I1-I4 + J1-J2 + K1 + L1-L3 + M1 + N1-N2 + Phase 8 DL + Bugfix)
+## Summary Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D9 + E1-E5 + F1-F4 + G1-G10 + H1-H8 + I1-I4 + J1-J2 + K1 + L1-L3 + M1 + N1-N2 + Phase 8 DL + O1)
 
-- 293 source files (283 Python + 7 R + 3 SQL) + 26 deploy files, ~83K LOC src, ~90K LOC tests
-- 6174 unit tests + 50 integration tests (all passing, 50 deselected)
+- 297 source files (287 Python + 7 R + 3 SQL) + 26 deploy files, ~83K LOC src, ~90K LOC tests
+- 6377 unit tests + 50 integration tests (all passing, 50 deselected)
 - Integration tests excluded by default (`addopts`), opt-in via `uv run pytest -m integration`
 - ruff src/ tests/: 0 errors
 - 6 domains: NFL (19 DB tables + 1 view, XGBoost + 5-seed ensemble), Crypto (BS baseline + XGBoost + diverse ensemble (XGB+LGB+CB) + beta calibration + DirichletStacker + MetaLabeler + options-implied 3rd expert, parquet store, EWMA correlation tracker), Economics (rule-based, FRED), MLB (6 DB tables, XGBoost win/spread/total + beta calibration, ~80 features), NHL (5 DB tables, XGBoost win/puck_line/total + beta calibration, ~80+ features, 7 sub-extractors), Weather (bias-corrected GFS, normal CDF, Open-Meteo + NWS APIs)
@@ -15,7 +15,7 @@
 - Observability: signal metadata (JSONL), settlement-outcome pairing, calibration analysis (ECE), per-asset/daily P&L
 - Online learning wired: SettlementBus → PerModelTracker + refit triggers + CalibrationDriftDetector → DriftGate in RiskManager; PCA drift in FeatureHealthChecker; Venn-ABERS prediction intervals in all 4 XGBoost domain models; DirichletStacker for crypto ML+BS combination
 - Integrations: MLflow experiment tracking, DuckDB query engine, Prefect workflow orchestration (all optional)
-- Research registry: 144 ML enhancement items tracked (102 implemented, 41 proposed, 1 superseded) across 16 categories, `sibyl research` CLI
+- Research registry: 144 ML enhancement items tracked (107 implemented, 36 proposed, 1 superseded) across 16 categories, `sibyl research` CLI
 
 ## Per-Session Changelog
 
@@ -135,6 +135,9 @@
 - N1: 4 research items cherry-picked for maximum paper trading ROI impact. RegimeExecutionTactics (multiplier-based regime-conditional min_edge and Kelly caps, bull/neutral/bear via HMM regime index, frozen config with validation). BulkVolumeClassifier + VPIN v2 (probabilistic buy/sell classification via Φ(ΔP/σ) using math.erfc, Welford-style rolling vol, BVC mode as classification="bvc" parameter on VPINEstimator, backwards-compatible). FillProbabilityModel (pure-numpy logistic regression, 5 features: spread/depth/vol/size/horizon, z-score normalization, L2 regularization, JSON persistence, standalone). RealizedMeasuresExtractor (5 features: realized_vol, realized_kernel via Parzen flat-top, bipower_var, jump_ratio, jump_detected via Z-test at 99%, wired into CryptoFeatureExtractor 113→118). Registry 93→97 implemented. (+100 tests, 3 new source files, 3 new test files, 8 test files updated for feature count)
 
 - N2: Crypto v10 retrained with 118 features (Phase 1-6), 32 survive Boruta-SHAP, 0.883 AUC (+0.0045 vs v9), 76.97% acc, PBO 0.867. Decision gate: AUC improvement < 0.01 → Phase 8 (Deep Learning) approved. New surviving features from M1: amihud_illiquidity_20d, roll_spread_60d, month_cos. Aggressive pruning (118→32) suggests feature redundancy; core alpha remains in returns/volatility/market structure/macro.
+
+### O-Series: Alpha + Capital Protection + Execution
+- O1: 7 research items across 3 sub-phases — new alpha (FOMC + news sentiment), capital protection (flash crash + online feature selection), execution cost reduction (queue position + adverse selection MM + smart order routing). FOMCMinutesAnalyzer (keyword hawkish/dovish scoring of local FOMC text files, 2 features: fomc_hawkish_score + fomc_surprise_delta). NewsSentimentAnalyzer (CryptoCompare News API headline keyword scoring, 2 features: news_sentiment_score + news_sentiment_volume, crypto 118→122 features). FlashCrashDetector (composite CUSUM+VPIN+spread, 3-signal detector with OK/WARNING/CRITICAL levels, wired as KillSwitch trigger, opt-in via enforce_flash_crash). OnlineFeatureSelector (ADWIN per-feature importance drift, SettlementBus subscriber, informational-only feature retirement). QueuePositionModel (book depth queue estimation, FillProbabilityModel 5→6 features with backwards compat, TradeExecutor sweep integration). AdverseSelectionAnalyzer completed from stub (DuckDB multi-horizon 5m/15m/60m analysis), MarketMaker extended with adverse selection premium + PIN pause. SmartOrderRouter(DualExchangeExecutor) (price-comparison cross-exchange routing, TTL-cached orderbooks, PriceDiscoveryShare tiebreak). Registry 100→107 implemented. (+325 tests, 9 new source files, 7 new test files, 12 modified)
 
 ## Implementation Detail Notes
 

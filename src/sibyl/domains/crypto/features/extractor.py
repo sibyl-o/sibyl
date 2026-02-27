@@ -1,6 +1,6 @@
 """Crypto feature extractor for ML model training.
 
-Computes ~118 features from OHLCV + supplementary data for a given point in time.
+Computes ~120 features from OHLCV + supplementary data for a given point in time.
 
 Feature groups:
     - Momentum (8): returns at 1h, 4h, 1d, 3d, 7d, 14d, 30d, 90d
@@ -92,6 +92,10 @@ class CryptoFeatureExtractor:
 
         self._realized_extractor = RealizedMeasuresExtractor(interval=interval)
 
+        from sibyl.domains.shared.fomc_analysis import FOMCMinutesAnalyzer
+
+        self._fomc_analyzer = FOMCMinutesAnalyzer()
+
     def _bars(self, days: float) -> int:
         """Convert a day-count lookback to bar-count for the configured interval."""
         return max(1, int(days * self._bpd))
@@ -113,6 +117,7 @@ class CryptoFeatureExtractor:
         hmm_regime: dict[str, float] | None = None,
         coinmetrics_data: dict[str, pd.DataFrame] | None = None,
         exchange_flow_data: dict[str, pd.DataFrame] | None = None,
+        news_sentiment: object | None = None,
     ) -> dict[str, float]:
         """Extract features at a point in time.
 
@@ -137,6 +142,8 @@ class CryptoFeatureExtractor:
             exchange_flow_data: Optional dict of metric → DataFrame with columns: timestamp, value.
                 From CryptoQuant: exchange_reserve, exchange_inflow, exchange_outflow,
                 exchange_netflow, miner_outflow.
+            news_sentiment: Optional ``NewsSentimentSnapshot`` from ``NewsSentimentAnalyzer``.
+                Pre-fetched in the trading pipeline.  Pass ``None`` to get NaN defaults.
 
         Returns:
             Dict of feature_name → value. Missing features are NaN.
@@ -266,6 +273,12 @@ class CryptoFeatureExtractor:
         # --- Seasonality features (6) ---
         features.update(self._seasonality_features(close, as_of))
 
+        # --- FOMC sentiment features (2) ---
+        features.update(self._fomc_sentiment_features(as_of))
+
+        # --- News sentiment features (2) ---
+        features.update(self._news_sentiment_features(news_sentiment))
+
         return features
 
     def feature_names(self) -> list[str]:
@@ -321,6 +334,10 @@ class CryptoFeatureExtractor:
             "exchange_reserve_change_pct", "exchange_netflow_ratio",
             "exchange_inflow_zscore_7d", "miner_outflow_zscore_7d",
             "exchange_whale_ratio",
+            # FOMC sentiment requires local text files
+            "fomc_hawkish_score", "fomc_surprise_delta",
+            # News sentiment requires CryptoCompare News API
+            "news_sentiment_score", "news_sentiment_volume",
         }
         return [n for n in self.feature_names() if n not in supplementary]
 
@@ -402,6 +419,10 @@ class CryptoFeatureExtractor:
             # Seasonality (Ante 2021, Bitcoin inefficiency)
             "hour_cos", "dow_cos", "month_cos",
             "hour_return_zscore", "dow_return_zscore", "month_return_zscore",
+            # FOMC sentiment (from meeting minutes text analysis)
+            "fomc_hawkish_score", "fomc_surprise_delta",
+            # News sentiment (CryptoCompare News API headline scoring)
+            "news_sentiment_score", "news_sentiment_volume",
         ]
         return {n: float("nan") for n in names}
 
@@ -1916,3 +1937,51 @@ class CryptoFeatureExtractor:
             features["month_return_zscore"] = (current_ret - mean_all) / std_all
 
         return features
+
+    def _fomc_sentiment_features(self, as_of: datetime) -> dict[str, float]:
+        """FOMC meeting minutes sentiment features.
+
+        Scores local text files of FOMC minutes for hawkish/dovish tone.
+        Both features are NaN when no text files are available — XGBoost
+        handles NaN natively.
+
+        Features (2):
+            fomc_hawkish_score: Net sentiment [-1, 1] from latest meeting.
+            fomc_surprise_delta: Change in sentiment from prior meeting.
+        """
+        try:
+            return self._fomc_analyzer.get_features(as_of)
+        except Exception:
+            return {
+                "fomc_hawkish_score": float("nan"),
+                "fomc_surprise_delta": float("nan"),
+            }
+
+    @staticmethod
+    def _news_sentiment_features(
+        news_sentiment: object | None,
+    ) -> dict[str, float]:
+        """News headline sentiment features.
+
+        Extracts 2 features from a pre-fetched ``NewsSentimentSnapshot``.
+        Returns NaN defaults when the snapshot is ``None`` — XGBoost handles
+        NaN natively.
+
+        Features (2):
+            news_sentiment_score: Mean headline score [-1, 1].
+            news_sentiment_volume: Normalized article count [0, 1].
+        """
+        nan = float("nan")
+        if news_sentiment is None:
+            return {
+                "news_sentiment_score": nan,
+                "news_sentiment_volume": nan,
+            }
+        return {
+            "news_sentiment_score": getattr(
+                news_sentiment, "news_sentiment_score", nan,
+            ),
+            "news_sentiment_volume": getattr(
+                news_sentiment, "news_sentiment_volume", nan,
+            ),
+        }

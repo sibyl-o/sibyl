@@ -48,6 +48,7 @@ from sibyl.config.schema import (
     PPOTunerConfig,
     RiskConfig,
     SibylConfig,
+    SmartRouterConfig,
     StatArbStrategyConfig,
     StrategyConfigs,
     TraderConfig,
@@ -211,6 +212,7 @@ def _build_config(raw: dict[str, Any]) -> SibylConfig:
     trader = _build_dataclass(TraderConfig, raw.get("trader", {}))
     monitor = _build_dataclass(MonitorConfig, raw.get("monitor", {}))
     ppo_tuner = _build_dataclass(PPOTunerConfig, raw.get("ppo_tuner", {}))
+    smart_router = _build_dataclass(SmartRouterConfig, raw.get("smart_router", {}))
 
     # Strategies
     strat_raw = raw.get("strategy", {})
@@ -250,6 +252,7 @@ def _build_config(raw: dict[str, Any]) -> SibylConfig:
         trader=trader,
         monitor=monitor,
         ppo_tuner=ppo_tuner,
+        smart_router=smart_router,
         paper_mode=raw.get("paper_mode", True),
     )
 

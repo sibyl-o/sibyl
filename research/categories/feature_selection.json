@@ -88,7 +88,7 @@
   "online-feature-selection": {
     "title": "Online Streaming Feature Selection with Drift Awareness",
     "category": "feature_selection",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 5,
     "effort": "medium",
     "ev_impact": "significant",
@@ -110,8 +110,8 @@
     "notes_file": null,
     "proposed_at": "2026-02-25T00:00:00+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-02-26T23:08:07.769895+00:00",
+    "implemented_in_session": "O1",
     "benchmark": null
   },
   "rfe-stability-selection": {

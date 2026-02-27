@@ -120,6 +120,7 @@ class LiveTrader:
 
         self._settlement_bus = settlement_bus
         self._vpin_estimator = vpin_estimator
+        self._flash_crash_detector: Any = None  # Optional FlashCrashDetector
 
         # Signal registry: maps contract_id → prediction data for settlement pairing
         self._signal_registry: dict[str, dict] = signal_registry or {}
@@ -320,6 +321,14 @@ class LiveTrader:
                     self._price_history.record(
                         contract_id, md.last_price_cents, md.volume_24h,
                     )
+                # Feed flash crash detector with mid price and spread
+                if self._flash_crash_detector is not None:
+                    self._flash_crash_detector.update_price(md.last_price_cents)
+                    bid = ob.best_bid_cents if ob is not None else None
+                    ask = ob.best_ask_cents if ob is not None else None
+                    if bid is not None and ask is not None:
+                        spread = ask - bid
+                        self._flash_crash_detector.update_spread(float(spread))
                 self._risk_manager.record_api_success()
                 await self._handle_market_data(contract_id, md, ob)
             except MarketError:

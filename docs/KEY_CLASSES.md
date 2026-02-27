@@ -30,6 +30,10 @@
 - `CostModel` — configurable slippage + exchange fees (per-side cost, round-trip cost, price adjustment), preset `KALSHI_COSTS` and `POLYMARKET_COSTS`
 - `DynamicCostModel(CostModel)` — order-book-aware slippage: half_spread + linear market impact, preset `KALSHI_DYNAMIC_COSTS` and `POLYMARKET_DYNAMIC_COSTS`
 - `DualExchangeExecutor` — thin wrapper routing signals to Kalshi or Polymarket TradeExecutor by `metadata["target_exchange"]`, shared fill callback
+- `SmartOrderRouter(DualExchangeExecutor)` — price-comparison cross-exchange routing: fetches orderbooks concurrently, computes effective price via DynamicCostModel slippage, routes to lower cost exchange, PriceDiscoveryShare tiebreak, TTL-cached orderbooks (5s default), RoutingDecision dataclass for logging, falls back to super()._route() on failure
+- `SmartRouterConfig` — use_smart_routing=True, min_price_advantage_cents=1, cache_ttl_seconds=5.0, use_price_discovery_tiebreak=True, min_is_advantage=0.05
+- `QueuePositionModel` — order book queue depth estimation: depth_ahead (sum of depth at better prices), depth_ratio, fill_probability (from FillProbabilityModel), estimated_wait_seconds, should_requote() when poor position + long wait, record_fill/record_no_fill for fill rate tracking
+- `QueuePositionConfig` — max_wait_before_requote=120, min_depth_ratio_for_requote=5.0, min_fill_rate=0.01
 - `ArbOrchestrator` — async scan→execute→monitor loop: parallel scanner, registry update, strategy evaluation, risk-gated submission
 - `ArbOrchestratorConfig` — scan_interval_seconds, enable_unwind
 - `PaperPriceFeed` — BS-derived contract price updates for paper trading
@@ -63,6 +67,8 @@
 - `EloRatings` — NFL power ratings with HFA, regression, offseason adjustments
 - `NHLEloRatings` — NHL Elo (K=8, HFA=30, OT/SO partial credit 0.4)
 - `MLBEloRatings` — MLB Elo (K=4, HFA=24, no ties)
+- `FOMCMinutesAnalyzer` — keyword hawkish/dovish scoring of local FOMC text files: pre-compiled regex patterns, whole-word case-insensitive matching, net_sentiment = (hawkish-dovish)/total in [-1,1], sentiment_delta from prior meeting, 2 features (fomc_hawkish_score, fomc_surprise_delta)
+- `FOMCMinutesConfig` — text_dir, hawkish_terms (22 default), dovish_terms (22 default)
 - `Glicko2System` — sport-agnostic Glicko-2 ratings (mu/phi/sigma, volatility via Glickman Algorithm 5.1)
 - `Glicko2Rating` — dataclass: mu (rating), phi (deviation), sigma (volatility), elo/rd properties
 - `SeasonSimulator` — Monte Carlo season simulation (playoffs, win totals, SB probabilities)
@@ -116,6 +122,8 @@
 - `RegimeConformalConfig` — regime_alphas={0: 0.15, 1: 0.10, 2: 0.05}, regime_gammas, global_alpha=0.10, min_samples_per_regime=20
 - `HMMRegimeDetector` — 3-state Gaussian HMM for market regime detection
 - `CorrelationRegimeDetector` — 3-state GaussianHMM on mean absolute pairwise correlation: states low-corr (0), normal (1), high-corr (2), wired into CryptoPredictionModel.predict_full(), optional hmmlearn dependency
+- `OnlineFeatureSelector` — ADWIN per-feature importance drift detection: SettlementBus subscriber protocol, per-feature river.drift.ADWIN streams, retirement criteria (drift + low importance + cooldown), informational only (logs, doesn't auto-apply), save/load JSON persistence
+- `OnlineFeatureSelectorConfig` — delta=0.002, shap_window=50, min_importance_threshold=0.001, retirement_cooldown_settlements=20
 - `TemperatureScaler` — Guo (2017) post-hoc calibration: fit temperature T on validation set (NLL minimization), transform via sigmoid(logit(p)/T), pure-math inference (no torch), torch-optional fit
 - `FocalLoss` — Lin (2017) class-imbalance loss: FL(p_t) = -α_t·(1-p_t)^γ·log(p_t), γ=2 default down-weights easy examples, torch + numpy compute modes
 
@@ -136,7 +144,7 @@
 
 ## Monitoring
 
-- `ResearchRegistry` — Per-category JSON-backed ML research tracker (138 items across 16 categories, dirty-tracking saves, dependency graph, benchmarks)
+- `ResearchRegistry` — Per-category JSON-backed ML research tracker (144 items across 16 categories, dirty-tracking saves, dependency graph, benchmarks)
 - `ResearchEntry` — dataclass: item_id, status lifecycle, code_targets, papers, benchmark results
 - `CalibrationAuditor` — unified calibration diagnostics: Brier decomposition (Murphy 1973: reliability + resolution + uncertainty), per-bucket regime classification, ECE, rich console report, JSON export for regime gate
 - `CalibrationAuditResult` — dataclass: per-bucket BucketStats, BrierDecomposition, regime_map, ECE, Brier score
@@ -146,7 +154,7 @@
 - `MonitorConfig` — schema for monitor settings: thresholds (min_trades, win_rate, edge), adjustment step sizes, TOML-loadable
 - `FeaturePSIMonitor` — per-feature Population Stability Index drift monitoring: percentile-based binning (10 bins), streaming (rolling deque) and batch check modes, save/load .npz reference distributions, informational only (no signal blocking)
 - `FeaturePSI` / `PSIDriftResult` — per-feature PSI result (psi, status, bin_details) and aggregate result (is_drifting, feature_results, top_drifting())
-- `AdverseSelectionAnalyzer` — post-fill mid-price movement analysis: DuckDB-backed, detects adverse selection via signed fill-to-midpoint movement
+- `AdverseSelectionAnalyzer` — post-fill mid-price movement analysis at 5m/15m/60m horizons: DuckDB-backed multi-horizon adverse selection with from_dataframes() classmethod, AdverseSelectionResult (n_fills, mean_adverse per horizon, worst_horizon, is_severe)
 - `AlphaDecayAnalyzer` — signal edge half-life tracking: DuckDB-backed, measures how quickly edge decays after signal generation
 - `SettlementRuleEngine` — timezone-aware settlement zone detection for Kalshi crypto contracts (DST-correct via zoneinfo), `settlement_edge_boost()` linear interpolation for high-confidence near-settlement trades
 - `CUSUMDetector` — Page's two-sided CUSUM with Welford online mean: detects structural breaks in price series, used by DirectionalStrategy for entry suppression during cooldown
@@ -155,7 +163,11 @@
 - `DataQualityMonitor` — parquet data quality checks: staleness (file age), completeness (NaN ratio), anomaly detection (Z-score), configurable per-fetcher thresholds, save/load JSON state
 - `PnLAttributor` — strategy-level P&L decomposition: gross_edge, timing, execution_cost, net_edge per trade, settlement dedup, aggregated attribution reports
 - `TransactionCostAnalyzer` — 3-way Perold/Bacidore slippage decomposition: spread_bps + timing_bps + impact_bps, per-exchange reports, extends ImplementationShortfallTracker
+- `FlashCrashDetector` — composite CUSUM+VPIN+spread signal detector: owns internal CUSUMDetector (threshold=8.0), holds external VPINEstimator + SpreadDecomposition references, FlashCrashLevel IntEnum (OK=0, WARNING=1, CRITICAL=2+), wired as KillSwitch trigger (opt-in via enforce_flash_crash on RiskConfig)
+- `FlashCrashConfig` — cusum_threshold=8.0, vpin_threshold=0.8, spread_multiplier=3.0, cooldown_seconds=600
 - `CryptoSentimentFetcher` — CryptoCompare Social Stats API: Reddit/Twitter activity, contra-signal Kelly filter for sentiment divergence
+- `NewsSentimentAnalyzer` — CryptoCompare News API headline keyword scoring: 15 bullish + 15 bearish terms, _score_headline() normalization to [-1,1], graceful degradation (default snapshot on fetch failure), 2 features (news_sentiment_score, news_sentiment_volume)
+- `NewsSentimentConfig` — api_key, timeout=10, max_articles=50, lookback_hours=24
 - `StreamingTrader` — WebSocket + REST dual-mode trader: real-time market data via WS with exponential backoff reconnect, automatic REST fallback
 - `StreamingConfig` — WS configuration: reconnect_delay, max_reconnect_delay, fallback_to_rest
 

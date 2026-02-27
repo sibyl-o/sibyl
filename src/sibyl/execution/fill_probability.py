@@ -4,16 +4,20 @@ Estimates the probability that a limit order will be filled given current
 market microstructure conditions. Uses a lightweight logistic regression
 trained via gradient descent on observed fill/no-fill outcomes.
 
-Features (5):
-    1. spread_bps   — bid-ask spread in basis points
-    2. depth_ratio  — order-book depth at best bid/ask relative to order size
-    3. mid_volatility — recent mid-price volatility (e.g. rolling std)
-    4. order_size_pct — order size as fraction of average daily volume
-    5. time_horizon_s — seconds until order expiry or cancel
+Features (6):
+    1. spread_bps       — bid-ask spread in basis points
+    2. depth_ratio      — order-book depth at best bid/ask relative to order size
+    3. mid_volatility   — recent mid-price volatility (e.g. rolling std)
+    4. order_size_pct   — order size as fraction of average daily volume
+    5. time_horizon_s   — seconds until order expiry or cancel
+    6. queue_depth_ratio — queue depth ahead / order size (from QueuePositionModel)
 
 The model learns that fills are more likely when spreads are tight, depth
 is high, order size is small relative to the book, and the time horizon
 is long.
+
+Backwards compatibility: models saved with 5 features (before
+``queue_depth_ratio`` was added) are automatically zero-padded on load.
 
 Usage::
 
@@ -39,7 +43,10 @@ import numpy as np
 
 logger = logging.getLogger(__name__)
 
-N_FEATURES = 5
+N_FEATURES = 6
+
+# Old models saved with 5 features are auto-padded on load.
+_LEGACY_N_FEATURES = 5
 
 
 # ---------------------------------------------------------------------------
@@ -58,6 +65,9 @@ class FillRecord:
         order_size_pct: Order size as percentage of average volume.
         time_horizon_s: Seconds until order expiry or cancel.
         filled: Whether the order was filled.
+        queue_depth_ratio: Queue depth ahead / order size (from
+            :class:`QueuePositionModel`). Defaults to 0.0 for backwards
+            compatibility with records created before this feature.
     """
 
     spread_bps: float
@@ -66,6 +76,7 @@ class FillRecord:
     order_size_pct: float
     time_horizon_s: float
     filled: bool
+    queue_depth_ratio: float = 0.0
 
 
 # ---------------------------------------------------------------------------
@@ -149,6 +160,7 @@ class FillProbabilityModel:
             X[i, 2] = r.mid_volatility
             X[i, 3] = r.order_size_pct
             X[i, 4] = r.time_horizon_s
+            X[i, 5] = r.queue_depth_ratio
             y[i] = 1.0 if r.filled else 0.0
 
         # Z-score normalisation (clamp std to avoid division by zero).
@@ -182,8 +194,19 @@ class FillProbabilityModel:
         mid_vol: float,
         size_pct: float,
         horizon_s: float,
+        queue_depth_ratio: float = 0.0,
     ) -> float:
         """Predict fill probability for a single order.
+
+        Args:
+            spread_bps: Bid-ask spread in basis points.
+            depth_ratio: Book depth at best level / order size.
+            mid_vol: Rolling mid-price standard deviation.
+            size_pct: Order size as fraction of average volume.
+            horizon_s: Seconds until order expiry or cancel.
+            queue_depth_ratio: Queue depth ahead / order size (from
+                :class:`QueuePositionModel`). Default 0.0 for backwards
+                compatibility.
 
         Returns:
             Float in [0, 1] representing estimated fill probability.
@@ -195,7 +218,8 @@ class FillProbabilityModel:
             raise RuntimeError("Model not fitted — call fit() first")
 
         x = np.array(
-            [spread_bps, depth_ratio, mid_vol, size_pct, horizon_s],
+            [spread_bps, depth_ratio, mid_vol, size_pct, horizon_s,
+             queue_depth_ratio],
             dtype=np.float64,
         )
         x_norm = (x - self._mean) / self._std  # type: ignore[operator]
@@ -214,6 +238,7 @@ class FillProbabilityModel:
             raise RuntimeError("Cannot save unfitted model")
 
         data = {
+            "n_features": N_FEATURES,
             "weights": self._weights.tolist(),  # type: ignore[union-attr]
             "bias": self._bias,
             "mean": self._mean.tolist(),  # type: ignore[union-attr]
@@ -227,6 +252,11 @@ class FillProbabilityModel:
     def load(cls, path: str | Path) -> FillProbabilityModel:
         """Load a fitted model from JSON.
 
+        Supports backwards-compatible loading of legacy 5-feature models.
+        When a 5-feature model is loaded, the weight, mean, and std
+        arrays are zero-padded to 6 features (the new
+        ``queue_depth_ratio`` feature contributes zero to predictions).
+
         Args:
             path: Path to a JSON file written by :meth:`save`.
 
@@ -237,9 +267,24 @@ class FillProbabilityModel:
         raw = json.loads(p.read_text())
 
         model = cls()
-        model._weights = np.array(raw["weights"], dtype=np.float64)
+        weights = np.array(raw["weights"], dtype=np.float64)
+        mean = np.array(raw["mean"], dtype=np.float64)
+        std = np.array(raw["std"], dtype=np.float64)
+
+        # Backwards-compat: zero-pad legacy 5-feature models to 6 features.
+        if len(weights) == _LEGACY_N_FEATURES:
+            logger.info(
+                "Loading legacy %d-feature model, zero-padding to %d features",
+                _LEGACY_N_FEATURES,
+                N_FEATURES,
+            )
+            weights = np.append(weights, 0.0)
+            mean = np.append(mean, 0.0)
+            std = np.append(std, 1.0)  # std=1.0 so normalisation is no-op
+
+        model._weights = weights
         model._bias = float(raw["bias"])
-        model._mean = np.array(raw["mean"], dtype=np.float64)
-        model._std = np.array(raw["std"], dtype=np.float64)
+        model._mean = mean
+        model._std = std
         model._fitted = True
         return model

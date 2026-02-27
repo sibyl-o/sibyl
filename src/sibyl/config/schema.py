@@ -77,6 +77,12 @@ class RiskConfig:
     drawdown_target_pct: float = 0.05
     drawdown_forecast_days: int = 7
     drawdown_kelly_min_scale: float = 0.3
+    # Flash crash detector (opt-in, enhances kill switch — NOT a separate layer)
+    enforce_flash_crash: bool = False
+    flash_crash_cusum_threshold: float = 8.0
+    flash_crash_vpin_threshold: float = 0.8
+    flash_crash_spread_multiplier: float = 3.0
+    flash_crash_cooldown_seconds: int = 600
 
 
 @dataclass
@@ -436,6 +442,18 @@ class PPOTunerConfig:
 
 
 @dataclass
+class SmartRouterConfig:
+    """Smart order routing configuration (maps to [smart_router] in TOML)."""
+
+    enabled: bool = False  # Off by default — requires both exchange credentials
+    min_price_advantage_cents: int = 1
+    cache_ttl_seconds: float = 5.0
+    use_price_discovery_tiebreak: bool = True
+    min_is_advantage: float = 0.05
+    use_latency_adjustment: bool = True
+
+
+@dataclass
 class TraderConfig:
     """Live trader runtime configuration (maps to [trader] in TOML)."""
 
@@ -472,4 +490,5 @@ class SibylConfig:
     monitor: MonitorConfig = field(default_factory=MonitorConfig)
     streaming: StreamingConfig = field(default_factory=StreamingConfig)
     ppo_tuner: PPOTunerConfig = field(default_factory=PPOTunerConfig)
+    smart_router: SmartRouterConfig = field(default_factory=SmartRouterConfig)
     paper_mode: bool = True  # Default to paper trading (safe)
