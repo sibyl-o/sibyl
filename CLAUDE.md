@@ -155,7 +155,7 @@ Dev: pytest, ruff, mypy
 ## Stats
 
 - 337 source files (314 Python + 19 R + 3 SQL + 1 Stan) + 26 deploy files, ~89K LOC src, ~101K LOC tests
-- 6973 unit tests + 50 integration tests (all passing)
+- 6983 unit tests + 50 integration tests (all passing)
 - 6 domains: NFL, Crypto, Economics, MLB, NHL, Weather
 - Trained models: NFL v3 (418 features, 61.8% acc, 0.661 AUC), Crypto v11 (31 features from 129, 87.45% acc, 0.963 AUC, PBO 0.838, +ChronosLite +NeuralRegime +HMM passthrough +liquidity features) — production; Crypto v6-v10 experimental/deprecated, Crypto v12 (32 features from 129, 76.21% acc, 0.879 AUC, PBO 0.810, all 6 DL expert artifacts: TFT+ChronosLite+NeuralRegime+iTransformer+PatchTST+Mamba) — experimental
 - Production infra: 14 systemd units, deploy hook, 3 bootstraps

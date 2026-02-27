@@ -1,14 +1,14 @@
 # Tests
 
-Test suite for Sibyl. 301 unit test files + 8 integration test files, covering 6882 unit tests and 50 integration tests.
+Test suite for Sibyl. 280 unit test files + 8 integration test files, covering 6983 unit tests and 50 integration tests.
 
 ## Stats
 
 ```
-  6882 Unit Tests       ████████████████████████████████████████  99%
+  6983 Unit Tests       ████████████████████████████████████████  99%
     50 Integration      █░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   1%
   ─────────────────────────────────────────────────────────────────
-  6932 Total Tests       301 unit files, 8 integration files
+  7033 Total Tests       280 unit files, 8 integration files
                          All passing, 0 ruff errors
 ```
 
@@ -34,7 +34,7 @@ Test suite for Sibyl. 301 unit test files + 8 integration test files, covering 6
       ├── domains/                    All 6 domain plugins
       │   ├── crypto/                 31 files (model, parser, features, data, cross-exchange)
       │   │   └── data/               Fetcher tests (derivatives, IV, macro, fear & greed)
-      │   ├── economics/              4 files (model, parser, features, plugin)
+      │   ├── economics/              5 files (model, parser, features, plugin, bayesian)
       │   ├── mlb/                    17 files (model, trainer, 6 sub-extractors, DB, API)
       │   ├── nfl/                    14 files + features/ + futures/ + ingestion/
       │   │   ├── features/           8 sub-extractor tests
@@ -43,13 +43,13 @@ Test suite for Sibyl. 301 unit test files + 8 integration test files, covering 6
       │   ├── nhl/                    10 files + features/
       │   │   └── features/           8 sub-extractor tests
       │   ├── shared/                 CPCV, Glicko-2, target permutation, TailGAN
-      │   └── weather/                4 files (model, parser, fetcher, plugin)
+      │   └── weather/                5 files (model, parser, fetcher, plugin, bayesian)
       ├── exchanges/                  Kalshi + Polymarket client tests
       │   ├── kalshi/
       │   └── polymarket/
       ├── execution/                  Live trader, trade executor, arb, microprice
       ├── integrations/               MLflow, DuckDB, Prefect
-      ├── learning/                   15 files (calibration, drift, stacking, ensemble)
+      ├── learning/                   16 files (calibration, drift, stacking, ensemble, bayesian)
       ├── markets/                    ABC, paper client, market router
       ├── models/                     Model registry
       ├── monitoring/                 PnL, alerts, calibration, trade logger, SHAP
