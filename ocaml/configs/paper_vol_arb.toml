@@ -1,0 +1,45 @@
+# Sibyl-DX Paper Vol Arb Configuration
+#
+# Usage: sibyl-dx paper --config configs/paper_vol_arb.toml
+
+[general]
+instruments = ["BTC-PERPETUAL", "BTC-28MAR26-90000-C", "BTC-28MAR26-95000-C", "BTC-28MAR26-100000-C", "BTC-28MAR26-105000-C", "BTC-28MAR26-110000-C", "BTC-28MAR26-90000-P", "BTC-28MAR26-95000-P", "BTC-28MAR26-100000-P"]
+checkpoint_path = "data/dx_paper_vol_arb_checkpoint.json"
+log_level = "info"
+log_path = "data/dx_paper_vol_arb.jsonl"
+rate = 0.05
+
+[exchange]
+paper_mode = true
+testnet = true
+
+[risk]
+max_abs_delta = 100.0
+max_abs_gamma = 50.0
+max_abs_vega = 10000.0
+max_concentration = 0.30
+initial_balance_cents = 1000000
+
+[strategy]
+name = "vol_arb"
+
+[vol_arb]
+entry_z = 2.0
+exit_z = 0.5
+max_lots = 5
+refit_ticks = 10
+hedge_instrument = "BTC-PERPETUAL"
+
+[delta_hedge]
+hedge_tolerance = 0.5
+hedge_instrument = "BTC-PERPETUAL"
+rebalance_interval_s = 10.0
+max_hedge_lots = 10
+
+[execution]
+slice_threshold = 10
+risk_aversion = 0.000001
+temporary_impact = 0.1
+permanent_impact = 0.01
+volatility = 0.02
+n_steps = 5
