@@ -16,6 +16,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 logger = logging.getLogger(__name__)
@@ -71,7 +72,7 @@ class LLMSignalCache:
     def __init__(
         self,
         config: LLMSignalCacheConfig | None = None,
-        refresh_fn: callable | None = None,
+        refresh_fn: Callable[..., LLMSignalSnapshot] | None = None,
     ) -> None:
         self._config = config or LLMSignalCacheConfig()
         self._refresh_fn = refresh_fn
@@ -161,6 +162,7 @@ class LLMSignalCache:
                 if self._daily_cost_usd >= self._config.max_daily_cost_usd:
                     break
                 try:
+                    assert self._refresh_fn is not None
                     snapshot = self._refresh_fn(asset)
                     self.set(asset, snapshot)
                 except Exception:

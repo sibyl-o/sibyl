@@ -120,7 +120,7 @@ class _ITransformerNetwork(_BaseModule):  # type: ignore[valid-type, misc]
         x = x.mean(dim=1)
 
         # Binary output: (B, 1)
-        return self.head(x)
+        return self.head(x)  # type: ignore[no-any-return]
 
 
 class ITransformerModel:

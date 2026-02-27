@@ -145,7 +145,7 @@ class ClaudeNewsAnalyzer:
             f'"key_events": [<list of 0-3 significant event descriptions>]}}'
         )
 
-        response = self._client.messages.create(
+        response = self._client.messages.create(  # type: ignore[union-attr]
             model=self._config.model,
             max_tokens=self._config.max_tokens,
             temperature=self._config.temperature,
