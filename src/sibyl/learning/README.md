@@ -179,3 +179,4 @@ States sorted by mean return for consistency across refits. Requires `hmmlearn` 
 | `online_feature_selection.py` | `OnlineFeatureSelector`: ADWIN per-feature importance drift, SettlementBus subscriber, informational feature retirement |
 | `rfe_stability.py` | `RFEStabilitySelector`: bootstrap-aggregated RFE, keeps features selected in >70% of runs, complements BorutaSHAP |
 | `neural_regime.py` | `NeuralRegimeDetector`: LSTM soft regime assignment (~13K params), HMM distillation |
+| `bayesian_expert.py` | `BayesianExpert`: ABC for R/Stan posterior → Python prior integration. Domain subclasses in `domains/*/bayesian_expert.py` |

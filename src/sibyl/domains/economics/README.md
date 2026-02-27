@@ -84,3 +84,5 @@ Direction: `T` = above, `B` = below. Generic fallback catches any unrecognized s
 | `model.py` | `EconomicsPredictionModel` -- rule-based, FRED-driven threshold logic |
 | `features.py` | `EconomicsFeatureExtractor` -- 17 features across 5 groups |
 | `contract_generator.py` | `generate_paper_contracts()` -- upcoming macro event IDs |
+| `bayesian_expert.py` | `EconomicsBayesianExpert` -- regime-switching Stan model, R/Stan training pipeline |
+| `bayesian/` | Stan model (`regime_switching.stan`), R scripts (`train_economics.R`, `export_posterior.R`) |

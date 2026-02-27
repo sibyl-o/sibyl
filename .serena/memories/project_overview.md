@@ -30,9 +30,9 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 - **TOML config**: Cascade: `/etc/sibyl/config.toml` → `~/.config/sibyl/` → `./sibyl.toml` → explicit path → `SIBYL_CONFIG` env var
 - **systemd ready**: LiveTrader has sd_notify watchdog, SIGTERM/SIGUSR1 signal handlers
 
-## Stats (as of DX11 session, 2026-02-27)
-- 317 source files (307 Python + 7 R + 3 SQL) + 26 deploy files
-- 6882 unit tests + 50 integration tests (all passing)
+## Stats (as of S2 session, 2026-02-27)
+- 337 source files (314 Python + 19 R + 3 SQL + 1 Stan) + 26 deploy files
+- 6973 unit tests + 50 integration tests (all passing)
 - 6 domains: NFL, Crypto, Economics, MLB, NHL, Weather
 - Research registry: 144 items (118 implemented, 25 proposed, 1 superseded) across 16 categories
 - Crypto features: 129 (with 7 LLM signal features), DirichletStacker: up to 10 experts (all with trainers)
@@ -44,7 +44,7 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 - Located in `ocaml/` — runs alongside Python via file-based IPC (`/tmp/sibyl-dx/`)
 - OCaml handles: Black-Scholes pricing, Greeks, delta hedge, vol arb, market maker (A-S), execution (A-C/TWAP/VWAP)
 - Python handles: ML signals, domain logic, model training
-- 52 lib files (8,691 LOC), 40 test files (9,393 LOC), 565 tests across 38 suites
+- 59 lib files (9,567 LOC), 46 test files (10,847 LOC), 600+ tests across 40+ suites
 - Phase 11 complete: 3 risk gates (LiquidityGate, DataQualityGate, CVaRGate) wired into trader loop
 - OCaml risk hierarchy: Kill Switch → VPIN → LiquidityGate → Greeks Risk → Position Limits → DataQualityGate → CVaRGate → Execute
 - Strategies: delta hedge, vol arb (SVI fitter), market maker (Avellaneda-Stoikov)

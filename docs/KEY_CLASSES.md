@@ -225,3 +225,13 @@
 - `DomainBacktestConfig` — Per-domain config: domain, weight (0=equal), kelly_fraction=0.10
 - `DomainResult` — Per-domain metrics: n_bets, accuracy, brier, kelly_roi, sharpe, max_drawdown_pct, pnl_series
 - `MultiDomainResult` — Portfolio metrics: portfolio_sharpe, portfolio_return, max_drawdown_pct, diversification_ratio, correlation_matrix, weights, summary() JSON export
+
+## S2: BayesianExpert Framework
+
+- `BayesianExpert` — ABC for R/Stan posterior → Python prior integration: `_load_posterior()`, `predict()`, `update_prior()`, `blend()`. Supports conjugate updating and subprocess R script execution. Per-domain subclasses load trained posteriors from `bayesian/` subdirectories
+- `EconomicsBayesianExpert` — Regime-switching Stan model expert: loads posterior from R/Stan training pipeline, integrates with EconomicsPredictionModel via `bayesian_blend_weight`
+- `WeatherBayesianExpert` — Conjugate normal-normal updating for per-city temperature/precipitation bias correction: posterior tracking per variable, `_bayesian_adjust()` integration with WeatherPredictionModel
+- `NFLBayesianExpert` — NFL-specific bayesian expert with R training pipeline
+- `CryptoBayesianExpert` — Crypto-specific bayesian expert with R training pipeline
+- `MLBBayesianExpert` — MLB-specific bayesian expert with R training pipeline
+- `NHLBayesianExpert` — NHL-specific bayesian expert with R training pipeline

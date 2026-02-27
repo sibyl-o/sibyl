@@ -94,3 +94,5 @@ Confidence = 0.4 * signal_strength + 0.3 * precision + 0.3 * observation_factor
 | `data/openmeteo_fetcher.py` | `OpenMeteoFetcher` -- GFS forecasts via Open-Meteo, file-cached |
 | `data/nws_fetcher.py` | `NWSFetcher` -- NWS observations (settlement source), C-to-F conversion |
 | `data/bias_correction.py` | `BiasCorrector` -- per-city/season bias model, JSON save/load |
+| `bayesian_expert.py` | `WeatherBayesianExpert` -- conjugate normal-normal updating, per-city/variable posterior tracking |
+| `bayesian/` | R scripts (`train_weather.R`, `export_posterior.R`) |

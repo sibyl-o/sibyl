@@ -2,10 +2,10 @@
 
 > Extracted from CLAUDE.md. Full implementation history by session.
 
-## Summary Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D9 + E1-E5 + F1-F4 + G1-G10 + H1-H8 + I1-I4 + J1-J2 + K1 + L1-L3 + M1 + N1-N2 + Phase 8 DL + Pre-v11 Bugfixes + O1-O2 + P1 + v11 Retrain + Q1 + DX11 + R1)
+## Summary Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D9 + E1-E5 + F1-F4 + G1-G10 + H1-H8 + I1-I4 + J1-J2 + K1 + L1-L3 + M1 + N1-N2 + Phase 8 DL + Pre-v11 Bugfixes + O1-O2 + P1 + v11 Retrain + Q1 + DX11 + R1 + DX12 + S2)
 
-- 317 source files (307 Python + 7 R + 3 SQL) + 26 deploy files, ~87K LOC src, ~100K LOC tests
-- 6882 unit tests + 50 integration tests (all passing, 50 deselected)
+- 337 source files (314 Python + 19 R + 3 SQL + 1 Stan) + 26 deploy files, ~89K LOC src, ~101K LOC tests
+- 6973 unit tests + 50 integration tests (all passing, 50 deselected)
 - Integration tests excluded by default (`addopts`), opt-in via `uv run pytest -m integration`
 - ruff src/ tests/: 0 errors
 - 6 domains: NFL (19 DB tables + 1 view, XGBoost + 5-seed ensemble), Crypto (BS baseline + XGBoost + diverse ensemble (XGB+LGB+CB) + beta calibration + DirichletStacker + MetaLabeler + options-implied 3rd expert, parquet store, EWMA correlation tracker), Economics (rule-based, FRED), MLB (6 DB tables, XGBoost win/spread/total + beta calibration, ~80 features), NHL (5 DB tables, XGBoost win/puck_line/total + beta calibration, ~80+ features, 7 sub-extractors), Weather (bias-corrected GFS, normal CDF, Open-Meteo + NWS APIs)
@@ -210,3 +210,17 @@ OCaml derivatives engine — 3 new risk gates wired into the trader loop:
 - CLI: `--kan` and `--rfe-stability` flags on `sibyl train crypto`.
 - Pipeline wiring: KAN load/predict in CryptoPredictionModel, KAN training + stacker retrain in CryptoModelTrainer, RFE stability block after target permutation.
 - Stats: 317 source files (307 Python + 7 R + 3 SQL), 6882 unit tests (+36 new: 26 KAN + 10 RFE). Registry: 116→118 implemented, 27→25 proposed.
+
+### DX Phase 12: Regime Router + Adapter
+OCaml derivatives engine — regime-aware execution:
+- **DX12a**: Regime IPC types + `read_regime`/`is_regime_stale` for reading Python regime signals via file-based IPC.
+- **DX12b**: Native vol regime classification (rolling percentile) as fallback when Python IPC unavailable.
+- **DX12c**: Regime adapter with 3×3 multiplier lookup tables (vol regime × trend regime → qty/spread/hedge multipliers).
+- **DX12d**: Added `regime_state` option to strategy `on_tick` interface, regime router with IPC-primary + native-vol fallback.
+
+### S2: BayesianExpert Framework + Domain Experts
+- **Phase 1**: `BayesianExpert` base class (`src/sibyl/learning/bayesian_expert.py`, ~330 LOC) — R/Stan posterior → Python prior integration. ABC with `_load_posterior()`, `predict()`, `update_prior()`, `blend()`. Supports conjugate updating and generic R script execution via subprocess.
+- **EconomicsBayesianExpert** (`src/sibyl/domains/economics/bayesian_expert.py`) — regime-switching Stan model. R training scripts + Stan model in `bayesian/` subdirectory. Integrates with EconomicsPredictionModel via optional `bayesian_blend_weight`.
+- **Phase 2**: `WeatherBayesianExpert` (`src/sibyl/domains/weather/bayesian_expert.py`, ~400 LOC) — conjugate normal-normal updating for temperature/precipitation bias correction. Per-city, per-variable posterior tracking. Integrates with WeatherPredictionModel via `_bayesian_adjust()`.
+- Domain bayesian experts for NFL, Crypto, MLB, NHL — each with R training + export scripts in `bayesian/` subdirectories.
+- Stats: 337 source files (314 Python + 19 R + 3 SQL + 1 Stan), 6973 unit tests (+91 new bayesian tests).
