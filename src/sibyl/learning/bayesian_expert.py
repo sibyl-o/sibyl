@@ -45,7 +45,7 @@ def _sigmoid(x: np.ndarray) -> np.ndarray:
     neg = ~pos
     exp_x = np.exp(x_clipped[neg])
     result[neg] = exp_x / (1.0 + exp_x)
-    return result
+    return result  # type: ignore[no-any-return]
 
 
 class BayesianExpert:
@@ -136,7 +136,7 @@ class BayesianExpert:
         # (n_samples, n_draws) = (n_samples, n_features) @ (n_features, n_draws)
         logits = X @ self._coef_draws.T + self._intercept_draws[np.newaxis, :]
         probs = _sigmoid(logits)
-        return np.mean(probs, axis=1)
+        return np.mean(probs, axis=1)  # type: ignore[no-any-return]
 
     def credible_interval(
         self,
@@ -228,7 +228,7 @@ class BayesianExpert:
         assert self._intercept_draws is not None
         assert self._coef_draws is not None
         # (n_draws,) = (n_draws, n_features) @ (n_features,) + (n_draws,)
-        return self._coef_draws @ X + self._intercept_draws
+        return self._coef_draws @ X + self._intercept_draws  # type: ignore[no-any-return]
 
     # -- Persistence ------------------------------------------------------------
 

@@ -89,12 +89,12 @@ class NFLBayesianExpert(BayesianExpert):
             return logits
 
         # Add home team random effect
-        home = features.get("_home_team", "")
+        home = str(features.get("_home_team", ""))
         if home and home in self._random_effects.get("home_team", {}):
             logits = logits + self._random_effects["home_team"][home]
 
         # Add away team random effect
-        away = features.get("_away_team", "")
+        away = str(features.get("_away_team", ""))
         if away and away in self._random_effects.get("away_team", {}):
             logits = logits + self._random_effects["away_team"][away]
 

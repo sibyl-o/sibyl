@@ -112,7 +112,7 @@ class MLBBayesianExpert(BayesianExpert):
             return logits
 
         for group in _RE_GROUPS:
-            key = features.get(f"_{group}", "")
+            key = str(features.get(f"_{group}", ""))
             if key and key in self._random_effects.get(group, {}):
                 logits = logits + self._random_effects[group][key]
 

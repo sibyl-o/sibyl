@@ -166,7 +166,7 @@ class WeatherBayesianExpert(BayesianExpert):
             if interaction_re is not None:
                 logits = logits + interaction_re
 
-        return logits
+        return logits  # type: ignore[no-any-return]
 
     def predict_single(
         self, features: dict[str, float], feature_names: list[str]
