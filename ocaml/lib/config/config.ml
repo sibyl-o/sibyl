@@ -763,6 +763,47 @@ let load (path : string) : Schema.t =
       Some Schema.{ warn_threshold; block_threshold; min_scale; enabled }
     else None
   in
+  (* Signal consumer config *)
+  let sc_default = Schema.default_signal_consumer in
+  let signal_consumer =
+    let has_key = List.exists entries ~f:(fun (s, _, _) -> String.equal s "signal_consumer") in
+    if has_key then
+      let default_quantity =
+        match find ~section:"signal_consumer" ~key:"default_quantity" with
+        | Some s -> (try Int.of_string s with _ -> sc_default.default_quantity)
+        | None -> sc_default.default_quantity
+      in
+      let max_quantity =
+        match find ~section:"signal_consumer" ~key:"max_quantity" with
+        | Some s -> (try Int.of_string s with _ -> sc_default.max_quantity)
+        | None -> sc_default.max_quantity
+      in
+      let enabled =
+        match find ~section:"signal_consumer" ~key:"enabled" with
+        | Some s -> (try Bool.of_string s with _ -> sc_default.enabled)
+        | None -> sc_default.enabled
+      in
+      Some Schema.{ default_quantity; max_quantity; enabled }
+    else None
+  in
+  (* Reconciliation config *)
+  let rc_default = Schema.default_reconciliation in
+  let reconciliation =
+    let has_key = List.exists entries ~f:(fun (s, _, _) -> String.equal s "reconciliation") in
+    if has_key then
+      let interval =
+        match find ~section:"reconciliation" ~key:"interval" with
+        | Some s -> (try Int.of_string s with _ -> rc_default.interval)
+        | None -> rc_default.interval
+      in
+      let flatten_mismatches =
+        match find ~section:"reconciliation" ~key:"flatten_mismatches" with
+        | Some s -> (try Bool.of_string s with _ -> rc_default.flatten_mismatches)
+        | None -> rc_default.flatten_mismatches
+      in
+      Some Schema.{ interval; flatten_mismatches }
+    else None
+  in
   { exchange =
       { exchange = default.exchange.exchange
       ; paper_mode
@@ -815,8 +856,8 @@ let load (path : string) : Schema.t =
   ; cvar
   ; flash_crash
   ; regime
-  ; signal_consumer = None
-  ; reconciliation = None
+  ; signal_consumer
+  ; reconciliation
   ; margin_gate
   }
 

@@ -48,3 +48,18 @@ instruments = "BTC-PERPETUAL"
 checkpoint_path = "/tmp/sibyl-dx-mm-checkpoint.json"
 log_level = "info"
 rate = 0.05
+
+[margin_gate]
+warn_threshold = 0.60
+block_threshold = 0.80
+min_scale = 0.30
+enabled = true
+
+[signal_consumer]
+default_quantity = 1
+max_quantity = 5
+enabled = false
+
+[reconciliation]
+interval = 60
+flatten_mismatches = false

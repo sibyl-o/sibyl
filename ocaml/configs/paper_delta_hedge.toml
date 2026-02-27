@@ -29,3 +29,18 @@ hedge_tolerance = 0.5
 hedge_instrument = "BTC-PERPETUAL"
 rebalance_interval_s = 10.0
 max_hedge_lots = 10
+
+[margin_gate]
+warn_threshold = 0.60
+block_threshold = 0.80
+min_scale = 0.30
+enabled = true
+
+[signal_consumer]
+default_quantity = 1
+max_quantity = 5
+enabled = false
+
+[reconciliation]
+interval = 60
+flatten_mismatches = false
