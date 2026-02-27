@@ -8,7 +8,7 @@ BTC/ETH binary price contracts on Kalshi and Polymarket. The most complex domain
 |--------|:---------------:|:------------------:|:------------------:|
 | Accuracy | **80.78%** | 76.97% | 76.97% |
 | AUC | **0.893** | 0.883 | 0.883 |
-| Total features | 122 | 122 | 122 |
+| Total features | 122 | 129 | 129 |
 | Surviving features | 36 | 32 | 32 |
 | PBO | -- | 0.867 | 0.867 |
 | Calibration | Platt + Beta + Venn-ABERS | Platt + Beta + Venn-ABERS | Platt + Beta + Venn-ABERS |
@@ -21,17 +21,17 @@ BTC/ETH binary price contracts on Kalshi and Polymarket. The most complex domain
 ### Prediction Pipeline
 
 ```
-Contract ──▶ CryptoFeatureExtractor (122 features)
+Contract ──▶ CryptoFeatureExtractor (129 features)
                     │
          ┌──────────┼──────────────────┬──────────────┐
          ▼          ▼                  ▼              ▼
-     ML Ensemble   Black-Scholes   OptionsImplied  TabPFN  TFT  PatchTST  Mamba  ChronosLite
-     (5 models)    (N(d2) fallback) (3 methods)    (opt)  (opt) (opt)     (opt)  (opt)
+     ML Ensemble   Black-Scholes   OptionsImplied  TabPFN  TFT  PatchTST  Mamba  ChronosLite  iTransformer
+     (5 models)    (N(d2) fallback) (3 methods)    (opt)  (opt) (opt)     (opt)  (opt)       (opt)
          │          │                  │              │      │     │         │       │
          └──────────┼──────────────────┴──────────────┴──────┴─────┴─────────┴───────┘
                     ▼
             DirichletStacker
-            (responsibility-weighted combination, up to 8 experts)
+            (responsibility-weighted combination, up to 9 experts)
                     │
                     ▼
             CatBoostMetaStacker / RegimeMOEStacker
@@ -45,7 +45,7 @@ Contract ──▶ CryptoFeatureExtractor (122 features)
              (P(trade profitable))
 ```
 
-## Feature Extractor (122 features, 22+ groups, frequency-aware)
+## Feature Extractor (129 features, 22+ groups, frequency-aware)
 
 The extractor accepts an `interval` parameter (`"1h"`, `"4h"`, `"1d"`) and scales all lookback windows via `_bars()` so feature semantics remain consistent across bar frequencies (e.g., `ret_7d` always represents 7 calendar days of return regardless of interval).
 
@@ -82,6 +82,7 @@ The extractor accepts an `interval` parameter (`"1h"`, `"4h"`, `"1d"`) and scale
 | Realized Measures | 5 | Realized vol, realized kernel, bipower variation, jump component, jump count |
 | FOMC Minutes | 2 | fomc_hawkish_score, fomc_surprise_delta |
 | News Sentiment | 2 | news_sentiment_score, news_sentiment_volume |
+| LLM Signals | 7 | llm_news_sentiment, llm_news_confidence, llm_event_count, llm_regime_risk_on/off, llm_regime_regulatory_fear, llm_regime_neutral |
 
 ## Data Pipeline (14+ fetchers/processors)
 
@@ -171,7 +172,7 @@ Integrated as 3rd expert in DirichletStacker alongside ML and BS.
 | `polymarket_parser.py` | `PolymarketCryptoParser` -- registry-backed token lookup |
 | `options_implied.py` | `OptionsImpliedCalculator` -- 3-method probability extraction |
 | `settlement_rules.py` | `SettlementRuleEngine` -- timezone-aware settlement zone detection, edge boost |
-| `features/extractor.py` | `CryptoFeatureExtractor` -- 122 features across 22+ groups |
+| `features/extractor.py` | `CryptoFeatureExtractor` -- 129 features across 22+ groups |
 | `features/denoising.py` | `SavitzkyGolayDenoiser` -- S-G smoothing on training features |
 | `features/frac_diff.py` | `FractionalDifferentiator` -- De Prado AFML Ch.5, training-time only |
 | `data/fetcher.py` | Binance OHLCV fetcher |
@@ -187,6 +188,11 @@ Integrated as 3rd expert in DirichletStacker alongside ML and BS.
 | `data/store.py` | `CryptoDataStore` -- parquet read/write |
 | `data/sentiment_fetcher.py` | `CryptoSentimentFetcher`: CryptoCompare Social Stats (Reddit/Twitter activity) |
 | `vol_surface.py` | SVI vol surface fitting (Gatheral 2004): 5 features from Deribit options chains |
+| `itransformer_model.py` | `ITransformerModel` -- inverted attention over features (9th DirichletStacker expert) |
+| `itransformer_trainer.py` | `ITransformerTrainer` -- sliding-window training with temporal val split |
+| `llm_signals/news_analyzer.py` | `ClaudeNewsAnalyzer` -- Claude haiku structured news analysis |
+| `llm_signals/narrative_regime.py` | `NarrativeRegimeDetector` -- 4-regime keyword classification |
+| `llm_signals/signal_cache.py` | `LLMSignalCache` -- thread-safe TTL cache with background refresh |
 | `data/bar_aggregators.py` | `DollarBarAggregator`, `VolumeBarAggregator`: information-driven bar sampling (De Prado AFML Ch.2) |
 | `data/schema.py` | Dataclasses for all data types |
 | `tft_model.py` | `TFTCryptoModel` -- LSTM+attention temporal model (~500K params), 5th DirichletStacker expert |

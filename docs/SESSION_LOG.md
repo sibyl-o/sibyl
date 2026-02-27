@@ -2,10 +2,10 @@
 
 > Extracted from CLAUDE.md. Full implementation history by session.
 
-## Summary Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D9 + E1-E5 + F1-F4 + G1-G10 + H1-H8 + I1-I4 + J1-J2 + K1 + L1-L3 + M1 + N1-N2 + Phase 8 DL + Pre-v11 Bugfixes + O1)
+## Summary Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D9 + E1-E5 + F1-F4 + G1-G10 + H1-H8 + I1-I4 + J1-J2 + K1 + L1-L3 + M1 + N1-N2 + Phase 8 DL + Pre-v11 Bugfixes + O1-O2 + P1)
 
-- 302 source files (292 Python + 7 R + 3 SQL) + 26 deploy files, ~86K LOC src, ~97K LOC tests
-- 6662 unit tests + 50 integration tests (all passing, 50 deselected)
+- 312 source files (302 Python + 7 R + 3 SQL) + 26 deploy files, ~86K LOC src, ~98K LOC tests
+- 6782 unit tests + 50 integration tests (all passing, 50 deselected)
 - Integration tests excluded by default (`addopts`), opt-in via `uv run pytest -m integration`
 - ruff src/ tests/: 0 errors
 - 6 domains: NFL (19 DB tables + 1 view, XGBoost + 5-seed ensemble), Crypto (BS baseline + XGBoost + diverse ensemble (XGB+LGB+CB) + beta calibration + DirichletStacker + MetaLabeler + options-implied 3rd expert, parquet store, EWMA correlation tracker), Economics (rule-based, FRED), MLB (6 DB tables, XGBoost win/spread/total + beta calibration, ~80 features), NHL (5 DB tables, XGBoost win/puck_line/total + beta calibration, ~80+ features, 7 sub-extractors), Weather (bias-corrected GFS, normal CDF, Open-Meteo + NWS APIs)
@@ -170,3 +170,12 @@ Responsibility-weighted ML+BS combination in crypto, backtest validation, traine
 - DL expert wiring: PatchTST + Mamba experts loaded in model.py load(), inference blocks added, probabilities fed into DirichletStacker. _build_feature_sequence() refactored as shared helper (priority: history deque → context → cold-start tile).
 - CI fixes: _BaseModule = nn.Module if nn is not None else object pattern in 5 DL modules (neural_regime, chronos_lite, mamba, patch_tst, tft) — prevents AttributeError when torch not installed. Backtest test timeout reduced (800→500 days, 1 strike/expiry/kelly).
 - Paper trading: v10/v11 configs added, 4-model tmux monitoring (v8/v9/v10/v11). Ruff lint cleanup across scripts/. Registry 109→112 implemented. (+20 tests)
+
+### P1: Operational Hardening + iTransformer + LLM Signals + Multi-Domain Backtest
+3-track implementation (5 components, 12 new files, 116 new tests):
+- **D.1 SignalCorrelationMonitor**: Rolling Pearson/rank correlation between predictions and outcomes via SettlementSubscriber protocol. AlertManager integration on degradation. CorrelationReport dataclass. (+22 tests)
+- **D.2 VolatilityTracker**: EWMA realized vol with kelly_scale() output, wired into DirectionalStrategy._compute_quantity() as multiplicative factor. 5 new config fields in DirectionalConfig + DirectionalStrategyConfig schema. (+15 tests)
+- **B iTransformer**: 9th DirichletStacker expert (Liu et al. 2024, ICLR). Inverted attention — features as tokens, cross-feature correlation. _ITransformerNetwork + ITransformerModel + ITransformerTrainer. Wired into model.py (load/predict/stacker), trainer.py (--itransformer flag), CLI. (+22 tests)
+- **C LLM Signal Layer**: ClaudeNewsAnalyzer (claude-haiku structured JSON analysis, keyword fallback), NarrativeRegimeDetector (4-regime classification: risk_on/risk_off/regulatory_fear/neutral), LLMSignalCache (thread-safe TTL cache, daemon refresh, daily cost guard). 7 new features wired into CryptoFeatureExtractor (122→129). (+33 tests)
+- **D.3 MultiDomainBacktester**: Portfolio-level cross-domain backtesting engine. Per-domain Kelly simulation, portfolio Sharpe, max drawdown, diversification ratio, cross-domain correlation matrix. DomainBacktestConfig/DomainResult/MultiDomainResult dataclasses. (+24 tests)
+- Registry: itransformer, claude-signal-v2, narrative-regime, multi-domain-backtest → implemented. Registry 112→116. Stats: 312 source files (302 Python + 7 R + 3 SQL), 6782 unit tests, 129 crypto features.

@@ -196,3 +196,7 @@ Cost is deducted from edge before sizing: `effective_edge = edge - cost_model.pe
 | `covariance_denoising.py` | `denoise_covariance()`, `detone_covariance()`: Marchenko-Pastur RMT covariance denoising |
 | `ppo_tuner.py` | `PPOStrategyTuner`, `TradingEnv`: PPO RL agent for online tuning of min_edge_cents + kelly_fraction_cap |
 | `_legacy_parsing.py` | Extracted NFL regex parsing for backwards compatibility |
+| `regime_tactics.py` | `RegimeExecutionTactics`: regime-conditional min_edge/Kelly multiplicative scaling |
+| `rebalancing_engine.py` | `RebalancingEngine`: Sharpe/correlation-triggered cross-domain rebalancing |
+| `avellaneda_stoikov.py` | `AvellanedaStoikovMM`: optimal market making (reservation price + optimal spread) |
+| `volatility_tracker.py` | `VolatilityTracker`: EWMA realized vol with kelly_scale() for DirectionalStrategy |

@@ -1,24 +1,22 @@
 # Session Handoff
 
-## Last Completed (O2: Feature Shape Mismatch + DL Wiring)
-- Feature shape mismatch bug fixed (Boruta skipped retrain, model.py fallback via feature_importance.json)
-- PatchTST + Mamba experts wired into model.py load/inference/stacker (up to 8 DirichletStacker experts)
-- _build_feature_sequence() refactored as shared helper (TFT/PatchTST/Mamba)
-- _BaseModule pattern in 5 DL modules (CI torch compat)
-- Paper trading v8/v9/v10/v11 all running in tmux, 4-model monitor
-- 6662 unit tests + 50 integration, 302 source files, 112/144 registry items implemented
-- Branch: `main`, clean (parquet data files modified by paper trading)
+## Last Completed (Bugfix + v11 retrain session)
+- Fixed 7 mypy `valid-type` errors across 5 DL modules (_BaseModule CI pattern)
+- Fixed 3 CI test failures (DL constructor raises ImportError even after import succeeds)
+- Retrained crypto v11: 31/129 features, 87.45% acc, 0.963 AUC, PBO 0.838
+  - Major improvement over v10 (76.97% acc, 0.883 AUC) — validates 4 pipeline bugfixes
+  - New survivors: amihud_illiquidity_20d/60d, roll_spread_20d, cusum_time_since_break_pct, cusum_max_stat
+  - Artifacts: hmm_regime.json, chronos_lite/, neural_regime/, 5 ensemble models, CatBoost stacker
+- Unstaged: directional.py VolatilityTracker wiring (separate feature)
+- 6662 unit tests + 50 integration, all passing
+- Branch: `main`
 
 ## What's Next
-- Monitor v10/v11 paper trading performance vs v8/v9 baselines
-- Retrain crypto v12 with corrected features (Boruta retrain fix) if v11 results promising
-- Continue with remaining 31 proposed registry items
-- Or pursue P5 deep learning / microstructure / LLM signals tracks
-
-## Key Recent Fixes
-- Trainer: Boruta/target-permutation feature selection now triggers model retrain (was silently skipped)
-- Model: _xgb_feature_names fallback loads from feature_importance.json when features.json count mismatches XGBoost
-- DL: nn.Module to _BaseModule = nn.Module if nn else object (5 files, CI-safe)
+- Paper trade v11 to validate live performance
+- Compare v11 vs v10 paper results
+- Commit VolatilityTracker feature when ready
+- Consider promoting v11 to production if paper results hold
+- Continue with remaining proposed registry items
 
 ## Branch State
-- On `main`, clean
+- On `main`, 1 uncommitted feature (VolatilityTracker in directional.py)

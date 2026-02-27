@@ -201,3 +201,19 @@
 - `ChronosLiteTrainer` — Trains ChronosLite on OHLCV returns from parquet: sliding-window sequences, BCE loss, early stopping, NaN handling
 - `NeuralRegimeDetector` — LSTM-based soft regime assignment (~13K params): distills HMM regime labels into neural network, predict_from_prices() returns {regime, bull_prob, neutral_prob, bear_prob}. Trained via HMM teacher labels, optional torch dependency
 - `_NeuralRegimeNetwork(nn.Module)` — Internal PyTorch module: LSTM → Linear → Softmax (3-class: bull/neutral/bear)
+
+## P1: Operational Hardening, iTransformer, LLM Signals, Multi-Domain Backtest
+
+- `SignalCorrelationMonitor` — Rolling prediction-vs-outcome Pearson/rank correlation monitor: SettlementSubscriber protocol, AlertManager integration on degradation below threshold, CorrelationReport dataclass, rolling Brier score tracking. Config: window=100, pearson_threshold=0.15
+- `VolatilityTracker` — EWMA realized vol from settlement P&L with kelly_scale() output: linear interpolation (target_vol→1.0, 2×target→min_scale), wired into DirectionalStrategy._compute_quantity() as multiplicative factor. Config: window=50, halflife=24.0, target_vol=0.10, min_kelly_scale=0.3
+- `ITransformerModel` — Inverted attention transformer (Liu et al. 2024, ICLR) for crypto binary prediction: transposes (B,L,F)→(B,F,L), each feature is a token, TransformerEncoder over feature tokens, 9th DirichletStacker expert. predict_proba/predict_single, save/load with config.json + .pt. Default: d_model=64, n_heads=4, n_layers=2
+- `_ITransformerNetwork(nn.Module)` — Internal PyTorch module: token_embed (Linear lookback→d_model) → learnable pos_embed → TransformerEncoder → mean pooling → GELU+Sigmoid head
+- `ITransformerTrainer` — Trains iTransformer on sliding-window sequences from parquet: temporal val split, BCE loss, Adam optimizer, early stopping
+- `ClaudeNewsAnalyzer` — Claude haiku-based structured JSON news analysis: sentiment_score [-1,1], confidence [0,1], key_events extraction. Keyword fallback when API unavailable. Daily cost guard ($5/day default)
+- `NarrativeRegimeDetector` — Keyword-based narrative regime classification from news events: 4-regime output (risk_on, risk_off, regulatory_fear, neutral) with confidence scores
+- `LLMSignalCache` — Thread-safe TTL cache with daemon background refresh thread: LLMSignalSnapshot frozen dataclass with 7 features (news_sentiment, news_confidence, event_count, 4 regime booleans), configurable refresh interval and TTL
+- `LLMSignalCacheConfig` — refresh_interval_seconds=300, ttl_seconds=600, max_daily_cost_usd=5.0, enabled=True
+- `MultiDomainBacktester` — Portfolio-level cross-domain backtesting engine: per-domain Kelly simulation, portfolio Sharpe, max drawdown, diversification ratio, cross-domain Pearson correlation matrix. Configurable cost_per_round_trip_cents
+- `DomainBacktestConfig` — Per-domain config: domain, weight (0=equal), kelly_fraction=0.10
+- `DomainResult` — Per-domain metrics: n_bets, accuracy, brier, kelly_roi, sharpe, max_drawdown_pct, pnl_series
+- `MultiDomainResult` — Portfolio metrics: portfolio_sharpe, portfolio_return, max_drawdown_pct, diversification_ratio, correlation_matrix, weights, summary() JSON export
