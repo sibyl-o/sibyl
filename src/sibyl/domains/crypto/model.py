@@ -89,6 +89,7 @@ class CryptoPredictionModel(PredictionModel):
         self._patchtst_expert: Any = None
         self._mamba_expert: Any = None
         self._itransformer_expert: Any = None
+        self._kan_expert: Any = None
         self._correlation_regime: Any = None
         self._hmm_detector: Any = None
         self._neural_regime: Any = None
@@ -425,6 +426,28 @@ class CryptoPredictionModel(PredictionModel):
                 else:
                     self._itransformer_expert = None
 
+                # Load KAN expert if available (optional dependency)
+                kan_dir = Path(self._model_dir) / "kan"
+                kan_config_path = kan_dir / "config.json"
+                if kan_config_path.exists():
+                    try:
+                        from sibyl.domains.crypto.kan_model import KANModel
+
+                        self._kan_expert = KANModel.load(str(kan_dir))
+                        logger.info("KAN expert loaded from %s", kan_dir)
+                    except ImportError:
+                        logger.debug(
+                            "torch not installed, skipping KAN expert",
+                        )
+                        self._kan_expert = None
+                    except Exception:
+                        logger.debug(
+                            "KAN expert load failed", exc_info=True,
+                        )
+                        self._kan_expert = None
+                else:
+                    self._kan_expert = None
+
                 # Load CorrelationRegimeDetector if saved
                 corr_regime_path = Path(self._model_dir) / "correlation_regime.json"
                 if corr_regime_path.exists():
@@ -510,6 +533,7 @@ class CryptoPredictionModel(PredictionModel):
         self._patchtst_expert = None
         self._mamba_expert = None
         self._itransformer_expert = None
+        self._kan_expert = None
         self._chronos_expert = None
         self._correlation_regime = None
         self._hmm_detector = None
@@ -698,6 +722,23 @@ class CryptoPredictionModel(PredictionModel):
                     except Exception:
                         logger.debug(
                             "iTransformer prediction failed", exc_info=True,
+                        )
+
+                # KAN expert prediction (optional, needs feature sequence)
+                kan_prob: float | None = None
+                if (
+                    self._kan_expert is not None
+                    and self._kan_expert.is_fitted
+                ):
+                    try:
+                        feature_seq = self._build_feature_sequence(
+                            self._kan_expert.lookback, _seq_ctx,
+                        )
+                        kan_prob = self._kan_expert.predict_single(feature_seq)
+                        result["kan_prob"] = kan_prob
+                    except Exception:
+                        logger.debug(
+                            "KAN prediction failed", exc_info=True,
                         )
 
                 # ChronosLite expert prediction (optional, needs OHLCV sequence)

@@ -85,6 +85,7 @@ class CryptoModelTrainer:
         tracker: Any = None,
         decay_halflife_days: float | None = None,
         use_boruta: bool = False,
+        use_rfe_stability: bool = False,
         use_target_permutation: bool = False,
         denoise: bool = False,
         compute_pbo: bool = False,
@@ -101,6 +102,7 @@ class CryptoModelTrainer:
         use_itransformer: bool = False,
         use_patch_tst: bool = False,
         use_mamba: bool = False,
+        use_kan: bool = False,
     ) -> dict[str, Any]:
         """Train a model on historical crypto data.
 
@@ -464,6 +466,24 @@ class CryptoModelTrainer:
                     )
             except Exception:
                 logger.warning("Target permutation test failed, skipping", exc_info=True)
+
+        # RFE stability selection (optional, complement to Boruta)
+        if use_rfe_stability:
+            try:
+                from sibyl.learning.rfe_stability import RFEStabilitySelector
+
+                rfe = RFEStabilitySelector()
+                rfe_result = rfe.run(X_train, y_train, feature_cols, sample_weight=weights)
+                if len(rfe_result.selected) >= 5:
+                    pruned_features = rfe_result.selected
+                    min_feature_importance = 0
+                    logger.info(
+                        "RFE stability kept %d/%d features (threshold=%.2f)",
+                        len(pruned_features), len(feature_cols),
+                        rfe_result.threshold,
+                    )
+            except Exception:
+                logger.warning("RFE stability selection failed, skipping", exc_info=True)
 
         if min_feature_importance > 0:
             pruned_features = [
@@ -1018,6 +1038,55 @@ class CryptoModelTrainer:
                     "Mamba training failed, continuing without",
                     exc_info=True,
                 )
+
+        # Optional: Train KAN expert (requires torch)
+        if use_kan:
+            try:
+                from sibyl.domains.crypto.kan_trainer import KANTrainer
+
+                kan_trainer = KANTrainer()
+                kan_model = kan_trainer.train(
+                    df=samples,
+                    feature_cols=pruned_features,
+                    label_col="label",
+                    lookback=30,
+                    n_epochs=50,
+                    patience=5,
+                )
+                kan_dir = str(self._output_dir / "kan")
+                kan_model.save(kan_dir)
+                logger.info("KAN expert saved to %s", kan_dir)
+            except ImportError:
+                logger.warning(
+                    "KAN requires torch. Install: pip install 'sibyl[deep]'"
+                )
+            except Exception:
+                logger.warning(
+                    "KAN training failed, continuing without",
+                    exc_info=True,
+                )
+
+        # Phase 6: Retrain DirichletStacker with all available DL experts
+        any_dl_trained = (
+            use_tft or use_chronos or use_itransformer
+            or use_patch_tst or use_mamba or use_kan
+        )
+        if any_dl_trained and dirichlet_stacker is not None:
+            retrained_stacker = self._retrain_stacker_with_dl_experts(
+                val_cal_calibrate_df=val_cal_calibrate_df,
+                y_val_cal=y_val_cal,
+                ml_probs=y_pred_proba_cal,
+                bs_probs=bs_val_probs,
+                pruned_features=pruned_features,
+                use_tft=use_tft,
+                use_chronos=use_chronos,
+                use_itransformer=use_itransformer,
+                use_patch_tst=use_patch_tst,
+                use_mamba=use_mamba,
+                use_kan=use_kan,
+            )
+            if retrained_stacker is not None:
+                dirichlet_stacker = retrained_stacker
 
         # Log artifacts to MLflow
         if tracker is not None:
@@ -1732,6 +1801,250 @@ class CryptoModelTrainer:
         except Exception:
             logger.warning("Dirichlet stacker fitting failed, skipping", exc_info=True)
             return None
+
+    def _retrain_stacker_with_dl_experts(
+        self,
+        val_cal_calibrate_df: pd.DataFrame,
+        y_val_cal: np.ndarray,
+        ml_probs: np.ndarray,
+        bs_probs: np.ndarray,
+        pruned_features: list[str],
+        *,
+        use_tft: bool = False,
+        use_chronos: bool = False,
+        use_itransformer: bool = False,
+        use_patch_tst: bool = False,
+        use_mamba: bool = False,
+        use_kan: bool = False,
+    ) -> Any | None:
+        """Retrain DirichletStacker with all available DL expert predictions.
+
+        Called after DL training completes (Phase 6).  Loads each saved DL
+        model, generates validation predictions on val_cal_calibrate, and
+        refits the stacker with the full expert set.
+
+        Returns a new DirichletStacker with all experts, or None on failure
+        (in which case the caller keeps the existing 2-expert stacker).
+        """
+        try:
+            from sibyl.learning.dirichlet_stacker import DirichletStacker
+        except ImportError:
+            return None
+
+        expert_preds: dict[str, list[float]] = {}
+        expert_lookbacks: dict[str, int] = {}
+
+        # Feature-based DL experts: TFT, iTransformer, PatchTST, Mamba, KAN
+        # All use the same _build_sequences pattern on extracted features
+        _feature_experts: list[tuple[bool, str, str, type, int]] = []
+
+        if use_tft:
+            try:
+                from sibyl.domains.crypto.tft_model import TFTCryptoModel
+                _feature_experts.append(
+                    (True, "tft", "tft", TFTCryptoModel, 30),
+                )
+            except ImportError:
+                pass
+
+        if use_itransformer:
+            try:
+                from sibyl.domains.crypto.itransformer_model import ITransformerModel
+                _feature_experts.append(
+                    (True, "itransformer", "itransformer", ITransformerModel, 24),
+                )
+            except ImportError:
+                pass
+
+        if use_patch_tst:
+            try:
+                from sibyl.domains.crypto.patch_tst_model import PatchTSTModel
+                _feature_experts.append(
+                    (True, "patch_tst", "patch_tst", PatchTSTModel, 30),
+                )
+            except ImportError:
+                pass
+
+        if use_mamba:
+            try:
+                from sibyl.domains.crypto.mamba_model import MambaCryptoModel
+                _feature_experts.append(
+                    (True, "mamba", "mamba", MambaCryptoModel, 30),
+                )
+            except ImportError:
+                pass
+
+        if use_kan:
+            try:
+                from sibyl.domains.crypto.kan_model import KANModel
+                _feature_experts.append(
+                    (True, "kan", "kan", KANModel, 30),
+                )
+            except ImportError:
+                pass
+
+        # Generate predictions for each feature-based DL expert
+        for enabled, expert_name, subdir, model_cls, lookback in _feature_experts:
+            model_dir = self._output_dir / subdir
+            if not model_dir.exists():
+                logger.info(
+                    "Stacker retrain: %s dir not found, skipping", expert_name,
+                )
+                continue
+            try:
+                dl_model = model_cls.load(str(model_dir))
+                # Build sequences from val_cal features
+                features = val_cal_calibrate_df[pruned_features].values.astype(
+                    np.float32,
+                )
+                n = len(features)
+                if n <= lookback:
+                    logger.info(
+                        "Stacker retrain: val too short for %s (n=%d, lookback=%d)",
+                        expert_name, n, lookback,
+                    )
+                    continue
+                # Sliding-window sequences: (n - lookback, lookback, n_features)
+                sequences = np.array(
+                    [features[i - lookback : i] for i in range(lookback, n)],
+                    dtype=np.float32,
+                )
+                probs = dl_model.predict_proba(sequences)
+                if isinstance(probs, float):
+                    probs = np.array([probs])
+                expert_preds[expert_name] = probs.tolist()
+                expert_lookbacks[expert_name] = lookback
+                logger.info(
+                    "Stacker retrain: %s generated %d predictions",
+                    expert_name, len(probs),
+                )
+            except Exception:
+                logger.warning(
+                    "Stacker retrain: %s prediction failed, skipping",
+                    expert_name,
+                    exc_info=True,
+                )
+
+        # ChronosLite uses raw OHLCV, not extracted features
+        if use_chronos:
+            chronos_dir = self._output_dir / "chronos_lite"
+            if chronos_dir.exists():
+                try:
+                    from sibyl.domains.crypto.chronos_lite import (
+                        ChronosLiteModel,
+                        ChronosLiteTrainer,
+                    )
+
+                    chronos_model = ChronosLiteModel.load(str(chronos_dir))
+                    # Build OHLCV from raw data (same as training)
+                    ohlcv_frames = []
+                    for asset in ["BTC", "ETH"]:
+                        px = self._store.load(asset, self._interval)
+                        if px.empty or "timestamp" not in px.columns:
+                            continue
+                        px = px.sort_values("timestamp")
+                        ohlcv_cols = ["open", "high", "low", "close", "volume"]
+                        avail = [c for c in ohlcv_cols if c in px.columns]
+                        if len(avail) == len(ohlcv_cols):
+                            ohlcv_frames.append(px[ohlcv_cols])
+
+                    if ohlcv_frames:
+                        ohlcv_df = pd.concat(ohlcv_frames, ignore_index=True)
+                        returns = ChronosLiteTrainer._build_ohlcv_returns(ohlcv_df)
+                        chronos_lookback = chronos_model.lookback  # typically 64
+                        n_ret = len(returns)
+                        if n_ret > chronos_lookback:
+                            # Build sequences from the tail (aligned with val period)
+                            # Use the last len(val_cal_calibrate_df) returns
+                            n_val = len(val_cal_calibrate_df)
+                            # Take the tail of returns matching val period
+                            tail_returns = returns[-n_val:] if n_ret >= n_val else returns
+                            n_tail = len(tail_returns)
+                            if n_tail > chronos_lookback:
+                                sequences = np.array(
+                                    [
+                                        tail_returns[i - chronos_lookback : i]
+                                        for i in range(chronos_lookback, n_tail)
+                                    ],
+                                    dtype=np.float32,
+                                )
+                                probs = chronos_model.predict_proba(sequences)
+                                if isinstance(probs, float):
+                                    probs = np.array([probs])
+                                expert_preds["chronos_lite"] = probs.tolist()
+                                expert_lookbacks["chronos_lite"] = chronos_lookback
+                                logger.info(
+                                    "Stacker retrain: chronos_lite generated %d predictions",
+                                    len(probs),
+                                )
+                except Exception:
+                    logger.warning(
+                        "Stacker retrain: chronos_lite prediction failed, skipping",
+                        exc_info=True,
+                    )
+
+        if not expert_preds:
+            logger.info(
+                "Stacker retrain: no DL experts produced predictions, keeping 2-expert stacker",
+            )
+            return None
+
+        # Align all predictions to the same length using max lookback
+        max_lookback = max(expert_lookbacks.values())
+        effective_len = len(val_cal_calibrate_df) - max_lookback
+
+        if effective_len <= 0:
+            logger.warning(
+                "Stacker retrain: val set too short (n=%d, max_lookback=%d)",
+                len(val_cal_calibrate_df), max_lookback,
+            )
+            return None
+
+        # Truncate all predictions and base experts to [-effective_len:]
+        aligned_ml = ml_probs[-effective_len:].tolist()
+        aligned_bs = bs_probs[-effective_len:].tolist()
+        aligned_labels = [int(v) for v in y_val_cal[-effective_len:].tolist()]
+
+        all_expert_preds: dict[str, list[float]] = {
+            "ml": aligned_ml,
+            "bs": aligned_bs,
+        }
+        for name, preds in expert_preds.items():
+            # Each expert produced len(val) - its_lookback predictions;
+            # we need the last effective_len of those
+            tail = preds[-effective_len:] if len(preds) >= effective_len else preds
+            if len(tail) != effective_len:
+                logger.info(
+                    "Stacker retrain: %s has %d preds, need %d — skipping",
+                    name, len(tail), effective_len,
+                )
+                continue
+            all_expert_preds[name] = tail
+
+        n_dl_experts = len(all_expert_preds) - 2  # subtract ml, bs
+        if n_dl_experts == 0:
+            logger.info("Stacker retrain: no DL experts aligned, keeping 2-expert stacker")
+            return None
+
+        # Fit new stacker with all experts
+        stacker = DirichletStacker(expert_names=list(all_expert_preds.keys()))
+        stacker.fit(all_expert_preds, aligned_labels)
+
+        w = stacker.weights()
+        logger.info(
+            "Stacker retrained with %d experts (%s) on %d samples: %s",
+            len(all_expert_preds),
+            ", ".join(all_expert_preds.keys()),
+            effective_len,
+            ", ".join(f"{k}={v:.3f}" for k, v in w.items()),
+        )
+
+        # Overwrite the 2-expert stacker
+        stacker_path = self._output_dir / "dirichlet_stacker.json"
+        stacker.save(stacker_path)
+        logger.info("Retrained stacker saved to %s", stacker_path)
+
+        return stacker
 
     def _fit_conformal(
         self,

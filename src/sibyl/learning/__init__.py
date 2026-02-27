@@ -27,6 +27,7 @@ from sibyl.learning.online_feature_selection import (
     OnlineFeatureSelectorConfig,
 )
 from sibyl.learning.refit_trigger import BayesianRefitTrigger, RefitRecommendation
+from sibyl.learning.rfe_stability import RFEStabilityResult, RFEStabilitySelector
 from sibyl.learning.venn_abers import VennAbersCalibrator
 
 __all__ = [
@@ -52,6 +53,8 @@ __all__ = [
     "OnlineFeatureSelectorConfig",
     "PCADriftDetector",
     "PerModelTracker",
+    "RFEStabilityResult",
+    "RFEStabilitySelector",
     "RefitRecommendation",
     "SplitConformalPredictor",
     "VennAbersCalibrator",

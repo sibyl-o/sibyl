@@ -117,7 +117,7 @@
   "rfe-stability-selection": {
     "title": "RFE Stability Selection",
     "category": "feature_selection",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 5,
     "effort": "low",
     "ev_impact": "moderate",

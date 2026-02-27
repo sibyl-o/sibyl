@@ -374,7 +374,7 @@
   "kan-predictor": {
     "title": "Kolmogorov-Arnold Network Predictor",
     "category": "deep_learning",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 5,
     "effort": "medium",
     "ev_impact": "moderate",

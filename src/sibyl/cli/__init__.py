@@ -988,6 +988,9 @@ def train(
     use_boruta: bool = typer.Option(
         False, "--boruta", help="BorutaSHAP feature selection (crypto)",
     ),
+    use_rfe_stability: bool = typer.Option(
+        False, "--rfe-stability", help="RFE stability selection (crypto)",
+    ),
     denoise: bool = typer.Option(
         False, "--denoise", help="Savitzky-Golay feature denoising (crypto)",
     ),
@@ -1045,6 +1048,10 @@ def train(
         False, "--mamba",
         help="Train Mamba SSM ensemble expert (crypto, requires torch)",
     ),
+    use_kan: bool = typer.Option(
+        False, "--kan",
+        help="Train KAN ensemble expert (crypto, requires torch)",
+    ),
 ) -> None:
     """Train prediction models for a domain."""
     if domain == "crypto":
@@ -1052,7 +1059,8 @@ def train(
             val_year=val_season, output=output, data_dir=data_dir,
             mlflow=mlflow, experiment=experiment,
             tune=tune, include_fg=include_fg,
-            use_boruta=use_boruta, denoise=denoise,
+            use_boruta=use_boruta, use_rfe_stability=use_rfe_stability,
+            denoise=denoise,
             compute_pbo=compute_pbo,
             use_target_perm=use_target_perm,
             use_frac_diff=use_frac_diff,
@@ -1067,6 +1075,7 @@ def train(
             use_itransformer=use_itransformer,
             use_patch_tst=use_patch_tst,
             use_mamba=use_mamba,
+            use_kan=use_kan,
         )
         return
 
@@ -1189,6 +1198,7 @@ def _train_crypto(
     tune: bool = False,
     include_fg: bool = False,
     use_boruta: bool = False,
+    use_rfe_stability: bool = False,
     denoise: bool = False,
     compute_pbo: bool = False,
     use_target_perm: bool = False,
@@ -1204,6 +1214,7 @@ def _train_crypto(
     use_itransformer: bool = False,
     use_patch_tst: bool = False,
     use_mamba: bool = False,
+    use_kan: bool = False,
 ) -> None:
     """Train crypto XGBoost model."""
     from sibyl.domains.crypto.trainer import CryptoModelTrainer
@@ -1220,6 +1231,8 @@ def _train_crypto(
         console.print("  Fear&Greed: [cyan]included[/]")
     if use_boruta:
         console.print("  Boruta:     [cyan]enabled[/]")
+    if use_rfe_stability:
+        console.print("  RFE Stab:   [cyan]enabled[/]")
     if denoise:
         console.print("  Denoise:    [cyan]enabled[/]")
     if compute_pbo:
@@ -1250,6 +1263,8 @@ def _train_crypto(
         console.print("  PatchTST:   [cyan]enabled[/]")
     if use_mamba:
         console.print("  Mamba:      [cyan]enabled[/]")
+    if use_kan:
+        console.print("  KAN:        [cyan]enabled[/]")
     if mlflow:
         console.print(f"  MLflow:     [cyan]{experiment}[/]")
     console.print()
@@ -1284,7 +1299,9 @@ def _train_crypto(
             train_kwargs: dict = dict(
                 val_year=val_year, progress_cb=progress_cb,
                 tune=tune, include_fear_greed=include_fg,
-                use_boruta=use_boruta, denoise=denoise,
+                use_boruta=use_boruta,
+                use_rfe_stability=use_rfe_stability,
+                denoise=denoise,
                 compute_pbo=compute_pbo,
                 use_target_permutation=use_target_perm,
                 use_frac_diff=use_frac_diff,
@@ -1299,6 +1316,7 @@ def _train_crypto(
                 use_itransformer=use_itransformer,
                 use_patch_tst=use_patch_tst,
                 use_mamba=use_mamba,
+                use_kan=use_kan,
             )
             if tracker_ctx is not None:
                 with tracker_ctx as tracker:
