@@ -25,6 +25,7 @@ from __future__ import annotations
 import logging
 import math
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 from sibyl.domains.base import ContractMetadata, PredictionModel
@@ -51,6 +52,25 @@ class EconomicsPredictionModel(PredictionModel):
         self._model_dir = model_dir
         self._extractor = EconomicsFeatureExtractor()
         self.calibration_tracker: BayesianCalibrationTracker | None = None
+        self._bayesian_expert: Any = None
+        self._load_bayesian_expert()
+
+    def _load_bayesian_expert(self) -> None:
+        """Load Bayesian expert from model_dir/bayesian/ if available."""
+        if not self._model_dir:
+            return
+        bayesian_dir = Path(self._model_dir) / "bayesian"
+        if not (bayesian_dir / "posterior.json").exists():
+            return
+        try:
+            from sibyl.domains.economics.bayesian_expert import (
+                EconomicsBayesianExpert,
+            )
+
+            self._bayesian_expert = EconomicsBayesianExpert.load(bayesian_dir)
+            logger.info("Loaded economics Bayesian expert from %s", bayesian_dir)
+        except Exception:
+            logger.warning("Failed to load economics Bayesian expert", exc_info=True)
 
     def predict(
         self, contract_id: str, metadata: ContractMetadata, **context: Any,
@@ -93,19 +113,35 @@ class EconomicsPredictionModel(PredictionModel):
         # Clamp to [0.02, 0.98] — never be absolutely certain about macro events
         prob = max(0.02, min(0.98, prob))
 
+        # Blend with Bayesian expert if available
+        bayesian_prob = None
+        model_type = "rule_based"
+        if self._bayesian_expert is not None and self._bayesian_expert.is_fitted:
+            try:
+                bayesian_prob = self._bayesian_expert.predict_single(
+                    features, self._bayesian_expert.feature_names,
+                )
+                prob = 0.5 * prob + 0.5 * bayesian_prob
+                model_type = "rule_based+bayesian"
+            except Exception:
+                logger.warning("Bayesian expert prediction failed", exc_info=True)
+
         if self.calibration_tracker is not None:
             prob = self.calibration_tracker.adjusted_prob(prob)
 
         # Confidence scales with how far from 0.5 we are, capped at max
         confidence = min(abs(prob - 0.5) * 2, _MAX_CONFIDENCE)
 
-        return {
+        result: dict[str, Any] = {
             "probability": prob,
             "confidence": confidence,
             "features": features,
             "indicator": indicator,
-            "model_type": "rule_based",
+            "model_type": model_type,
         }
+        if bayesian_prob is not None:
+            result["bayesian_prob"] = bayesian_prob
+        return result
 
     def _predict_rate_cuts(
         self, features: dict[str, float], threshold: float | None,

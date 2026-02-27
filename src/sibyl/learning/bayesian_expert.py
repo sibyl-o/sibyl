@@ -1,0 +1,331 @@
+"""Bayesian expert — loads posterior draws from R-trained brms/Stan models.
+
+Architecture:
+    Training happens offline in R (brms/cmdstanr). The R script exports
+    posterior draws as a JSON artifact. This class loads those draws and
+    runs inference via pure numpy matrix ops — no R dependency at runtime.
+
+    For a logistic model with p features and N posterior draws:
+        β_draws: (N, p+1) matrix (intercept + feature coefficients)
+        predict: sigmoid(X @ β_draws.T).mean(axis=1) → P(Y=1)
+
+    Credible intervals come for free from the posterior distribution,
+    providing uncertainty quantification that feeds into Kelly sizing.
+
+Subclasses:
+    Domain-specific experts override _preprocess_features() for group-level
+    random effects and on_observation() for online conjugate updating
+    (weather bias correction, economics regime tracking).
+
+Usage:
+    expert = BayesianExpert.load("models/nfl_bayesian_v1/bayesian")
+    prob = expert.predict_single(features, feature_names)
+    lo, hi = expert.credible_interval(features, feature_names)
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+logger = logging.getLogger(__name__)
+
+
+def _sigmoid(x: np.ndarray) -> np.ndarray:
+    """Numerically stable sigmoid via clipping."""
+    x = np.asarray(x, dtype=np.float64)
+    x_clipped = np.clip(x, -500.0, 500.0)
+    pos = x_clipped >= 0
+    result = np.empty_like(x_clipped)
+    result[pos] = 1.0 / (1.0 + np.exp(-x_clipped[pos]))
+    neg = ~pos
+    exp_x = np.exp(x_clipped[neg])
+    result[neg] = exp_x / (1.0 + exp_x)
+    return result
+
+
+class BayesianExpert:
+    """Loads posterior draws from R-trained brms/Stan model.
+
+    Parameters
+    ----------
+    model_type:
+        Identifier for the Stan/brms model that generated the draws.
+    domain:
+        Domain this expert belongs to (nfl, crypto, economics, etc.).
+    n_draws:
+        Number of posterior draws stored in the artifact.
+    feature_names:
+        Ordered feature names matching the coefficient columns.
+    intercept_draws:
+        1-D array of intercept posterior draws (n_draws,).
+    coef_draws:
+        2-D array of coefficient posterior draws (n_draws, n_features).
+    random_effects:
+        Optional group-level random effects {group_var: {level: draws}}.
+    diagnostics:
+        MCMC diagnostics from R (Rhat, ESS, LOO-ELPD).
+    """
+
+    def __init__(
+        self,
+        *,
+        model_type: str = "",
+        domain: str = "",
+        n_draws: int = 0,
+        feature_names: list[str] | None = None,
+        intercept_draws: np.ndarray | None = None,
+        coef_draws: np.ndarray | None = None,
+        random_effects: dict[str, dict[str, np.ndarray]] | None = None,
+        diagnostics: dict[str, float] | None = None,
+    ) -> None:
+        self._model_type = model_type
+        self._domain = domain
+        self._n_draws = n_draws
+        self._feature_names = feature_names or []
+        self._intercept_draws = intercept_draws
+        self._coef_draws = coef_draws
+        self._random_effects = random_effects or {}
+        self._diagnostics = diagnostics or {}
+
+    def predict_single(
+        self, features: dict[str, float], feature_names: list[str]
+    ) -> float:
+        """Single prediction: sigmoid(X @ β_draws.T).mean().
+
+        Parameters
+        ----------
+        features:
+            Feature name → value mapping for this observation.
+        feature_names:
+            Ordered feature names (may be a superset of model features).
+
+        Returns
+        -------
+        Probability in [0, 1].
+        """
+        if not self.is_fitted:
+            raise ValueError("BayesianExpert has not been loaded")
+        X = self._build_feature_vector(features)
+        logits = self._compute_logits(X, features)
+        probs = _sigmoid(logits)
+        return float(np.mean(probs))
+
+    def predict_proba(self, X: np.ndarray) -> np.ndarray:
+        """Batch prediction over posterior draws.
+
+        Parameters
+        ----------
+        X:
+            Feature matrix (n_samples, n_features) with columns matching
+            self._feature_names ordering.
+
+        Returns
+        -------
+        1-D array of probabilities (n_samples,).
+        """
+        if not self.is_fitted:
+            raise ValueError("BayesianExpert has not been loaded")
+        assert self._intercept_draws is not None
+        assert self._coef_draws is not None
+        X = np.asarray(X, dtype=np.float64)
+        # (n_samples, n_draws) = (n_samples, n_features) @ (n_features, n_draws)
+        logits = X @ self._coef_draws.T + self._intercept_draws[np.newaxis, :]
+        probs = _sigmoid(logits)
+        return np.mean(probs, axis=1)
+
+    def credible_interval(
+        self,
+        features: dict[str, float],
+        feature_names: list[str],
+        alpha: float = 0.05,
+    ) -> tuple[float, float]:
+        """Return (lower, upper) credible interval from posterior draws.
+
+        Parameters
+        ----------
+        features:
+            Feature name → value mapping.
+        feature_names:
+            Ordered feature names.
+        alpha:
+            Significance level (default 0.05 → 95% interval).
+
+        Returns
+        -------
+        (lower, upper) probability bounds.
+        """
+        if not self.is_fitted:
+            raise ValueError("BayesianExpert has not been loaded")
+        X = self._build_feature_vector(features)
+        logits = self._compute_logits(X, features)
+        probs = _sigmoid(logits)
+        lower = float(np.percentile(probs, 100 * alpha / 2))
+        upper = float(np.percentile(probs, 100 * (1 - alpha / 2)))
+        return (lower, upper)
+
+    def on_observation(self, observed: float, predicted: float) -> None:
+        """Online conjugate update (no-op in base class).
+
+        Subclasses (weather, economics) override this for online
+        posterior updating after observing outcomes.
+        """
+
+    @property
+    def is_fitted(self) -> bool:
+        """True if posterior draws are loaded."""
+        return (
+            self._intercept_draws is not None
+            and self._coef_draws is not None
+            and self._n_draws > 0
+        )
+
+    @property
+    def model_type(self) -> str:
+        return self._model_type
+
+    @property
+    def domain(self) -> str:
+        return self._domain
+
+    @property
+    def n_draws(self) -> int:
+        return self._n_draws
+
+    @property
+    def feature_names(self) -> list[str]:
+        return list(self._feature_names)
+
+    @property
+    def diagnostics(self) -> dict[str, float]:
+        return dict(self._diagnostics)
+
+    @property
+    def random_effects(self) -> dict[str, dict[str, np.ndarray]]:
+        return self._random_effects
+
+    # -- Internal helpers -------------------------------------------------------
+
+    def _build_feature_vector(self, features: dict[str, float]) -> np.ndarray:
+        """Build 1-D feature vector from dict, ordered by model feature names."""
+        return np.array(
+            [features.get(f, 0.0) for f in self._feature_names],
+            dtype=np.float64,
+        )
+
+    def _compute_logits(
+        self, X: np.ndarray, features: dict[str, float] | None = None
+    ) -> np.ndarray:
+        """Compute logits across all posterior draws for a single observation.
+
+        Returns 1-D array of shape (n_draws,).
+        Subclasses can override to add random effects.
+        """
+        assert self._intercept_draws is not None
+        assert self._coef_draws is not None
+        # (n_draws,) = (n_draws, n_features) @ (n_features,) + (n_draws,)
+        return self._coef_draws @ X + self._intercept_draws
+
+    # -- Persistence ------------------------------------------------------------
+
+    def save(self, path: str | Path) -> None:
+        """Save posterior draws and metadata as JSON artifact."""
+        if not self.is_fitted:
+            raise ValueError("Cannot save unfitted BayesianExpert")
+        p = Path(path)
+        p.mkdir(parents=True, exist_ok=True)
+
+        assert self._intercept_draws is not None
+        assert self._coef_draws is not None
+
+        # Build fixed effects dict: {name: [draws...]}
+        fixed_effects: dict[str, list[float]] = {
+            "intercept": self._intercept_draws.tolist(),
+        }
+        for i, name in enumerate(self._feature_names):
+            fixed_effects[name] = self._coef_draws[:, i].tolist()
+
+        # Build random effects dict
+        random_effects: dict[str, dict[str, list[float]]] = {}
+        for group_var, levels in self._random_effects.items():
+            random_effects[group_var] = {
+                level: draws.tolist() for level, draws in levels.items()
+            }
+
+        artifact: dict[str, Any] = {
+            "model_type": self._model_type,
+            "domain": self._domain,
+            "version": 1,
+            "n_draws": self._n_draws,
+            "feature_names": self._feature_names,
+            "fixed_effects": fixed_effects,
+            "random_effects": random_effects,
+            "diagnostics": self._diagnostics,
+        }
+
+        with open(p / "posterior.json", "w") as f:
+            json.dump(artifact, f, indent=2)
+
+        logger.info(
+            "BayesianExpert saved to %s (%d draws, %d features)",
+            p, self._n_draws, len(self._feature_names),
+        )
+
+    @classmethod
+    def load(cls, path: str | Path) -> BayesianExpert:
+        """Load posterior draws from JSON artifact.
+
+        Parameters
+        ----------
+        path:
+            Directory containing posterior.json.
+
+        Returns
+        -------
+        Fitted BayesianExpert instance.
+        """
+        p = Path(path)
+        artifact_path = p / "posterior.json"
+        if not artifact_path.exists():
+            raise FileNotFoundError(f"No posterior.json in {p}")
+
+        with open(artifact_path) as f:
+            artifact = json.load(f)
+
+        feature_names: list[str] = artifact["feature_names"]
+        fixed = artifact["fixed_effects"]
+        n_draws = artifact["n_draws"]
+
+        intercept_draws = np.array(fixed["intercept"], dtype=np.float64)
+        coef_draws = np.column_stack(
+            [np.array(fixed[name], dtype=np.float64) for name in feature_names]
+        )
+
+        # Load random effects
+        random_effects: dict[str, dict[str, np.ndarray]] = {}
+        for group_var, levels in artifact.get("random_effects", {}).items():
+            random_effects[group_var] = {
+                level: np.array(draws, dtype=np.float64)
+                for level, draws in levels.items()
+            }
+
+        expert = cls(
+            model_type=artifact.get("model_type", ""),
+            domain=artifact.get("domain", ""),
+            n_draws=n_draws,
+            feature_names=feature_names,
+            intercept_draws=intercept_draws,
+            coef_draws=coef_draws,
+            random_effects=random_effects,
+            diagnostics=artifact.get("diagnostics", {}),
+        )
+
+        logger.info(
+            "BayesianExpert loaded from %s (%d draws, %d features, domain=%s)",
+            p, n_draws, len(feature_names), expert._domain,
+        )
+        return expert
