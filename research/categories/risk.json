@@ -305,7 +305,7 @@
   "tail-dependence-monitoring": {
     "title": "Tail Dependence Monitoring",
     "category": "risk",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 5,
     "effort": "medium",
     "ev_impact": "moderate",
@@ -344,8 +344,9 @@
     "notes_file": null,
     "proposed_at": "2026-02-24T00:00:00+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-02-26",
+    "implemented_in_session": "L6",
+    "module": "src/sibyl/monitoring/tail_dependence.py",
     "benchmark": null
   },
   "vpin-toxicity-gate": {

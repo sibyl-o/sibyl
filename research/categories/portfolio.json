@@ -2,14 +2,14 @@
   "correlation-shock-stress": {
     "title": "Correlation Shock Stress Testing",
     "category": "portfolio",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 5,
     "effort": "high",
     "ev_impact": "significant",
     "papers": [
       {
         "title": "Modelling Extremal Events for Insurance and Finance",
-        "authors": "Embrechts, P., Kl\u00fcppelberg, C., & Mikosch, T.",
+        "authors": "Embrechts, P., Klüppelberg, C., & Mikosch, T.",
         "year": "1997",
         "url": "https://doi.org/10.1007/978-3-642-33483-2"
       }
@@ -41,9 +41,10 @@
     "notes_file": null,
     "proposed_at": "2026-02-24T00:00:00+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
-    "benchmark": null
+    "implemented_at": "2026-02-26",
+    "implemented_in_session": "L6",
+    "benchmark": null,
+    "module": "src/sibyl/risk/correlation_stress.py"
   },
   "covariance-denoising": {
     "title": "Covariance Denoising (Marcenko-Pastur RMT)",
@@ -102,7 +103,7 @@
   "dynamic-portfolio-rebalancing": {
     "title": "Dynamic Portfolio Rebalancing",
     "category": "portfolio",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 5,
     "effort": "medium",
     "ev_impact": "moderate",
@@ -143,8 +144,9 @@
     "notes_file": null,
     "proposed_at": "2026-02-24T00:00:00+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
-    "benchmark": null
+    "implemented_at": "2026-02-26",
+    "implemented_in_session": "L6",
+    "benchmark": null,
+    "module": "src/sibyl/trading/rebalancing_engine.py"
   }
 }
