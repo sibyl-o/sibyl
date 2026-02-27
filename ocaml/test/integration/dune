@@ -1,12 +1,16 @@
-(executable
- (name test_deribit_testnet)
+(executables
+ (names test_deribit_testnet test_paper_live)
  (libraries
   core
   core_unix
+  core_unix.sys_unix
   core_unix.command_unix
   async
   yojson
   sibyl_contract
-  sibyl_exchange)
+  sibyl_exchange
+  sibyl_risk
+  sibyl_trading
+  sibyl_config)
  (preprocess
   (pps ppx_jane ppx_yojson_conv)))

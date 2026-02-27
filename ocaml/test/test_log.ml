@@ -1,0 +1,140 @@
+(** Tests for structured JSONL logging. *)
+
+open! Core
+
+let tmp_dir = "/tmp/sibyl_dx_test_log"
+
+let setup () =
+  Core_unix.mkdir_p tmp_dir
+
+let test_path () =
+  sprintf "%s/test_%d.jsonl" tmp_dir (Random.int 100000)
+
+(* ── Level filtering ───────────────────────── *)
+
+let test_level_filtering () =
+  setup ();
+  let path = test_path () in
+  let logger = Sibyl_trading.Log.create ~min_level:Warn ~path () in
+  (* Info should be filtered out *)
+  Sibyl_trading.Log.log_signal logger
+    ~instrument:"BTC-PERP" ~side:"BUY" ~quantity:1
+    ~price_cents:9500_00 ~reason:"test";
+  (* Warn should pass *)
+  Sibyl_trading.Log.log_risk_violation logger
+    ~reason:"delta exceeded" ~signal_reason:"test";
+  Sibyl_trading.Log.close logger;
+  let content = In_channel.read_all path in
+  let lines = String.split_lines content
+    |> List.filter ~f:(fun l -> not (String.is_empty l)) in
+  Alcotest.(check int) "only warn logged" 1 (List.length lines)
+
+(* ── Signal format ─────────────────────────── *)
+
+let test_signal_format () =
+  setup ();
+  let path = test_path () in
+  let logger = Sibyl_trading.Log.create ~min_level:Info ~path () in
+  Sibyl_trading.Log.log_signal logger
+    ~instrument:"BTC-PERP" ~side:"SELL" ~quantity:3
+    ~price_cents:9500_00 ~reason:"delta hedge";
+  Sibyl_trading.Log.close logger;
+  let content = In_channel.read_all path in
+  let json = Yojson.Safe.from_string (String.strip content) in
+  let open Yojson.Safe.Util in
+  Alcotest.(check string) "event" "signal" (json |> member "event" |> to_string);
+  Alcotest.(check string) "instrument" "BTC-PERP"
+    (json |> member "instrument" |> to_string);
+  Alcotest.(check string) "side" "SELL" (json |> member "side" |> to_string);
+  Alcotest.(check int) "quantity" 3 (json |> member "quantity" |> to_int);
+  Alcotest.(check int) "price" 9500_00 (json |> member "price_cents" |> to_int)
+
+(* ── Cycle format ──────────────────────────── *)
+
+let test_cycle_format () =
+  setup ();
+  let path = test_path () in
+  let logger = Sibyl_trading.Log.create ~min_level:Debug ~path () in
+  Sibyl_trading.Log.log_cycle logger
+    ~cycle:42 ~signals:2 ~orders:1 ~errors:[] ~net_delta:0.3;
+  Sibyl_trading.Log.close logger;
+  let content = In_channel.read_all path in
+  let json = Yojson.Safe.from_string (String.strip content) in
+  let open Yojson.Safe.Util in
+  Alcotest.(check string) "event" "cycle" (json |> member "event" |> to_string);
+  Alcotest.(check int) "cycle" 42 (json |> member "cycle" |> to_int);
+  Alcotest.(check int) "signals" 2 (json |> member "signals_generated" |> to_int);
+  Alcotest.(check int) "orders" 1 (json |> member "orders_placed" |> to_int)
+
+(* ── Violation format ──────────────────────── *)
+
+let test_violation_format () =
+  setup ();
+  let path = test_path () in
+  let logger = Sibyl_trading.Log.create ~min_level:Debug ~path () in
+  Sibyl_trading.Log.log_risk_violation logger
+    ~reason:"Delta exceeded: 150 > 100" ~signal_reason:"delta_hedge";
+  Sibyl_trading.Log.close logger;
+  let content = In_channel.read_all path in
+  let json = Yojson.Safe.from_string (String.strip content) in
+  let open Yojson.Safe.Util in
+  Alcotest.(check string) "event" "risk_violation"
+    (json |> member "event" |> to_string);
+  Alcotest.(check string) "level" "warn"
+    (json |> member "level" |> to_string)
+
+(* ── Valid JSON output ─────────────────────── *)
+
+let test_valid_json () =
+  setup ();
+  let path = test_path () in
+  let logger = Sibyl_trading.Log.create ~min_level:Debug ~path () in
+  Sibyl_trading.Log.log_startup logger
+    ~instruments:["BTC-PERP"; "ETH-PERP"] ~strategy:"delta_hedge"
+    ~paper_mode:true;
+  Sibyl_trading.Log.log_checkpoint logger
+    ~path:"/tmp/ckpt.json" ~positions:3 ~cycle:10;
+  Sibyl_trading.Log.log_error logger ~message:"test error";
+  Sibyl_trading.Log.close logger;
+  let content = In_channel.read_all path in
+  let lines = String.split_lines content
+    |> List.filter ~f:(fun l -> not (String.is_empty l)) in
+  Alcotest.(check int) "3 log lines" 3 (List.length lines);
+  (* Each line should be valid JSON *)
+  List.iter lines ~f:(fun line ->
+    let _json = Yojson.Safe.from_string line in
+    ())  (* would throw if invalid *)
+
+(* ── Level conversions ─────────────────────── *)
+
+let test_level_of_string () =
+  let open Sibyl_trading.Log in
+  Alcotest.(check bool) "debug" true
+    (equal_level (level_of_string "debug") Debug);
+  Alcotest.(check bool) "info" true
+    (equal_level (level_of_string "info") Info);
+  Alcotest.(check bool) "warn" true
+    (equal_level (level_of_string "warn") Warn);
+  Alcotest.(check bool) "error" true
+    (equal_level (level_of_string "error") Error_);
+  Alcotest.(check bool) "unknown→info" true
+    (equal_level (level_of_string "unknown") Info)
+
+(* ── Runner ─────────────────────────────────── *)
+
+let () =
+  Alcotest.run
+    "log"
+    [ ( "filtering"
+      , [ Alcotest.test_case "level" `Quick test_level_filtering
+        ; Alcotest.test_case "level_of_string" `Quick test_level_of_string
+        ] )
+    ; ( "format"
+      , [ Alcotest.test_case "signal" `Quick test_signal_format
+        ; Alcotest.test_case "cycle" `Quick test_cycle_format
+        ; Alcotest.test_case "violation" `Quick test_violation_format
+        ] )
+    ; ( "output"
+      , [ Alcotest.test_case "valid_json" `Quick test_valid_json
+        ] )
+    ]
