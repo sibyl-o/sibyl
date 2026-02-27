@@ -2,10 +2,10 @@
 
 > Extracted from CLAUDE.md. Full implementation history by session.
 
-## Summary Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D9 + E1-E5 + F1-F4 + G1-G10 + H1-H8 + I1-I4 + J1-J2 + K1 + L1-L3 + M1 + N1-N2 + Phase 8 DL + Pre-v11 Bugfixes + O1-O2 + P1 + v11 Retrain)
+## Summary Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D9 + E1-E5 + F1-F4 + G1-G10 + H1-H8 + I1-I4 + J1-J2 + K1 + L1-L3 + M1 + N1-N2 + Phase 8 DL + Pre-v11 Bugfixes + O1-O2 + P1 + v11 Retrain + Q1)
 
-- 312 source files (302 Python + 7 R + 3 SQL) + 26 deploy files, ~86K LOC src, ~98K LOC tests
-- 6782 unit tests + 50 integration tests (all passing, 50 deselected)
+- 314 source files (304 Python + 7 R + 3 SQL) + 28 deploy files, ~89K LOC src, ~99K LOC tests
+- 6825 unit tests + 50 integration tests (all passing, 50 deselected)
 - Integration tests excluded by default (`addopts`), opt-in via `uv run pytest -m integration`
 - ruff src/ tests/: 0 errors
 - 6 domains: NFL (19 DB tables + 1 view, XGBoost + 5-seed ensemble), Crypto (BS baseline + XGBoost + diverse ensemble (XGB+LGB+CB) + beta calibration + DirichletStacker + MetaLabeler + options-implied 3rd expert, parquet store, EWMA correlation tracker), Economics (rule-based, FRED), MLB (6 DB tables, XGBoost win/spread/total + beta calibration, ~80 features), NHL (5 DB tables, XGBoost win/puck_line/total + beta calibration, ~80+ features, 7 sub-extractors), Weather (bias-corrected GFS, normal CDF, Open-Meteo + NWS APIs)
@@ -184,3 +184,12 @@ Responsibility-weighted ML+BS combination in crypto, backtest validation, traine
 - Crypto v11 retrained with 129 features (post-P1, includes LLM signals): 31/129 features survive Boruta, 87.45% acc, 0.963 AUC, PBO 0.838, Brier 0.106. Major improvement over previous v11 (76.97% acc, 0.883 AUC) — validates P1 feature additions (LLM signals, iTransformer, momentum lookback fix, HMM passthrough).
 - CI fixes: 7 mypy `valid-type` errors in _BaseModule pattern across 5 DL modules (added `# type: ignore[valid-type, misc]`), 3 CI test failures (DL constructors call `_check_torch()` at runtime — moved inside try/except), 4 mypy errors in LLM signals (`callable` → `Callable`, `union-attr`, `no-any-return`).
 - Paper trading v11 running alongside v8/v9/v10 in 4-model tmux monitor.
+
+### Q1: Crypto v12 — PatchTST + Mamba Trainers + Full Expert Training
+- Created PatchTSTTrainer and MambaTrainer (194 LOC each) following ITransformerTrainer pattern: sliding-window _build_sequences(), temporal val split, BCELoss + Adam + early stopping. Both wired into CryptoModelTrainer.train() with try/except guards.
+- Added --patch-tst and --mamba CLI flags to `sibyl train crypto`, completing all 6 DL expert CLI flags (--tft, --chronos, --neural-regime, --itransformer, --patch-tst, --mamba).
+- Refreshed all crypto data (OHLCV, derivatives, IV, macro, F&G, on-chain, DeFi, options, network health).
+- Trained crypto v12 with all flags: Boruta, PBO, CUSUM, sample uniqueness, regime-MOE, regime-conformal, + 6 DL experts. Results: 32/129 features, 76.21% acc, 0.879 AUC, 0.156 Brier, PBO 0.810. All 6 DL expert artifacts saved (tft/, chronos_lite/, neural_regime/, itransformer/, patch_tst/, mamba/).
+- Created paper_crypto_v12.toml config. Registered crypto_v12 as experimental in model registry.
+- Fixed VPIN paper trading blocker: set `enforce_vpin_gate = false` in paper configs v8–v12 (paper clients only see own fills → imbalance always 1.000 → 100% block rate). Live config keeps `true`.
+- Stats: 314 source files (304 Python + 7 R + 3 SQL), 6825 unit tests (+43 new: 22 PatchTST + 21 Mamba).

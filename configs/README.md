@@ -13,6 +13,7 @@ Paper trading configuration profiles for local development and testing. Each TOM
   ├── paper_crypto_v9.toml     Crypto v9 (uniqueness+denoise), isolated state
   ├── paper_crypto_v10.toml    Crypto v10 (118→32 Boruta, PBO 0.867), isolated state
   ├── paper_crypto_v11.toml    Crypto v11 (+ChronosLite+NeuralRegime+HMM), isolated state
+  ├── paper_crypto_v12.toml    Crypto v12 (all 9 experts, 6 DL artifacts), isolated state
   ├── live_crypto.toml         Crypto LIVE ($100 real money, conservative risk)
   ├── paper_economics.toml     Economics-only, $10K bankroll, 60s poll
   ├── paper_multi.toml         NFL + Crypto, $1K bankroll, 30s poll
@@ -31,6 +32,7 @@ Paper trading configuration profiles for local development and testing. Each TOM
 | `paper_crypto_v9` | crypto (v9) | $10,000 | 10% | 0.15 | 30s | auto-generated |
 | `paper_crypto_v10` | crypto (v10) | $10,000 | 10% | 0.15 | 30s | auto-generated |
 | `paper_crypto_v11` | crypto (v11) | $10,000 | 10% | 0.15 | 30s | auto-generated |
+| `paper_crypto_v12` | crypto (v12) | $10,000 | 10% | 0.15 | 30s | auto-generated |
 | `live_crypto` | crypto (v9) | **$100** | **1%** | **0.10** | 60s | real only |
 | `paper_economics` | economics | $10,000 | 5% | 0.10 | 60s | manual list |
 | `paper_multi` | nfl, crypto | $1,000 | 5% | 0.12 | 30s | manual list |
@@ -67,6 +69,7 @@ max_position_pct = 0.10                    # Per-position size limit
 enforce_feature_health = false             # Feature health gate (needs live data)
 enforce_kill_switch = true                 # Daily loss kill switch
 enforce_position_limits = true             # Position sizing limits
+enforce_vpin_gate = false                  # VPIN gate (false for paper — see below)
 
 [strategy.directional]
 enabled = true
@@ -115,6 +118,16 @@ NFL game-level predictions using XGBoost v3. Fast 5s poll interval for testing. 
 
 ### paper_nfl_futures.toml
 NFL futures using Elo + Monte Carlo model. Slow-moving contracts (season-long). 1-hour prediction cache. Covers Super Bowl, AFC, and NFC championship markets.
+
+## VPIN Gate
+
+The VPIN (Volume-Synchronized Probability of Informed Trading) gate is **disabled** (`enforce_vpin_gate = false`) in paper configs v8–v12. Paper clients only see the trader's own fills — no simulated market flow — so VPIN always reads 1.000 imbalance (100% toxic), blocking all trades. Live config keeps `enforce_vpin_gate = true` since real market flow provides meaningful toxicity signals.
+
+| Config | VPIN Gate |
+|--------|-----------|
+| `paper_crypto_v6/v7` | `true` (legacy, pre-fix) |
+| `paper_crypto_v8–v12` | `false` |
+| `live_crypto` | `true` |
 
 ## Production Configs
 
