@@ -400,11 +400,12 @@ class TestNeuralRegimeInference:
 
         try:
             from sibyl.learning.neural_regime import NeuralRegimeDetector
+            # Constructor calls _check_torch() — may raise even if import succeeds
+            detector = NeuralRegimeDetector()
         except (ImportError, AttributeError):
             pytest.skip("torch not installed")
 
         # Create a NeuralRegimeDetector and save
-        detector = NeuralRegimeDetector()
         # Mark as fitted manually (normally done by training)
         detector._fitted = True
         nr_dir = model_dir / "neural_regime"
@@ -725,11 +726,11 @@ class TestDLInferenceWiring:
         model_dir = _make_model_with_features(tmp_path)
         try:
             from sibyl.domains.crypto.patch_tst_model import PatchTSTModel
+            expert = PatchTSTModel(input_dim=3, lookback=10)
         except ImportError:
             pytest.skip("torch not installed")
 
         ptst_dir = model_dir / "patch_tst"
-        expert = PatchTSTModel(input_dim=3, lookback=10)
         expert._fitted = True
         expert.save(str(ptst_dir))
 
@@ -741,11 +742,11 @@ class TestDLInferenceWiring:
         model_dir = _make_model_with_features(tmp_path)
         try:
             from sibyl.domains.crypto.mamba_model import MambaCryptoModel
+            expert = MambaCryptoModel(input_dim=3, lookback=10)
         except ImportError:
             pytest.skip("torch not installed")
 
         mamba_dir = model_dir / "mamba"
-        expert = MambaCryptoModel(input_dim=3, lookback=10)
         expert._fitted = True
         expert.save(str(mamba_dir))
 
