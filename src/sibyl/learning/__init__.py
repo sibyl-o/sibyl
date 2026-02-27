@@ -1,7 +1,7 @@
 """Online learning: Bayesian calibration, drift detection, settlement bus."""
 
-from sibyl.learning.bayesian_expert import BayesianExpert
 from sibyl.learning.autoencoder_drift import AutoencoderDriftDetector
+from sibyl.learning.bayesian_expert import BayesianExpert
 from sibyl.learning.beta_calibration import BetaCalibrator
 from sibyl.learning.boruta_shap import BorutaResult, BorutaSHAPSelector
 from sibyl.learning.catboost_stacker import CatBoostMetaStacker
