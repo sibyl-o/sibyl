@@ -2,7 +2,7 @@
 
 > Extracted from CLAUDE.md. Full implementation history by session.
 
-## Summary Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D9 + E1-E5 + F1-F4 + G1-G10 + H1-H8 + I1-I4 + J1-J2 + K1 + L1-L3 + M1 + N1-N2 + Phase 8 DL + Pre-v11 Bugfixes + O1-O2 + P1 + v11 Retrain + Q1)
+## Summary Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D9 + E1-E5 + F1-F4 + G1-G10 + H1-H8 + I1-I4 + J1-J2 + K1 + L1-L3 + M1 + N1-N2 + Phase 8 DL + Pre-v11 Bugfixes + O1-O2 + P1 + v11 Retrain + Q1 + DX11)
 
 - 314 source files (304 Python + 7 R + 3 SQL) + 28 deploy files, ~89K LOC src, ~99K LOC tests
 - 6825 unit tests + 50 integration tests (all passing, 50 deselected)
@@ -193,3 +193,12 @@ Responsibility-weighted ML+BS combination in crypto, backtest validation, traine
 - Created paper_crypto_v12.toml config. Registered crypto_v12 as experimental in model registry.
 - Fixed VPIN paper trading blocker: set `enforce_vpin_gate = false` in paper configs v8–v12 (paper clients only see own fills → imbalance always 1.000 → 100% block rate). Live config keeps `true`.
 - Stats: 314 source files (304 Python + 7 R + 3 SQL), 6825 unit tests (+43 new: 22 PatchTST + 21 Mamba).
+
+### DX Phase 11: Risk Gates (Layers 3-5)
+OCaml derivatives engine — 3 new risk gates wired into the trader loop:
+- **LiquidityGate** (`risk/liquidity_gate.ml`, 95 LOC): Stateless orderbook spread/depth gating. Hard-block if spread > 15% or depth < 10 lots, soft-scale in 8-15% zone. 15 tests.
+- **DataQualityGate** (`risk/data_quality_gate.ml`, 130 LOC): Lightly stateful gate with per-instrument price memory. 5 checks: signal staleness, confidence bounds, OB freshness, empty OB, price jump. 15 tests.
+- **CVaRGate** (`risk/cvar_gate.ml`, 200 LOC): GPD/POT tail risk estimation via method of moments fitting. Cold-start protection, periodic refitting, elevated/extreme thresholds. 15 tests.
+- Config schema: Added `liquidity_config`, `data_quality_config`, `cvar_config` types + TOML parsing + defaults.
+- Trader wiring: 3 optional gate params to `run_strategy_cycle` and `run_with_strategy`. Multiplicative scale factors: `final_qty = qty * liq_scale * dq_scale * cvar_scale`.
+- OCaml stats: 52 lib files (8,691 LOC), 40 test files (9,393 LOC), 565 tests across 38 suites (all passing).
