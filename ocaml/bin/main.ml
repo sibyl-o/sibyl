@@ -6,7 +6,8 @@
       sibyl-dx price -spot 95000 -strike 100000 -vol 0.65
       sibyl-dx iv -spot 95000 -strike 100000 -price 5000
       sibyl-dx risk -show
-      sibyl-dx paper -exchange deribit -testnet -instrument BTC-PERPETUAL *)
+      sibyl-dx paper -config configs/paper_delta_hedge.toml
+      sibyl-dx status -checkpoint data/dx_paper_checkpoint.json *)
 
 open! Core
 open Sibyl_contract.Instrument
@@ -14,7 +15,7 @@ open Sibyl_pricing
 
 (* Note: We do NOT open Async at top level because it shadows printf
    with a buffered Async.Writer version that won't flush in Command.basic.
-   Async is opened only in the paper_command async block. *)
+   Async is opened only in the async blocks. *)
 
 (* ── Price subcommand ────────────────────────── *)
 
@@ -127,60 +128,278 @@ let risk_command =
        printf "    %s\n" (Sibyl_contract.Greeks.to_string Sibyl_contract.Greeks.zero);
        printf "\n")
 
-(* ── Paper subcommand (async — connects to Deribit for live data) ── *)
+(* ── Status subcommand — read and display checkpoint ── *)
+
+let status_command =
+  Command.basic
+    ~summary:"Display checkpoint status (positions, balance, counters)"
+    (let%map_open.Command checkpoint_path =
+       flag "-checkpoint"
+         (optional_with_default "data/dx_paper_checkpoint.json" string)
+         ~doc:"PATH Checkpoint file (default: data/dx_paper_checkpoint.json)"
+     in
+     fun () ->
+       match Sibyl_trading.Checkpoint.load ~path:checkpoint_path with
+       | Error e ->
+         eprintf "Error loading checkpoint: %s\n" e
+       | Ok None ->
+         printf "\n  No checkpoint found at %s\n\n" checkpoint_path
+       | Ok (Some ckpt) ->
+         printf "\n";
+         printf "  Sibyl-DX Checkpoint Status\n";
+         printf "  Saved at   : %s\n" ckpt.saved_at;
+         printf "  Cycles     : %d\n" ckpt.cycle_count;
+         printf "  Orders     : %d\n" ckpt.total_orders;
+         printf "  Balance    : $%d.%02d\n"
+           (ckpt.available_cents / 100) (ckpt.available_cents mod 100);
+         printf "  Equity     : $%d.%02d\n"
+           (ckpt.total_equity_cents / 100) (ckpt.total_equity_cents mod 100);
+         printf "  Positions  : %d\n" (List.length ckpt.positions);
+         List.iter ckpt.positions ~f:(fun p ->
+           printf "    %s: qty=%d avg=$%d.%02d\n"
+             (instrument_to_string p.instrument)
+             p.quantity
+             (p.avg_price_cents / 100)
+             (Int.abs p.avg_price_cents mod 100));
+         printf "\n")
+
+(* ── Paper subcommand (async — delta hedge with live data) ── *)
 
 let paper_command =
   Async.Command.async_or_error
-    ~summary:"Run paper trading session with live market data"
-    (let%map_open.Command exchange =
-       flag
-         "-exchange"
-         (optional_with_default "deribit" string)
-         ~doc:"STRING Exchange to simulate (default: deribit)"
-     and testnet =
-       flag "-testnet" no_arg ~doc:" Use testnet (default: true for Deribit)"
-     and instrument =
-       flag "-instrument" (optional string)
-         ~doc:"STRING Instrument to monitor (e.g. BTC-PERPETUAL)"
+    ~summary:"Run paper trading session with live market data and delta hedging"
+    (let%map_open.Command config_path =
+       flag "-config"
+         (optional_with_default "configs/paper_delta_hedge.toml" string)
+         ~doc:"PATH TOML config file (default: configs/paper_delta_hedge.toml)"
+     and checkpoint_override =
+       flag "-checkpoint" (optional string)
+         ~doc:"PATH Override checkpoint path from config"
      in
      fun () ->
        let open Async in
-       let _testnet = testnet in
-       Core.printf "\n";
-       Core.printf "  Sibyl-DX Paper Trading\n";
-       Core.printf "  Exchange   : %s\n" exchange;
-       Core.printf "  Testnet    : %b\n" testnet;
-       Core.printf "  Instrument : %s\n"
-         (Option.value instrument ~default:"(none — specify with -instrument)");
-       Core.printf "\n";
-       (* Connect paper client *)
-       let%bind paper_result = Sibyl_exchange.Paper.connect () in
-       match paper_result with
-       | Error e ->
-         return (Error (Error.of_string e))
-       | Ok conn ->
-         let%bind balance_result = Sibyl_exchange.Paper.get_balance conn in
-         (match balance_result with
-          | Ok bal ->
-            Core.printf "  Balance    : $%d.%02d\n"
-              (bal.available_cents / 100)
-              (bal.available_cents mod 100);
-            Core.printf "  Status     : Connected (paper mode)\n";
-            Core.printf "\n"
-          | Error e ->
-            Core.printf "  Balance    : error (%s)\n" e);
-         (* If instrument specified, show orderbook info *)
-         (match instrument with
-          | Some inst_str ->
-            (match Sibyl_exchange.Deribit.parse_instrument_name inst_str with
-             | Some inst ->
-               Core.printf "  Parsed     : %s\n" (instrument_to_string inst);
-               Core.printf "\n"
+       (* Load config *)
+       let config = Sibyl_config.Config.load config_path in
+       let checkpoint_path =
+         Option.value checkpoint_override ~default:config.checkpoint_path
+       in
+       (* Initialize logger *)
+       let logger =
+         Sibyl_trading.Log.create
+           ~min_level:(Sibyl_trading.Log.level_of_string config.log_level)
+           ?path:config.log_path ()
+       in
+       (* Parse instruments *)
+       let instruments =
+         List.filter_map config.instruments ~f:(fun name ->
+           match Sibyl_exchange.Deribit.parse_instrument_name name with
+           | Some inst -> Some inst
+           | None ->
+             Core.eprintf "  Warning: could not parse instrument '%s'\n" name;
+             None)
+       in
+       if List.is_empty instruments
+       then return (Error (Error.of_string "No valid instruments configured"))
+       else (
+         Core.printf "\n";
+         Core.printf "  Sibyl-DX Paper Trading v0.3.0\n";
+         Core.printf "  Strategy    : %s\n" config.strategy.name;
+         Core.printf "  Instruments : %s\n"
+           (String.concat ~sep:", " (List.map instruments ~f:instrument_to_string));
+         Core.printf "  Checkpoint  : %s\n" checkpoint_path;
+         Core.printf "  Log level   : %s\n" config.log_level;
+         Core.printf "\n";
+         (* Connect paper client *)
+         let%bind paper_result = Sibyl_exchange.Paper.connect () in
+         match paper_result with
+         | Error e -> return (Error (Error.of_string e))
+         | Ok paper_conn ->
+           (* Set initial balance from config *)
+           paper_conn.balance <-
+             { paper_conn.balance with
+               available_cents = config.risk.initial_balance_cents
+             ; total_equity_cents = config.risk.initial_balance_cents
+             };
+           (* Restore checkpoint if exists *)
+           let initial_cycle, initial_orders =
+             match Sibyl_trading.Checkpoint.load ~path:checkpoint_path with
+             | Ok (Some ckpt) ->
+               Core.printf "  Restoring checkpoint from %s\n" ckpt.saved_at;
+               Core.printf "  Restored %d positions, cycle %d\n"
+                 (List.length ckpt.positions) ckpt.cycle_count;
+               Sibyl_trading.Checkpoint.restore_to_paper paper_conn ckpt;
+               (ckpt.cycle_count, ckpt.total_orders)
+             | Ok None ->
+               Core.printf "  No checkpoint found — starting fresh\n";
+               (0, 0)
+             | Error e ->
+               Core.printf "  Warning: checkpoint load failed: %s\n" e;
+               (0, 0)
+           in
+           (* Get delta hedge config *)
+           let dh_config =
+             Option.value config.strategy.delta_hedge
+               ~default:Sibyl_config.Schema.default_delta_hedge
+           in
+           (* Parse hedge instrument *)
+           let hedge_instrument =
+             match Sibyl_exchange.Deribit.parse_instrument_name
+                     dh_config.hedge_instrument with
+             | Some inst -> inst
              | None ->
-               Core.printf "  Warning    : could not parse instrument '%s'\n\n" inst_str)
-          | None -> ());
-         Core.printf "  Paper trading ready. Use Ctrl-C to exit.\n\n";
-         return (Ok ()))
+               (* Fallback to BTC perpetual *)
+               Future
+                 { underlying = "BTC"; expiry = Perpetual
+                 ; multiplier = 1; tick_size_cents = 1; exchange = Deribit }
+           in
+           (* Get current positions for portfolio init *)
+           let%bind pos_result = Sibyl_exchange.Paper.get_positions paper_conn in
+           let positions = match pos_result with Ok p -> p | Error _ -> [] in
+           (* Build delta hedge strategy *)
+           let dh_state = ref
+             (Sibyl_trading.Delta_hedge.create
+                { tolerance = dh_config.hedge_tolerance
+                ; hedge_instrument
+                ; max_hedge_lots = dh_config.max_hedge_lots
+                ; rate = config.rate
+                ; vol_override = None
+                }
+                ~positions
+                ~spot_price:0.0)  (* updated by live feed *)
+           in
+           (* Risk setup *)
+           let kill_switch = Sibyl_risk.Kill_switch.create () in
+           let risk_limits : Sibyl_risk.Greeks_risk.limits =
+             { max_abs_delta = config.risk.max_abs_delta
+             ; max_abs_gamma = config.risk.max_abs_gamma
+             ; max_abs_vega = config.risk.max_abs_vega
+             ; max_concentration = config.risk.max_concentration
+             }
+           in
+           (* Create trader *)
+           let module PaperTrader = Sibyl_trading.Trader.Make(Sibyl_exchange.Paper) in
+           let trader_state = PaperTrader.create_state paper_conn in
+           trader_state.cycle_count <- initial_cycle;
+           trader_state.total_orders <- initial_orders;
+           (* Log startup *)
+           Sibyl_trading.Log.log_startup logger
+             ~instruments:(List.map instruments ~f:instrument_to_string)
+             ~strategy:config.strategy.name
+             ~paper_mode:config.exchange.paper_mode;
+           (* Try to connect live feed (optional — works without Deribit creds) *)
+           let%bind live_feed_opt =
+             let%bind feed_result =
+               Sibyl_trading.Live_feed.create ~paper:paper_conn
+             in
+             match feed_result with
+             | Ok feed ->
+               Core.printf "  Live feed   : connected to Deribit %s\n"
+                 (if config.exchange.testnet then "testnet" else "production");
+               let%bind () = Sibyl_trading.Live_feed.subscribe feed ~instruments in
+               Core.printf "  Subscribed  : %d instruments\n"
+                 (List.length instruments);
+               return (Some feed)
+             | Error e ->
+               Core.printf "  Live feed   : offline (%s)\n" e;
+               Core.printf "  Running in paper-only mode (no live data)\n";
+               return None
+           in
+           let%bind bal = Sibyl_exchange.Paper.get_balance paper_conn in
+           (match bal with
+            | Ok b ->
+              Core.printf "  Balance     : $%d.%02d\n"
+                (b.available_cents / 100) (b.available_cents mod 100)
+            | Error _ -> ());
+           Core.printf "\n  Paper trading active. Press Ctrl-C to exit.\n\n";
+           (* Strategy callbacks *)
+           let on_tick (ob : orderbook) : Sibyl_trading.Strategy_intf.signal list =
+             (* Update spot price from live feed if available *)
+             let spot =
+               match live_feed_opt with
+               | Some feed ->
+                 let sp = Sibyl_trading.Live_feed.spot_price feed in
+                 if Float.(sp > 0.0) then sp
+                 else
+                   (match mid_price_cents ob with
+                    | Some mid -> Float.of_int mid /. 100.0
+                    | None -> 0.0)
+               | None ->
+                 (match mid_price_cents ob with
+                  | Some mid -> Float.of_int mid /. 100.0
+                  | None -> 0.0)
+             in
+             if Float.(spot > 0.0) then
+               dh_state := Sibyl_trading.Delta_hedge.update_spot !dh_state ~spot_price:spot;
+             let signals, new_state =
+               Sibyl_trading.Delta_hedge.on_tick !dh_state ob
+             in
+             dh_state := new_state;
+             (* Log signals *)
+             List.iter signals ~f:(fun (s : Sibyl_trading.Strategy_intf.signal) ->
+               Sibyl_trading.Log.log_signal logger
+                 ~instrument:(instrument_to_string s.instrument)
+                 ~side:(match s.side with Buy -> "BUY" | Sell -> "SELL")
+                 ~quantity:s.quantity
+                 ~price_cents:s.price_cents
+                 ~reason:s.reason);
+             signals
+           in
+           let on_fill (fill : fill) : unit =
+             dh_state := Sibyl_trading.Delta_hedge.on_fill !dh_state fill
+           in
+           let portfolio_greeks () : Sibyl_contract.Greeks.t =
+             (!dh_state).portfolio.aggregate
+           in
+           let interval =
+             Time_float.Span.of_sec dh_config.rebalance_interval_s
+           in
+           let on_cycle (result : Sibyl_trading.Trader.cycle_result) =
+             Sibyl_trading.Log.log_cycle logger
+               ~cycle:trader_state.cycle_count
+               ~signals:result.signals_generated
+               ~orders:result.orders_placed
+               ~errors:result.errors
+               ~net_delta:(!dh_state).portfolio.net_delta;
+             return ()
+           in
+           let on_checkpoint () =
+             let%bind pos_result = Sibyl_exchange.Paper.get_positions paper_conn in
+             let positions = match pos_result with Ok p -> p | Error _ -> [] in
+             let%bind bal_result = Sibyl_exchange.Paper.get_balance paper_conn in
+             let balance =
+               match bal_result with Ok b -> b | Error _ -> paper_conn.balance
+             in
+             let ckpt =
+               Sibyl_trading.Checkpoint.from_paper_state
+                 ~positions ~balance
+                 ~cycle_count:trader_state.cycle_count
+                 ~total_orders:trader_state.total_orders
+             in
+             (match Sibyl_trading.Checkpoint.save ckpt ~path:checkpoint_path with
+              | Ok () ->
+                Sibyl_trading.Log.log_checkpoint logger
+                  ~path:checkpoint_path
+                  ~positions:(List.length positions)
+                  ~cycle:trader_state.cycle_count
+              | Error e ->
+                Sibyl_trading.Log.log_error logger
+                  ~message:(sprintf "checkpoint save: %s" e));
+             return ()
+           in
+           (* Run the trading loop *)
+           let%bind () =
+             PaperTrader.run_with_strategy trader_state
+               ~instruments ~kill_switch ~risk_limits
+               ~on_tick ~on_fill ~portfolio_greeks
+               ~interval ~on_cycle ~on_checkpoint ()
+           in
+           (* Cleanup *)
+           Sibyl_trading.Log.close logger;
+           (match live_feed_opt with
+            | Some feed ->
+              let%bind () = Sibyl_trading.Live_feed.disconnect feed in
+              return (Ok ())
+            | None -> return (Ok ()))))
 
 (* ── Main ────────────────────────────────────── *)
 
@@ -191,6 +410,7 @@ let command =
     ; "iv", iv_command
     ; "risk", risk_command
     ; "paper", paper_command
+    ; "status", status_command
     ]
 
-let () = Command_unix.run ~version:"0.2.0" command
+let () = Command_unix.run ~version:"0.3.0" command

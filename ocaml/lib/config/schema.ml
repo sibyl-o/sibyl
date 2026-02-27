@@ -24,9 +24,18 @@ type risk_config =
   }
 [@@deriving sexp]
 
+type delta_hedge_config =
+  { hedge_tolerance : float        (** |net_delta| threshold to trigger hedge *)
+  ; hedge_instrument : string      (** Instrument to hedge with (e.g. "BTC-PERPETUAL") *)
+  ; rebalance_interval_s : float   (** Seconds between hedge checks *)
+  ; max_hedge_lots : int           (** Max contracts per hedge order *)
+  }
+[@@deriving sexp]
+
 type strategy_config =
   { name : string
   ; params : (string * string) list
+  ; delta_hedge : delta_hedge_config option
   }
 [@@deriving sexp]
 
@@ -34,9 +43,20 @@ type t =
   { exchange : exchange_config
   ; risk : risk_config
   ; strategy : strategy_config
+  ; instruments : string list      (** Instruments to subscribe to *)
+  ; checkpoint_path : string       (** Path for position checkpoint JSON *)
   ; log_level : string
+  ; log_path : string option       (** JSONL log file path *)
+  ; rate : float                   (** Risk-free rate for BS pricing *)
   }
 [@@deriving sexp]
+
+let default_delta_hedge =
+  { hedge_tolerance = 0.5
+  ; hedge_instrument = "BTC-PERPETUAL"
+  ; rebalance_interval_s = 10.0
+  ; max_hedge_lots = 10
+  }
 
 let default =
   { exchange =
@@ -57,6 +77,11 @@ let default =
   ; strategy =
       { name = "delta_hedge"
       ; params = []
+      ; delta_hedge = Some default_delta_hedge
       }
+  ; instruments = [ "BTC-PERPETUAL" ]
+  ; checkpoint_path = "data/dx_paper_checkpoint.json"
   ; log_level = "info"
+  ; log_path = None
+  ; rate = 0.05
   }

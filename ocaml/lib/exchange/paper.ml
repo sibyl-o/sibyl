@@ -15,6 +15,7 @@ type connection =
   ; mutable positions : (string, position) Hashtbl.t
   ; mutable balance : balance
   ; mutable next_id : int
+  ; orderbooks : (string, orderbook) Hashtbl.t
   }
 
 let exchange_id = Deribit  (* paper mode simulates Deribit by default *)
@@ -31,16 +32,42 @@ let connect () =
            ; currency = USD
            }
        ; next_id = 1
+       ; orderbooks = Hashtbl.create (module String)
        })
 
 let disconnect _conn = return ()
 
+(** Inject a live orderbook snapshot for realistic fill pricing. *)
+let inject_orderbook conn (ob : orderbook) =
+  let key = instrument_to_string ob.instrument in
+  Hashtbl.set conn.orderbooks ~key ~data:ob
+
+(** Determine fill price from cached orderbook.
+    Buy fills at best ask, Sell fills at best bid.
+    Falls back to order's own price if no orderbook data. *)
+let fill_price_cents conn (ord : order) =
+  let key = instrument_to_string ord.instrument in
+  match Hashtbl.find conn.orderbooks key with
+  | Some ob ->
+    (match ord.side with
+     | Buy ->
+       (match ob.asks with
+        | a :: _ -> a.price_cents
+        | [] -> ord.price_cents)
+     | Sell ->
+       (match ob.bids with
+        | b :: _ -> b.price_cents
+        | [] -> ord.price_cents))
+  | None -> ord.price_cents
+
 let place_order conn (ord : order) =
   let id = sprintf "PAPER-%d" conn.next_id in
   conn.next_id <- conn.next_id + 1;
+  let price = fill_price_cents conn ord in
   let filled_order =
     { ord with
       id
+    ; price_cents = price
     ; status = Filled
     ; filled_quantity = ord.quantity
     }
@@ -53,12 +80,12 @@ let place_order conn (ord : order) =
     | Some p ->
       { p with
         quantity = p.quantity + signed_qty
-      ; avg_price_cents = ord.price_cents
+      ; avg_price_cents = price
       }
     | None ->
       { instrument = ord.instrument
       ; quantity = signed_qty
-      ; avg_price_cents = ord.price_cents
+      ; avg_price_cents = price
       ; unrealized_pnl_cents = 0
       }
   in
@@ -80,21 +107,18 @@ let cancel_order conn order_id =
 let get_positions conn =
   return (Ok (Hashtbl.data conn.positions))
 
-let get_orderbook _conn _instrument =
-  return
-    (Ok
-       { instrument =
-           Future
-             { underlying = ""
-             ; expiry = Perpetual
-             ; multiplier = 1
-             ; tick_size_cents = 1
-             ; exchange = Deribit
-             }
-       ; bids = []
-       ; asks = []
-       ; timestamp = Time_ns.now ()
-       })
+let get_orderbook conn instrument =
+  let key = instrument_to_string instrument in
+  match Hashtbl.find conn.orderbooks key with
+  | Some ob -> return (Ok ob)
+  | None ->
+    return
+      (Ok
+         { instrument
+         ; bids = []
+         ; asks = []
+         ; timestamp = Time_ns.now ()
+         })
 
 let get_balance conn =
   return (Ok conn.balance)

@@ -1,27 +1,229 @@
-(** Configuration loader.
+(** Configuration loader with flat TOML parsing.
 
-    Phase 1: returns defaults with environment overrides.
-    Phase 3: TOML file parsing. *)
+    Supports [section] headers, key = value pairs (string, int, float, bool),
+    comments (#), and environment variable overrides.
+
+    Phase 3: real TOML parsing (flat sections, no nested tables). *)
 
 open! Core
 
-let load _path =
+(** Parse a TOML file into (section, key, value) triples.
+    Supports: [section], key = "string", key = 123, key = 1.5, key = true/false.
+    Lines starting with # are comments. Empty lines are skipped. *)
+let parse_toml (content : string) : (string * string * string) list =
+  let section = ref "" in
+  let entries = ref [] in
+  String.split_lines content
+  |> List.iter ~f:(fun line ->
+    let trimmed = String.strip line in
+    if String.is_empty trimmed || String.is_prefix trimmed ~prefix:"#"
+    then ()  (* skip comments and blank lines *)
+    else if String.is_prefix trimmed ~prefix:"["
+            && String.is_suffix trimmed ~suffix:"]"
+    then
+      (* Section header *)
+      section := String.sub trimmed ~pos:1 ~len:(String.length trimmed - 2)
+    else
+      (* key = value *)
+      match String.lsplit2 trimmed ~on:'=' with
+      | Some (key, value) ->
+        let key = String.strip key in
+        let value = String.strip value in
+        (* Strip quotes from string values *)
+        let value =
+          if String.length value >= 2
+             && Char.equal (String.get value 0) '"'
+             && Char.equal (String.get value (String.length value - 1)) '"'
+          then String.sub value ~pos:1 ~len:(String.length value - 2)
+          else value
+        in
+        entries := (!section, key, value) :: !entries
+      | None -> ());
+  List.rev !entries
+
+(** Look up a value in parsed TOML entries. *)
+let find_entry entries ~section ~key =
+  List.find_map entries ~f:(fun (s, k, v) ->
+    if String.equal s section && String.equal k key
+    then Some v
+    else None)
+
+(** Parse a TOML string list: ["a", "b", "c"] *)
+let parse_string_list (s : string) : string list =
+  if String.is_prefix s ~prefix:"[" && String.is_suffix s ~suffix:"]"
+  then
+    let inner = String.sub s ~pos:1 ~len:(String.length s - 2) in
+    String.split inner ~on:','
+    |> List.filter_map ~f:(fun item ->
+      let item = String.strip item in
+      if String.is_empty item then None
+      else if String.length item >= 2
+              && Char.equal (String.get item 0) '"'
+              && Char.equal (String.get item (String.length item - 1)) '"'
+      then Some (String.sub item ~pos:1 ~len:(String.length item - 2))
+      else Some item)
+  else [ s ]
+
+(** Load configuration from TOML file path, with env overrides. *)
+let load (path : string) : Schema.t =
   let default = Schema.default in
-  (* Override exchange config from environment *)
-  let api_key = Sys.getenv "DERIBIT_CLIENT_ID" in
-  let api_secret = Sys.getenv "DERIBIT_CLIENT_SECRET" in
+  (* Read TOML file if it exists *)
+  let entries =
+    if Sys_unix.file_exists_exn path
+    then
+      let content = In_channel.read_all path in
+      parse_toml content
+    else []
+  in
+  let find = find_entry entries in
+  (* Exchange config *)
+  let paper_mode =
+    match find ~section:"exchange" ~key:"paper_mode" with
+    | Some "false" -> false
+    | _ -> default.exchange.paper_mode
+  in
   let testnet =
     match Sys.getenv "DERIBIT_TESTNET" with
     | Some "false" -> false
-    | _ -> true
+    | Some _ -> true
+    | None ->
+      (match find ~section:"exchange" ~key:"testnet" with
+       | Some "false" -> false
+       | Some "true" -> true
+       | _ -> default.exchange.testnet)
   in
-  { default with
-    exchange =
-      { default.exchange with
-        api_key
+  let api_key =
+    match Sys.getenv "DERIBIT_CLIENT_ID" with
+    | Some _ as k -> k
+    | None ->
+      (match find ~section:"exchange" ~key:"api_key" with
+       | Some k -> Some k
+       | None -> default.exchange.api_key)
+  in
+  let api_secret =
+    match Sys.getenv "DERIBIT_CLIENT_SECRET" with
+    | Some _ as s -> s
+    | None ->
+      (match find ~section:"exchange" ~key:"api_secret" with
+       | Some s -> Some s
+       | None -> default.exchange.api_secret)
+  in
+  let ws_reconnect_max_s =
+    match find ~section:"exchange" ~key:"ws_reconnect_max_s" with
+    | Some s -> (try Float.of_string s with _ -> default.exchange.ws_reconnect_max_s)
+    | None -> default.exchange.ws_reconnect_max_s
+  in
+  (* Risk config *)
+  let max_abs_delta =
+    match find ~section:"risk" ~key:"max_abs_delta" with
+    | Some s -> (try Float.of_string s with _ -> default.risk.max_abs_delta)
+    | None -> default.risk.max_abs_delta
+  in
+  let max_abs_gamma =
+    match find ~section:"risk" ~key:"max_abs_gamma" with
+    | Some s -> (try Float.of_string s with _ -> default.risk.max_abs_gamma)
+    | None -> default.risk.max_abs_gamma
+  in
+  let max_abs_vega =
+    match find ~section:"risk" ~key:"max_abs_vega" with
+    | Some s -> (try Float.of_string s with _ -> default.risk.max_abs_vega)
+    | None -> default.risk.max_abs_vega
+  in
+  let max_concentration =
+    match find ~section:"risk" ~key:"max_concentration" with
+    | Some s -> (try Float.of_string s with _ -> default.risk.max_concentration)
+    | None -> default.risk.max_concentration
+  in
+  let initial_balance_cents =
+    match find ~section:"risk" ~key:"initial_balance_cents" with
+    | Some s -> (try Int.of_string s with _ -> default.risk.initial_balance_cents)
+    | None -> default.risk.initial_balance_cents
+  in
+  (* Strategy config *)
+  let strategy_name =
+    match find ~section:"strategy" ~key:"name" with
+    | Some n -> n
+    | None -> default.strategy.name
+  in
+  (* Delta hedge config *)
+  let dh_default = Schema.default_delta_hedge in
+  let delta_hedge =
+    if String.equal strategy_name "delta_hedge"
+    then
+      let hedge_tolerance =
+        match find ~section:"delta_hedge" ~key:"hedge_tolerance" with
+        | Some s -> (try Float.of_string s with _ -> dh_default.hedge_tolerance)
+        | None -> dh_default.hedge_tolerance
+      in
+      let hedge_instrument =
+        match find ~section:"delta_hedge" ~key:"hedge_instrument" with
+        | Some s -> s
+        | None -> dh_default.hedge_instrument
+      in
+      let rebalance_interval_s =
+        match find ~section:"delta_hedge" ~key:"rebalance_interval_s" with
+        | Some s -> (try Float.of_string s with _ -> dh_default.rebalance_interval_s)
+        | None -> dh_default.rebalance_interval_s
+      in
+      let max_hedge_lots =
+        match find ~section:"delta_hedge" ~key:"max_hedge_lots" with
+        | Some s -> (try Int.of_string s with _ -> dh_default.max_hedge_lots)
+        | None -> dh_default.max_hedge_lots
+      in
+      Some Schema.{ hedge_tolerance; hedge_instrument; rebalance_interval_s; max_hedge_lots }
+    else None
+  in
+  (* General config *)
+  let instruments =
+    match find ~section:"general" ~key:"instruments" with
+    | Some s -> parse_string_list s
+    | None -> default.instruments
+  in
+  let checkpoint_path =
+    match find ~section:"general" ~key:"checkpoint_path" with
+    | Some p -> p
+    | None -> default.checkpoint_path
+  in
+  let log_level =
+    match find ~section:"general" ~key:"log_level" with
+    | Some l -> l
+    | None -> default.log_level
+  in
+  let log_path =
+    match find ~section:"general" ~key:"log_path" with
+    | Some p -> Some p
+    | None -> default.log_path
+  in
+  let rate =
+    match find ~section:"general" ~key:"rate" with
+    | Some s -> (try Float.of_string s with _ -> default.rate)
+    | None -> default.rate
+  in
+  { exchange =
+      { exchange = default.exchange.exchange
+      ; paper_mode
+      ; api_key
       ; api_secret
       ; testnet
+      ; ws_reconnect_max_s
       }
+  ; risk =
+      { max_abs_delta
+      ; max_abs_gamma
+      ; max_abs_vega
+      ; max_concentration
+      ; initial_balance_cents
+      }
+  ; strategy =
+      { name = strategy_name
+      ; params = []
+      ; delta_hedge
+      }
+  ; instruments
+  ; checkpoint_path
+  ; log_level
+  ; log_path
+  ; rate
   }
 
 let default = Schema.default

@@ -1,13 +1,116 @@
-(** Delta hedging strategy — stub.
+(** Delta hedging strategy — maintain delta-neutral portfolio.
 
-    Phase 4: maintain delta-neutral portfolio by hedging options with
-    futures/perpetuals. Simplest derivatives strategy — mechanical,
-    no ML signals needed.
+    Algorithm:
+    1. Recompute portfolio Greeks from positions + current spot price
+    2. If |net_delta| > tolerance → generate hedge signal
+    3. net_delta > 0 → sell perp; net_delta < 0 → buy perp
+    4. Size = min(ceil(|net_delta|), max_hedge_lots)
+    5. Price at best bid/ask from orderbook
 
-    Target: keep |portfolio delta| < tolerance_band. When breached,
-    hedge with opposite delta in the underlying future/perp. *)
+    This is a first-order hedge (delta only). Gamma hedging is Phase 5+. *)
 
+open! Core
+open Sibyl_contract.Instrument
+
+(** Delta hedge configuration. *)
+type config =
+  { tolerance : float          (** |net_delta| threshold to trigger hedge *)
+  ; hedge_instrument : instrument  (** The future/perp used for hedging *)
+  ; max_hedge_lots : int       (** Max contracts per hedge order *)
+  ; rate : float               (** Risk-free rate for BS Greeks *)
+  ; vol_override : float option  (** Fixed vol assumption (None = 0.50 default) *)
+  }
+
+(** Strategy state — carries portfolio and config. *)
+type state =
+  { portfolio : Portfolio.t
+  ; config : config
+  ; mutable spot_price : float
+  ; mutable last_hedge_time : Time_ns.t
+  }
+
+(** Create initial state from config and existing positions. *)
+let create (config : config) ~(positions : position list) ~(spot_price : float) : state =
+  let portfolio =
+    Portfolio.from_positions positions
+      ~spot_price ~vol_override:config.vol_override ~rate:config.rate
+  in
+  { portfolio
+  ; config
+  ; spot_price
+  ; last_hedge_time = Time_ns.epoch
+  }
+
+(** Update spot price and recompute portfolio Greeks. *)
+let update_spot (state : state) ~(spot_price : float) : state =
+  state.spot_price <- spot_price;
+  let positions =
+    List.map state.portfolio.positions ~f:(fun pg -> pg.position)
+  in
+  let portfolio =
+    Portfolio.from_positions positions
+      ~spot_price ~vol_override:state.config.vol_override ~rate:state.config.rate
+  in
+  { state with portfolio }
+
+(** Generate hedge signals from current portfolio state.
+    Returns signals and updated state. *)
+let on_tick (state : state) (ob : orderbook) : Strategy_intf.signal list * state =
+  (* Update spot price from orderbook mid-price if available *)
+  let state =
+    match mid_price_cents ob with
+    | Some mid ->
+      let spot = Float.of_int mid /. 100.0 in
+      update_spot state ~spot_price:spot
+    | None -> state
+  in
+  if not (Portfolio.needs_hedge state.portfolio ~tolerance:state.config.tolerance)
+  then ([], state)
+  else
+    let net_delta = state.portfolio.net_delta in
+    (* Determine hedge direction: positive delta → sell, negative → buy *)
+    let side = if Float.(net_delta > 0.0) then Sell else Buy in
+    let abs_delta = Float.abs net_delta in
+    let raw_lots = Float.to_int (Float.round_up abs_delta) in
+    let quantity = Int.min raw_lots state.config.max_hedge_lots in
+    if quantity <= 0
+    then ([], state)
+    else
+      (* Price from orderbook: Buy at ask, Sell at bid *)
+      let price_cents =
+        match side with
+        | Buy ->
+          (match ob.asks with
+           | a :: _ -> a.price_cents
+           | [] -> Float.to_int (state.spot_price *. 100.0))
+        | Sell ->
+          (match ob.bids with
+           | b :: _ -> b.price_cents
+           | [] -> Float.to_int (state.spot_price *. 100.0))
+      in
+      let reason =
+        sprintf "delta_hedge: net_delta=%.4f, hedging %d lots %s"
+          net_delta quantity
+          (match side with Buy -> "BUY" | Sell -> "SELL")
+      in
+      let signal : Strategy_intf.signal =
+        { instrument = state.config.hedge_instrument
+        ; side
+        ; price_cents
+        ; quantity
+        ; reason
+        }
+      in
+      state.last_hedge_time <- Time_ns.now ();
+      ([ signal ], state)
+
+(** Process a fill — update portfolio with the new position. *)
+let on_fill (state : state) (fill : fill) : state =
+  let portfolio =
+    Portfolio.apply_fill state.portfolio fill
+      ~spot_price:state.spot_price ~rate:state.config.rate
+  in
+  { state with portfolio }
+
+(** Strategy name for logging. *)
 let name = "delta_hedge"
-
-(* Phase 4 implementation *)
-let _ = name
