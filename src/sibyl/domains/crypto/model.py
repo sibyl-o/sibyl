@@ -90,6 +90,7 @@ class CryptoPredictionModel(PredictionModel):
         self._mamba_expert: Any = None
         self._itransformer_expert: Any = None
         self._kan_expert: Any = None
+        self._bayesian_expert: Any = None
         self._correlation_regime: Any = None
         self._hmm_detector: Any = None
         self._neural_regime: Any = None
@@ -497,6 +498,19 @@ class CryptoPredictionModel(PredictionModel):
                         logger.debug("NeuralRegimeDetector load failed", exc_info=True)
                         self._neural_regime = None
 
+                # Load Bayesian expert if available
+                bayesian_dir = Path(self._model_dir) / "bayesian"
+                if (bayesian_dir / "posterior.json").exists():
+                    try:
+                        from sibyl.domains.crypto.bayesian_expert import (
+                            CryptoBayesianExpert,
+                        )
+                        self._bayesian_expert = CryptoBayesianExpert.load(bayesian_dir)
+                        logger.info("Crypto Bayesian expert loaded from %s", bayesian_dir)
+                    except Exception:
+                        logger.debug("Crypto Bayesian expert load failed", exc_info=True)
+                        self._bayesian_expert = None
+
                 logger.info(
                     "Crypto ML model loaded from %s (%d features)",
                     self._model_dir, len(self._feature_names),
@@ -534,6 +548,7 @@ class CryptoPredictionModel(PredictionModel):
         self._mamba_expert = None
         self._itransformer_expert = None
         self._kan_expert = None
+        self._bayesian_expert = None
         self._chronos_expert = None
         self._correlation_regime = None
         self._hmm_detector = None
@@ -763,6 +778,23 @@ class CryptoPredictionModel(PredictionModel):
                             "ChronosLite prediction failed", exc_info=True,
                         )
 
+                # Bayesian expert prediction (optional, uses feature dict)
+                bayesian_prob: float | None = None
+                if (
+                    self._bayesian_expert is not None
+                    and self._bayesian_expert.is_fitted
+                ):
+                    try:
+                        bayesian_prob = self._bayesian_expert.predict_single(
+                            result.get("_features", {}),
+                            self._bayesian_expert.feature_names,
+                        )
+                        result["bayesian_prob"] = bayesian_prob
+                    except Exception:
+                        logger.debug(
+                            "Bayesian prediction failed", exc_info=True,
+                        )
+
                 # Prefer Regime-MOE > global CatBoost > DirichletStacker
                 if (
                     self._catboost_stacker is not None
@@ -823,6 +855,8 @@ class CryptoPredictionModel(PredictionModel):
                         expert_probs["mamba"] = mamba_prob
                     if itransformer_prob is not None:
                         expert_probs["itransformer"] = itransformer_prob
+                    if bayesian_prob is not None:
+                        expert_probs["bayesian"] = bayesian_prob
 
                     combined = self._stacker.combine(
                         expert_probs, contract_id,
