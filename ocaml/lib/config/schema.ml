@@ -114,6 +114,35 @@ type pin_model_config =
   }
 [@@deriving sexp]
 
+type liquidity_config =
+  { max_spread_pct : float
+  ; min_depth_contracts : int
+  ; scale_threshold_pct : float
+  ; min_scale : float
+  ; enforce : bool
+  }
+[@@deriving sexp]
+
+type data_quality_config =
+  { max_signal_age_s : float
+  ; max_orderbook_age_s : float
+  ; max_price_change_pct : float
+  ; enforce : bool
+  }
+[@@deriving sexp]
+
+type cvar_config =
+  { confidence : float
+  ; threshold_quantile : float
+  ; min_observations : int
+  ; elevated_cvar_cents : int
+  ; extreme_cvar_cents : int
+  ; window_days : int
+  ; refit_interval : int
+  ; equity_cents : int
+  }
+[@@deriving sexp]
+
 type strategy_config =
   { name : string
   ; params : (string * string) list
@@ -145,6 +174,9 @@ type t =
   ; backtest_snapshots : int option        (** Number of synthetic snapshots, default 1000 *)
   ; backtest_start_price : int option      (** Start price in cents, default 5000000 = $50,000 *)
   ; backtest_output_path : string option   (** Path to write JSON results, None = stdout only *)
+  ; liquidity : liquidity_config option
+  ; data_quality : data_quality_config option
+  ; cvar : cvar_config option
   }
 [@@deriving sexp]
 
@@ -205,6 +237,19 @@ let default_pin_model =
   ; min_observations = 100
   }
 
+let default_liquidity =
+  { max_spread_pct = 0.15; min_depth_contracts = 10
+  ; scale_threshold_pct = 0.08; min_scale = 0.5; enforce = true }
+
+let default_data_quality =
+  { max_signal_age_s = 300.0; max_orderbook_age_s = 60.0
+  ; max_price_change_pct = 0.50; enforce = true }
+
+let default_cvar =
+  { confidence = 0.95; threshold_quantile = 0.90; min_observations = 30
+  ; elevated_cvar_cents = 5000; extreme_cvar_cents = 10000
+  ; window_days = 60; refit_interval = 50; equity_cents = 100_000 }
+
 let default =
   { exchange =
       { exchange = Deribit
@@ -253,4 +298,7 @@ let default =
   ; backtest_snapshots = None
   ; backtest_start_price = None
   ; backtest_output_path = None
+  ; liquidity = None
+  ; data_quality = None
+  ; cvar = None
   }

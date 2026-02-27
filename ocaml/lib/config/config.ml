@@ -552,6 +552,119 @@ let load (path : string) : Schema.t =
     | Some p -> Some p
     | None -> default.backtest_output_path
   in
+  (* Liquidity gate config *)
+  let liq_default = Schema.default_liquidity in
+  let liquidity =
+    let has_key = List.exists entries ~f:(fun (s, _, _) -> String.equal s "liquidity") in
+    if has_key then
+      let max_spread_pct =
+        match find ~section:"liquidity" ~key:"max_spread_pct" with
+        | Some s -> (try Float.of_string s with _ -> liq_default.max_spread_pct)
+        | None -> liq_default.max_spread_pct
+      in
+      let min_depth_contracts =
+        match find ~section:"liquidity" ~key:"min_depth_contracts" with
+        | Some s -> (try Int.of_string s with _ -> liq_default.min_depth_contracts)
+        | None -> liq_default.min_depth_contracts
+      in
+      let scale_threshold_pct =
+        match find ~section:"liquidity" ~key:"scale_threshold_pct" with
+        | Some s -> (try Float.of_string s with _ -> liq_default.scale_threshold_pct)
+        | None -> liq_default.scale_threshold_pct
+      in
+      let min_scale =
+        match find ~section:"liquidity" ~key:"min_scale" with
+        | Some s -> (try Float.of_string s with _ -> liq_default.min_scale)
+        | None -> liq_default.min_scale
+      in
+      let enforce =
+        match find ~section:"liquidity" ~key:"enforce" with
+        | Some "false" -> false
+        | Some "true" -> true
+        | _ -> liq_default.enforce
+      in
+      Some Schema.{ max_spread_pct; min_depth_contracts; scale_threshold_pct; min_scale; enforce }
+    else None
+  in
+  (* Data quality gate config *)
+  let dq_default = Schema.default_data_quality in
+  let data_quality =
+    let has_key = List.exists entries ~f:(fun (s, _, _) -> String.equal s "data_quality") in
+    if has_key then
+      let max_signal_age_s =
+        match find ~section:"data_quality" ~key:"max_signal_age_s" with
+        | Some s -> (try Float.of_string s with _ -> dq_default.max_signal_age_s)
+        | None -> dq_default.max_signal_age_s
+      in
+      let max_orderbook_age_s =
+        match find ~section:"data_quality" ~key:"max_orderbook_age_s" with
+        | Some s -> (try Float.of_string s with _ -> dq_default.max_orderbook_age_s)
+        | None -> dq_default.max_orderbook_age_s
+      in
+      let max_price_change_pct =
+        match find ~section:"data_quality" ~key:"max_price_change_pct" with
+        | Some s -> (try Float.of_string s with _ -> dq_default.max_price_change_pct)
+        | None -> dq_default.max_price_change_pct
+      in
+      let enforce =
+        match find ~section:"data_quality" ~key:"enforce" with
+        | Some "false" -> false
+        | Some "true" -> true
+        | _ -> dq_default.enforce
+      in
+      Some Schema.{ max_signal_age_s; max_orderbook_age_s; max_price_change_pct; enforce }
+    else None
+  in
+  (* CVaR gate config *)
+  let cv_default = Schema.default_cvar in
+  let cvar =
+    let has_key = List.exists entries ~f:(fun (s, _, _) -> String.equal s "cvar") in
+    if has_key then
+      let confidence =
+        match find ~section:"cvar" ~key:"confidence" with
+        | Some s -> (try Float.of_string s with _ -> cv_default.confidence)
+        | None -> cv_default.confidence
+      in
+      let threshold_quantile =
+        match find ~section:"cvar" ~key:"threshold_quantile" with
+        | Some s -> (try Float.of_string s with _ -> cv_default.threshold_quantile)
+        | None -> cv_default.threshold_quantile
+      in
+      let min_observations =
+        match find ~section:"cvar" ~key:"min_observations" with
+        | Some s -> (try Int.of_string s with _ -> cv_default.min_observations)
+        | None -> cv_default.min_observations
+      in
+      let elevated_cvar_cents =
+        match find ~section:"cvar" ~key:"elevated_cvar_cents" with
+        | Some s -> (try Int.of_string s with _ -> cv_default.elevated_cvar_cents)
+        | None -> cv_default.elevated_cvar_cents
+      in
+      let extreme_cvar_cents =
+        match find ~section:"cvar" ~key:"extreme_cvar_cents" with
+        | Some s -> (try Int.of_string s with _ -> cv_default.extreme_cvar_cents)
+        | None -> cv_default.extreme_cvar_cents
+      in
+      let window_days =
+        match find ~section:"cvar" ~key:"window_days" with
+        | Some s -> (try Int.of_string s with _ -> cv_default.window_days)
+        | None -> cv_default.window_days
+      in
+      let refit_interval =
+        match find ~section:"cvar" ~key:"refit_interval" with
+        | Some s -> (try Int.of_string s with _ -> cv_default.refit_interval)
+        | None -> cv_default.refit_interval
+      in
+      let equity_cents =
+        match find ~section:"cvar" ~key:"equity_cents" with
+        | Some s -> (try Int.of_string s with _ -> cv_default.equity_cents)
+        | None -> cv_default.equity_cents
+      in
+      Some Schema.{ confidence; threshold_quantile; min_observations
+                   ; elevated_cvar_cents; extreme_cvar_cents; window_days
+                   ; refit_interval; equity_cents }
+    else None
+  in
   { exchange =
       { exchange = default.exchange.exchange
       ; paper_mode
@@ -599,6 +712,9 @@ let load (path : string) : Schema.t =
   ; backtest_snapshots
   ; backtest_start_price
   ; backtest_output_path
+  ; liquidity
+  ; data_quality
+  ; cvar
   }
 
 let default = Schema.default
