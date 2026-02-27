@@ -302,7 +302,41 @@ let paper_command =
                in
                (* Vol arb uses a 5s default interval *)
                (strat, Time_float.Span.of_sec 5.0)
-             | name ->
+             | "market_maker" ->
+               let mm_schema =
+                 Option.value config.strategy.market_maker
+                   ~default:Sibyl_config.Schema.default_market_maker
+               in
+               let mm_config : Sibyl_trading.Market_maker.config =
+                 { gamma = mm_schema.gamma
+                 ; sigma = mm_schema.sigma
+                 ; k = mm_schema.k
+                 ; horizon_s = mm_schema.horizon_s
+                 ; max_position = mm_schema.max_position
+                 ; min_spread_cents = mm_schema.min_spread_cents
+                 ; skew_factor = mm_schema.skew_factor
+                 ; instrument = parse_instrument_or_default mm_schema.mm_instrument
+                 ; refresh_threshold_pct = mm_schema.refresh_threshold_pct
+                 ; adverse_threshold_bps = mm_schema.adverse_threshold_bps
+                 ; adverse_eval_delay_s = mm_schema.adverse_eval_delay_s
+                 ; adverse_spread_mult = mm_schema.adverse_spread_mult
+                 }
+               in
+               let pin_model = match config.pin_model with
+                 | None -> None
+                 | Some pc ->
+                   Some (Sibyl_risk.Pin_model.create
+                     ~config:{ window = pc.window
+                             ; bucket_size = pc.bucket_size
+                             ; pin_threshold = pc.pin_threshold
+                             ; min_observations = pc.min_observations } ())
+               in
+               let strat =
+                 Sibyl_trading.Market_maker.create_strategy
+                   ~config:mm_config ?pin_model ()
+               in
+               (strat, Time_float.Span.of_sec 1.0)
+            | name ->
                (* Default to delta_hedge for "delta_hedge" or unknown names *)
                if not (String.equal name "delta_hedge") then
                  Core.eprintf "  Warning: unknown strategy '%s', defaulting to delta_hedge\n" name;

@@ -25,13 +25,13 @@ Python Sibyl (ML + domains)          OCaml Sibyl-DX (pricing + hedging)
 | `contract` | Instrument types, Greeks, orderbook, order/fill/position records | 293 |
 | `pricing` | Black-Scholes, implied vol, normal CDF, vol surface (SVI + Nelder-Mead fitter) | 405 |
 | `exchange` | EXCHANGE functor interface, Deribit (REST+WS+auth+state machine), Paper, CME/IBKR stubs | 1,219 |
-| `trading` | Async trader loop (functor), strategy dispatch, delta hedge, vol arb, A-C/TWAP/VWAP slicing, Kyle's Lambda, propagator, feed metrics, portfolio, checkpoint, logging | 2,204 |
-| `risk` | Kill switch (auto-triggers + checkpoint), Greeks limits, position limits (4-layer), VPIN estimator, margin | 838 |
-| `config` | TOML parser, config schema (exchange, risk, strategy, VPIN, execution, impact models) | 661 |
+| `trading` | Async trader loop (functor), strategy dispatch, delta hedge, vol arb, market maker (A-S), A-C/TWAP/VWAP slicing, Kyle's Lambda, propagator, feed metrics, portfolio, checkpoint, logging | 2,522 |
+| `risk` | Kill switch (auto-triggers + checkpoint), Greeks limits, position limits (4-layer), VPIN estimator, PIN model (Lee-Ready), margin | 1,020 |
+| `config` | TOML parser, config schema (exchange, risk, strategy, VPIN, execution, impact models, market maker, PIN) | 803 |
 | `ipc` | File-based bridge (atomic JSON: positions, signals, halt, heartbeat) | 200 |
-| **Total lib** | | **5,820** |
-| `bin/main.ml` | CLI: `paper` (live trading), `status` (checkpoint viewer) | 510 |
-| **Tests** | 29 test files, 325 tests (Alcotest) | 5,652 |
+| **Total lib** | | **6,462** |
+| `bin/main.ml` | CLI: `paper` (live trading), `status` (checkpoint viewer) | 544 |
+| **Tests** | 31 test files, 395 tests (Alcotest) | 6,389 |
 
 ## Python Parity Tracker
 
@@ -53,6 +53,7 @@ What has been ported from Python Sibyl, what hasn't, and what's OCaml-native.
 | `execution/algo_execution.py` TWAP/VWAP | `trading/algo_execution.ml` (107 LOC) | TWAP + VWAP with drop-in trade_slice output |
 | `execution/kyle_lambda.py` (197 LOC) | `trading/kyle_lambda.ml` (148 LOC) | Streaming 2×2 ridge OLS, ring buffer, checkpoint |
 | `execution/propagator_model.py` (363 LOC) | `trading/propagator.ml` (230 LOC) | Power-law G(v,t), 3×3 Gaussian elimination, auto-recalibrate |
+| `trading/market_maker.py` | `trading/market_maker.ml` (319 LOC) | A-S quoting, inventory risk, adverse selection |
 
 ### OCaml-Native (no Python equivalent)
 
@@ -67,6 +68,8 @@ What has been ported from Python Sibyl, what hasn't, and what's OCaml-native.
 | `trading/kyle_lambda.ml` | Streaming linear impact estimator (Kyle 1985, ridge OLS) |
 | `trading/propagator.ml` | Bouchaud power-law transient impact model (self-calibrating) |
 | `trading/feed_metrics.ml` | Rolling latency percentiles, fill rate, throughput tracking |
+| `trading/market_maker.ml` | Avellaneda-Stoikov optimal market making (reservation price + spread) |
+| `risk/pin_model.ml` | PIN estimator (VPIN approximation, Lee-Ready classification) |
 
 ### Not Ported (Python-only, by design)
 
@@ -101,7 +104,7 @@ opam install . --deps-only --with-test
 eval $(opam env)
 dune build
 
-# Test (325 tests)
+# Test (395 tests)
 dune test
 
 # Run paper trading
@@ -123,6 +126,7 @@ dune exec bin/main.exe -- status --checkpoint /tmp/sibyl-dx-checkpoint.json
 | 5 | `ba8bdaa` | Strategy+risk+execution: vol arb (SVI fitter), VPIN gate, Almgren-Chriss scheduler (244 tests) |
 | 6 | `996f25c` | Strategy refactor: closure record, runtime dispatch, batch OB, Almgren-Chriss execution slicing (250 tests) |
 | 7 | `c0b2022` | Execution alpha: TWAP/VWAP schedulers, Kyle's Lambda, Bouchaud propagator, WS state machine, feed metrics (325 tests) |
+| 8 | `<commit>` | Market Making: A-S optimal quoting, PIN guard, adverse selection (395 tests) |
 
 ## Dependencies
 
@@ -145,16 +149,17 @@ ocaml/
 ├── bin/main.ml                    # CLI entry point
 ├── configs/
 │   ├── paper_delta_hedge.toml     # Delta hedge paper config
-│   └── paper_vol_arb.toml        # Vol arb paper config
+│   ├── paper_vol_arb.toml        # Vol arb paper config
+│   └── paper_market_maker.toml   # Market maker paper config
 ├── lib/
 │   ├── contract/                  # Instrument types, Greeks
 │   ├── pricing/                   # Black-Scholes, vol surface
 │   ├── exchange/                  # EXCHANGE interface, Deribit, Paper
-│   ├── trading/                   # Trader loop, strategy dispatch, delta hedge, vol arb, A-C/TWAP/VWAP slicing, impact models, feed metrics
-│   ├── risk/                      # Kill switch, position limits, VPIN, Greeks risk
+│   ├── trading/                   # Trader loop, strategy dispatch, delta hedge, vol arb, market maker, A-C/TWAP/VWAP slicing, impact models, feed metrics
+│   ├── risk/                      # Kill switch, position limits, VPIN, PIN model, Greeks risk
 │   ├── config/                    # TOML loader, schema
 │   └── ipc/                       # Cross-system bridge
-├── test/                          # 27 unit test suites
+├── test/                          # 29 unit test suites
 │   └── integration/               # 2 integration test suites
 ├── dune-project
 └── sibyl_dx.opam

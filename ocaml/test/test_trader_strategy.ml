@@ -506,6 +506,295 @@ let test_feed_metrics_integration () =
   Alcotest.(check (float 0.01)) "100% fill rate" 1.0
     (Sibyl_trading.Feed_metrics.fill_rate fm)
 
+(* -- Market maker integration helpers -------- *)
+
+let eth_perp =
+  Future
+    { underlying = "ETH"; expiry = Perpetual
+    ; multiplier = 1; tick_size_cents = 1; exchange = Deribit }
+
+let mm_default_config : Sibyl_trading.Market_maker.config =
+  { gamma = 0.001; sigma = 0.50; k = 0.10; horizon_s = 3600.0
+  ; max_position = 10; min_spread_cents = 1; skew_factor = 0.50
+  ; instrument = btc_perp
+  ; refresh_threshold_pct = 0.005
+  ; adverse_threshold_bps = 30.0; adverse_eval_delay_s = 5.0
+  ; adverse_spread_mult = 1.5
+  }
+
+let make_fill ~side ~price ~qty =
+  { order_id = "test"; instrument = btc_perp; side; price_cents = price
+  ; quantity = qty; timestamp = Time_ns.now (); fee_cents = 0 }
+
+(* -- MM integration: creates two signals ----- *)
+
+let test_mm_creates_two_signals () =
+  let strat =
+    Sibyl_trading.Market_maker.create_strategy ~config:mm_default_config ()
+  in
+  let ob = make_ob () in
+  let signals = strat.on_tick [ ob ] in
+  Alcotest.(check int) "2 signals (bid + ask)" 2 (List.length signals)
+
+(* -- MM integration: fill updates inventory --- *)
+
+let test_mm_fill_updates_inventory () =
+  (* Use higher gamma + larger inventory to make the shift visible in cents *)
+  let config = { mm_default_config with gamma = 0.01; max_position = 20 } in
+  let strat =
+    Sibyl_trading.Market_maker.create_strategy ~config ()
+  in
+  let ob = make_ob () in
+  (* First tick: get baseline signals *)
+  let signals_before = strat.on_tick [ ob ] in
+  Alcotest.(check int) "2 signals before fill" 2 (List.length signals_before);
+  (* Process several buy fills to build significant inventory *)
+  for _ = 1 to 5 do
+    strat.on_fill (make_fill ~side:Buy ~price:9500_00 ~qty:1)
+  done;
+  (* Next tick: bid should shift down due to long inventory *)
+  let signals_after = strat.on_tick [ ob ] in
+  Alcotest.(check int) "still 2 signals" 2 (List.length signals_after);
+  (* With positive inventory and high gamma, bid should be lower than before *)
+  let bid_before =
+    List.find_exn signals_before ~f:(fun s -> equal_side s.side Buy)
+  in
+  let bid_after =
+    List.find_exn signals_after ~f:(fun s -> equal_side s.side Buy)
+  in
+  Alcotest.(check bool) "bid shifts after fill" true
+    (bid_after.price_cents < bid_before.price_cents)
+
+(* -- MM integration: max position one signal -- *)
+
+let test_mm_at_max_position_one_signal () =
+  let config = { mm_default_config with max_position = 3 } in
+  let strat =
+    Sibyl_trading.Market_maker.create_strategy ~config ()
+  in
+  let ob = make_ob () in
+  (* Fill to max position *)
+  for _ = 1 to 3 do
+    ignore (strat.on_tick [ ob ] : Sibyl_trading.Strategy_intf.signal list);
+    strat.on_fill (make_fill ~side:Buy ~price:9500_00 ~qty:1)
+  done;
+  let signals = strat.on_tick [ ob ] in
+  Alcotest.(check int) "1 signal (sell only)" 1 (List.length signals);
+  let signal = List.hd_exn signals in
+  Alcotest.(check bool) "sell side" true (equal_side signal.side Sell)
+
+(* -- MM integration: PIN pauses quoting ------- *)
+
+let test_mm_pin_pauses_quoting () =
+  let pin_model =
+    Sibyl_risk.Pin_model.create
+      ~config:{ window = 5; bucket_size = 2; pin_threshold = 0.30
+              ; min_observations = 4 } ()
+  in
+  let strat =
+    Sibyl_trading.Market_maker.create_strategy
+      ~config:mm_default_config ~pin_model ()
+  in
+  let ob = make_ob () in
+  (* Feed all-buy trades to push PIN high *)
+  for i = 1 to 6 do
+    let fill =
+      { order_id = sprintf "pin-%d" i; instrument = btc_perp; side = Buy
+      ; price_cents = 9510_00; quantity = 1; timestamp = Time_ns.now ()
+      ; fee_cents = 0 }
+    in
+    strat.on_fill fill
+  done;
+  (* PIN should be high now — all buys *)
+  let signals = strat.on_tick [ ob ] in
+  Alcotest.(check int) "paused — no signals" 0 (List.length signals)
+
+(* -- MM integration: PIN resumes ------------- *)
+
+let test_mm_pin_resumes () =
+  let pin_model =
+    Sibyl_risk.Pin_model.create
+      ~config:{ window = 5; bucket_size = 2; pin_threshold = 0.80
+              ; min_observations = 4 } ()
+  in
+  let strat =
+    Sibyl_trading.Market_maker.create_strategy
+      ~config:mm_default_config ~pin_model ()
+  in
+  let ob = make_ob () in
+  (* First tick to set mid_price_cents so Lee-Ready classification works *)
+  ignore (strat.on_tick [ ob ] : Sibyl_trading.Strategy_intf.signal list);
+  (* Feed balanced trades: alternate above and below mid (9505_00) *)
+  for i = 1 to 8 do
+    let side = if i mod 2 = 0 then Sell else Buy in
+    (* Buy fills above mid classify as buys; sells below mid classify as sells *)
+    let price = if equal_side side Buy then 9510_00 else 9490_00 in
+    let fill =
+      { order_id = sprintf "pin-%d" i; instrument = btc_perp; side
+      ; price_cents = price; quantity = 1; timestamp = Time_ns.now ()
+      ; fee_cents = 0 }
+    in
+    strat.on_fill fill
+  done;
+  (* Balanced flow → PIN should be ~0 → not paused *)
+  let signals = strat.on_tick [ ob ] in
+  Alcotest.(check int) "resumed — 2 signals" 2 (List.length signals)
+
+(* -- MM integration: adverse spread mult ------ *)
+
+let test_mm_adverse_widens_spread () =
+  let state =
+    Sibyl_trading.Market_maker.create
+      { mm_default_config with adverse_spread_mult = 2.0 }
+  in
+  (* Simulate evaluated adverse fills *)
+  state.adverse_count <- 4;
+  state.total_evaluated <- 10;
+  (* 40% adverse > 30% threshold → multiplier should apply *)
+  let mult = Sibyl_trading.Market_maker.spread_multiplier state in
+  Alcotest.(check (float 0.01)) "spread mult 2.0" 2.0 mult
+
+(* -- MM integration: snapshot restore --------- *)
+
+let test_mm_snapshot_restore () =
+  let state = Sibyl_trading.Market_maker.create mm_default_config in
+  state.inventory <- 5;
+  state.adverse_count <- 3;
+  state.total_evaluated <- 10;
+  let snap = Sibyl_trading.Market_maker.snapshot state in
+  let state2 = Sibyl_trading.Market_maker.create mm_default_config in
+  Sibyl_trading.Market_maker.restore state2 snap;
+  Alcotest.(check int) "inventory restored" 5 state2.inventory;
+  Alcotest.(check int) "adverse restored" 3 state2.adverse_count;
+  Alcotest.(check int) "total_eval restored" 10 state2.total_evaluated
+
+(* -- MM integration: config defaults ---------- *)
+
+let test_mm_config_defaults () =
+  let d = Sibyl_config.Schema.default_market_maker in
+  Alcotest.(check (float 0.001)) "gamma" 0.001 d.gamma;
+  Alcotest.(check (float 0.01)) "sigma" 0.50 d.sigma;
+  Alcotest.(check (float 0.01)) "k" 0.10 d.k;
+  Alcotest.(check (float 0.01)) "horizon_s" 3600.0 d.horizon_s;
+  Alcotest.(check int) "max_position" 10 d.max_position;
+  Alcotest.(check int) "min_spread_cents" 1 d.min_spread_cents;
+  Alcotest.(check (float 0.01)) "skew_factor" 0.50 d.skew_factor;
+  Alcotest.(check string) "mm_instrument" "BTC-PERPETUAL" d.mm_instrument;
+  Alcotest.(check (float 0.001)) "refresh_threshold_pct" 0.005 d.refresh_threshold_pct;
+  Alcotest.(check (float 0.01)) "adverse_threshold_bps" 30.0 d.adverse_threshold_bps;
+  Alcotest.(check (float 0.01)) "adverse_eval_delay_s" 5.0 d.adverse_eval_delay_s;
+  Alcotest.(check (float 0.01)) "adverse_spread_mult" 1.5 d.adverse_spread_mult
+
+(* -- MM integration: PIN config defaults ------ *)
+
+let test_pin_config_defaults () =
+  let d = Sibyl_config.Schema.default_pin_model in
+  Alcotest.(check int) "window" 50 d.window;
+  Alcotest.(check int) "bucket_size" 20 d.bucket_size;
+  Alcotest.(check (float 0.01)) "pin_threshold" 0.30 d.pin_threshold;
+  Alcotest.(check int) "min_observations" 100 d.min_observations
+
+(* -- MM integration: bid < ask ordering ------- *)
+
+let test_mm_bid_ask_ordering () =
+  let strat =
+    Sibyl_trading.Market_maker.create_strategy ~config:mm_default_config ()
+  in
+  (* Test across several different orderbooks *)
+  let test_ob bid ask =
+    let ob =
+      { instrument = btc_perp
+      ; bids = [ { price_cents = bid; quantity = 100 } ]
+      ; asks = [ { price_cents = ask; quantity = 100 } ]
+      ; timestamp = Time_ns.now () }
+    in
+    let signals = strat.on_tick [ ob ] in
+    if List.length signals = 2 then begin
+      let buy_s = List.find_exn signals ~f:(fun s -> equal_side s.side Buy) in
+      let sell_s = List.find_exn signals ~f:(fun s -> equal_side s.side Sell) in
+      Alcotest.(check bool) "bid < ask" true (buy_s.price_cents < sell_s.price_cents)
+    end
+  in
+  test_ob 9500_00 9510_00;
+  test_ob 5000_00 5010_00;
+  test_ob 100000_00 100010_00
+
+(* -- MM integration: spread floor ------------- *)
+
+let test_mm_spread_floor () =
+  let config = { mm_default_config with min_spread_cents = 100 } in
+  let strat =
+    Sibyl_trading.Market_maker.create_strategy ~config ()
+  in
+  let ob = make_ob () in
+  let signals = strat.on_tick [ ob ] in
+  Alcotest.(check int) "2 signals" 2 (List.length signals);
+  let buy_s = List.find_exn signals ~f:(fun s -> equal_side s.side Buy) in
+  let sell_s = List.find_exn signals ~f:(fun s -> equal_side s.side Sell) in
+  let spread = sell_s.price_cents - buy_s.price_cents in
+  Alcotest.(check bool) "spread >= 100 cents" true (spread >= 100)
+
+(* -- MM integration: zero inventory symmetric -- *)
+
+let test_mm_zero_inventory_symmetric () =
+  let strat =
+    Sibyl_trading.Market_maker.create_strategy ~config:mm_default_config ()
+  in
+  let ob =
+    { instrument = btc_perp
+    ; bids = [ { price_cents = 10000_00; quantity = 100 } ]
+    ; asks = [ { price_cents = 10010_00; quantity = 100 } ]
+    ; timestamp = Time_ns.now () }
+  in
+  let signals = strat.on_tick [ ob ] in
+  Alcotest.(check int) "2 signals" 2 (List.length signals);
+  let buy_s = List.find_exn signals ~f:(fun s -> equal_side s.side Buy) in
+  let sell_s = List.find_exn signals ~f:(fun s -> equal_side s.side Sell) in
+  (* At zero inventory with skew_factor, bid and ask should be equidistant *)
+  let mid_cents = (10000_00 + 10010_00) / 2 in
+  let bid_dist = mid_cents - buy_s.price_cents in
+  let ask_dist = sell_s.price_cents - mid_cents in
+  (* They should be very close (within 1 cent due to rounding) *)
+  Alcotest.(check bool) "approximately symmetric" true (Int.abs (bid_dist - ask_dist) <= 1)
+
+(* -- MM integration: strategy name ------------ *)
+
+let test_mm_strategy_name () =
+  let strat =
+    Sibyl_trading.Market_maker.create_strategy ~config:mm_default_config ()
+  in
+  Alcotest.(check string) "name" "market_maker" strat.name
+
+(* -- MM integration: wrong instrument ignored -- *)
+
+let test_mm_wrong_instrument_ignored () =
+  let strat =
+    Sibyl_trading.Market_maker.create_strategy ~config:mm_default_config ()
+  in
+  (* Send ETH orderbook to a BTC market maker *)
+  let ob =
+    { instrument = eth_perp
+    ; bids = [ { price_cents = 3500_00; quantity = 100 } ]
+    ; asks = [ { price_cents = 3510_00; quantity = 100 } ]
+    ; timestamp = Time_ns.now () }
+  in
+  let signals = strat.on_tick [ ob ] in
+  Alcotest.(check int) "no signals for wrong instrument" 0 (List.length signals)
+
+(* -- MM integration: empty orderbook ---------- *)
+
+let test_mm_empty_orderbook () =
+  let strat =
+    Sibyl_trading.Market_maker.create_strategy ~config:mm_default_config ()
+  in
+  let ob =
+    { instrument = btc_perp
+    ; bids = []; asks = []
+    ; timestamp = Time_ns.now () }
+  in
+  let signals = strat.on_tick [ ob ] in
+  Alcotest.(check int) "no signals for empty OB" 0 (List.length signals)
+
 (* -- Runner --------------------------------- *)
 
 let () =
@@ -541,5 +830,22 @@ let () =
         ; Alcotest.test_case "kyle_lambda" `Quick test_kyle_lambda_integration
         ; Alcotest.test_case "propagator" `Quick test_propagator_integration
         ; Alcotest.test_case "feed_metrics" `Quick test_feed_metrics_integration
+        ] )
+    ; ( "market_maker_integration"
+      , [ Alcotest.test_case "creates_two_signals" `Quick test_mm_creates_two_signals
+        ; Alcotest.test_case "fill_updates_inventory" `Quick test_mm_fill_updates_inventory
+        ; Alcotest.test_case "max_position_one_signal" `Quick test_mm_at_max_position_one_signal
+        ; Alcotest.test_case "pin_pauses_quoting" `Quick test_mm_pin_pauses_quoting
+        ; Alcotest.test_case "pin_resumes" `Quick test_mm_pin_resumes
+        ; Alcotest.test_case "adverse_widens_spread" `Quick test_mm_adverse_widens_spread
+        ; Alcotest.test_case "snapshot_restore" `Quick test_mm_snapshot_restore
+        ; Alcotest.test_case "config_defaults" `Quick test_mm_config_defaults
+        ; Alcotest.test_case "pin_config_defaults" `Quick test_pin_config_defaults
+        ; Alcotest.test_case "bid_ask_ordering" `Quick test_mm_bid_ask_ordering
+        ; Alcotest.test_case "spread_floor" `Quick test_mm_spread_floor
+        ; Alcotest.test_case "zero_inventory_symmetric" `Quick test_mm_zero_inventory_symmetric
+        ; Alcotest.test_case "strategy_name" `Quick test_mm_strategy_name
+        ; Alcotest.test_case "wrong_instrument_ignored" `Quick test_mm_wrong_instrument_ignored
+        ; Alcotest.test_case "empty_orderbook" `Quick test_mm_empty_orderbook
         ] )
     ]

@@ -90,11 +90,36 @@ type feed_metrics_config =
   }
 [@@deriving sexp]
 
+type market_maker_config =
+  { gamma : float
+  ; sigma : float
+  ; k : float
+  ; horizon_s : float
+  ; max_position : int
+  ; min_spread_cents : int
+  ; skew_factor : float
+  ; mm_instrument : string
+  ; refresh_threshold_pct : float
+  ; adverse_threshold_bps : float
+  ; adverse_eval_delay_s : float
+  ; adverse_spread_mult : float
+  }
+[@@deriving sexp]
+
+type pin_model_config =
+  { window : int
+  ; bucket_size : int
+  ; pin_threshold : float
+  ; min_observations : int
+  }
+[@@deriving sexp]
+
 type strategy_config =
   { name : string
   ; params : (string * string) list
   ; delta_hedge : delta_hedge_config option
   ; vol_arb : vol_arb_config option
+  ; market_maker : market_maker_config option
   }
 [@@deriving sexp]
 
@@ -112,6 +137,7 @@ type t =
   ; kyle_lambda : kyle_lambda_config option
   ; propagator : propagator_config option
   ; feed_metrics : feed_metrics_config option
+  ; pin_model : pin_model_config option
   }
 [@@deriving sexp]
 
@@ -158,6 +184,20 @@ let default_propagator =
 let default_feed_metrics =
   { window = 100; report_interval = 50 }
 
+let default_market_maker =
+  { gamma = 0.001; sigma = 0.50; k = 0.10; horizon_s = 3600.0
+  ; max_position = 10; min_spread_cents = 1; skew_factor = 0.50
+  ; mm_instrument = "BTC-PERPETUAL"
+  ; refresh_threshold_pct = 0.005
+  ; adverse_threshold_bps = 30.0; adverse_eval_delay_s = 5.0
+  ; adverse_spread_mult = 1.5
+  }
+
+let default_pin_model =
+  { window = 50; bucket_size = 20; pin_threshold = 0.30
+  ; min_observations = 100
+  }
+
 let default =
   { exchange =
       { exchange = Deribit
@@ -186,6 +226,7 @@ let default =
       ; params = []
       ; delta_hedge = Some default_delta_hedge
       ; vol_arb = None
+      ; market_maker = None
       }
   ; instruments = [ "BTC-PERPETUAL" ]
   ; checkpoint_path = "data/dx_paper_checkpoint.json"
@@ -197,4 +238,5 @@ let default =
   ; kyle_lambda = None
   ; propagator = None
   ; feed_metrics = None
+  ; pin_model = None
   }

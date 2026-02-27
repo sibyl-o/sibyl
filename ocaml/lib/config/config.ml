@@ -241,6 +241,104 @@ let load (path : string) : Schema.t =
       Some Schema.{ entry_z; exit_z; max_lots; refit_ticks; hedge_instrument }
     else None
   in
+  (* Market maker config — only if strategy is "market_maker" or section present *)
+  let mm_default = Schema.default_market_maker in
+  let market_maker =
+    let has_key = List.exists entries ~f:(fun (s, _, _) -> String.equal s "market_maker") in
+    if has_key then
+      let gamma =
+        match find ~section:"market_maker" ~key:"gamma" with
+        | Some s -> (try Float.of_string s with _ -> mm_default.gamma)
+        | None -> mm_default.gamma
+      in
+      let sigma =
+        match find ~section:"market_maker" ~key:"sigma" with
+        | Some s -> (try Float.of_string s with _ -> mm_default.sigma)
+        | None -> mm_default.sigma
+      in
+      let k =
+        match find ~section:"market_maker" ~key:"k" with
+        | Some s -> (try Float.of_string s with _ -> mm_default.k)
+        | None -> mm_default.k
+      in
+      let horizon_s =
+        match find ~section:"market_maker" ~key:"horizon_s" with
+        | Some s -> (try Float.of_string s with _ -> mm_default.horizon_s)
+        | None -> mm_default.horizon_s
+      in
+      let max_position =
+        match find ~section:"market_maker" ~key:"max_position" with
+        | Some s -> (try Int.of_string s with _ -> mm_default.max_position)
+        | None -> mm_default.max_position
+      in
+      let min_spread_cents =
+        match find ~section:"market_maker" ~key:"min_spread_cents" with
+        | Some s -> (try Int.of_string s with _ -> mm_default.min_spread_cents)
+        | None -> mm_default.min_spread_cents
+      in
+      let skew_factor =
+        match find ~section:"market_maker" ~key:"skew_factor" with
+        | Some s -> (try Float.of_string s with _ -> mm_default.skew_factor)
+        | None -> mm_default.skew_factor
+      in
+      let mm_instrument =
+        match find ~section:"market_maker" ~key:"mm_instrument" with
+        | Some s -> s
+        | None -> mm_default.mm_instrument
+      in
+      let refresh_threshold_pct =
+        match find ~section:"market_maker" ~key:"refresh_threshold_pct" with
+        | Some s -> (try Float.of_string s with _ -> mm_default.refresh_threshold_pct)
+        | None -> mm_default.refresh_threshold_pct
+      in
+      let adverse_threshold_bps =
+        match find ~section:"market_maker" ~key:"adverse_threshold_bps" with
+        | Some s -> (try Float.of_string s with _ -> mm_default.adverse_threshold_bps)
+        | None -> mm_default.adverse_threshold_bps
+      in
+      let adverse_eval_delay_s =
+        match find ~section:"market_maker" ~key:"adverse_eval_delay_s" with
+        | Some s -> (try Float.of_string s with _ -> mm_default.adverse_eval_delay_s)
+        | None -> mm_default.adverse_eval_delay_s
+      in
+      let adverse_spread_mult =
+        match find ~section:"market_maker" ~key:"adverse_spread_mult" with
+        | Some s -> (try Float.of_string s with _ -> mm_default.adverse_spread_mult)
+        | None -> mm_default.adverse_spread_mult
+      in
+      Some Schema.{ gamma; sigma; k; horizon_s; max_position; min_spread_cents
+                   ; skew_factor; mm_instrument; refresh_threshold_pct
+                   ; adverse_threshold_bps; adverse_eval_delay_s; adverse_spread_mult }
+    else None
+  in
+  (* PIN model config — only Some if [pin_model] section has at least one key *)
+  let pin_default = Schema.default_pin_model in
+  let pin_model =
+    let has_key = List.exists entries ~f:(fun (s, _, _) -> String.equal s "pin_model") in
+    if has_key then
+      let window =
+        match find ~section:"pin_model" ~key:"window" with
+        | Some s -> (try Int.of_string s with _ -> pin_default.window)
+        | None -> pin_default.window
+      in
+      let bucket_size =
+        match find ~section:"pin_model" ~key:"bucket_size" with
+        | Some s -> (try Int.of_string s with _ -> pin_default.bucket_size)
+        | None -> pin_default.bucket_size
+      in
+      let pin_threshold =
+        match find ~section:"pin_model" ~key:"pin_threshold" with
+        | Some s -> (try Float.of_string s with _ -> pin_default.pin_threshold)
+        | None -> pin_default.pin_threshold
+      in
+      let min_observations =
+        match find ~section:"pin_model" ~key:"min_observations" with
+        | Some s -> (try Int.of_string s with _ -> pin_default.min_observations)
+        | None -> pin_default.min_observations
+      in
+      Some Schema.{ window; bucket_size; pin_threshold; min_observations }
+    else None
+  in
   (* VPIN config — only Some if [vpin] section has at least one key *)
   let vpin_default = Schema.default_vpin in
   let vpin =
@@ -445,6 +543,7 @@ let load (path : string) : Schema.t =
       ; params = []
       ; delta_hedge
       ; vol_arb
+      ; market_maker
       }
   ; instruments
   ; checkpoint_path
@@ -456,6 +555,7 @@ let load (path : string) : Schema.t =
   ; kyle_lambda
   ; propagator
   ; feed_metrics
+  ; pin_model
   }
 
 let default = Schema.default

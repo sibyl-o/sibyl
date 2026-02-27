@@ -1,0 +1,50 @@
+# Sibyl-DX Paper Trading — Market Maker Strategy
+# Avellaneda-Stoikov optimal quoting on BTC-PERPETUAL
+
+[exchange]
+exchange = "deribit"
+paper_mode = true
+testnet = true
+
+[risk]
+max_abs_delta = 100.0
+max_abs_gamma = 50.0
+max_abs_vega = 10000.0
+max_concentration = 0.30
+initial_balance_cents = 1000000
+max_daily_loss_pct = 0.10
+max_drawdown_pct = 0.20
+max_consecutive_errors = 10
+max_position_pct = 0.15
+max_exposure_pct = 0.50
+max_underlying_pct = 0.30
+min_margin_reserve_pct = 0.30
+
+[strategy]
+name = "market_maker"
+
+[market_maker]
+gamma = 0.001
+sigma = 0.50
+k = 0.10
+horizon_s = 3600.0
+max_position = 10
+min_spread_cents = 1
+skew_factor = 0.50
+mm_instrument = "BTC-PERPETUAL"
+refresh_threshold_pct = 0.005
+adverse_threshold_bps = 30.0
+adverse_eval_delay_s = 5.0
+adverse_spread_mult = 1.5
+
+[pin_model]
+window = 50
+bucket_size = 20
+pin_threshold = 0.30
+min_observations = 100
+
+[general]
+instruments = "BTC-PERPETUAL"
+checkpoint_path = "/tmp/sibyl-dx-mm-checkpoint.json"
+log_level = "info"
+rate = 0.05
