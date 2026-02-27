@@ -291,7 +291,7 @@ let name = "market_maker"
 let create_strategy ~(config : config) ?pin_model () : Strategy_intf.strategy =
   let state = ref (create config) in
   { Strategy_intf.name
-  ; on_tick = (fun orderbooks _regime ->
+  ; on_tick = (fun orderbooks regime ->
       let ob_opt =
         List.find orderbooks ~f:(fun ob ->
           [%compare.equal: instrument] ob.instrument config.instrument)
@@ -305,7 +305,26 @@ let create_strategy ~(config : config) ?pin_model () : Strategy_intf.strategy =
            let should_pause = Sibyl_risk.Pin_model.should_pause pm in
            set_paused !state should_pause
          | None -> ());
-        on_tick !state ob)
+        (* Apply regime adaptation to spread + position cap *)
+        let adapted_config = match regime with
+          | None -> config
+          | Some rs ->
+            let a = Regime_adapter.adapt rs in
+            { config with
+              min_spread_cents = Int.max 1
+                (Float.to_int (Float.round_nearest
+                  (Float.of_int config.min_spread_cents *. a.spread_mult)))
+            ; max_position = Int.max 1
+                (Float.to_int (Float.round_nearest
+                  (Float.of_int config.max_position *. a.position_cap_mult)))
+            ; gamma = config.gamma *. a.spread_mult
+            }
+        in
+        let prev_config = (!state).config in
+        state := { !state with config = adapted_config };
+        let signals = on_tick !state ob in
+        state := { !state with config = prev_config };
+        signals)
   ; on_fill = (fun fill ->
       on_fill !state fill;
       (* Feed fill to PIN model for trade classification *)

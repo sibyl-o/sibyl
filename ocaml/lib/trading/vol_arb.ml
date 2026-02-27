@@ -323,9 +323,17 @@ let create_strategy
   =
   let state = ref (create config ~spot_price) in
   { Strategy_intf.name
-  ; on_tick = (fun orderbooks _regime ->
-      let signals, new_state = on_tick !state orderbooks in
-      state := new_state;
+  ; on_tick = (fun orderbooks regime ->
+      (* Apply regime adaptation to entry_z *)
+      let adapted_config = match regime with
+        | None -> !state.config
+        | Some rs ->
+          let a = Regime_adapter.adapt rs in
+          { !state.config with entry_z = config.entry_z *. a.entry_z_mult }
+      in
+      let adapted_state = { !state with config = adapted_config } in
+      let signals, new_state = on_tick adapted_state orderbooks in
+      state := { new_state with config };  (* restore original config *)
       signals)
   ; on_fill = (fun fill ->
       state := on_fill !state fill)

@@ -125,15 +125,24 @@ let create_strategy
   =
   let state = ref (create config ~positions ~spot_price) in
   { Strategy_intf.name
-  ; on_tick = (fun orderbooks _regime ->
+  ; on_tick = (fun orderbooks regime ->
       (* Delta hedge only cares about the hedge instrument's orderbook *)
       let ob_opt = List.find orderbooks ~f:(fun ob ->
         [%compare.equal: instrument] ob.instrument config.hedge_instrument) in
       match ob_opt with
       | None -> []
       | Some ob ->
-        let signals, new_state = on_tick !state ob in
-        state := new_state;
+        (* Apply regime adaptation to tolerance *)
+        let adapted_tolerance = match regime with
+          | None -> config.tolerance
+          | Some rs ->
+            let a = Regime_adapter.adapt rs in
+            config.tolerance *. a.tolerance_mult
+        in
+        let adapted_config = { config with tolerance = adapted_tolerance } in
+        let adapted_state = { !state with config = adapted_config } in
+        let signals, new_state = on_tick adapted_state ob in
+        state := { new_state with config };  (* restore original config *)
         signals)
   ; on_fill = (fun fill ->
       state := on_fill !state fill)

@@ -665,6 +665,49 @@ let load (path : string) : Schema.t =
                    ; refit_interval; equity_cents }
     else None
   in
+  let fc_default = Schema.default_flash_crash in
+  let flash_crash =
+    let has_key = List.exists entries ~f:(fun (s, _, _) -> String.equal s "flash_crash") in
+    if has_key then
+      let cusum_threshold =
+        match find ~section:"flash_crash" ~key:"cusum_threshold" with
+        | Some s -> (try Float.of_string s with _ -> fc_default.cusum_threshold)
+        | None -> fc_default.cusum_threshold
+      in
+      let cusum_drift =
+        match find ~section:"flash_crash" ~key:"cusum_drift" with
+        | Some s -> (try Float.of_string s with _ -> fc_default.cusum_drift)
+        | None -> fc_default.cusum_drift
+      in
+      let vpin_threshold =
+        match find ~section:"flash_crash" ~key:"vpin_threshold" with
+        | Some s -> (try Float.of_string s with _ -> fc_default.vpin_threshold)
+        | None -> fc_default.vpin_threshold
+      in
+      let spread_multiplier =
+        match find ~section:"flash_crash" ~key:"spread_multiplier" with
+        | Some s -> (try Float.of_string s with _ -> fc_default.spread_multiplier)
+        | None -> fc_default.spread_multiplier
+      in
+      let cooldown_s =
+        match find ~section:"flash_crash" ~key:"cooldown_s" with
+        | Some s -> (try Float.of_string s with _ -> fc_default.cooldown_s)
+        | None -> fc_default.cooldown_s
+      in
+      let spread_baseline_window =
+        match find ~section:"flash_crash" ~key:"spread_baseline_window" with
+        | Some s -> (try Int.of_string s with _ -> fc_default.spread_baseline_window)
+        | None -> fc_default.spread_baseline_window
+      in
+      let enabled =
+        match find ~section:"flash_crash" ~key:"enabled" with
+        | Some s -> (try Bool.of_string s with _ -> fc_default.enabled)
+        | None -> fc_default.enabled
+      in
+      Some Schema.{ cusum_threshold; cusum_drift; vpin_threshold; spread_multiplier
+                   ; cooldown_s; spread_baseline_window; enabled }
+    else None
+  in
   { exchange =
       { exchange = default.exchange.exchange
       ; paper_mode
@@ -715,6 +758,7 @@ let load (path : string) : Schema.t =
   ; liquidity
   ; data_quality
   ; cvar
+  ; flash_crash
   }
 
 let default = Schema.default
