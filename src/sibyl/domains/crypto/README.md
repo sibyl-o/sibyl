@@ -4,23 +4,24 @@ BTC/ETH binary price contracts on Kalshi and Polymarket. The most complex domain
 
 ## Model Performance
 
-| Metric | v6 (production) | v7 (experimental) | v8 (experimental) |
-|--------|:---------------:|:-----------------:|:-----------------:|
-| Accuracy | **80.78%** | 76.66% | 74.77% |
-| AUC | **0.893** | 0.890 | 0.872 |
-| Total features | 93 | 93 | 93 |
-| Surviving features | 36 | 44 | 50 |
-| PBO | -- | 0.857 | 0.762 |
+| Metric | v6 (production) | v10 (experimental) | v11 (experimental) |
+|--------|:---------------:|:------------------:|:------------------:|
+| Accuracy | **80.78%** | 76.97% | 76.97% |
+| AUC | **0.893** | 0.883 | 0.883 |
+| Total features | 93 | 118 | 118 |
+| Surviving features | 36 | 32 | 32 |
+| PBO | -- | 0.867 | 0.867 |
 | Calibration | Platt + Beta + Venn-ABERS | Platt + Beta + Venn-ABERS | Platt + Beta + Venn-ABERS |
-| Ensemble | XGBoost x3 + LightGBM + CatBoost | XGBoost x3 + LightGBM + CatBoost | XGBoost x3 + LightGBM + CatBoost |
-| Stacking | DirichletStacker (ML + BS + options-implied + TabPFN) | DirichletStacker + CatBoostMetaStacker | DirichletStacker |
-| Meta-labeler | 2nd-level XGBoost (12 meta-features) | 2nd-level XGBoost (12 meta-features) | 2nd-level XGBoost (12 meta-features) |
-| Status | Production | A/B testing vs v6 | A/B testing (CUSUM enabled) |
+| Ensemble | XGBoost x3 + LGB + CB | XGBoost x5 | XGBoost x5 |
+| Stacking | DirichletStacker (4 experts) | DirichletStacker + CatBoostMetaStacker | DirichletStacker + CatBoostMetaStacker |
+| DL experts | -- | -- | ChronosLite + NeuralRegime |
+| HMM regime | internal only | internal only | saved + passed to extractor |
+| Status | Production | Experimental | Experimental (latest) |
 
 ### Prediction Pipeline
 
 ```
-Contract ──▶ CryptoFeatureExtractor (88 features)
+Contract ──▶ CryptoFeatureExtractor (122 features)
                     │
          ┌──────────┼──────────────────┬──────────────┐
          ▼          ▼                  ▼              ▼
@@ -181,3 +182,6 @@ Integrated as 3rd expert in DirichletStacker alongside ML and BS.
 | `data/schema.py` | Dataclasses for all data types |
 | `tft_model.py` | `TFTCryptoModel` -- LSTM+attention temporal model (~500K params), 5th DirichletStacker expert |
 | `tft_trainer.py` | `TFTTrainer` -- sliding-window sequence construction, temporal split, early stopping |
+| `data/news_sentiment.py` | `NewsSentimentAnalyzer`: CryptoCompare News API headline keyword scoring (2 features: news_sentiment_score + news_sentiment_volume) |
+| `chronos_lite.py` | `ChronosLiteModel`: tokenized-OHLCV Transformer (~67K params), 6th DirichletStacker expert |
+| `neural_regime.py` | `NeuralRegimeDetector`: LSTM soft regime assignment via HMM distillation (~13K params) |

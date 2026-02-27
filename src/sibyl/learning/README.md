@@ -173,3 +173,7 @@ States sorted by mean return for consistency across refits. Requires `hmmlearn` 
 | `sample_weights.py` | `compute_uniqueness()`, `sequential_bootstrap()`: De Prado AFML Ch.4 sample uniqueness weights |
 | `lascal.py` | `LaSCalRecalibrator`: Bayesian label-shift recalibration (π_t/π_s ratio adjustment), SettlementBus + market price updates |
 | `tabpfn_expert.py` | `TabPFNExpert`: in-context learning ensemble member (TabPFN wrapper), .npy save/load, optional dependency |
+| `neural_calibration.py` | `TemperatureScaler` + `FocalLoss`: neural calibration (torch-optional) |
+| `uncertainty_decomposition.py` | `UncertaintyDecomposer`: law of total variance (epistemic vs aleatoric), kelly_scale |
+| `correlation_regime.py` | `CorrelationRegimeDetector`: 3-state HMM on mean \|rho\| of cross-asset correlation |
+| `online_feature_selection.py` | `OnlineFeatureSelector`: ADWIN per-feature importance drift, SettlementBus subscriber, informational feature retirement |

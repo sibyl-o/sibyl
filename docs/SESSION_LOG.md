@@ -2,20 +2,20 @@
 
 > Extracted from CLAUDE.md. Full implementation history by session.
 
-## Summary Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D9 + E1-E5 + F1-F4 + G1-G10 + H1-H8 + I1-I4 + J1-J2 + K1 + L1-L3 + M1 + N1-N2 + Phase 8 DL + O1)
+## Summary Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D9 + E1-E5 + F1-F4 + G1-G10 + H1-H8 + I1-I4 + J1-J2 + K1 + L1-L3 + M1 + N1-N2 + Phase 8 DL + Pre-v11 Bugfixes + O1)
 
-- 297 source files (287 Python + 7 R + 3 SQL) + 26 deploy files, ~83K LOC src, ~90K LOC tests
-- 6377 unit tests + 50 integration tests (all passing, 50 deselected)
+- 299 source files (289 Python + 7 R + 3 SQL) + 26 deploy files, ~82K LOC src, ~95K LOC tests
+- 6499 unit tests + 50 integration tests (all passing, 50 deselected)
 - Integration tests excluded by default (`addopts`), opt-in via `uv run pytest -m integration`
 - ruff src/ tests/: 0 errors
 - 6 domains: NFL (19 DB tables + 1 view, XGBoost + 5-seed ensemble), Crypto (BS baseline + XGBoost + diverse ensemble (XGB+LGB+CB) + beta calibration + DirichletStacker + MetaLabeler + options-implied 3rd expert, parquet store, EWMA correlation tracker), Economics (rule-based, FRED), MLB (6 DB tables, XGBoost win/spread/total + beta calibration, ~80 features), NHL (5 DB tables, XGBoost win/puck_line/total + beta calibration, ~80+ features, 7 sub-extractors), Weather (bias-corrected GFS, normal CDF, Open-Meteo + NWS APIs)
-- Trained models: NFL v3 (418 features, 61.8% win acc, 0.661 AUC), Crypto v6 (36 features, 80.78% acc, 0.893 AUC) — production; Crypto v7 (44 features, 76.7% acc, 0.890 AUC), Crypto v8 (50 features, 74.77% acc, 0.872 AUC, PBO 0.762), Crypto v9 (51 features, 77.47% acc, 0.879 AUC, PBO 0.800), Crypto v9_rmoe (51 features, 77.45% acc, 0.878 AUC, PBO 0.829), Crypto v10 (32 features from 118, 76.97% acc, 0.883 AUC, PBO 0.867) — experimental
+- Trained models: NFL v3 (418 features, 61.8% win acc, 0.661 AUC), Crypto v6 (36 features, 80.78% acc, 0.893 AUC) — production; Crypto v7 (44 features, 76.7% acc, 0.890 AUC), Crypto v8 (50 features, 74.77% acc, 0.872 AUC, PBO 0.762), Crypto v9 (51 features, 77.47% acc, 0.879 AUC, PBO 0.800), Crypto v9_rmoe (51 features, 77.45% acc, 0.878 AUC, PBO 0.829), Crypto v10 (32 features from 118, 76.97% acc, 0.883 AUC, PBO 0.867), Crypto v11 (32 features from 118, 76.97% acc, 0.883 AUC, PBO 0.867, +ChronosLite +NeuralRegime +HMM passthrough) — experimental
 - Production infra: 14 systemd units, deploy hook, 3 bootstrap scripts (full + crypto-only + Debian), PG tuning
 - Strategy layer: domain-agnostic via DomainRegistry routing + domain context injection
 - Observability: signal metadata (JSONL), settlement-outcome pairing, calibration analysis (ECE), per-asset/daily P&L
 - Online learning wired: SettlementBus → PerModelTracker + refit triggers + CalibrationDriftDetector → DriftGate in RiskManager; PCA drift in FeatureHealthChecker; Venn-ABERS prediction intervals in all 4 XGBoost domain models; DirichletStacker for crypto ML+BS combination
 - Integrations: MLflow experiment tracking, DuckDB query engine, Prefect workflow orchestration (all optional)
-- Research registry: 144 ML enhancement items tracked (107 implemented, 36 proposed, 1 superseded) across 16 categories, `sibyl research` CLI
+- Research registry: 144 ML enhancement items tracked (109 implemented, 34 proposed, 1 superseded) across 16 categories, `sibyl research` CLI
 
 ## Per-Session Changelog
 
@@ -161,3 +161,6 @@ Responsibility-weighted ML+BS combination in crypto, backtest validation, traine
 
 ### Pre-v11 Pipeline Bugfixes
 - Bugfix: 4 crypto pipeline bugs fixed pre-v11 retrain: (1) HMM regime passthrough — trainer saves HMMRegimeDetector to hmm_regime.json, model.py loads + passes hmm_regime dict to extractor (3 features were always NaN), (2) momentum lookback — _bars() accepts float, ret_1h=1/24 and ret_4h=4/24 fractional days (were both 1-day), (3) DL expert context — plugin.py builds _ohlcv_sequence (64×5 returns) + options_chain passthrough (ChronosLite was skipped), (4) NeuralRegime inference — model.py loads NeuralRegimeDetector from neural_regime/ dir, injects 4 neural regime features + propagates to result dict. Also: model.py feature history deque for TFT sequences, all missing extractor kwargs wired. (+18 tests)
+
+### Crypto v11 Training + Lint Cleanup
+- v11 trained: 32 features from 118, 76.97% acc, 0.883 AUC, PBO 0.867 — XGBoost identical to v10 (same feature set), gains are inference-time via ChronosLite + NeuralRegime + HMM passthrough in stacker/calibration. Trainer fixes: mkdir before HMM save, ChronosLite uses raw OHLCV from store (not features DF). All DL artifacts saved (chronos_lite/, neural_regime/, hmm_regime.json). Ruff cleanup: 92 lint errors from O1 worktree merge fixed (34 unused imports, 17 unsorted imports, 17 datetime-timezone-utc, 17 E501, 7 F841, 4 F401). Registry 107→109 implemented.

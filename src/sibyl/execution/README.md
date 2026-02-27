@@ -192,3 +192,13 @@ Designed as a daily scheduled task (cron 6am ET). Supports alert dispatch and co
 | `streaming_trader.py` | `StreamingTrader`: WebSocket + REST dual-mode trader with exponential backoff reconnect |
 | `propagator_model.py` | `PropagatorModel`: Bouchaud power-law transient impact, `PropagatorCostModel` extending DynamicCostModel |
 | `price_history.py` | `PriceHistoryTracker`: shared per-contract ring buffer (PriceObservation, PriceStats) |
+| `smart_router.py` | `SmartOrderRouter`: price-comparison cross-exchange routing via DualExchangeExecutor, TTL-cached orderbooks, PriceDiscoveryShare tiebreak |
+| `queue_position.py` | `QueuePositionModel`: book-depth queue estimation, integrated into TradeExecutor stale sweep for smart requoting |
+| `fill_probability.py` | `FillProbabilityModel`: pure-numpy logistic regression (6 features), JSON persistence, z-score normalization |
+| `kyle_lambda.py` | `KyleLambda`: rolling OLS price impact estimator |
+| `almgren_chriss.py` | `AlmgrenChrissScheduler`: optimal execution scheduling (sinh trajectory) |
+| `latency_tracker.py` | `LatencyTracker`: per-exchange rolling latency stats + cost estimation |
+| `spread_decomposition.py` | `SpreadDecomposition`: Huang-Stoll 3-way decomposition |
+| `trade_classifier.py` | `TradeClassifier`: Lee-Ready buy/sell classification |
+| `pin_model.py` | `PINModel`: Easley-O'Hara probability of informed trading |
+| `price_discovery.py` | `PriceDiscovery`: Hasbrouck information share |

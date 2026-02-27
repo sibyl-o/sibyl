@@ -116,4 +116,5 @@ Simpler and faster than BorutaSHAPSelector. No SHAP dependency. Wired into crypt
 | `event_engine.py` | `EventEngine`, `EventCalendar`, `MacroSurpriseDetector` -- event triggers + post-event surprise detection |
 | `feature_testing.py` | `target_permutation_test()` -- p-value per feature via null distribution |
 | `tail_gan.py` | `TailGAN` -- WGAN-GP for synthetic tail-risk training samples (extreme-quantile augmentation) |
+| `fomc_analysis.py` | `FOMCMinutesAnalyzer` -- keyword hawkish/dovish scoring of local FOMC text files (2 features) |
 | `__init__.py` | Package init |
