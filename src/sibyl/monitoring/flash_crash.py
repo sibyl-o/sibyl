@@ -248,10 +248,10 @@ class FlashCrashDetector:
         try:
             import math
 
-            vpin_val = self._vpin_estimator.vpin
+            vpin_val = self._vpin_estimator.vpin  # type: ignore[attr-defined]
             if math.isnan(vpin_val):
                 return False
-            return vpin_val > self._config.vpin_threshold
+            return bool(vpin_val > self._config.vpin_threshold)
         except (AttributeError, TypeError):
             return False
 

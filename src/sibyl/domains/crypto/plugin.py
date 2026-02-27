@@ -150,7 +150,7 @@ class CryptoDomainPlugin(DomainPlugin):
 
         # Pass options chain if available from price service
         try:
-            options_chain = self._price_service.get_options_chain(asset)
+            options_chain = self._price_service.get_options_chain(asset)  # type: ignore[attr-defined]
             if options_chain is not None and not options_chain.empty:
                 ctx["options_chain"] = options_chain
         except (AttributeError, Exception):

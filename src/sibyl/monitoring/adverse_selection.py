@@ -263,7 +263,7 @@ class AdverseSelectionAnalyzer:
         else:
             return mid_after - fill_price
 
-    def summary(self) -> dict[str, float]:
+    def summary(self) -> dict[str, Any]:
         """Aggregate adverse selection statistics.
 
         Runs analyze() if not already cached, then returns a dict

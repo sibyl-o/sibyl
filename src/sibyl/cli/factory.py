@@ -1548,7 +1548,7 @@ def create_arb_trader(
         logger.info("Smart order routing enabled (min_advantage=%d cents)",
                      config.smart_router.min_price_advantage_cents)
     else:
-        dual_executor = DualExchangeExecutor(kalshi_executor, poly_executor)
+        dual_executor = DualExchangeExecutor(kalshi_executor, poly_executor)  # type: ignore[assignment]
 
     # Create scanners
     from typing import cast

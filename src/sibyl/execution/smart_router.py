@@ -237,7 +237,7 @@ class SmartOrderRouter(DualExchangeExecutor):
         # If only one orderbook is available, route there
         if kalshi_ob is None:
             self._routing_stats["fallback_routes"] += 1
-            poly_eff = self._effective_price(poly_ob, signal, self._cost_model_poly)
+            poly_eff = self._effective_price(poly_ob, signal, self._cost_model_poly)  # type: ignore[arg-type]
             return RoutingDecision(
                 chosen_exchange="polymarket",
                 kalshi_effective_cents=0.0,
@@ -403,7 +403,7 @@ class SmartOrderRouter(DualExchangeExecutor):
         cost_bps = self._latency_tracker.estimated_cost_bps(exchange)
         # Convert BPS to cents: 1 bps = 0.01 cents (on a 100-cent scale)
         latency_cost_cents = cost_bps * 0.01
-        return effective_price + latency_cost_cents
+        return float(effective_price + latency_cost_cents)
 
     # ------------------------------------------------------------------
     # Cache management

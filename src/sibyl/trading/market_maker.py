@@ -447,7 +447,7 @@ class MarketMaker(TradingStrategy):
         if self._pin_model is None:
             return 0.0
         try:
-            result = self._pin_model.estimate()  # type: ignore[union-attr]
+            result = self._pin_model.estimate()  # type: ignore[attr-defined]
             if result is None:
                 return 0.0
             return float(result.pin)
@@ -463,7 +463,7 @@ class MarketMaker(TradingStrategy):
         if self._spread_decomp is None:
             return 0.0
         try:
-            result = self._spread_decomp.decompose()  # type: ignore[union-attr]
+            result = self._spread_decomp.decompose()  # type: ignore[attr-defined]
             if result is None:
                 return 0.0
             return float(result.adverse_selection)

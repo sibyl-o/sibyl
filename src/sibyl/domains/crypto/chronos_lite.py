@@ -95,7 +95,7 @@ class _SinusoidalPE(nn.Module):  # type: ignore[misc]
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """Add positional encoding: (B, L, D) -> (B, L, D)."""
-        return x + self.pe[:, : x.size(1)]
+        return x + self.pe[:, : x.size(1)]  # type: ignore[index]
 
 
 # ---------------------------------------------------------------------------
