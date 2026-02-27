@@ -26,6 +26,8 @@
   test_kyle_lambda
   test_propagator
   test_feed_metrics
+  test_market_maker
+  test_pin_model
   test_ws_resilience)
  (libraries
   alcotest
