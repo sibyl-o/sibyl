@@ -35,7 +35,8 @@
   test_backtest_exchange
   test_backtest_engine
   test_backtest_cli
-  test_liquidity_gate)
+  test_liquidity_gate
+  test_data_quality_gate)
  (libraries
   alcotest
   core
