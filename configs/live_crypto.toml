@@ -52,7 +52,7 @@ log_dir = "logs/trading_live"
 
 [domains.crypto]
 enabled = true
-model_dir = "models/crypto_v9"
+model_dir = "models/crypto_v11"
 price_interval = "1h"
 
 [trader]
