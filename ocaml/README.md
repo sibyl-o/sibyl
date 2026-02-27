@@ -24,12 +24,12 @@ Python Sibyl (ML + domains)          OCaml Sibyl-DX (pricing + hedging)
 |---------|---------|-----|
 | `contract` | Instrument types, Greeks, orderbook, order/fill/position records | 293 |
 | `pricing` | Black-Scholes, implied vol, normal CDF, vol surface (SVI + Nelder-Mead fitter) | 405 |
-| `exchange` | EXCHANGE functor interface, Deribit (REST+WS+auth), Paper, CME/IBKR stubs | 685 |
-| `trading` | Async trader loop (functor), delta hedge, vol arb, Almgren-Chriss scheduler, portfolio, checkpoint, logging | 1,280 |
-| `risk` | Kill switch (auto-triggers + checkpoint), Greeks limits, position limits (4-layer), VPIN estimator, margin | 880 |
-| `config` | TOML parser, config schema (exchange, risk, strategy, VPIN, execution) | 440 |
+| `exchange` | EXCHANGE functor interface, Deribit (REST+WS+auth), Paper, CME/IBKR stubs | 1,166 |
+| `trading` | Async trader loop (functor), delta hedge, vol arb, Almgren-Chriss scheduler, portfolio, checkpoint, logging | 1,420 |
+| `risk` | Kill switch (auto-triggers + checkpoint), Greeks limits, position limits (4-layer), VPIN estimator, margin | 838 |
+| `config` | TOML parser, config schema (exchange, risk, strategy, VPIN, execution) | 539 |
 | `ipc` | File-based bridge (atomic JSON: positions, signals, halt, heartbeat) | 200 |
-| **Total lib** | | **4,852** |
+| **Total lib** | | **4,861** |
 | `bin/main.ml` | CLI: `paper` (live trading), `status` (checkpoint viewer) | 488 |
 | **Tests** | 24 test files, 244 tests (Alcotest) | 4,367 |
 
