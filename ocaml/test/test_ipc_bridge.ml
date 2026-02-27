@@ -1,0 +1,419 @@
+(** Tests for IPC file-based bridge (positions, halt, signals, heartbeat). *)
+
+open! Core
+
+(* ── Helpers ─────────────────────────────────── *)
+
+let tmp_base () =
+  let dir = sprintf "/tmp/sibyl_dx_test_ipc_%d" (Random.int 100000) in
+  Core_unix.mkdir_p dir;
+  dir
+
+let make_bridge () =
+  let base_dir = tmp_base () in
+  Sibyl_ipc.Bridge.create ~base_dir ()
+
+let now_iso () =
+  let now = Time_float.now () in
+  Time_float.to_string_iso8601_basic now ~zone:Time_float.Zone.utc
+
+(* ── Test 1: Create makes dir ────────────────── *)
+
+let test_create_makes_dir () =
+  let base_dir = sprintf "/tmp/sibyl_dx_test_create_%d" (Random.int 100000) in
+  let _bridge = Sibyl_ipc.Bridge.create ~base_dir () in
+  Alcotest.(check bool) "dir exists" true (Sys_unix.file_exists_exn base_dir)
+
+(* ── Test 2: Write/read positions ────────────── *)
+
+let test_write_read_positions () =
+  let bridge = make_bridge () in
+  let ledger : Sibyl_ipc.Message.position_ledger =
+    { positions =
+        [ { instrument = "BTC-PERPETUAL"
+          ; quantity = 5
+          ; avg_price_cents = 9500_00
+          ; delta = 5.0
+          ; updated_at = now_iso ()
+          } ]
+    ; total_equity_cents = 10_000_00
+    ; net_delta = 5.0
+    ; updated_at = now_iso ()
+    ; source = "dx"
+    }
+  in
+  (match Sibyl_ipc.Bridge.write_positions bridge ledger with
+   | Ok () -> ()
+   | Error e -> Alcotest.fail e);
+  match Sibyl_ipc.Bridge.read_positions bridge with
+  | Ok (Some loaded) ->
+    Alcotest.(check int) "equity" 10_000_00 loaded.total_equity_cents;
+    Alcotest.(check int) "1 position" 1 (List.length loaded.positions);
+    let p = List.hd_exn loaded.positions in
+    Alcotest.(check string) "instrument" "BTC-PERPETUAL" p.instrument;
+    Alcotest.(check int) "qty" 5 p.quantity
+  | Ok None -> Alcotest.fail "expected Some"
+  | Error e -> Alcotest.fail e
+
+(* ── Test 3: Read positions missing → None ───── *)
+
+let test_read_positions_missing () =
+  let bridge = make_bridge () in
+  match Sibyl_ipc.Bridge.read_positions bridge with
+  | Ok None -> ()
+  | Ok (Some _) -> Alcotest.fail "expected None"
+  | Error e -> Alcotest.fail e
+
+(* ── Test 4: Positions atomic (no .tmp left) ─── *)
+
+let test_positions_atomic () =
+  let bridge = make_bridge () in
+  let ledger : Sibyl_ipc.Message.position_ledger =
+    { positions = []; total_equity_cents = 0; net_delta = 0.0
+    ; updated_at = now_iso (); source = "dx" }
+  in
+  (match Sibyl_ipc.Bridge.write_positions bridge ledger with
+   | Ok () -> ()
+   | Error e -> Alcotest.fail e);
+  let tmp_path = bridge.base_dir ^/ "positions.json.tmp" in
+  Alcotest.(check bool) "no tmp file" false (Sys_unix.file_exists_exn tmp_path)
+
+(* ── Test 5: Write/read halt ─────────────────── *)
+
+let test_write_read_halt () =
+  let bridge = make_bridge () in
+  (match Sibyl_ipc.Bridge.write_halt bridge ~reason:"emergency stop" with
+   | Ok () -> ()
+   | Error e -> Alcotest.fail e);
+  match Sibyl_ipc.Bridge.read_halt bridge with
+  | Ok (Some halt) ->
+    Alcotest.(check bool) "halted" true halt.halted;
+    Alcotest.(check string) "reason" "emergency stop" halt.reason;
+    Alcotest.(check string) "source" "dx" halt.source
+  | Ok None -> Alcotest.fail "expected Some halt"
+  | Error e -> Alcotest.fail e
+
+(* ── Test 6: Clear halt ──────────────────────── *)
+
+let test_clear_halt () =
+  let bridge = make_bridge () in
+  (match Sibyl_ipc.Bridge.write_halt bridge ~reason:"test" with
+   | Ok () -> ()
+   | Error e -> Alcotest.fail e);
+  (match Sibyl_ipc.Bridge.clear_halt bridge with
+   | Ok () -> ()
+   | Error e -> Alcotest.fail e);
+  match Sibyl_ipc.Bridge.read_halt bridge with
+  | Ok None -> ()  (* expected — file removed *)
+  | Ok (Some _) -> Alcotest.fail "halt should be cleared"
+  | Error e -> Alcotest.fail e
+
+(* ── Test 7: Read halt missing → None ────────── *)
+
+let test_read_halt_missing () =
+  let bridge = make_bridge () in
+  match Sibyl_ipc.Bridge.read_halt bridge with
+  | Ok None -> ()
+  | Ok (Some _) -> Alcotest.fail "expected None"
+  | Error e -> Alcotest.fail e
+
+(* ── Test 8: Write/read signals ──────────────── *)
+
+let test_write_read_signals () =
+  let bridge = make_bridge () in
+  (* Simulate Python writing signals by writing the file directly *)
+  let queue : Sibyl_ipc.Message.signal_queue =
+    { signals =
+        [ { instrument = "BTC-26SEP25-100000-C"
+          ; side = "BUY"
+          ; confidence = 0.85
+          ; regime = 0
+          ; source = "crypto_v6"
+          ; created_at = now_iso ()
+          } ]
+    ; updated_at = now_iso ()
+    }
+  in
+  let json = Sibyl_ipc.Message.yojson_of_signal_queue queue in
+  let content = Yojson.Safe.pretty_to_string json ^ "\n" in
+  let path = bridge.base_dir ^/ "signals.json" in
+  Out_channel.write_all path ~data:content;
+  match Sibyl_ipc.Bridge.read_signals bridge with
+  | Ok (Some loaded) ->
+    Alcotest.(check int) "1 signal" 1 (List.length loaded.signals);
+    let s = List.hd_exn loaded.signals in
+    Alcotest.(check string) "side" "BUY" s.side;
+    Alcotest.(check string) "source" "crypto_v6" s.source
+  | Ok None -> Alcotest.fail "expected Some"
+  | Error e -> Alcotest.fail e
+
+(* ── Test 9: Clear signals ───────────────────── *)
+
+let test_clear_signals () =
+  let bridge = make_bridge () in
+  let path = bridge.base_dir ^/ "signals.json" in
+  Out_channel.write_all path ~data:"{\"signals\":[],\"updated_at\":\"now\"}";
+  (match Sibyl_ipc.Bridge.clear_signals bridge with
+   | Ok () -> ()
+   | Error e -> Alcotest.fail e);
+  match Sibyl_ipc.Bridge.read_signals bridge with
+  | Ok None -> ()
+  | Ok (Some _) -> Alcotest.fail "expected None"
+  | Error e -> Alcotest.fail e
+
+(* ── Test 10: Heartbeat write ────────────────── *)
+
+let test_heartbeat_write () =
+  let bridge = make_bridge () in
+  (match Sibyl_ipc.Bridge.write_heartbeat bridge with
+   | Ok () -> ()
+   | Error e -> Alcotest.fail e);
+  let path = bridge.base_dir ^/ "heartbeat.json" in
+  Alcotest.(check bool) "file exists" true (Sys_unix.file_exists_exn path);
+  let content = In_channel.read_all path in
+  let json = Yojson.Safe.from_string content in
+  match json with
+  | `Assoc fields ->
+    Alcotest.(check bool) "has dx_last_seen" true
+      (List.exists fields ~f:(fun (k, _) -> String.equal k "dx_last_seen"))
+  | _ -> Alcotest.fail "expected object"
+
+(* ── Test 11: Sibyl alive true ───────────────── *)
+
+let test_sibyl_alive_true () =
+  let bridge = make_bridge () in
+  (* Write heartbeat with recent sibyl timestamp *)
+  let hb : Sibyl_ipc.Message.heartbeat =
+    { dx_last_seen = None
+    ; sibyl_last_seen = Some (now_iso ())
+    }
+  in
+  let json = Sibyl_ipc.Message.yojson_of_heartbeat hb in
+  let path = bridge.base_dir ^/ "heartbeat.json" in
+  Out_channel.write_all path ~data:(Yojson.Safe.pretty_to_string json);
+  Alcotest.(check bool) "alive" true
+    (Sibyl_ipc.Bridge.check_sibyl_alive bridge ~max_age_s:60.0)
+
+(* ── Test 12: Sibyl alive stale ──────────────── *)
+
+let test_sibyl_alive_stale () =
+  let bridge = make_bridge () in
+  (* Write heartbeat with old timestamp *)
+  let old_time =
+    Time_float.sub (Time_float.now ()) (Time_float.Span.of_sec 120.0)
+  in
+  let hb : Sibyl_ipc.Message.heartbeat =
+    { dx_last_seen = None
+    ; sibyl_last_seen =
+        Some (Time_float.to_string_iso8601_basic old_time ~zone:Time_float.Zone.utc)
+    }
+  in
+  let json = Sibyl_ipc.Message.yojson_of_heartbeat hb in
+  let path = bridge.base_dir ^/ "heartbeat.json" in
+  Out_channel.write_all path ~data:(Yojson.Safe.pretty_to_string json);
+  Alcotest.(check bool) "stale" false
+    (Sibyl_ipc.Bridge.check_sibyl_alive bridge ~max_age_s:60.0)
+
+(* ── Test 13: Sibyl alive missing → false ────── *)
+
+let test_sibyl_alive_missing () =
+  let bridge = make_bridge () in
+  Alcotest.(check bool) "missing" false
+    (Sibyl_ipc.Bridge.check_sibyl_alive bridge ~max_age_s:60.0)
+
+(* ── Test 14: Halt trips kill switch ─────────── *)
+
+let test_halt_trips_kill_switch () =
+  let bridge = make_bridge () in
+  let ks = Sibyl_risk.Kill_switch.create_simple () in
+  (* Write halt sentinel *)
+  (match Sibyl_ipc.Bridge.write_halt bridge ~reason:"python model error" with
+   | Ok () -> ()
+   | Error e -> Alcotest.fail e);
+  (* Read halt and trip kill switch (what trader loop does) *)
+  (match Sibyl_ipc.Bridge.read_halt bridge with
+   | Ok (Some halt) when halt.halted ->
+     Sibyl_risk.Kill_switch.trip ks
+       ~reason:(sprintf "IPC halt: %s" halt.reason)
+   | _ -> ());
+  Alcotest.(check bool) "killed" true (Sibyl_risk.Kill_switch.is_killed ks);
+  let reason = Option.value_exn (Sibyl_risk.Kill_switch.reason ks) in
+  Alcotest.(check bool) "reason has IPC" true
+    (String.is_substring reason ~substring:"IPC halt")
+
+(* ── Test 15: Kill switch writes halt ────────── *)
+
+let test_kill_switch_writes_halt () =
+  let bridge = make_bridge () in
+  let ks = Sibyl_risk.Kill_switch.create_simple () in
+  Sibyl_risk.Kill_switch.trip ks ~reason:"drawdown breach";
+  (* On kill switch trip, write halt sentinel (what trader loop does) *)
+  if Sibyl_risk.Kill_switch.is_killed ks then
+    (match Sibyl_ipc.Bridge.write_halt bridge
+             ~reason:(Option.value_exn (Sibyl_risk.Kill_switch.reason ks)) with
+     | Ok () -> ()
+     | Error e -> Alcotest.fail e);
+  match Sibyl_ipc.Bridge.read_halt bridge with
+  | Ok (Some halt) ->
+    Alcotest.(check bool) "halted" true halt.halted;
+    Alcotest.(check string) "reason" "drawdown breach" halt.reason
+  | _ -> Alcotest.fail "halt should exist"
+
+(* ── Test 16: Positions update on fill ───────── *)
+
+let test_positions_update_on_fill () =
+  let bridge = make_bridge () in
+  (* Initial empty positions *)
+  let ledger : Sibyl_ipc.Message.position_ledger =
+    { positions = []; total_equity_cents = 10_000_00; net_delta = 0.0
+    ; updated_at = now_iso (); source = "dx" }
+  in
+  (match Sibyl_ipc.Bridge.write_positions bridge ledger with
+   | Ok () -> ()
+   | Error e -> Alcotest.fail e);
+  (* After fill, write updated positions *)
+  let updated : Sibyl_ipc.Message.position_ledger =
+    { positions =
+        [ { instrument = "BTC-PERPETUAL"; quantity = 3
+          ; avg_price_cents = 9500_00; delta = 3.0
+          ; updated_at = now_iso () } ]
+    ; total_equity_cents = 10_000_00; net_delta = 3.0
+    ; updated_at = now_iso (); source = "dx" }
+  in
+  (match Sibyl_ipc.Bridge.write_positions bridge updated with
+   | Ok () -> ()
+   | Error e -> Alcotest.fail e);
+  match Sibyl_ipc.Bridge.read_positions bridge with
+  | Ok (Some loaded) ->
+    Alcotest.(check int) "1 position" 1 (List.length loaded.positions)
+  | _ -> Alcotest.fail "expected positions"
+
+(* ── Test 17: Multiple positions ─────────────── *)
+
+let test_multiple_positions () =
+  let bridge = make_bridge () in
+  let ledger : Sibyl_ipc.Message.position_ledger =
+    { positions =
+        [ { instrument = "BTC-PERPETUAL"; quantity = 5
+          ; avg_price_cents = 9500_00; delta = 5.0; updated_at = now_iso () }
+        ; { instrument = "ETH-PERPETUAL"; quantity = -2
+          ; avg_price_cents = 3500_00; delta = -2.0; updated_at = now_iso () }
+        ; { instrument = "BTC-26SEP25-100000-C"; quantity = 10
+          ; avg_price_cents = 500_00; delta = 4.5; updated_at = now_iso () }
+        ]
+    ; total_equity_cents = 15_000_00; net_delta = 7.5
+    ; updated_at = now_iso (); source = "dx" }
+  in
+  (match Sibyl_ipc.Bridge.write_positions bridge ledger with
+   | Ok () -> ()
+   | Error e -> Alcotest.fail e);
+  match Sibyl_ipc.Bridge.read_positions bridge with
+  | Ok (Some loaded) ->
+    Alcotest.(check int) "3 positions" 3 (List.length loaded.positions)
+  | _ -> Alcotest.fail "expected 3 positions"
+
+(* ── Test 18: Signal queue multiple ──────────── *)
+
+let test_signal_queue_multiple () =
+  let bridge = make_bridge () in
+  let queue : Sibyl_ipc.Message.signal_queue =
+    { signals =
+        [ { instrument = "BTC-PERPETUAL"; side = "BUY"; confidence = 0.9
+          ; regime = 0; source = "crypto_v6"; created_at = now_iso () }
+        ; { instrument = "ETH-PERPETUAL"; side = "SELL"; confidence = 0.75
+          ; regime = 2; source = "crypto_v6"; created_at = now_iso () }
+        ]
+    ; updated_at = now_iso ()
+    }
+  in
+  let json = Sibyl_ipc.Message.yojson_of_signal_queue queue in
+  let path = bridge.base_dir ^/ "signals.json" in
+  Out_channel.write_all path ~data:(Yojson.Safe.pretty_to_string json);
+  match Sibyl_ipc.Bridge.read_signals bridge with
+  | Ok (Some loaded) ->
+    Alcotest.(check int) "2 signals" 2 (List.length loaded.signals)
+  | _ -> Alcotest.fail "expected 2 signals"
+
+(* ── Test 19: Corrupt JSON handled ───────────── *)
+
+let test_corrupt_json_handled () =
+  let bridge = make_bridge () in
+  let path = bridge.base_dir ^/ "positions.json" in
+  Out_channel.write_all path ~data:"{ not valid json !!!";
+  match Sibyl_ipc.Bridge.read_positions bridge with
+  | Error _ -> ()  (* expected *)
+  | Ok _ -> Alcotest.fail "should be Error for corrupt JSON"
+
+(* ── Test 20: Concurrent writes safe ─────────── *)
+
+let test_concurrent_writes_safe () =
+  let bridge = make_bridge () in
+  (* Two successive writes should not corrupt the file *)
+  let ledger1 : Sibyl_ipc.Message.position_ledger =
+    { positions =
+        [ { instrument = "BTC-PERPETUAL"; quantity = 1
+          ; avg_price_cents = 9000_00; delta = 1.0; updated_at = now_iso () } ]
+    ; total_equity_cents = 10_000_00; net_delta = 1.0
+    ; updated_at = now_iso (); source = "dx" }
+  in
+  let ledger2 : Sibyl_ipc.Message.position_ledger =
+    { positions =
+        [ { instrument = "BTC-PERPETUAL"; quantity = 2
+          ; avg_price_cents = 9500_00; delta = 2.0; updated_at = now_iso () } ]
+    ; total_equity_cents = 11_000_00; net_delta = 2.0
+    ; updated_at = now_iso (); source = "dx" }
+  in
+  (match Sibyl_ipc.Bridge.write_positions bridge ledger1 with
+   | Ok () -> ()
+   | Error e -> Alcotest.fail e);
+  (match Sibyl_ipc.Bridge.write_positions bridge ledger2 with
+   | Ok () -> ()
+   | Error e -> Alcotest.fail e);
+  match Sibyl_ipc.Bridge.read_positions bridge with
+  | Ok (Some loaded) ->
+    (* Should see the second write's data *)
+    Alcotest.(check int) "equity from second write" 11_000_00
+      loaded.total_equity_cents;
+    let p = List.hd_exn loaded.positions in
+    Alcotest.(check int) "qty from second write" 2 p.quantity
+  | _ -> Alcotest.fail "expected valid position data"
+
+(* ── Runner ─────────────────────────────────── *)
+
+let () =
+  Alcotest.run
+    "ipc_bridge"
+    [ ( "setup"
+      , [ Alcotest.test_case "create_makes_dir" `Quick test_create_makes_dir ] )
+    ; ( "positions"
+      , [ Alcotest.test_case "write_read" `Quick test_write_read_positions
+        ; Alcotest.test_case "missing" `Quick test_read_positions_missing
+        ; Alcotest.test_case "atomic" `Quick test_positions_atomic
+        ; Alcotest.test_case "update_on_fill" `Quick test_positions_update_on_fill
+        ; Alcotest.test_case "multiple" `Quick test_multiple_positions
+        ] )
+    ; ( "halt"
+      , [ Alcotest.test_case "write_read" `Quick test_write_read_halt
+        ; Alcotest.test_case "clear" `Quick test_clear_halt
+        ; Alcotest.test_case "missing" `Quick test_read_halt_missing
+        ] )
+    ; ( "signals"
+      , [ Alcotest.test_case "write_read" `Quick test_write_read_signals
+        ; Alcotest.test_case "clear" `Quick test_clear_signals
+        ; Alcotest.test_case "multiple" `Quick test_signal_queue_multiple
+        ] )
+    ; ( "heartbeat"
+      , [ Alcotest.test_case "write" `Quick test_heartbeat_write
+        ; Alcotest.test_case "alive_true" `Quick test_sibyl_alive_true
+        ; Alcotest.test_case "alive_stale" `Quick test_sibyl_alive_stale
+        ; Alcotest.test_case "alive_missing" `Quick test_sibyl_alive_missing
+        ] )
+    ; ( "integration"
+      , [ Alcotest.test_case "halt_trips_ks" `Quick test_halt_trips_kill_switch
+        ; Alcotest.test_case "ks_writes_halt" `Quick test_kill_switch_writes_halt
+        ] )
+    ; ( "edge"
+      , [ Alcotest.test_case "corrupt_json" `Quick test_corrupt_json_handled
+        ; Alcotest.test_case "concurrent" `Quick test_concurrent_writes_safe
+        ] )
+    ]

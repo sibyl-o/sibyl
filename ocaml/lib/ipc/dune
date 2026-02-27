@@ -1,6 +1,6 @@
 (library
  (name sibyl_ipc)
  (public_name sibyl_dx.ipc)
- (libraries core ppx_yojson_conv_lib sibyl_contract yojson)
+ (libraries core core_unix core_unix.sys_unix ppx_yojson_conv_lib sibyl_contract yojson)
  (preprocess
   (pps ppx_jane ppx_yojson_conv)))

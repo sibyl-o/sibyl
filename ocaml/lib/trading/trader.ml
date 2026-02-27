@@ -126,7 +126,10 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
 
       Unlike [run_cycle] which takes a plain function, this integrates with the
       delta hedge strategy's stateful on_tick/on_fill interface and performs
-      risk checks before each execution. *)
+      risk checks before each execution.
+
+      Optional [bridge] enables IPC position sync: reads halt sentinel,
+      writes positions after fills. *)
   let run_strategy_cycle
     state
     ~instruments
@@ -135,7 +138,20 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
     ~(on_tick : orderbook -> Strategy_intf.signal list)
     ~(on_fill : fill -> unit)
     ~(portfolio_greeks : unit -> Sibyl_contract.Greeks.t)
+    ?(bridge : Sibyl_ipc.Bridge.t option)
+    ?(position_limits : Sibyl_risk.Position_limits.config option)
+    ?(get_margin : (unit -> int) option)
+    ()
     =
+    (* IPC: check halt sentinel from other system *)
+    (match bridge with
+     | Some b ->
+       (match Sibyl_ipc.Bridge.read_halt b with
+        | Ok (Some halt) when halt.halted ->
+          Sibyl_risk.Kill_switch.trip kill_switch
+            ~reason:(sprintf "IPC halt from %s: %s" halt.source halt.reason)
+        | _ -> ())
+     | None -> ());
     (* Layer 1: kill switch *)
     match Sibyl_risk.Kill_switch.check kill_switch with
     | Error reason ->
@@ -179,17 +195,55 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
                 errors := msg :: !errors;
                 return ())
               else
+                (* Position limits check (if configured) *)
+                let%bind pos_limit_result =
+                  match position_limits with
+                  | None -> return (Some sig_.quantity)
+                  | Some plc ->
+                    let%bind pos_res = E.get_positions state.conn in
+                    let positions = match pos_res with Ok p -> p | Error _ -> [] in
+                    let%bind bal_res = E.get_balance state.conn in
+                    let equity = match bal_res with
+                      | Ok b -> b.total_equity_cents | Error _ -> 0 in
+                    let avail_margin =
+                      match get_margin with
+                      | Some f -> f ()
+                      | None ->
+                        (match bal_res with
+                         | Ok b -> b.available_cents | Error _ -> 0)
+                    in
+                    let order : order =
+                      { id = ""; instrument = sig_.instrument; side = sig_.side
+                      ; price_cents = sig_.price_cents; quantity = sig_.quantity
+                      ; filled_quantity = 0; status = Pending
+                      ; created_at = Time_ns.now () }
+                    in
+                    let result =
+                      Sibyl_risk.Position_limits.check plc
+                        ~positions ~total_equity_cents:equity
+                        ~available_margin_cents:avail_margin ~order
+                    in
+                    if result.approved then return (Some result.allowed_quantity)
+                    else (
+                      errors := (sprintf "position limit (%s): %s"
+                                   result.layer result.reason) :: !errors;
+                      return None)
+                in
+                (match pos_limit_result with
+                 | None -> return ()  (* blocked by position limits *)
+                 | Some exec_qty ->
                 let%bind exec_result = execute_signal state
                   { instrument = sig_.instrument
                   ; side = sig_.side
                   ; price_cents = sig_.price_cents
-                  ; quantity = sig_.quantity
+                  ; quantity = exec_qty
                   ; reason = sig_.reason
                   }
                 in
                 (match exec_result with
                  | Ok filled ->
                    orders_total := !orders_total + 1;
+                   Sibyl_risk.Kill_switch.record_success kill_switch;
                    let fill : fill =
                      { order_id = filled.id
                      ; instrument = filled.instrument
@@ -203,8 +257,9 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
                    on_fill fill;
                    return ()
                  | Error e ->
+                   ignore (Sibyl_risk.Kill_switch.record_error kill_switch : Sibyl_risk.Kill_switch.event option);
                    errors := e :: !errors;
-                   return ())))
+                   return ()))))
       in
       state.cycle_count <- state.cycle_count + 1;
       return
@@ -228,6 +283,9 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
     ~interval
     ?(on_cycle = fun _result -> return ())
     ?(on_checkpoint = fun () -> return ())
+    ?(bridge : Sibyl_ipc.Bridge.t option)
+    ?(position_limits : Sibyl_risk.Position_limits.config option)
+    ?(get_margin : (unit -> int) option)
     ()
     =
     Deferred.repeat_until_finished () (fun () ->
@@ -236,10 +294,14 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
       else (
         let%bind result =
           run_strategy_cycle state ~instruments ~kill_switch ~risk_limits
-            ~on_tick ~on_fill ~portfolio_greeks
+            ~on_tick ~on_fill ~portfolio_greeks ?bridge ?position_limits ?get_margin ()
         in
         let%bind () = on_cycle result in
         let%bind () = on_checkpoint () in
+        (* IPC: write heartbeat *)
+        (match bridge with
+         | Some b -> ignore (Sibyl_ipc.Bridge.write_heartbeat b : (unit, string) Result.t)
+         | None -> ());
         let%bind () = after interval in
         return (`Repeat ())))
 end

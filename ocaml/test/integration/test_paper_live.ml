@@ -77,7 +77,7 @@ let () =
       (* 7. Run 3 cycles *)
       let module PaperTrader = Sibyl_trading.Trader.Make(Sibyl_exchange.Paper) in
       let trader_state = PaperTrader.create_state paper_conn in
-      let kill_switch = Sibyl_risk.Kill_switch.create () in
+      let kill_switch = Sibyl_risk.Kill_switch.create_simple () in
       let risk_limits = Sibyl_risk.Greeks_risk.default_limits in
       let cycle_count = ref 0 in
       let on_tick ob =
@@ -115,7 +115,7 @@ let () =
         Sibyl_trading.Checkpoint.from_paper_state
           ~positions ~balance:paper_conn.balance
           ~cycle_count:trader_state.cycle_count
-          ~total_orders:trader_state.total_orders
+          ~total_orders:trader_state.total_orders ()
       in
       let ckpt_path = "/tmp/dx_integration_test_ckpt.json" in
       (match Sibyl_trading.Checkpoint.save ckpt ~path:ckpt_path with

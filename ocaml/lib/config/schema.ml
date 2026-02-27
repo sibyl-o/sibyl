@@ -21,6 +21,13 @@ type risk_config =
   ; max_abs_vega : float
   ; max_concentration : float
   ; initial_balance_cents : int
+  ; max_daily_loss_pct : float
+  ; max_drawdown_pct : float
+  ; max_consecutive_errors : int
+  ; max_position_pct : float
+  ; max_exposure_pct : float
+  ; max_underlying_pct : float
+  ; min_margin_reserve_pct : float
   }
 [@@deriving sexp]
 
@@ -73,6 +80,13 @@ let default =
       ; max_abs_vega = 10000.0
       ; max_concentration = 0.30
       ; initial_balance_cents = 10_000_00
+      ; max_daily_loss_pct = 0.10
+      ; max_drawdown_pct = 0.20
+      ; max_consecutive_errors = 10
+      ; max_position_pct = 0.15
+      ; max_exposure_pct = 0.50
+      ; max_underlying_pct = 0.30
+      ; min_margin_reserve_pct = 0.30
       }
   ; strategy =
       { name = "delta_hedge"

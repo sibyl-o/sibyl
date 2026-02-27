@@ -139,6 +139,41 @@ let load (path : string) : Schema.t =
     | Some s -> (try Int.of_string s with _ -> default.risk.initial_balance_cents)
     | None -> default.risk.initial_balance_cents
   in
+  let max_daily_loss_pct =
+    match find ~section:"risk" ~key:"max_daily_loss_pct" with
+    | Some s -> (try Float.of_string s with _ -> default.risk.max_daily_loss_pct)
+    | None -> default.risk.max_daily_loss_pct
+  in
+  let max_drawdown_pct =
+    match find ~section:"risk" ~key:"max_drawdown_pct" with
+    | Some s -> (try Float.of_string s with _ -> default.risk.max_drawdown_pct)
+    | None -> default.risk.max_drawdown_pct
+  in
+  let max_consecutive_errors =
+    match find ~section:"risk" ~key:"max_consecutive_errors" with
+    | Some s -> (try Int.of_string s with _ -> default.risk.max_consecutive_errors)
+    | None -> default.risk.max_consecutive_errors
+  in
+  let max_position_pct =
+    match find ~section:"risk" ~key:"max_position_pct" with
+    | Some s -> (try Float.of_string s with _ -> default.risk.max_position_pct)
+    | None -> default.risk.max_position_pct
+  in
+  let max_exposure_pct =
+    match find ~section:"risk" ~key:"max_exposure_pct" with
+    | Some s -> (try Float.of_string s with _ -> default.risk.max_exposure_pct)
+    | None -> default.risk.max_exposure_pct
+  in
+  let max_underlying_pct =
+    match find ~section:"risk" ~key:"max_underlying_pct" with
+    | Some s -> (try Float.of_string s with _ -> default.risk.max_underlying_pct)
+    | None -> default.risk.max_underlying_pct
+  in
+  let min_margin_reserve_pct =
+    match find ~section:"risk" ~key:"min_margin_reserve_pct" with
+    | Some s -> (try Float.of_string s with _ -> default.risk.min_margin_reserve_pct)
+    | None -> default.risk.min_margin_reserve_pct
+  in
   (* Strategy config *)
   let strategy_name =
     match find ~section:"strategy" ~key:"name" with
@@ -213,6 +248,13 @@ let load (path : string) : Schema.t =
       ; max_abs_vega
       ; max_concentration
       ; initial_balance_cents
+      ; max_daily_loss_pct
+      ; max_drawdown_pct
+      ; max_consecutive_errors
+      ; max_position_pct
+      ; max_exposure_pct
+      ; max_underlying_pct
+      ; min_margin_reserve_pct
       }
   ; strategy =
       { name = strategy_name

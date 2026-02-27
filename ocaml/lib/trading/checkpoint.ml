@@ -18,6 +18,14 @@ type checkpoint_position =
   }
 [@@deriving yojson]
 
+(** Identity yojson converters for raw JSON blobs. *)
+let yojson_of_json_blob (j : Yojson.Safe.t) : Yojson.Safe.t = j
+let json_blob_of_yojson (j : Yojson.Safe.t) : Yojson.Safe.t = j
+
+type json_blob = Yojson.Safe.t
+let yojson_of_json_blob = yojson_of_json_blob
+let json_blob_of_yojson = json_blob_of_yojson
+
 (** Full checkpoint state. *)
 type t =
   { positions : checkpoint_position list
@@ -26,6 +34,7 @@ type t =
   ; cycle_count : int
   ; total_orders : int
   ; saved_at : string  (** ISO 8601 timestamp *)
+  ; kill_switch_state : json_blob option [@yojson.option]
   }
 [@@deriving yojson]
 
@@ -60,6 +69,8 @@ let from_paper_state
   ~(balance : balance)
   ~(cycle_count : int)
   ~(total_orders : int)
+  ?(kill_switch_state : Yojson.Safe.t option)
+  ()
   : t
   =
   let positions =
@@ -80,6 +91,7 @@ let from_paper_state
   ; cycle_count
   ; total_orders
   ; saved_at
+  ; kill_switch_state
   }
 
 (** Restore checkpoint into paper client state. *)

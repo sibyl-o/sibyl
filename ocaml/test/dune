@@ -14,7 +14,10 @@
   test_delta_hedge
   test_log
   test_paper_orderbook
-  test_trader_strategy)
+  test_trader_strategy
+  test_kill_switch
+  test_ipc_bridge
+  test_position_limits)
  (libraries
   alcotest
   core
@@ -28,6 +31,7 @@
   sibyl_exchange
   sibyl_risk
   sibyl_trading
-  sibyl_config)
+  sibyl_config
+  sibyl_ipc)
  (preprocess
   (pps ppx_jane ppx_yojson_conv)))

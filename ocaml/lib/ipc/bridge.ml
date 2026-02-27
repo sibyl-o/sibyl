@@ -1,11 +1,138 @@
-(** IPC bridge to Sibyl Python system — stub.
+(** IPC bridge — file-based position sync between Sibyl (Python) and DX (OCaml).
 
-    Phase 5: Unix domain socket server at /tmp/sibyl-dx.sock
-    with Async-based bidirectional JSON-line communication.
+    All writes use atomic tmp+rename for crash safety.
+    All reads tolerate missing files (returns None) and corrupt JSON (returns Error).
 
-    Phase 1: type placeholders only. *)
+    Base directory: /tmp/sibyl-dx/ (configurable). *)
 
-let socket_path = "/tmp/sibyl-dx.sock"
+open! Core
 
-(* Phase 5 implementation *)
-let _ = socket_path
+type t =
+  { base_dir : string
+  ; source : string  (** "dx" for OCaml side *)
+  }
+
+let default_base_dir = "/tmp/sibyl-dx"
+
+(** Create bridge, ensuring base_dir exists. *)
+let create ?(base_dir = default_base_dir) () =
+  Core_unix.mkdir_p base_dir;
+  { base_dir; source = "dx" }
+
+(* ── Internal helpers ────────────────────────── *)
+
+let path_of t filename = t.base_dir ^/ filename
+
+let now_iso () =
+  let now = Time_float.now () in
+  Time_float.to_string_iso8601_basic now ~zone:Time_float.Zone.utc
+
+(** Atomic write: write to .tmp, then rename. *)
+let atomic_write ~path ~content =
+  try
+    let tmp_path = path ^ ".tmp" in
+    Out_channel.write_all tmp_path ~data:content;
+    Core_unix.rename ~src:tmp_path ~dst:path;
+    Ok ()
+  with
+  | exn -> Error (sprintf "atomic write to %s failed: %s" path (Exn.to_string exn))
+
+(** Read and parse JSON from file. Returns None if missing, Error on corrupt. *)
+let read_json ~path ~of_yojson =
+  if not (Sys_unix.file_exists_exn path)
+  then Ok None
+  else
+    try
+      let content = In_channel.read_all path in
+      let json = Yojson.Safe.from_string content in
+      Ok (Some (of_yojson json))
+    with
+    | exn -> Error (sprintf "read %s failed: %s" path (Exn.to_string exn))
+
+(* ── Position ledger ─────────────────────────── *)
+
+let write_positions t (ledger : Message.position_ledger) =
+  let json = Message.yojson_of_position_ledger ledger in
+  let content = Yojson.Safe.pretty_to_string json ^ "\n" in
+  atomic_write ~path:(path_of t "positions.json") ~content
+
+let read_positions t =
+  read_json
+    ~path:(path_of t "positions.json")
+    ~of_yojson:Message.position_ledger_of_yojson
+
+(* ── Halt sentinel ───────────────────────────── *)
+
+let write_halt t ~reason =
+  let halt : Message.halt_state =
+    { halted = true
+    ; reason
+    ; source = t.source
+    ; halted_at = now_iso ()
+    }
+  in
+  let json = Message.yojson_of_halt_state halt in
+  let content = Yojson.Safe.pretty_to_string json ^ "\n" in
+  atomic_write ~path:(path_of t "halt.json") ~content
+
+let read_halt t =
+  read_json
+    ~path:(path_of t "halt.json")
+    ~of_yojson:Message.halt_state_of_yojson
+
+let clear_halt t =
+  let path = path_of t "halt.json" in
+  try
+    if Sys_unix.file_exists_exn path then Core_unix.unlink path;
+    Ok ()
+  with
+  | exn -> Error (sprintf "clear halt failed: %s" (Exn.to_string exn))
+
+(* ── Signal queue ────────────────────────────── *)
+
+let read_signals t =
+  read_json
+    ~path:(path_of t "signals.json")
+    ~of_yojson:Message.signal_queue_of_yojson
+
+let clear_signals t =
+  let path = path_of t "signals.json" in
+  try
+    if Sys_unix.file_exists_exn path then Core_unix.unlink path;
+    Ok ()
+  with
+  | exn -> Error (sprintf "clear signals failed: %s" (Exn.to_string exn))
+
+(* ── Heartbeat ───────────────────────────────── *)
+
+let write_heartbeat t =
+  let hb_path = path_of t "heartbeat.json" in
+  (* Read existing to preserve sibyl's timestamp *)
+  let existing =
+    match read_json ~path:hb_path ~of_yojson:Message.heartbeat_of_yojson with
+    | Ok (Some hb) -> hb
+    | _ -> { dx_last_seen = None; sibyl_last_seen = None }
+  in
+  let updated : Message.heartbeat =
+    { dx_last_seen = Some (now_iso ())
+    ; sibyl_last_seen = existing.sibyl_last_seen
+    }
+  in
+  let json = Message.yojson_of_heartbeat updated in
+  let content = Yojson.Safe.pretty_to_string json ^ "\n" in
+  atomic_write ~path:hb_path ~content
+
+(** Check if Sibyl's heartbeat is within max_age_s seconds. *)
+let check_sibyl_alive t ~max_age_s =
+  let hb_path = path_of t "heartbeat.json" in
+  match read_json ~path:hb_path ~of_yojson:Message.heartbeat_of_yojson with
+  | Ok (Some hb) ->
+    (match hb.sibyl_last_seen with
+     | Some ts ->
+       (try
+          let seen = Time_float.of_string_with_utc_offset ts in
+          let age = Time_float.diff (Time_float.now ()) seen in
+          Float.(Time_float.Span.to_sec age < max_age_s)
+        with _ -> false)
+     | None -> false)
+  | _ -> false

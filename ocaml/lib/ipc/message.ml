@@ -1,33 +1,62 @@
-(** IPC message types for Sibyl ↔ DX communication.
+(** IPC message types for Sibyl <-> DX file-based communication.
 
-    JSON-line protocol over Unix domain socket.
-    Phase 5: full implementation. Phase 1: type definitions only. *)
+    Protocol: JSON files in /tmp/sibyl-dx/ with atomic writes (tmp + rename).
+    - positions.json — OCaml writes after fills, Python reads before signals
+    - signals.json   — Python writes ML signals, OCaml reads and may execute
+    - halt.json      — either system writes to halt both
+    - heartbeat.json — both write their own timestamps *)
 
 open! Core
 open Ppx_yojson_conv_lib.Yojson_conv
 
-(** Messages from Sibyl (Python) to DX (OCaml). *)
-type sibyl_message =
-  | Signal of
-      { instrument : string
-      ; regime : int  (** 0=bull, 1=neutral, 2=bear *)
-      ; vol_features : (string * float) list
-      }
-  | Heartbeat of { timestamp : float }
-[@@deriving sexp, yojson]
+(** Position ledger — OCaml writes after every fill, Python reads. *)
+type position_entry =
+  { instrument : string
+  ; quantity : int
+  ; avg_price_cents : int
+  ; delta : float
+  ; updated_at : string
+  }
+[@@deriving yojson]
 
-(** Messages from DX (OCaml) to Sibyl (Python). *)
-type dx_message =
-  | Position_update of
-      { instrument : string
-      ; delta : float
-      ; quantity : int
-      }
-  | Greeks_snapshot of
-      { delta : float
-      ; gamma : float
-      ; theta : float
-      ; vega : float
-      }
-  | Heartbeat of { timestamp : float }
-[@@deriving sexp, yojson]
+type position_ledger =
+  { positions : position_entry list
+  ; total_equity_cents : int
+  ; net_delta : float
+  ; updated_at : string
+  ; source : string  (** "dx" or "sibyl" *)
+  }
+[@@deriving yojson]
+
+(** Signal queue — Python writes ML signals, OCaml reads. *)
+type ml_signal =
+  { instrument : string
+  ; side : string       (** "BUY" / "SELL" *)
+  ; confidence : float
+  ; regime : int        (** 0=bull, 1=neutral, 2=bear *)
+  ; source : string     (** "crypto_v6", "nfl_v3", etc. *)
+  ; created_at : string
+  }
+[@@deriving yojson]
+
+type signal_queue =
+  { signals : ml_signal list
+  ; updated_at : string
+  }
+[@@deriving yojson]
+
+(** Halt sentinel — either system can write to halt both. *)
+type halt_state =
+  { halted : bool
+  ; reason : string
+  ; source : string  (** "dx" or "sibyl" *)
+  ; halted_at : string
+  }
+[@@deriving yojson]
+
+(** Heartbeat — each system writes its own timestamp. *)
+type heartbeat =
+  { dx_last_seen : string option  [@yojson.option]
+  ; sibyl_last_seen : string option  [@yojson.option]
+  }
+[@@deriving yojson]

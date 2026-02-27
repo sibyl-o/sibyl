@@ -1,32 +1,106 @@
 (** Kill switch — Layer 1 of the risk hierarchy.
 
-    Atomic emergency halt. When tripped, all new orders are rejected.
+    Atomic emergency halt with automatic triggers:
+    - Daily loss exceeding configured threshold
+    - Drawdown from peak exceeding configured threshold
+    - Consecutive API/exchange errors exceeding configured count
+
     Mirrors Sibyl's KillSwitch in src/sibyl/risk/kill_switch.py.
 
-    Thread-safe via Atomic (OCaml 5.x). *)
+    Thread-safe via mutable fields (OCaml 5.x single-domain). *)
 
 open! Core
+open Ppx_yojson_conv_lib.Yojson_conv
+
+(** Configuration for auto-trigger thresholds. *)
+type config =
+  { max_daily_loss_pct : float      (** default 0.10 = 10% *)
+  ; max_drawdown_pct : float        (** default 0.20 = 20% *)
+  ; max_consecutive_errors : int    (** default 10 *)
+  }
+[@@deriving sexp]
+
+(** Event recorded when the kill switch triggers. *)
+type event =
+  { reason : string
+  ; trigger_value : float
+  ; threshold : float
+  ; equity_at_trigger_cents : int
+  ; peak_equity_cents : int
+  ; triggered_at : string  (** ISO 8601 *)
+  }
+[@@deriving yojson]
+
+let default_config =
+  { max_daily_loss_pct = 0.10
+  ; max_drawdown_pct = 0.20
+  ; max_consecutive_errors = 10
+  }
 
 type t =
   { mutable killed : bool
   ; mutable reason : string option
   ; mutable killed_at : Time_ns.t option
+  (* auto-trigger tracking *)
+  ; config : config
+  ; mutable peak_equity_cents : int
+  ; mutable current_equity_cents : int
+  ; mutable day_start_equity_cents : int
+  ; mutable current_day : string          (** "YYYY-MM-DD" *)
+  ; mutable consecutive_errors : int
+  ; mutable events : event list           (** reverse-chronological *)
   }
 
-let create () =
-  { killed = false; reason = None; killed_at = None }
+(** Create a kill switch with equity tracking and auto-triggers. *)
+let create ~initial_equity_cents ?(config = default_config) () =
+  let now = Time_float.now () in
+  let day = Time_float.to_date now ~zone:Time_float.Zone.utc in
+  { killed = false
+  ; reason = None
+  ; killed_at = None
+  ; config
+  ; peak_equity_cents = initial_equity_cents
+  ; current_equity_cents = initial_equity_cents
+  ; day_start_equity_cents = initial_equity_cents
+  ; current_day = Date.to_string day
+  ; consecutive_errors = 0
+  ; events = []
+  }
 
-(** Trip the kill switch. All subsequent order checks will fail. *)
+(** Backward-compatible simple constructor for test code. *)
+let create_simple () = create ~initial_equity_cents:0 ()
+
+(** Internal: record an event and trip the switch. *)
+let trigger t ~reason ~trigger_value ~threshold =
+  if t.killed then ()  (* already triggered, don't double-record *)
+  else begin
+    let now = Time_ns.now () in
+    let ev =
+      { reason
+      ; trigger_value
+      ; threshold
+      ; equity_at_trigger_cents = t.current_equity_cents
+      ; peak_equity_cents = t.peak_equity_cents
+      ; triggered_at =
+          Time_ns.to_string_iso8601_basic now ~zone:Time_float.Zone.utc
+      }
+    in
+    t.killed <- true;
+    t.reason <- Some reason;
+    t.killed_at <- Some now;
+    t.events <- ev :: t.events
+  end
+
+(** Trip the kill switch manually. All subsequent order checks will fail. *)
 let trip t ~reason =
-  t.killed <- true;
-  t.reason <- Some reason;
-  t.killed_at <- Some (Time_ns.now ())
+  trigger t ~reason ~trigger_value:0.0 ~threshold:0.0
 
-(** Reset the kill switch (manual recovery). *)
+(** Reset the kill switch (manual recovery). Preserves peak equity and events. *)
 let reset t =
   t.killed <- false;
   t.reason <- None;
-  t.killed_at <- None
+  t.killed_at <- None;
+  t.consecutive_errors <- 0
 
 (** Check if killed. Returns [Error reason] if tripped. *)
 let check t =
@@ -36,3 +110,151 @@ let check t =
 
 let is_killed t = t.killed
 let reason t = t.reason
+
+(** Update equity and check daily loss + drawdown.
+    Returns [Some event] if triggered. *)
+let update_equity t ~current_equity_cents =
+  if t.killed then None  (* already triggered *)
+  else begin
+    t.current_equity_cents <- current_equity_cents;
+    (* Check new trading day *)
+    let now = Time_float.now () in
+    let today = Date.to_string (Time_float.to_date now ~zone:Time_float.Zone.utc) in
+    if not (String.equal today t.current_day) then begin
+      t.current_day <- today;
+      t.day_start_equity_cents <- current_equity_cents
+    end;
+    (* Update peak *)
+    if current_equity_cents > t.peak_equity_cents then
+      t.peak_equity_cents <- current_equity_cents;
+    (* Check daily loss *)
+    let daily_pnl_pct =
+      if t.day_start_equity_cents = 0 then 0.0
+      else
+        Float.of_int (current_equity_cents - t.day_start_equity_cents)
+        /. Float.of_int t.day_start_equity_cents
+    in
+    if Float.(daily_pnl_pct <= Float.neg t.config.max_daily_loss_pct) then begin
+      let reason = sprintf "daily loss %.2f%% exceeds %.2f%% limit"
+        (Float.abs daily_pnl_pct *. 100.0)
+        (t.config.max_daily_loss_pct *. 100.0)
+      in
+      trigger t ~reason
+        ~trigger_value:(Float.abs daily_pnl_pct)
+        ~threshold:t.config.max_daily_loss_pct;
+      List.hd t.events
+    end
+    else begin
+      (* Check drawdown from peak *)
+      let drawdown_pct =
+        if t.peak_equity_cents = 0 then 0.0
+        else
+          Float.of_int (t.peak_equity_cents - current_equity_cents)
+          /. Float.of_int t.peak_equity_cents
+      in
+      if Float.(drawdown_pct >= t.config.max_drawdown_pct) then begin
+        let reason = sprintf "drawdown %.2f%% exceeds %.2f%% limit"
+          (drawdown_pct *. 100.0)
+          (t.config.max_drawdown_pct *. 100.0)
+        in
+        trigger t ~reason
+          ~trigger_value:drawdown_pct
+          ~threshold:t.config.max_drawdown_pct;
+        List.hd t.events
+      end
+      else None
+    end
+  end
+
+(** Record an API/exchange error. Triggers after N consecutive.
+    Returns [Some event] if triggered. *)
+let record_error t =
+  if t.killed then None
+  else begin
+    t.consecutive_errors <- t.consecutive_errors + 1;
+    if t.consecutive_errors >= t.config.max_consecutive_errors then begin
+      let reason = sprintf "%d consecutive errors" t.consecutive_errors in
+      trigger t ~reason
+        ~trigger_value:(Float.of_int t.consecutive_errors)
+        ~threshold:(Float.of_int t.config.max_consecutive_errors);
+      List.hd t.events
+    end
+    else None
+  end
+
+(** Record a success (resets error counter). *)
+let record_success t =
+  t.consecutive_errors <- 0
+
+(** Reset daily counters for new trading day. *)
+let new_trading_day t ~equity_cents =
+  let equity = Option.value equity_cents ~default:t.current_equity_cents in
+  let now = Time_float.now () in
+  let today = Date.to_string (Time_float.to_date now ~zone:Time_float.Zone.utc) in
+  t.current_day <- today;
+  t.day_start_equity_cents <- equity
+
+(** Status dict for diagnostics/display. *)
+let status t =
+  [ "killed", Bool.to_string t.killed
+  ; "reason", Option.value t.reason ~default:"none"
+  ; "peak_equity_cents", Int.to_string t.peak_equity_cents
+  ; "current_equity_cents", Int.to_string t.current_equity_cents
+  ; "day_start_equity_cents", Int.to_string t.day_start_equity_cents
+  ; "current_day", t.current_day
+  ; "consecutive_errors", Int.to_string t.consecutive_errors
+  ; "events_count", Int.to_string (List.length t.events)
+  ]
+
+(** Serialize state for crash recovery. *)
+let snapshot_state t : Yojson.Safe.t =
+  `Assoc
+    [ "killed", `Bool t.killed
+    ; "reason", (match t.reason with Some r -> `String r | None -> `Null)
+    ; "peak_equity_cents", `Int t.peak_equity_cents
+    ; "current_equity_cents", `Int t.current_equity_cents
+    ; "day_start_equity_cents", `Int t.day_start_equity_cents
+    ; "current_day", `String t.current_day
+    ; "consecutive_errors", `Int t.consecutive_errors
+    ; "events", `List (List.map t.events ~f:yojson_of_event)
+    ]
+
+(** Restore state from checkpoint. Silently ignores missing keys. *)
+let restore_state t (json : Yojson.Safe.t) =
+  match json with
+  | `Assoc fields ->
+    let get_bool key =
+      match List.Assoc.find fields ~equal:String.equal key with
+      | Some (`Bool b) -> Some b | _ -> None
+    in
+    let get_string key =
+      match List.Assoc.find fields ~equal:String.equal key with
+      | Some (`String s) -> Some s | _ -> None
+    in
+    let get_int key =
+      match List.Assoc.find fields ~equal:String.equal key with
+      | Some (`Int i) -> Some i | _ -> None
+    in
+    Option.iter (get_bool "killed") ~f:(fun v ->
+      t.killed <- v;
+      if v then t.killed_at <- Some (Time_ns.now ()));
+    (match List.Assoc.find fields ~equal:String.equal "reason" with
+     | Some (`String s) -> t.reason <- Some s
+     | Some `Null -> t.reason <- None
+     | _ -> ());
+    Option.iter (get_int "peak_equity_cents") ~f:(fun v ->
+      t.peak_equity_cents <- v);
+    Option.iter (get_int "current_equity_cents") ~f:(fun v ->
+      t.current_equity_cents <- v);
+    Option.iter (get_int "day_start_equity_cents") ~f:(fun v ->
+      t.day_start_equity_cents <- v);
+    Option.iter (get_string "current_day") ~f:(fun v ->
+      t.current_day <- v);
+    Option.iter (get_int "consecutive_errors") ~f:(fun v ->
+      t.consecutive_errors <- v);
+    (match List.Assoc.find fields ~equal:String.equal "events" with
+     | Some (`List evts) ->
+       t.events <- List.filter_map evts ~f:(fun j ->
+         try Some (event_of_yojson j) with _ -> None)
+     | _ -> ())
+  | _ -> ()  (* non-object JSON: silently ignore *)

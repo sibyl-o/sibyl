@@ -27,7 +27,7 @@ let test_kill_switch_blocks () =
     let%bind result = Sibyl_exchange.Paper.connect () in
     let conn = Result.ok_exn result in
     let state = PaperTrader.create_state conn in
-    let kill_switch = Sibyl_risk.Kill_switch.create () in
+    let kill_switch = Sibyl_risk.Kill_switch.create_simple () in
     Sibyl_risk.Kill_switch.trip kill_switch ~reason:"test halt";
     let signals_called = ref false in
     let on_tick _ob =
@@ -39,7 +39,7 @@ let test_kill_switch_blocks () =
     let%bind result =
       PaperTrader.run_strategy_cycle state
         ~instruments:[ btc_perp ] ~kill_switch ~risk_limits
-        ~on_tick ~on_fill ~portfolio_greeks
+        ~on_tick ~on_fill ~portfolio_greeks ()
     in
     Alcotest.(check bool) "signals not called" false !signals_called;
     Alcotest.(check int) "1 error" 1 (List.length result.errors);
@@ -56,7 +56,7 @@ let test_risk_violation_blocks () =
     (* Inject orderbook for the instrument *)
     Sibyl_exchange.Paper.inject_orderbook conn (make_ob ());
     let state = PaperTrader.create_state conn in
-    let kill_switch = Sibyl_risk.Kill_switch.create () in
+    let kill_switch = Sibyl_risk.Kill_switch.create_simple () in
     (* Set very tight delta limit that will be violated *)
     let risk_limits : Sibyl_risk.Greeks_risk.limits =
       { max_abs_delta = 0.001  (* impossibly tight *)
@@ -80,7 +80,7 @@ let test_risk_violation_blocks () =
     let%bind result =
       PaperTrader.run_strategy_cycle state
         ~instruments:[ btc_perp ] ~kill_switch ~risk_limits
-        ~on_tick ~on_fill ~portfolio_greeks
+        ~on_tick ~on_fill ~portfolio_greeks ()
     in
     Alcotest.(check int) "1 signal generated" 1 result.signals_generated;
     Alcotest.(check int) "0 orders placed" 0 result.orders_placed;
@@ -97,7 +97,7 @@ let test_normal_cycle () =
     let conn = Result.ok_exn result in
     Sibyl_exchange.Paper.inject_orderbook conn (make_ob ());
     let state = PaperTrader.create_state conn in
-    let kill_switch = Sibyl_risk.Kill_switch.create () in
+    let kill_switch = Sibyl_risk.Kill_switch.create_simple () in
     let risk_limits = Sibyl_risk.Greeks_risk.default_limits in
     let tick_called = ref false in
     let fill_called = ref false in
@@ -112,7 +112,7 @@ let test_normal_cycle () =
     let%bind result =
       PaperTrader.run_strategy_cycle state
         ~instruments:[ btc_perp ] ~kill_switch ~risk_limits
-        ~on_tick ~on_fill ~portfolio_greeks
+        ~on_tick ~on_fill ~portfolio_greeks ()
     in
     Alcotest.(check bool) "tick called" true !tick_called;
     Alcotest.(check bool) "fill called" true !fill_called;
@@ -129,7 +129,7 @@ let test_checkpoint_callback () =
     let conn = Result.ok_exn result in
     Sibyl_exchange.Paper.inject_orderbook conn (make_ob ());
     let state = PaperTrader.create_state conn in
-    let kill_switch = Sibyl_risk.Kill_switch.create () in
+    let kill_switch = Sibyl_risk.Kill_switch.create_simple () in
     let risk_limits = Sibyl_risk.Greeks_risk.default_limits in
     let checkpoint_called = ref false in
     let on_tick _ob = [] in
@@ -164,7 +164,7 @@ let test_empty_instruments () =
     let%bind result = Sibyl_exchange.Paper.connect () in
     let conn = Result.ok_exn result in
     let state = PaperTrader.create_state conn in
-    let kill_switch = Sibyl_risk.Kill_switch.create () in
+    let kill_switch = Sibyl_risk.Kill_switch.create_simple () in
     let risk_limits = Sibyl_risk.Greeks_risk.default_limits in
     let on_tick _ob = [] in
     let on_fill _fill = () in
@@ -172,7 +172,7 @@ let test_empty_instruments () =
     let%bind result =
       PaperTrader.run_strategy_cycle state
         ~instruments:[] ~kill_switch ~risk_limits
-        ~on_tick ~on_fill ~portfolio_greeks
+        ~on_tick ~on_fill ~portfolio_greeks ()
     in
     Alcotest.(check int) "0 signals" 0 result.signals_generated;
     Alcotest.(check int) "0 orders" 0 result.orders_placed;
@@ -195,7 +195,7 @@ let test_multiple_instruments () =
       ; asks = [ { price_cents = 3510_00; quantity = 50 } ]
       ; timestamp = Time_ns.now () };
     let state = PaperTrader.create_state conn in
-    let kill_switch = Sibyl_risk.Kill_switch.create () in
+    let kill_switch = Sibyl_risk.Kill_switch.create_simple () in
     let risk_limits = Sibyl_risk.Greeks_risk.default_limits in
     let ticks = ref 0 in
     let on_tick _ob =
@@ -206,7 +206,7 @@ let test_multiple_instruments () =
     let%bind _result =
       PaperTrader.run_strategy_cycle state
         ~instruments:[ btc_perp; eth_perp ] ~kill_switch ~risk_limits
-        ~on_tick ~on_fill ~portfolio_greeks
+        ~on_tick ~on_fill ~portfolio_greeks ()
     in
     (* on_tick should be called once per instrument *)
     Alcotest.(check int) "2 ticks" 2 !ticks;
@@ -220,7 +220,7 @@ let test_fill_record () =
     let conn = Result.ok_exn result in
     Sibyl_exchange.Paper.inject_orderbook conn (make_ob ());
     let state = PaperTrader.create_state conn in
-    let kill_switch = Sibyl_risk.Kill_switch.create () in
+    let kill_switch = Sibyl_risk.Kill_switch.create_simple () in
     let risk_limits = Sibyl_risk.Greeks_risk.default_limits in
     let received_fill = ref None in
     let on_tick _ob =
@@ -233,7 +233,7 @@ let test_fill_record () =
     let%bind _result =
       PaperTrader.run_strategy_cycle state
         ~instruments:[ btc_perp ] ~kill_switch ~risk_limits
-        ~on_tick ~on_fill ~portfolio_greeks
+        ~on_tick ~on_fill ~portfolio_greeks ()
     in
     (match !received_fill with
      | Some fill ->

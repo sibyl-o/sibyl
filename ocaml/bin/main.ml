@@ -161,6 +161,21 @@ let status_command =
              p.quantity
              (p.avg_price_cents / 100)
              (Int.abs p.avg_price_cents mod 100));
+         (* Show kill switch state if present *)
+         (match ckpt.kill_switch_state with
+          | Some ks_json ->
+            printf "  Kill Switch:\n";
+            (match ks_json with
+             | `Assoc fields ->
+               List.iter fields ~f:(fun (k, v) ->
+                 match v with
+                 | `Bool b -> printf "    %s: %b\n" k b
+                 | `String s -> printf "    %s: %s\n" k s
+                 | `Int i -> printf "    %s: %d\n" k i
+                 | `Null -> printf "    %s: null\n" k
+                 | _ -> ())
+             | _ -> ())
+          | None -> ());
          printf "\n")
 
 (* ── Paper subcommand (async — delta hedge with live data) ── *)
@@ -220,6 +235,18 @@ let paper_command =
                available_cents = config.risk.initial_balance_cents
              ; total_equity_cents = config.risk.initial_balance_cents
              };
+           (* Risk setup — create kill switch BEFORE checkpoint restore *)
+           let ks_config : Sibyl_risk.Kill_switch.config =
+             { max_daily_loss_pct = config.risk.max_daily_loss_pct
+             ; max_drawdown_pct = config.risk.max_drawdown_pct
+             ; max_consecutive_errors = config.risk.max_consecutive_errors
+             }
+           in
+           let kill_switch =
+             Sibyl_risk.Kill_switch.create
+               ~initial_equity_cents:config.risk.initial_balance_cents
+               ~config:ks_config ()
+           in
            (* Restore checkpoint if exists *)
            let initial_cycle, initial_orders =
              match Sibyl_trading.Checkpoint.load ~path:checkpoint_path with
@@ -228,6 +255,10 @@ let paper_command =
                Core.printf "  Restored %d positions, cycle %d\n"
                  (List.length ckpt.positions) ckpt.cycle_count;
                Sibyl_trading.Checkpoint.restore_to_paper paper_conn ckpt;
+               (* Restore kill switch state *)
+               Option.iter ckpt.kill_switch_state ~f:(fun ks_json ->
+                 Sibyl_risk.Kill_switch.restore_state kill_switch ks_json;
+                 Core.printf "  Restored kill switch state\n");
                (ckpt.cycle_count, ckpt.total_orders)
              | Ok None ->
                Core.printf "  No checkpoint found — starting fresh\n";
@@ -267,13 +298,21 @@ let paper_command =
                 ~positions
                 ~spot_price:0.0)  (* updated by live feed *)
            in
-           (* Risk setup *)
-           let kill_switch = Sibyl_risk.Kill_switch.create () in
            let risk_limits : Sibyl_risk.Greeks_risk.limits =
              { max_abs_delta = config.risk.max_abs_delta
              ; max_abs_gamma = config.risk.max_abs_gamma
              ; max_abs_vega = config.risk.max_abs_vega
              ; max_concentration = config.risk.max_concentration
+             }
+           in
+           (* IPC bridge for cross-system coordination *)
+           let bridge = Sibyl_ipc.Bridge.create () in
+           (* Position limits *)
+           let position_limits : Sibyl_risk.Position_limits.config =
+             { max_position_pct = config.risk.max_position_pct
+             ; max_exposure_pct = config.risk.max_exposure_pct
+             ; max_underlying_pct = config.risk.max_underlying_pct
+             ; min_margin_reserve_pct = config.risk.min_margin_reserve_pct
              }
            in
            (* Create trader *)
@@ -369,11 +408,17 @@ let paper_command =
              let balance =
                match bal_result with Ok b -> b | Error _ -> paper_conn.balance
              in
+             (* Update kill switch equity tracking *)
+             ignore (Sibyl_risk.Kill_switch.update_equity kill_switch
+               ~current_equity_cents:balance.total_equity_cents
+               : Sibyl_risk.Kill_switch.event option);
+             let ks_snapshot = Sibyl_risk.Kill_switch.snapshot_state kill_switch in
              let ckpt =
                Sibyl_trading.Checkpoint.from_paper_state
                  ~positions ~balance
                  ~cycle_count:trader_state.cycle_count
                  ~total_orders:trader_state.total_orders
+                 ~kill_switch_state:ks_snapshot ()
              in
              (match Sibyl_trading.Checkpoint.save ckpt ~path:checkpoint_path with
               | Ok () ->
@@ -391,7 +436,8 @@ let paper_command =
              PaperTrader.run_with_strategy trader_state
                ~instruments ~kill_switch ~risk_limits
                ~on_tick ~on_fill ~portfolio_greeks
-               ~interval ~on_cycle ~on_checkpoint ()
+               ~interval ~on_cycle ~on_checkpoint ~bridge
+               ~position_limits ()
            in
            (* Cleanup *)
            Sibyl_trading.Log.close logger;
