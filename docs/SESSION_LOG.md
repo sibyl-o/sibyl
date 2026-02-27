@@ -2,10 +2,10 @@
 
 > Extracted from CLAUDE.md. Full implementation history by session.
 
-## Summary Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D9 + E1-E5 + F1-F4 + G1-G10 + H1-H8 + I1-I4 + J1-J2 + K1 + L1-L3 + M1 + N1-N2 + Phase 8 DL + Pre-v11 Bugfixes + O1-O2 + P1 + v11 Retrain + Q1 + DX11 + R1 + DX12 + S2 + Integration Testing)
+## Summary Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D9 + E1-E5 + F1-F4 + G1-G10 + H1-H8 + I1-I4 + J1-J2 + K1 + L1-L3 + M1 + N1-N2 + Phase 8 DL + Pre-v11 Bugfixes + O1-O2 + P1 + v11 Retrain + Q1 + DX11 + R1 + DX12 + S2 + Integration Testing + DX14)
 
-- 340 source files (317 Python + 19 R + 3 SQL + 1 Stan) + 26 deploy files, ~90K LOC src, ~104K LOC tests
-- 7046 unit tests + 78 integration tests (all passing, 78 deselected)
+- 340 source files (317 Python + 19 R + 3 SQL + 1 Stan) + 26 deploy files, ~95K LOC src, ~104K LOC tests
+- 6814 unit tests + 78 integration tests (all passing, 78 deselected)
 - Integration tests excluded by default (`addopts`), opt-in via `uv run pytest -m integration`
 - ruff src/ tests/: 0 errors
 - 6 domains: NFL (19 DB tables + 1 view, XGBoost + 5-seed ensemble), Crypto (BS baseline + XGBoost + diverse ensemble (XGB+LGB+CB) + beta calibration + DirichletStacker + MetaLabeler + options-implied 3rd expert, parquet store, EWMA correlation tracker), Economics (rule-based, FRED), MLB (6 DB tables, XGBoost win/spread/total + beta calibration, ~80 features), NHL (5 DB tables, XGBoost win/puck_line/total + beta calibration, ~80+ features, 7 sub-extractors), Weather (bias-corrected GFS, normal CDF, Open-Meteo + NWS APIs)
@@ -237,4 +237,25 @@ OCaml derivatives engine — regime-aware execution:
   - `test_risk_cascade.py` (7 tests) — FlashCrash→KillSwitch chain, CVaR GPD scaling, 6-layer short-circuit ordering, audit mode, VPIN toxic flow blocking
   - `test_execution_monitoring.py` (7 tests) — TradeExecutor→TCA lifecycle, stale order sweep, PnLTracker opening/closing fills, DataQualityMonitor on real parquet
 - Shared factories in `conftest.py`: `make_ohlcv()`, `make_settlement_event()`, `make_paper_client()`, `make_signal()`
-- Stats: 340 source files (317 Python + 19 R + 3 SQL + 1 Stan), 7046 unit + 78 integration tests (+28 new integration).
+- Stats: 340 source files (317 Python + 19 R + 3 SQL + 1 Stan), 6814 unit + 78 integration tests (+28 new integration).
+
+### DX Phase 14: Production Readiness
+OCaml derivatives engine — 5 production gaps closed for Deribit testnet deployment:
+- **14a: Graceful Shutdown + Stale Order Cancel** (~400 LOC):
+  - Wired stale order cancel to exchange: sync `List.iter` → async `Deferred.List.iter` with actual `E.cancel_order` calls. Errors collected, not thrown.
+  - `cancel_all_open` — iterates order_tracker, cancels all Submitted orders via exchange API.
+  - `graceful_shutdown` — full sequence: cancel orders → flatten positions → save checkpoint → write IPC halt sentinel → log_shutdown summary.
+  - `log_shutdown` (structured JSONL: reason, counts, errors) + generic `log_event` (caller-provided fields).
+  - Module shadowing fix: `module Dx_log = Log` alias before `open! Async` to prevent `Async.Log` from hiding local Log module.
+  - 12 tests (cancel_all, graceful_shutdown, stale_cancel, log formatting).
+- **14b: Margin Gate + Partial Fills** (~370 LOC):
+  - `Margin_gate` (`risk/margin_gate.ml`): Pre-cycle margin utilization check. Linear interpolation between warn_threshold (0.60) → block_threshold (0.80), floor at min_scale (0.30). Zero equity → blocked. Disabled → passthrough.
+  - Wired into `run_strategy_cycle` as 5th multiplicative scale factor: `qty * liq_scale * dq_scale * cvar_scale * margin_gate_scale`.
+  - Partial fill support in paper exchange: mutable `partial_fill_pct` field + `set_partial_fill_pct` setter (preserves EXCHANGE module signature). `fill_qty = max 1 (floor(qty * pct))`, `Partially_filled` status when fill_qty < quantity.
+  - Config schema: `margin_gate_config` type + `[margin_gate]` TOML section parsing + defaults.
+  - 16 tests (thresholds, scaling, config, paper fills, trader integration).
+- **14c: Preflight Smoke Test** (~250 LOC):
+  - `run_preflight` inside `Trader.Make(E)` functor: checks balance (equity > 0), orderbook (per instrument, has depth), positions (API reachable). Each check measures latency.
+  - Wired into `run_with_strategy` via `?(preflight=false)` + `?(logger)` params. Failed preflight sets `state.running <- false`, skips trading loop.
+  - 6 tests (all_pass, latency, names, multi_instruments, summary, blocks_start).
+- OCaml stats: 60 lib files (10,085 LOC), 53 test files (12,012 LOC), 694 tests across 51 suites (+34 new, +5 new files, +6 modified). 1,214 insertions.

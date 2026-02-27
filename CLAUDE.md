@@ -154,8 +154,8 @@ Dev: pytest, ruff, mypy
 
 ## Stats
 
-- 340 source files (317 Python + 19 R + 3 SQL + 1 Stan) + 26 deploy files, ~90K LOC src, ~104K LOC tests
-- 7046 unit tests + 78 integration tests (all passing)
+- 340 source files (317 Python + 19 R + 3 SQL + 1 Stan) + 26 deploy files, ~95K LOC src, ~104K LOC tests
+- 6814 unit tests + 78 integration tests (all passing)
 - 6 domains: NFL, Crypto, Economics, MLB, NHL, Weather
 - Trained models: NFL v3 (418 features, 61.8% acc, 0.661 AUC), Crypto v11 (31 features from 129, 87.45% acc, 0.963 AUC, PBO 0.838, +ChronosLite +NeuralRegime +HMM passthrough +liquidity features) — production; Crypto v6-v10 experimental/deprecated, Crypto v12 (32 features from 129, 76.21% acc, 0.879 AUC, PBO 0.810, all 6 DL expert artifacts: TFT+ChronosLite+NeuralRegime+iTransformer+PatchTST+Mamba) — experimental
 - Production infra: 14 systemd units, deploy hook, 3 bootstraps
@@ -169,8 +169,9 @@ Located in `ocaml/` — runs alongside Python via file-based IPC (`/tmp/sibyl-dx
 
 - **OCaml handles**: Black-Scholes pricing, Greeks, delta hedge, vol arb, market maker (Avellaneda-Stoikov), execution (Almgren-Chriss/TWAP/VWAP)
 - **Python handles**: ML signals, domain logic, model training
-- **Stats**: 59 lib files (9,638 LOC), 47 test files (10,937 LOC), 645 tests across 45 suites
-- **Risk hierarchy**: Kill Switch → VPIN → LiquidityGate → Greeks Risk → Position Limits → DataQualityGate → CVaRGate → Execute
+- **Stats**: 60 lib files (10,085 LOC), 53 test files (12,012 LOC), 694 tests across 51 suites
+- **Risk hierarchy**: Kill Switch → VPIN → LiquidityGate → Greeks Risk → Position Limits → DataQualityGate → CVaRGate → MarginGate → Execute
+- **Production readiness**: Graceful shutdown (cancel orders → flatten → checkpoint → halt IPC → log), preflight connectivity checks, margin utilization gate, partial fill handling
 - **Strategies**: delta hedge, vol arb (SVI fitter), market maker (Avellaneda-Stoikov)
 - **Exchange**: Deribit REST+WS+HMAC, Paper, Backtest (timeline-based)
 - **Regime**: Two-axis regime state (direction from Python HMM via IPC × volatility from native rolling percentile), 3×3 multiplier adapter, IPC-primary with native fallback
