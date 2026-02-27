@@ -177,6 +177,63 @@ Located in `ocaml/` — runs alongside Python via file-based IPC (`/tmp/sibyl-dx
 - **Flash crash**: Composite CUSUM+VPIN+spread blow-out detector, auto-trips kill switch with 600s cooldown
 - **Build**: `cd ocaml && eval $(opam env) && dune build && dune test`
 
+## Subagent Patterns
+
+Sibyl's modular architecture enables effective parallel subagent dispatch. Use these patterns:
+
+### When to parallelize (6 independent domains)
+
+Cross-domain work (new module per domain, domain-specific tests, R scripts) parallelizes naturally:
+
+```
+# Good: 6 independent file creations → dispatch all at once
+Task(subagent_type="general-purpose", isolation="worktree")  # one per domain
+  → src/sibyl/domains/{nfl,crypto,mlb,nhl,weather,economics}/new_module.py
+  → tests/unit/domains/{domain}/test_new_module.py
+```
+
+**Best parallel targets**: new files per domain, domain test suites, R script creation, doc updates across 20+ READMEs.
+
+### When NOT to parallelize
+
+Edits to existing shared files must be sequential — worktree-isolated subagents create new files that persist, but edits to existing files don't propagate back:
+
+```
+# Bad: 6 agents editing 6 different model.py files in worktrees → edits lost
+# Good: create new files in parallel, then edit model.py files sequentially in main workspace
+```
+
+### Test parallelism
+
+Domain test suites are fully independent:
+
+```bash
+# These can run as parallel subagents:
+uv run pytest tests/unit/domains/crypto/ -q    # ~1136 tests
+uv run pytest tests/unit/domains/nfl/ -q       # ~474 tests
+uv run pytest tests/unit/domains/nhl/ -q       # ~489 tests
+uv run pytest tests/unit/domains/mlb/ -q       # ~352 tests
+uv run pytest tests/unit/learning/ -q           # ~580 tests
+uv run pytest tests/unit/trading/ -q            # ~884 tests
+```
+
+### Recommended subagent types
+
+| Task | Agent Type | Isolation |
+|------|-----------|-----------|
+| New domain module + tests | `general-purpose` | `worktree` |
+| Codebase exploration | `Explore` | none |
+| Architecture design | `Plan` | none |
+| Code review after batch | `code-reviewer` | none |
+| Research/documentation | `general-purpose` | none |
+
+### Two-phase pattern for cross-domain changes
+
+1. **Phase 1** (parallel, worktree): Dispatch subagents to create new files (modules, tests, R scripts)
+2. **Phase 2** (sequential, main): Edit existing files (model.py, `__init__.py`, CLI) in the main workspace
+
+This is the proven pattern from the Bayesian expert implementation (S2 session).
+
 ## Documentation Sync
 
 When making code changes, keep these in sync:
