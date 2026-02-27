@@ -4,8 +4,8 @@
 
 ## Summary Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D9 + E1-E5 + F1-F4 + G1-G10 + H1-H8 + I1-I4 + J1-J2 + K1 + L1-L3 + M1 + N1-N2 + Phase 8 DL + Pre-v11 Bugfixes + O1)
 
-- 299 source files (289 Python + 7 R + 3 SQL) + 26 deploy files, ~82K LOC src, ~95K LOC tests
-- 6499 unit tests + 50 integration tests (all passing, 50 deselected)
+- 302 source files (292 Python + 7 R + 3 SQL) + 26 deploy files, ~86K LOC src, ~97K LOC tests
+- 6662 unit tests + 50 integration tests (all passing, 50 deselected)
 - Integration tests excluded by default (`addopts`), opt-in via `uv run pytest -m integration`
 - ruff src/ tests/: 0 errors
 - 6 domains: NFL (19 DB tables + 1 view, XGBoost + 5-seed ensemble), Crypto (BS baseline + XGBoost + diverse ensemble (XGB+LGB+CB) + beta calibration + DirichletStacker + MetaLabeler + options-implied 3rd expert, parquet store, EWMA correlation tracker), Economics (rule-based, FRED), MLB (6 DB tables, XGBoost win/spread/total + beta calibration, ~80 features), NHL (5 DB tables, XGBoost win/puck_line/total + beta calibration, ~80+ features, 7 sub-extractors), Weather (bias-corrected GFS, normal CDF, Open-Meteo + NWS APIs)
@@ -15,7 +15,7 @@
 - Observability: signal metadata (JSONL), settlement-outcome pairing, calibration analysis (ECE), per-asset/daily P&L
 - Online learning wired: SettlementBus → PerModelTracker + refit triggers + CalibrationDriftDetector → DriftGate in RiskManager; PCA drift in FeatureHealthChecker; Venn-ABERS prediction intervals in all 4 XGBoost domain models; DirichletStacker for crypto ML+BS combination
 - Integrations: MLflow experiment tracking, DuckDB query engine, Prefect workflow orchestration (all optional)
-- Research registry: 144 ML enhancement items tracked (109 implemented, 34 proposed, 1 superseded) across 16 categories, `sibyl research` CLI
+- Research registry: 144 ML enhancement items tracked (112 implemented, 31 proposed, 1 superseded) across 16 categories, `sibyl research` CLI
 
 ## Per-Session Changelog
 
@@ -164,3 +164,9 @@ Responsibility-weighted ML+BS combination in crypto, backtest validation, traine
 
 ### Crypto v11 Training + Lint Cleanup
 - v11 trained: 32 features from 118, 76.97% acc, 0.883 AUC, PBO 0.867 — XGBoost identical to v10 (same feature set), gains are inference-time via ChronosLite + NeuralRegime + HMM passthrough in stacker/calibration. Trainer fixes: mkdir before HMM save, ChronosLite uses raw OHLCV from store (not features DF). All DL artifacts saved (chronos_lite/, neural_regime/, hmm_regime.json). Ruff cleanup: 92 lint errors from O1 worktree merge fixed (34 unused imports, 17 unsorted imports, 17 datetime-timezone-utc, 17 E501, 7 F841, 4 F401). Registry 107→109 implemented.
+
+### O2: Feature Shape Mismatch Fix + DL Expert Wiring
+- Feature shape mismatch bug: Boruta set min_feature_importance=0 which skipped trainer retrain block — XGBoost trained on 118 features but features.json saved only 32. Fix: (1) trainer retrain logic checks `len(pruned_features) < len(feature_cols)` regardless of threshold source, (2) model.py fallback loads feature_importance.json keys when XGBoost n_features_in_ mismatches features.json. v10/v11 paper trading verified working.
+- DL expert wiring: PatchTST + Mamba experts loaded in model.py load(), inference blocks added, probabilities fed into DirichletStacker. _build_feature_sequence() refactored as shared helper (priority: history deque → context → cold-start tile).
+- CI fixes: _BaseModule = nn.Module if nn is not None else object pattern in 5 DL modules (neural_regime, chronos_lite, mamba, patch_tst, tft) — prevents AttributeError when torch not installed. Backtest test timeout reduced (800→500 days, 1 strike/expiry/kelly).
+- Paper trading: v10/v11 configs added, 4-model tmux monitoring (v8/v9/v10/v11). Ruff lint cleanup across scripts/. Registry 109→112 implemented. (+20 tests)

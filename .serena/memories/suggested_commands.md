@@ -68,6 +68,8 @@ uv run sibyl train crypto --regime-moe --regime-conformal  # Both regime compone
 uv run sibyl train crypto --cusum-features                # CUSUM structural break features (5 features)
 uv run sibyl train crypto --tail-augment                  # Tail-GAN synthetic stress scenarios
 uv run sibyl train crypto --tft                           # TFT temporal ensemble member
+uv run sibyl train crypto --chronos                       # ChronosLite tokenized-OHLCV Transformer expert
+uv run sibyl train crypto --neural-regime                 # NeuralRegime LSTM soft regime detector
 uv run sibyl train crypto --sample-uniqueness             # De Prado AFML Ch.4 uniqueness weights
 uv run sibyl train crypto --frac-diff                     # Fractional differencing (training-time)
 uv run sibyl backtest crypto              # Walk-forward backtest (includes Dirichlet combined)

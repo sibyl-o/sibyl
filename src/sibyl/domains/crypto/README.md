@@ -8,7 +8,7 @@ BTC/ETH binary price contracts on Kalshi and Polymarket. The most complex domain
 |--------|:---------------:|:------------------:|:------------------:|
 | Accuracy | **80.78%** | 76.97% | 76.97% |
 | AUC | **0.893** | 0.883 | 0.883 |
-| Total features | 93 | 118 | 118 |
+| Total features | 122 | 122 | 122 |
 | Surviving features | 36 | 32 | 32 |
 | PBO | -- | 0.867 | 0.867 |
 | Calibration | Platt + Beta + Venn-ABERS | Platt + Beta + Venn-ABERS | Platt + Beta + Venn-ABERS |
@@ -25,13 +25,13 @@ Contract ──▶ CryptoFeatureExtractor (122 features)
                     │
          ┌──────────┼──────────────────┬──────────────┐
          ▼          ▼                  ▼              ▼
-     ML Ensemble   Black-Scholes   OptionsImplied  TabPFN     TFT
-     (5 models)    (N(d2) fallback) (3 methods)    (optional) (optional)
-         │          │                  │              │          │
-         └──────────┼──────────────────┴──────────────┴──────────┘
+     ML Ensemble   Black-Scholes   OptionsImplied  TabPFN  TFT  PatchTST  Mamba  ChronosLite
+     (5 models)    (N(d2) fallback) (3 methods)    (opt)  (opt) (opt)     (opt)  (opt)
+         │          │                  │              │      │     │         │       │
+         └──────────┼──────────────────┴──────────────┴──────┴─────┴─────────┴───────┘
                     ▼
             DirichletStacker
-            (responsibility-weighted combination, up to 5 experts)
+            (responsibility-weighted combination, up to 8 experts)
                     │
                     ▼
             CatBoostMetaStacker / RegimeMOEStacker
@@ -45,7 +45,7 @@ Contract ──▶ CryptoFeatureExtractor (122 features)
              (P(trade profitable))
 ```
 
-## Feature Extractor (93 features, 17+ groups, frequency-aware)
+## Feature Extractor (122 features, 22+ groups, frequency-aware)
 
 The extractor accepts an `interval` parameter (`"1h"`, `"4h"`, `"1d"`) and scales all lookback windows via `_bars()` so feature semantics remain consistent across bar frequencies (e.g., `ret_7d` always represents 7 calendar days of return regardless of interval).
 
@@ -75,6 +75,13 @@ The extractor accepts an `interval` parameter (`"1h"`, `"4h"`, `"1d"`) and scale
 | Entropy | 3 | Shannon entropy (returns/volume), Renyi entropy q=2 |
 | Vol Surface (SVI) | 5 | ATM variance level, skew, curvature, min-variance moneyness, smile width |
 | CUSUM Breaks | 5 | cusum_pos, cusum_neg, break_count, time_since_break_pct, max_stat |
+| Liquidity | 4 | Amihud illiquidity (20d/60d), Roll spread (20d/60d) |
+| Network Health | 5 | Active addresses change, hash rate change, mempool size, NVT ratio, MVRV zscore |
+| Exchange Flow | 5 | Inflow zscore, netflow ratio, reserve change, whale ratio, stablecoin flow |
+| Seasonality | 6 | Month sin/cos, DOW sin/cos, DOW return zscore, hour sin |
+| Realized Measures | 5 | Realized vol, realized kernel, bipower variation, jump component, jump count |
+| FOMC Minutes | 2 | fomc_hawkish_score, fomc_surprise_delta |
+| News Sentiment | 2 | news_sentiment_score, news_sentiment_volume |
 
 ## Data Pipeline (14+ fetchers/processors)
 
@@ -88,6 +95,8 @@ The extractor accepts an `interval` parameter (`"1h"`, `"4h"`, `"1d"`) and scale
 | `fear_greed_fetcher.py` | Alternative.me | Crypto Fear & Greed Index |
 | `onchain_fetcher.py` | Blockchain.com | Hash rate, mempool, active addresses |
 | `defi_fetcher.py` | DeFi Llama | TVL, stablecoin supply |
+| `coinmetrics_fetcher.py` | CoinMetrics | Network health metrics (active addresses, NVT, MVRV) |
+| `cryptoquant_fetcher.py` | CryptoQuant | Exchange flows, whale ratio, stablecoin flows |
 | `calendar.py` | Static | FOMC/CPI event dates |
 | `price_service.py` | `CryptoPriceService` | Rolling OHLCV cache (parquet-backed) |
 | `store.py` | `CryptoDataStore` | Parquet read/write for all data types |
@@ -162,7 +171,7 @@ Integrated as 3rd expert in DirichletStacker alongside ML and BS.
 | `polymarket_parser.py` | `PolymarketCryptoParser` -- registry-backed token lookup |
 | `options_implied.py` | `OptionsImpliedCalculator` -- 3-method probability extraction |
 | `settlement_rules.py` | `SettlementRuleEngine` -- timezone-aware settlement zone detection, edge boost |
-| `features/extractor.py` | `CryptoFeatureExtractor` -- 93 features across 17 groups |
+| `features/extractor.py` | `CryptoFeatureExtractor` -- 122 features across 22+ groups |
 | `features/denoising.py` | `SavitzkyGolayDenoiser` -- S-G smoothing on training features |
 | `features/frac_diff.py` | `FractionalDifferentiator` -- De Prado AFML Ch.5, training-time only |
 | `data/fetcher.py` | Binance OHLCV fetcher |
@@ -183,5 +192,16 @@ Integrated as 3rd expert in DirichletStacker alongside ML and BS.
 | `tft_model.py` | `TFTCryptoModel` -- LSTM+attention temporal model (~500K params), 5th DirichletStacker expert |
 | `tft_trainer.py` | `TFTTrainer` -- sliding-window sequence construction, temporal split, early stopping |
 | `data/news_sentiment.py` | `NewsSentimentAnalyzer`: CryptoCompare News API headline keyword scoring (2 features: news_sentiment_score + news_sentiment_volume) |
-| `chronos_lite.py` | `ChronosLiteModel`: tokenized-OHLCV Transformer (~67K params), 6th DirichletStacker expert |
+| `chronos_lite.py` | `ChronosLiteModel`: tokenized-OHLCV Transformer (~67K params), DirichletStacker expert |
+| `patch_tst_model.py` | `PatchTSTModel`: channel-independent patched Transformer (~200K params), DirichletStacker expert |
+| `mamba_model.py` | `MambaCryptoModel`: selective SSM sequential model (~300K params), DirichletStacker expert |
 | `neural_regime.py` | `NeuralRegimeDetector`: LSTM soft regime assignment via HMM distillation (~13K params) |
+| `contract_lifecycle.py` | `ContractLifecycle`: 4-stage lifecycle model (inception→active→settlement→expired) |
+| `settlement_risk_model.py` | `SettlementRiskModel`: proximity/oracle/timing/convergence risk scoring |
+| `embedding_similarity.py` | `EmbeddingSimilarity`: TF-IDF + optional transformers contract matching |
+| `features/liquidity_features.py` | `LiquidityFeatureExtractor`: Amihud illiquidity + Roll spread (4 features) |
+| `features/lob_features.py` | `LOBFeatures`: limit order book depth imbalance + book slope |
+| `features/efficiency_test.py` | Lo-MacKinlay variance ratio test |
+| `features/realized_measures.py` | `RealizedMeasuresExtractor`: realized vol/kernel, bipower variation, jump detection (5 features) |
+| `data/coinmetrics_fetcher.py` | `CoinMetricsFetcher`: network health metrics (active addresses, NVT, MVRV) |
+| `data/cryptoquant_fetcher.py` | `CryptoQuantFetcher`: exchange flows, whale ratio, stablecoin flows |

@@ -11,6 +11,8 @@ Paper trading configuration profiles for local development and testing. Each TOM
   ├── paper_crypto_v7.toml     Crypto v7 A/B experiment, isolated state
   ├── paper_crypto_v8.toml     Crypto v8 (CUSUM+TailGAN+TFT), isolated state
   ├── paper_crypto_v9.toml     Crypto v9 (uniqueness+denoise), isolated state
+  ├── paper_crypto_v10.toml    Crypto v10 (118→32 Boruta, PBO 0.867), isolated state
+  ├── paper_crypto_v11.toml    Crypto v11 (+ChronosLite+NeuralRegime+HMM), isolated state
   ├── live_crypto.toml         Crypto LIVE ($100 real money, conservative risk)
   ├── paper_economics.toml     Economics-only, $10K bankroll, 60s poll
   ├── paper_multi.toml         NFL + Crypto, $1K bankroll, 30s poll
@@ -27,6 +29,8 @@ Paper trading configuration profiles for local development and testing. Each TOM
 | `paper_crypto_v7` | crypto (v7) | $10,000 | 10% | 0.15 | 30s | auto-generated |
 | `paper_crypto_v8` | crypto (v8) | $10,000 | 10% | 0.15 | 30s | auto-generated |
 | `paper_crypto_v9` | crypto (v9) | $10,000 | 10% | 0.15 | 30s | auto-generated |
+| `paper_crypto_v10` | crypto (v10) | $10,000 | 10% | 0.15 | 30s | auto-generated |
+| `paper_crypto_v11` | crypto (v11) | $10,000 | 10% | 0.15 | 30s | auto-generated |
 | `live_crypto` | crypto (v9) | **$100** | **1%** | **0.10** | 60s | real only |
 | `paper_economics` | economics | $10,000 | 5% | 0.10 | 60s | manual list |
 | `paper_multi` | nfl, crypto | $1,000 | 5% | 0.12 | 30s | manual list |
