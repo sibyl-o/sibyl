@@ -47,14 +47,16 @@ What has been ported from Python Sibyl, what hasn't, and what's OCaml-native.
 | `risk/position_limits.py` | `risk/position_limits.ml` | Adapted: notional-based (not contract count), underlying grouping |
 | `config/` loader + schema | `config/config.ml` + `schema.ml` | Flat TOML parser, env var overrides |
 | `execution/live_trader.py` loop | `trading/trader.ml` | Functor-based, exchange-parameterized, strategy-aware cycle |
-| `trading/` strategies (concept) | `trading/delta_hedge.ml` | Only delta hedge ported; directional/arb/ensemble not needed |
+| `trading/` strategies (concept) | `trading/delta_hedge.ml`, `vol_arb.ml` | Delta hedge + vol arb (SVI surface fitting) |
+| `risk/vpin_gate.py` (222 LOC) | `risk/vpin.ml` (210 LOC) | VPIN estimator with tick/BVC classification |
+| `execution/almgren_chriss.py` (287 LOC) | `trading/almgren_chriss.ml` (121 LOC) | Optimal execution scheduler (sinh formula) |
 
 ### OCaml-Native (no Python equivalent)
 
 | Module | Purpose |
 |--------|---------|
 | `pricing/black_scholes.ml` | Options pricing engine (Python uses external libs) |
-| `pricing/vol_surface.ml` | Vol surface interpolation for live Greeks |
+| `pricing/vol_surface.ml` | Vol surface SVI interpolation + Nelder-Mead fitter |
 | `exchange/deribit_*.ml` | Full Deribit REST + WebSocket + HMAC auth (Python uses Kalshi/Polymarket) |
 | `ipc/bridge.ml` | Cross-system coordination protocol |
 | `trading/portfolio.ml` | Real-time portfolio Greeks aggregation |
@@ -66,17 +68,17 @@ What has been ported from Python Sibyl, what hasn't, and what's OCaml-native.
 | `domains/` (6 plugins) | ML models stay in Python (XGBoost, ensemble, etc.) |
 | `learning/` (28 files) | Calibration, stacking, regime detection — Python ML stack |
 | `monitoring/` (24 files) | Observability layer — DuckDB, structured logs, TCA |
-| `execution/` advanced | TWAP/VWAP, Almgren-Chriss, propagator — planned for Phase 6+ |
+| `execution/` advanced | TWAP/VWAP, propagator — planned for future phases |
 | `trading/` strategies | Directional, mean reversion, signal ensemble — Python handles signal generation |
-| `risk/` layers 3-6 | VPIN, CVaR, feature health, drift — ML-dependent, stay in Python |
+| `risk/` layers 3-6 | CVaR, feature health, drift — ML-dependent, stay in Python |
 
 ### Migration Candidates (potential future ports)
 
 | Module | Priority | Rationale |
 |--------|----------|-----------|
-| Vol arb strategy | High | Core OCaml use case, `vol_arb.ml` is a stub |
-| VPIN estimator | Medium | Latency-sensitive, benefits from native speed |
-| Almgren-Chriss scheduler | Medium | Execution optimization, pure math |
+| ~~Vol arb strategy~~ | ~~High~~ | **Done** (Phase 5) — SVI surface fitting + z-score entry/exit |
+| ~~VPIN estimator~~ | ~~Medium~~ | **Done** (Phase 5) — tick/BVC classification, trader gate |
+| ~~Almgren-Chriss scheduler~~ | ~~Medium~~ | **Done** (Phase 5) — sinh optimal execution schedule |
 | Propagator impact model | Medium | Real-time impact estimation |
 | Kyle's Lambda | Low | Rolling OLS, numpy is fine |
 | Regime detection (HMM) | Low | Batch operation, Python adequate |
@@ -92,7 +94,7 @@ opam install . --deps-only --with-test
 eval $(opam env)
 dune build
 
-# Test (204 tests)
+# Test (244 tests)
 dune test
 
 # Run paper trading
@@ -111,6 +113,7 @@ dune exec bin/main.exe -- status --checkpoint /tmp/sibyl-dx-checkpoint.json
 | 2b | `5355576` | Deribit client: REST + WebSocket + HMAC auth, config loader, strategy interface (+48 tests) |
 | 3 | `defe8a0` | Trading loop: delta hedge strategy, checkpoint, structured logging, trader tests (141 tests) |
 | 4 | `321b15c` | Safety: kill switch auto-triggers, IPC bridge, position limits (204 tests) |
+| 5 | `ba8bdaa` | Strategy+risk+execution: vol arb (SVI fitter), VPIN gate, Almgren-Chriss scheduler (244 tests) |
 
 ## Dependencies
 
@@ -137,11 +140,11 @@ ocaml/
 │   ├── contract/                  # Instrument types, Greeks
 │   ├── pricing/                   # Black-Scholes, vol surface
 │   ├── exchange/                  # EXCHANGE interface, Deribit, Paper
-│   ├── trading/                   # Trader loop, strategies, checkpoint
-│   ├── risk/                      # Kill switch, position limits, Greeks risk
+│   ├── trading/                   # Trader loop, delta hedge, vol arb, A-C scheduler
+│   ├── risk/                      # Kill switch, position limits, VPIN, Greeks risk
 │   ├── config/                    # TOML loader, schema
 │   └── ipc/                       # Cross-system bridge
-├── test/                          # 18 unit test suites
+├── test/                          # 22 unit test suites
 │   └── integration/               # 2 integration test suites
 ├── dune-project
 └── sibyl_dx.opam
