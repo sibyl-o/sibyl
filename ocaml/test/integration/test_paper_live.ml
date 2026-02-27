@@ -80,18 +80,21 @@ let () =
       let kill_switch = Sibyl_risk.Kill_switch.create_simple () in
       let risk_limits = Sibyl_risk.Greeks_risk.default_limits in
       let cycle_count = ref 0 in
-      let on_tick ob =
-        let spot = Sibyl_trading.Live_feed.spot_price feed in
-        if Float.(spot > 0.0) then
-          dh_state := Sibyl_trading.Delta_hedge.update_spot !dh_state ~spot_price:spot;
-        let signals, new_state = Sibyl_trading.Delta_hedge.on_tick !dh_state ob in
-        dh_state := new_state;
-        signals
+      let strategy : Sibyl_trading.Strategy_intf.strategy =
+        { name = "delta_hedge"
+        ; on_tick = (fun orderbooks ->
+            let spot = Sibyl_trading.Live_feed.spot_price feed in
+            if Float.(spot > 0.0) then
+              dh_state := Sibyl_trading.Delta_hedge.update_spot !dh_state ~spot_price:spot;
+            List.concat_map orderbooks ~f:(fun ob ->
+              let signals, new_state = Sibyl_trading.Delta_hedge.on_tick !dh_state ob in
+              dh_state := new_state;
+              signals))
+        ; on_fill = (fun fill ->
+            dh_state := Sibyl_trading.Delta_hedge.on_fill !dh_state fill)
+        ; portfolio_greeks = (fun () -> (!dh_state).portfolio.aggregate)
+        }
       in
-      let on_fill fill =
-        dh_state := Sibyl_trading.Delta_hedge.on_fill !dh_state fill
-      in
-      let portfolio_greeks () = (!dh_state).portfolio.aggregate in
       let on_cycle (result : Sibyl_trading.Trader.cycle_result) =
         cycle_count := !cycle_count + 1;
         Core.printf "  Cycle %d: signals=%d orders=%d errors=%d\n"
@@ -102,8 +105,7 @@ let () =
       in
       let%bind () =
         PaperTrader.run_with_strategy trader_state
-          ~instruments:[ btc_perp ] ~kill_switch ~risk_limits
-          ~on_tick ~on_fill ~portfolio_greeks
+          ~instruments:[ btc_perp ] ~strategy ~kill_switch ~risk_limits
           ~interval:(Time_float.Span.of_sec 2.0)
           ~on_cycle ()
       in

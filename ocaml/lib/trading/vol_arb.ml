@@ -313,3 +313,23 @@ let on_fill (state : state) (fill : fill) : state =
 
 (** Strategy name for logging. *)
 let name = "vol_arb"
+
+(** Create a strategy record with encapsulated state.
+    Vol arb needs the full orderbook list (options chain + perp). *)
+let create_strategy
+  ~(config : config)
+  ~(spot_price : float)
+  : Strategy_intf.strategy
+  =
+  let state = ref (create config ~spot_price) in
+  { Strategy_intf.name
+  ; on_tick = (fun orderbooks ->
+      let signals, new_state = on_tick !state orderbooks in
+      state := new_state;
+      signals)
+  ; on_fill = (fun fill ->
+      state := on_fill !state fill)
+  ; portfolio_greeks = (fun () ->
+      (* Vol arb doesn't maintain a Portfolio.t — return zero *)
+      Sibyl_contract.Greeks.zero)
+  }

@@ -339,6 +339,7 @@ let paper_command =
                ; permanent_impact = ec.permanent_impact
                ; volatility = ec.volatility
                ; n_steps = ec.n_steps
+               ; slice_threshold = ec.slice_threshold
                })
            in
            (* Create trader *)
@@ -376,44 +377,54 @@ let paper_command =
                 (b.available_cents / 100) (b.available_cents mod 100)
             | Error _ -> ());
            Core.printf "\n  Paper trading active. Press Ctrl-C to exit.\n\n";
-           (* Strategy callbacks *)
-           let on_tick (ob : orderbook) : Sibyl_trading.Strategy_intf.signal list =
-             (* Update spot price from live feed if available *)
-             let spot =
-               match live_feed_opt with
-               | Some feed ->
-                 let sp = Sibyl_trading.Live_feed.spot_price feed in
-                 if Float.(sp > 0.0) then sp
-                 else
-                   (match mid_price_cents ob with
-                    | Some mid -> Float.of_int mid /. 100.0
-                    | None -> 0.0)
-               | None ->
-                 (match mid_price_cents ob with
-                  | Some mid -> Float.of_int mid /. 100.0
-                  | None -> 0.0)
-             in
-             if Float.(spot > 0.0) then
-               dh_state := Sibyl_trading.Delta_hedge.update_spot !dh_state ~spot_price:spot;
-             let signals, new_state =
-               Sibyl_trading.Delta_hedge.on_tick !dh_state ob
-             in
-             dh_state := new_state;
-             (* Log signals *)
-             List.iter signals ~f:(fun (s : Sibyl_trading.Strategy_intf.signal) ->
-               Sibyl_trading.Log.log_signal logger
-                 ~instrument:(instrument_to_string s.instrument)
-                 ~side:(match s.side with Buy -> "BUY" | Sell -> "SELL")
-                 ~quantity:s.quantity
-                 ~price_cents:s.price_cents
-                 ~reason:s.reason);
-             signals
-           in
-           let on_fill (fill : fill) : unit =
-             dh_state := Sibyl_trading.Delta_hedge.on_fill !dh_state fill
-           in
-           let portfolio_greeks () : Sibyl_contract.Greeks.t =
-             (!dh_state).portfolio.aggregate
+           (* Strategy record wrapping delta hedge closures *)
+           let strategy : Sibyl_trading.Strategy_intf.strategy =
+             { name = config.strategy.name
+             ; on_tick = (fun orderbooks ->
+                 (* Update spot price from live feed or first orderbook *)
+                 let spot =
+                   match live_feed_opt with
+                   | Some feed ->
+                     let sp = Sibyl_trading.Live_feed.spot_price feed in
+                     if Float.(sp > 0.0) then sp
+                     else
+                       List.find_map orderbooks ~f:(fun ob ->
+                         match mid_price_cents ob with
+                         | Some mid -> Some (Float.of_int mid /. 100.0)
+                         | None -> None)
+                       |> Option.value ~default:0.0
+                   | None ->
+                     List.find_map orderbooks ~f:(fun ob ->
+                       match mid_price_cents ob with
+                       | Some mid -> Some (Float.of_int mid /. 100.0)
+                       | None -> None)
+                     |> Option.value ~default:0.0
+                 in
+                 if Float.(spot > 0.0) then
+                   dh_state := Sibyl_trading.Delta_hedge.update_spot !dh_state ~spot_price:spot;
+                 (* Delta hedge processes each orderbook individually *)
+                 let signals =
+                   List.concat_map orderbooks ~f:(fun ob ->
+                     let sigs, new_state =
+                       Sibyl_trading.Delta_hedge.on_tick !dh_state ob
+                     in
+                     dh_state := new_state;
+                     sigs)
+                 in
+                 (* Log signals *)
+                 List.iter signals ~f:(fun (s : Sibyl_trading.Strategy_intf.signal) ->
+                   Sibyl_trading.Log.log_signal logger
+                     ~instrument:(instrument_to_string s.instrument)
+                     ~side:(match s.side with Buy -> "BUY" | Sell -> "SELL")
+                     ~quantity:s.quantity
+                     ~price_cents:s.price_cents
+                     ~reason:s.reason);
+                 signals)
+             ; on_fill = (fun (fill : fill) ->
+                 dh_state := Sibyl_trading.Delta_hedge.on_fill !dh_state fill)
+             ; portfolio_greeks = (fun () ->
+                 (!dh_state).portfolio.aggregate)
+             }
            in
            let interval =
              Time_float.Span.of_sec dh_config.rebalance_interval_s
@@ -460,10 +471,9 @@ let paper_command =
            (* Run the trading loop *)
            let%bind () =
              PaperTrader.run_with_strategy trader_state
-               ~instruments ~kill_switch ~risk_limits
-               ~on_tick ~on_fill ~portfolio_greeks
+               ~instruments ~strategy ~kill_switch ~risk_limits
                ~interval ~on_cycle ~on_checkpoint ~bridge
-               ~position_limits ?vpin ?_execution_config:execution_config ()
+               ~position_limits ?vpin ?execution_config ()
            in
            (* Cleanup *)
            Sibyl_trading.Log.close logger;

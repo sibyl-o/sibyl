@@ -114,3 +114,29 @@ let on_fill (state : state) (fill : fill) : state =
 
 (** Strategy name for logging. *)
 let name = "delta_hedge"
+
+(** Create a strategy record with encapsulated state.
+    The returned closures capture a mutable ref to delta hedge state. *)
+let create_strategy
+  ~(config : config)
+  ~(positions : position list)
+  ~(spot_price : float)
+  : Strategy_intf.strategy
+  =
+  let state = ref (create config ~positions ~spot_price) in
+  { Strategy_intf.name
+  ; on_tick = (fun orderbooks ->
+      (* Delta hedge only cares about the hedge instrument's orderbook *)
+      let ob_opt = List.find orderbooks ~f:(fun ob ->
+        [%compare.equal: instrument] ob.instrument config.hedge_instrument) in
+      match ob_opt with
+      | None -> []
+      | Some ob ->
+        let signals, new_state = on_tick !state ob in
+        state := new_state;
+        signals)
+  ; on_fill = (fun fill ->
+      state := on_fill !state fill)
+  ; portfolio_greeks = (fun () ->
+      (!state).portfolio.aggregate)
+  }

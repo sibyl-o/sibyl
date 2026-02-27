@@ -1,7 +1,7 @@
-(** Strategy module type — the interface all trading strategies implement.
+(** Strategy interface — closure-based strategy record.
 
-    Phase 1: synchronous type definition.
-    Phase 4: full strategy implementations (delta hedging, vol arb). *)
+    Each strategy module exports [create_strategy] which returns this record.
+    State is encapsulated in closures — the trader never sees it. *)
 
 open! Core
 open Sibyl_contract.Instrument
@@ -16,20 +16,10 @@ type signal =
   }
 [@@deriving sexp]
 
-(** The strategy module type. Each strategy manages its own state. *)
-module type STRATEGY = sig
-  (** Opaque strategy state. *)
-  type state
-
-  (** Strategy name for logging. *)
-  val name : string
-
-  (** Initialize strategy state from config. *)
-  val init : unit -> state
-
-  (** Process a market data tick. Returns signals to execute and new state. *)
-  val on_tick : state -> market_data -> signal list * state
-
-  (** Process a fill notification. Returns updated state. *)
-  val on_fill : state -> fill -> state
-end
+(** A strategy instance. State lives inside the closures. *)
+type strategy =
+  { name : string
+  ; on_tick : orderbook list -> signal list
+  ; on_fill : fill -> unit
+  ; portfolio_greeks : unit -> Sibyl_contract.Greeks.t
+  }

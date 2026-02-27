@@ -19,6 +19,7 @@ type config =
   ; permanent_impact : float    (** Gamma: permanent price impact, default 0.01 *)
   ; volatility : float          (** Sigma: daily volatility, default 0.02 *)
   ; n_steps : int               (** Number of execution steps, default 10 *)
+  ; slice_threshold : int       (** Orders above this get sliced *)
   }
 [@@deriving sexp]
 
@@ -28,6 +29,7 @@ let default_config =
   ; permanent_impact = 0.01
   ; volatility = 0.02
   ; n_steps = 10
+  ; slice_threshold = 10
   }
 
 type trade_slice =

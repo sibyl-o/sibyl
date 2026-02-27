@@ -1,11 +1,12 @@
 (** Async trading loop — exchange-parameterized functor.
 
     Orchestrates the poll cycle:
-    1. Fetch orderbook (or receive via WebSocket)
+    1. Fetch ALL orderbooks for subscribed instruments
     2. Check kill switch / risk limits
-    3. Run active strategy → signals
-    4. Execute approved signals via exchange client
-    5. Update positions, Greeks, P&L
+    3. Run strategy.on_tick with collected orderbooks -> signals
+    4. Slice large orders via Almgren-Chriss if configured
+    5. Execute signals (or pending slices) via exchange client
+    6. Call strategy.on_fill for each fill
 
     Architecture mirrors Sibyl's LiveTrader.run(). *)
 
@@ -13,21 +14,21 @@ open! Core
 open! Async
 open Sibyl_contract.Instrument
 
-(** Signal from a strategy: buy/sell with size and price. *)
-type signal =
-  { instrument : instrument
-  ; side : side
-  ; price_cents : int
-  ; quantity : int
-  ; reason : string
-  }
-
 (** Cycle result for monitoring. *)
 type cycle_result =
   { orderbook_ok : bool
   ; signals_generated : int
   ; orders_placed : int
   ; errors : string list
+  }
+
+(** A pending execution slice from Almgren-Chriss scheduling. *)
+type pending_slice =
+  { instrument : instrument
+  ; side : side
+  ; price_cents : int
+  ; remaining : int list    (** Quantities for future cycles *)
+  ; reason : string
   }
 
 (** Trading loop functor — parameterized over any EXCHANGE. *)
@@ -38,6 +39,7 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
     ; mutable cycle_count : int
     ; mutable total_orders : int
     ; mutable running : bool
+    ; mutable pending_slices : pending_slice list
     }
 
   (** Create initial state from a connection. *)
@@ -46,10 +48,11 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
     ; cycle_count = 0
     ; total_orders = 0
     ; running = true
+    ; pending_slices = []
     }
 
   (** Execute a single signal by placing an order. *)
-  let execute_signal state (sig_ : signal) =
+  let execute_signal state (sig_ : Strategy_intf.signal) =
     let order =
       { id = ""
       ; instrument = sig_.instrument
@@ -69,80 +72,83 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
     | Error e ->
       return (Error e)
 
-  (** Run one poll cycle: fetch data → generate signals → execute.
-      The [strategy] function takes an orderbook and returns signals. *)
-  let run_cycle state ~instruments ~strategy =
+  (** Collect orderbooks for all instruments. Returns (orderbooks, errors). *)
+  let collect_orderbooks state ~instruments =
+    let obs = ref [] in
     let errors = ref [] in
-    let signals_total = ref 0 in
-    let orders_total = ref 0 in
-    let ob_ok = ref true in
     let%bind () =
       Deferred.List.iter ~how:`Sequential instruments ~f:(fun inst ->
         let%bind ob_result = E.get_orderbook state.conn inst in
-        match ob_result with
-        | Error e ->
-          ob_ok := false;
-          errors := e :: !errors;
-          return ()
-        | Ok ob ->
-          let signals = strategy ob in
-          signals_total := !signals_total + List.length signals;
-          Deferred.List.iter ~how:`Sequential signals ~f:(fun sig_ ->
-            let%bind exec_result = execute_signal state sig_ in
-            (match exec_result with
-             | Ok _filled ->
-               orders_total := !orders_total + 1
-             | Error e ->
-               errors := e :: !errors);
-            return ()))
+        (match ob_result with
+         | Ok ob -> obs := ob :: !obs
+         | Error e -> errors := e :: !errors);
+        return ())
     in
-    state.cycle_count <- state.cycle_count + 1;
-    return
-      { orderbook_ok = !ob_ok
-      ; signals_generated = !signals_total
-      ; orders_placed = !orders_total
-      ; errors = List.rev !errors
-      }
+    return (List.rev !obs, List.rev !errors)
 
-  (** Main trading loop.
-      Polls at [interval], calls [strategy] each cycle.
-      Runs until [state.running] is set to false. *)
-  let run state ~instruments ~strategy ~interval
-      ?(on_cycle = fun _result -> return ()) () =
-    Deferred.repeat_until_finished () (fun () ->
-      if not state.running
-      then return (`Finished ())
-      else (
-        let%bind result = run_cycle state ~instruments ~strategy in
-        let%bind () = on_cycle result in
-        let%bind () = after interval in
-        return (`Repeat ())))
+  (** Schedule a large order into slices using Almgren-Chriss. *)
+  let schedule_slices (exec_config : Almgren_chriss.config) (sig_ : Strategy_intf.signal)
+    : Strategy_intf.signal * pending_slice option
+    =
+    if sig_.quantity <= exec_config.slice_threshold then
+      (sig_, None)
+    else
+      let slices = Almgren_chriss.schedule exec_config ~total_quantity:sig_.quantity () in
+      match slices with
+      | [] -> (sig_, None)
+      | first :: rest ->
+        let first_signal =
+          { sig_ with
+            quantity = first.quantity
+          ; reason = sprintf "%s [slice 1/%d]" sig_.reason (List.length slices)
+          }
+        in
+        let pending =
+          if List.is_empty rest then None
+          else
+            Some { instrument = sig_.instrument
+                 ; side = sig_.side
+                 ; price_cents = sig_.price_cents
+                 ; remaining = List.map rest ~f:(fun s -> s.quantity)
+                 ; reason = sig_.reason
+                 }
+        in
+        (first_signal, pending)
 
-  (** Stop the trading loop gracefully. *)
-  let stop state =
-    state.running <- false
+  (** Pop next slice from pending queue for an instrument, or None. *)
+  let pop_pending_slice state ~instrument =
+    let found = ref None in
+    let updated =
+      List.filter_map state.pending_slices ~f:(fun ps ->
+        if Option.is_some !found then Some ps
+        else if [%compare.equal: instrument] ps.instrument instrument then (
+          match ps.remaining with
+          | [] ->
+            None  (* exhausted -- remove *)
+          | qty :: rest ->
+            found := Some (ps, qty);
+            if List.is_empty rest then None
+            else Some { ps with remaining = rest })
+        else Some ps)
+    in
+    state.pending_slices <- updated;
+    !found
 
-  (** Strategy-aware cycle: kill switch → fetch OBs → on_tick → risk check → execute → on_fill.
+  (** Run one strategy cycle with full risk pipeline.
 
-      Unlike [run_cycle] which takes a plain function, this integrates with the
-      delta hedge strategy's stateful on_tick/on_fill interface and performs
-      risk checks before each execution.
-
-      Optional [bridge] enables IPC position sync: reads halt sentinel,
-      writes positions after fills. *)
+      Flow: kill_switch -> VPIN -> collect OBs -> on_tick -> risk checks ->
+            position limits -> VPIN scale -> execute -> on_fill *)
   let run_strategy_cycle
     state
     ~instruments
+    ~(strategy : Strategy_intf.strategy)
     ~(kill_switch : Sibyl_risk.Kill_switch.t)
     ~(risk_limits : Sibyl_risk.Greeks_risk.limits)
-    ~(on_tick : orderbook -> Strategy_intf.signal list)
-    ~(on_fill : fill -> unit)
-    ~(portfolio_greeks : unit -> Sibyl_contract.Greeks.t)
     ?(bridge : Sibyl_ipc.Bridge.t option)
     ?(position_limits : Sibyl_risk.Position_limits.config option)
     ?(get_margin : (unit -> int) option)
     ?(vpin : Sibyl_risk.Vpin.t option)
-    ?(_execution_config : Almgren_chriss.config option)
+    ?(execution_config : Almgren_chriss.config option)
     ()
     =
     (* IPC: check halt sentinel from other system *)
@@ -157,6 +163,8 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
     (* Layer 1: kill switch *)
     match Sibyl_risk.Kill_switch.check kill_switch with
     | Error reason ->
+      (* Kill switch tripped -- clear pending slices *)
+      state.pending_slices <- [];
       return
         { orderbook_ok = true
         ; signals_generated = 0
@@ -173,132 +181,164 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
           else (false, result.scale)
       in
       if vpin_blocked then
+        (* VPIN toxic -- pause but DON'T clear pending slices *)
         return
           { orderbook_ok = true; signals_generated = 0
           ; orders_placed = 0
           ; errors = [ "VPIN: toxic order flow, blocking" ] }
       else
-      (* NOTE: execution_config is accepted here for future queue-based
-         order slicing (Almgren-Chriss). The actual slice queue processing
-         will be added in a follow-up. *)
-      let errors = ref [] in
-      let signals_total = ref 0 in
+      (* Collect all orderbooks *)
+      let%bind orderbooks, ob_errors = collect_orderbooks state ~instruments in
+      let ob_ok = List.is_empty ob_errors in
+      let errors = ref ob_errors in
       let orders_total = ref 0 in
-      let ob_ok = ref true in
+      (* Generate signals from strategy *)
+      let signals = strategy.on_tick orderbooks in
+      let signals_total = List.length signals in
+      (* Merge new signals with pending slices.
+         New signals for an instrument replace its pending slices. *)
+      let new_instruments =
+        List.map signals ~f:(fun s -> s.instrument)
+        |> List.dedup_and_sort ~compare:compare_instrument
+      in
+      state.pending_slices <- List.filter state.pending_slices ~f:(fun ps ->
+        not (List.exists new_instruments ~f:(fun inst ->
+          [%compare.equal: instrument] inst ps.instrument)));
+      (* Apply execution slicing to new signals *)
+      let to_execute =
+        List.concat_map signals ~f:(fun sig_ ->
+          match execution_config with
+          | None -> [ sig_ ]
+          | Some ec ->
+            let first, pending_opt = schedule_slices ec sig_ in
+            Option.iter pending_opt ~f:(fun ps ->
+              state.pending_slices <- ps :: state.pending_slices);
+            [ first ])
+      in
+      (* Also execute any pending slices from previous cycles,
+         but only for instruments that did NOT generate new signals *)
+      let pending_signals =
+        List.filter_map instruments ~f:(fun inst ->
+          if List.exists new_instruments ~f:(fun ni ->
+            [%compare.equal: instrument] ni inst)
+          then None  (* new signal already handles this instrument *)
+          else
+            match pop_pending_slice state ~instrument:inst with
+            | None -> None
+            | Some (ps, qty) ->
+              Some Strategy_intf.{ instrument = ps.instrument
+                                 ; side = ps.side
+                                 ; price_cents = ps.price_cents
+                                 ; quantity = qty
+                                 ; reason = sprintf "%s [slice cont.]" ps.reason
+                                 })
+      in
+      let all_signals = to_execute @ pending_signals in
+      (* Execute all signals through risk pipeline *)
       let%bind () =
-        Deferred.List.iter ~how:`Sequential instruments ~f:(fun inst ->
-          let%bind ob_result = E.get_orderbook state.conn inst in
-          match ob_result with
-          | Error e ->
-            ob_ok := false;
-            errors := e :: !errors;
-            return ()
-          | Ok ob ->
-            let signals = on_tick ob in
-            signals_total := !signals_total + List.length signals;
-            Deferred.List.iter ~how:`Sequential signals ~f:(fun (sig_ : Strategy_intf.signal) ->
-              (* Risk check: would this signal's execution violate Greeks limits? *)
-              let greeks = portfolio_greeks () in
-              let violations =
-                Sibyl_risk.Greeks_risk.check_greeks greeks risk_limits
+        Deferred.List.iter ~how:`Sequential all_signals ~f:(fun (sig_ : Strategy_intf.signal) ->
+          (* Risk check: would this signal's execution violate Greeks limits? *)
+          let greeks = strategy.portfolio_greeks () in
+          let violations =
+            Sibyl_risk.Greeks_risk.check_greeks greeks risk_limits
+          in
+          if not (List.is_empty violations)
+          then (
+            let msg =
+              sprintf "risk violation for %s: %s"
+                sig_.reason
+                (String.concat ~sep:", "
+                   (List.map violations ~f:(fun v ->
+                      Sexp.to_string_hum (Sibyl_risk.Greeks_risk.sexp_of_violation v))))
+            in
+            errors := msg :: !errors;
+            return ())
+          else
+            (* Position limits check (if configured) *)
+            let%bind pos_limit_result =
+              match position_limits with
+              | None -> return (Some sig_.quantity)
+              | Some plc ->
+                let%bind pos_res = E.get_positions state.conn in
+                let positions = match pos_res with Ok p -> p | Error _ -> [] in
+                let%bind bal_res = E.get_balance state.conn in
+                let equity = match bal_res with
+                  | Ok b -> b.total_equity_cents | Error _ -> 0 in
+                let avail_margin =
+                  match get_margin with
+                  | Some f -> f ()
+                  | None ->
+                    (match bal_res with
+                     | Ok b -> b.available_cents | Error _ -> 0)
+                in
+                let order : order =
+                  { id = ""; instrument = sig_.instrument; side = sig_.side
+                  ; price_cents = sig_.price_cents; quantity = sig_.quantity
+                  ; filled_quantity = 0; status = Pending
+                  ; created_at = Time_ns.now () }
+                in
+                let result =
+                  Sibyl_risk.Position_limits.check plc
+                    ~positions ~total_equity_cents:equity
+                    ~available_margin_cents:avail_margin ~order
+                in
+                if result.approved then return (Some result.allowed_quantity)
+                else (
+                  errors := (sprintf "position limit (%s): %s"
+                               result.layer result.reason) :: !errors;
+                  return None)
+            in
+            (match pos_limit_result with
+             | None -> return ()  (* blocked by position limits *)
+             | Some pos_qty ->
+              (* Apply VPIN scale to quantity *)
+              let exec_qty =
+                if Float.(vpin_scale < 1.0) then
+                  Int.max 1 (Float.to_int (Float.round_nearest
+                    (Float.of_int pos_qty *. vpin_scale)))
+                else pos_qty
               in
-              if not (List.is_empty violations)
-              then (
-                let msg =
-                  sprintf "risk violation for %s: %s"
-                    sig_.reason
-                    (String.concat ~sep:", "
-                       (List.map violations ~f:(fun v ->
-                          Sexp.to_string_hum (Sibyl_risk.Greeks_risk.sexp_of_violation v))))
-                in
-                errors := msg :: !errors;
-                return ())
-              else
-                (* Position limits check (if configured) *)
-                let%bind pos_limit_result =
-                  match position_limits with
-                  | None -> return (Some sig_.quantity)
-                  | Some plc ->
-                    let%bind pos_res = E.get_positions state.conn in
-                    let positions = match pos_res with Ok p -> p | Error _ -> [] in
-                    let%bind bal_res = E.get_balance state.conn in
-                    let equity = match bal_res with
-                      | Ok b -> b.total_equity_cents | Error _ -> 0 in
-                    let avail_margin =
-                      match get_margin with
-                      | Some f -> f ()
-                      | None ->
-                        (match bal_res with
-                         | Ok b -> b.available_cents | Error _ -> 0)
-                    in
-                    let order : order =
-                      { id = ""; instrument = sig_.instrument; side = sig_.side
-                      ; price_cents = sig_.price_cents; quantity = sig_.quantity
-                      ; filled_quantity = 0; status = Pending
-                      ; created_at = Time_ns.now () }
-                    in
-                    let result =
-                      Sibyl_risk.Position_limits.check plc
-                        ~positions ~total_equity_cents:equity
-                        ~available_margin_cents:avail_margin ~order
-                    in
-                    if result.approved then return (Some result.allowed_quantity)
-                    else (
-                      errors := (sprintf "position limit (%s): %s"
-                                   result.layer result.reason) :: !errors;
-                      return None)
-                in
-                (match pos_limit_result with
-                 | None -> return ()  (* blocked by position limits *)
-                 | Some pos_qty ->
-                (* Apply VPIN scale to quantity *)
-                let exec_qty =
-                  if Float.(vpin_scale < 1.0) then
-                    Int.max 1 (Float.to_int (Float.round_nearest
-                      (Float.of_int pos_qty *. vpin_scale)))
-                  else pos_qty
-                in
-                let%bind exec_result = execute_signal state
-                  { instrument = sig_.instrument
-                  ; side = sig_.side
-                  ; price_cents = sig_.price_cents
-                  ; quantity = exec_qty
-                  ; reason = sig_.reason
-                  }
-                in
-                (match exec_result with
-                 | Ok filled ->
-                   orders_total := !orders_total + 1;
-                   Sibyl_risk.Kill_switch.record_success kill_switch;
-                   let fill : fill =
-                     { order_id = filled.id
-                     ; instrument = filled.instrument
-                     ; side = filled.side
-                     ; price_cents = filled.price_cents
-                     ; quantity = filled.filled_quantity
-                     ; timestamp = Time_ns.now ()
-                     ; fee_cents = 0
-                     }
-                   in
-                   on_fill fill;
-                   (* Feed fills into VPIN estimator for toxicity tracking *)
-                   (match vpin with
-                    | Some v ->
-                      Sibyl_risk.Vpin.update v
-                        ~price_cents:fill.price_cents
-                        ~volume:fill.quantity
-                        ~side:(Some fill.side)
-                    | None -> ());
-                   return ()
-                 | Error e ->
-                   ignore (Sibyl_risk.Kill_switch.record_error kill_switch : Sibyl_risk.Kill_switch.event option);
-                   errors := e :: !errors;
-                   return ()))))
+              let%bind exec_result = execute_signal state
+                { instrument = sig_.instrument
+                ; side = sig_.side
+                ; price_cents = sig_.price_cents
+                ; quantity = exec_qty
+                ; reason = sig_.reason
+                }
+              in
+              (match exec_result with
+               | Ok filled ->
+                 orders_total := !orders_total + 1;
+                 Sibyl_risk.Kill_switch.record_success kill_switch;
+                 let fill : fill =
+                   { order_id = filled.id
+                   ; instrument = filled.instrument
+                   ; side = filled.side
+                   ; price_cents = filled.price_cents
+                   ; quantity = filled.filled_quantity
+                   ; timestamp = Time_ns.now ()
+                   ; fee_cents = 0
+                   }
+                 in
+                 strategy.on_fill fill;
+                 (* Feed fills into VPIN estimator for toxicity tracking *)
+                 (match vpin with
+                  | Some v ->
+                    Sibyl_risk.Vpin.update v
+                      ~price_cents:fill.price_cents
+                      ~volume:fill.quantity
+                      ~side:(Some fill.side)
+                  | None -> ());
+                 return ()
+               | Error e ->
+                 ignore (Sibyl_risk.Kill_switch.record_error kill_switch : Sibyl_risk.Kill_switch.event option);
+                 errors := e :: !errors;
+                 return ())))
       in
       state.cycle_count <- state.cycle_count + 1;
       return
-        { orderbook_ok = !ob_ok
-        ; signals_generated = !signals_total
+        { orderbook_ok = ob_ok
+        ; signals_generated = signals_total
         ; orders_placed = !orders_total
         ; errors = List.rev !errors
         }
@@ -309,11 +349,9 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
   let run_with_strategy
     state
     ~instruments
+    ~(strategy : Strategy_intf.strategy)
     ~(kill_switch : Sibyl_risk.Kill_switch.t)
     ~(risk_limits : Sibyl_risk.Greeks_risk.limits)
-    ~(on_tick : orderbook -> Strategy_intf.signal list)
-    ~(on_fill : fill -> unit)
-    ~(portfolio_greeks : unit -> Sibyl_contract.Greeks.t)
     ~interval
     ?(on_cycle = fun _result -> return ())
     ?(on_checkpoint = fun () -> return ())
@@ -321,7 +359,7 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
     ?(position_limits : Sibyl_risk.Position_limits.config option)
     ?(get_margin : (unit -> int) option)
     ?(vpin : Sibyl_risk.Vpin.t option)
-    ?(_execution_config : Almgren_chriss.config option)
+    ?(execution_config : Almgren_chriss.config option)
     ()
     =
     Deferred.repeat_until_finished () (fun () ->
@@ -329,9 +367,8 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
       then return (`Finished ())
       else (
         let%bind result =
-          run_strategy_cycle state ~instruments ~kill_switch ~risk_limits
-            ~on_tick ~on_fill ~portfolio_greeks ?bridge ?position_limits ?get_margin
-            ?vpin ()
+          run_strategy_cycle state ~instruments ~strategy ~kill_switch ~risk_limits
+            ?bridge ?position_limits ?get_margin ?vpin ?execution_config ()
         in
         let%bind () = on_cycle result in
         let%bind () = on_checkpoint () in
@@ -341,4 +378,58 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
          | None -> ());
         let%bind () = after interval in
         return (`Repeat ())))
+
+  (** Run one poll cycle: fetch data -> generate signals -> execute.
+      Simple version without risk checks (kept for backward compat). *)
+  let run_cycle state ~instruments ~(strategy : Strategy_intf.strategy) =
+    let errors = ref [] in
+    let orders_total = ref 0 in
+    let%bind orderbooks, ob_errors = collect_orderbooks state ~instruments in
+    errors := ob_errors;
+    let ob_ok = List.is_empty ob_errors in
+    let signals = strategy.on_tick orderbooks in
+    let signals_total = List.length signals in
+    let%bind () =
+      Deferred.List.iter ~how:`Sequential signals ~f:(fun sig_ ->
+        let%bind exec_result = execute_signal state sig_ in
+        (match exec_result with
+         | Ok _filled ->
+           orders_total := !orders_total + 1
+         | Error e ->
+           errors := e :: !errors);
+        return ())
+    in
+    state.cycle_count <- state.cycle_count + 1;
+    return
+      { orderbook_ok = ob_ok
+      ; signals_generated = signals_total
+      ; orders_placed = !orders_total
+      ; errors = List.rev !errors
+      }
+
+  (** Main trading loop.
+      Polls at [interval], calls strategy each cycle.
+      Runs until [state.running] is set to false. *)
+  let run state ~instruments ~(strategy : Strategy_intf.strategy) ~interval
+      ?(on_cycle = fun _result -> return ()) () =
+    Deferred.repeat_until_finished () (fun () ->
+      if not state.running
+      then return (`Finished ())
+      else (
+        let%bind result = run_cycle state ~instruments ~strategy in
+        let%bind () = on_cycle result in
+        let%bind () = after interval in
+        return (`Repeat ())))
+
+  (** Stop the trading loop gracefully. *)
+  let stop state =
+    state.running <- false
+
+  (** Get pending slice count (for monitoring/testing). *)
+  let pending_slice_count state =
+    List.length state.pending_slices
+
+  (** Clear all pending slices (for emergency stop). *)
+  let clear_pending_slices state =
+    state.pending_slices <- []
 end
