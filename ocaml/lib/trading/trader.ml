@@ -175,6 +175,9 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
     ?(slippage : Slippage.t option)
     ?(order_tracker : Order_tracker.t option)
     ?(margin_cache : Margin_cache.t option)
+    ?(liquidity_config : Sibyl_risk.Liquidity_gate.config option)
+    ?(data_quality_gate : Sibyl_risk.Data_quality_gate.t option)
+    ?(cvar_gate : Sibyl_risk.Cvar_gate.t option)
     ()
     =
     (* Propagator is threaded through for future impact-aware slicing *)
@@ -238,6 +241,22 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
       let ob_ok = List.is_empty ob_errors in
       let errors = ref ob_errors in
       let orders_total = ref 0 in
+      (* Layer 3: Liquidity gate — check all orderbooks *)
+      let liq_scale = match liquidity_config with
+        | None -> 1.0
+        | Some lc ->
+          List.fold orderbooks ~init:1.0 ~f:(fun acc ob ->
+            let r = Sibyl_risk.Liquidity_gate.check lc ob in
+            if not r.approved then begin
+              errors := (sprintf "liquidity: %s for %s"
+                r.reason (instrument_to_string ob.instrument)) :: !errors;
+              0.0  (* any blocked instrument blocks all *)
+            end else Float.min acc r.scale)
+      in
+      if Float.(liq_scale <= 0.0) then
+        return { orderbook_ok = ob_ok; signals_generated = 0
+               ; orders_placed = 0; errors = List.rev !errors }
+      else
       (* Generate signals from strategy *)
       let signals = strategy.on_tick orderbooks in
       let signals_total = List.length signals in
@@ -355,6 +374,41 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
                     (Float.of_int pos_qty *. vpin_scale)))
                 else pos_qty
               in
+              (* Layer 4: Data quality gate *)
+              let dq_scale = match data_quality_gate with
+                | None -> 1.0
+                | Some dq ->
+                  let ob = List.find orderbooks ~f:(fun ob ->
+                    [%compare.equal: instrument] ob.instrument sig_.instrument)
+                  in
+                  (match ob with
+                  | None -> 1.0
+                  | Some ob ->
+                    let r = Sibyl_risk.Data_quality_gate.check dq ~orderbook:ob
+                      ~signal_age_s:0.0 ~confidence:1.0 in
+                    if not r.approved then begin
+                      errors := (sprintf "data_quality: %s" r.reason) :: !errors;
+                      0.0
+                    end else r.scale)
+              in
+              (* Layer 5: CVaR gate *)
+              let cvar_scale = match cvar_gate with
+                | None -> 1.0
+                | Some cg ->
+                  let r = Sibyl_risk.Cvar_gate.check cg in
+                  if not r.approved then begin
+                    errors := (sprintf "cvar: %s" r.reason) :: !errors;
+                    0.0
+                  end else r.scale
+              in
+              if Float.(dq_scale <= 0.0) || Float.(cvar_scale <= 0.0) then
+                return ()
+              else
+              let final_qty =
+                Float.to_int (Float.round_nearest
+                  (Float.of_int exec_qty *. liq_scale *. dq_scale *. cvar_scale))
+                |> Int.max 1
+              in
               (* Record order in feed metrics *)
               (match feed_metrics with
                | Some fm ->
@@ -365,7 +419,7 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
                 { instrument = sig_.instrument
                 ; side = sig_.side
                 ; price_cents = sig_.price_cents
-                ; quantity = exec_qty
+                ; quantity = final_qty
                 ; reason = sig_.reason
                 }
               in
@@ -462,6 +516,9 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
     ?(slippage : Slippage.t option)
     ?(order_tracker : Order_tracker.t option)
     ?(margin_cache : Margin_cache.t option)
+    ?(liquidity_config : Sibyl_risk.Liquidity_gate.config option)
+    ?(data_quality_gate : Sibyl_risk.Data_quality_gate.t option)
+    ?(cvar_gate : Sibyl_risk.Cvar_gate.t option)
     ()
     =
     Deferred.repeat_until_finished () (fun () ->
@@ -472,7 +529,8 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
           run_strategy_cycle state ~instruments ~strategy ~kill_switch ~risk_limits
             ?bridge ?position_limits ?get_margin ?vpin ?execution_config
             ?kyle_lambda ?propagator ?feed_metrics ?exec_algorithm ?slippage
-            ?order_tracker ?margin_cache ()
+            ?order_tracker ?margin_cache ?liquidity_config ?data_quality_gate
+            ?cvar_gate ()
         in
         let%bind () = on_cycle result in
         let%bind () = on_checkpoint () in

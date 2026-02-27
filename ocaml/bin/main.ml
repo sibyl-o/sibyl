@@ -606,6 +606,26 @@ let paper_command =
                ~initial_balance
                ~ttl_s:config.margin_cache_ttl_s ()
            in
+           (* Risk gates (optional — from config) *)
+           let liquidity_config = Option.map config.liquidity ~f:(fun lc ->
+             Sibyl_risk.Liquidity_gate.{ max_spread_pct = lc.max_spread_pct
+             ; min_depth_contracts = lc.min_depth_contracts
+             ; scale_threshold_pct = lc.scale_threshold_pct
+             ; min_scale = lc.min_scale; enforce = lc.enforce }) in
+           let data_quality_gate = Option.map config.data_quality ~f:(fun dq ->
+             Sibyl_risk.Data_quality_gate.create
+               { max_signal_age_s = dq.max_signal_age_s
+               ; max_orderbook_age_s = dq.max_orderbook_age_s
+               ; max_price_change_pct = dq.max_price_change_pct
+               ; enforce = dq.enforce }) in
+           let cvar_gate = Option.map config.cvar ~f:(fun cv ->
+             Sibyl_risk.Cvar_gate.create
+               { confidence = cv.confidence; threshold_quantile = cv.threshold_quantile
+               ; min_observations = cv.min_observations
+               ; elevated_cvar_cents = cv.elevated_cvar_cents
+               ; extreme_cvar_cents = cv.extreme_cvar_cents
+               ; window_days = cv.window_days; refit_interval = cv.refit_interval
+               ; equity_cents = cv.equity_cents }) in
            (* Create trader *)
            let module PaperTrader = Sibyl_trading.Trader.Make(Sibyl_exchange.Paper) in
            let trader_state = PaperTrader.create_state paper_conn in
@@ -691,7 +711,8 @@ let paper_command =
                ~interval ~on_cycle ~on_checkpoint ~bridge
                ~position_limits ?vpin ?execution_config
                ?kyle_lambda ?propagator ?feed_metrics ?exec_algorithm
-               ~slippage ~order_tracker ~margin_cache ()
+               ~slippage ~order_tracker ~margin_cache
+               ?liquidity_config ?data_quality_gate ?cvar_gate ()
            in
            (* Flatten positions on shutdown if configured *)
            let%bind () =
