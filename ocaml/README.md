@@ -24,14 +24,15 @@ Python Sibyl (ML + domains)          OCaml Sibyl-DX (pricing + hedging)
 |---------|---------|-----|
 | `contract` | Instrument types, Greeks, orderbook, order/fill/position records | 293 |
 | `pricing` | Black-Scholes, implied vol, normal CDF, vol surface (SVI + Nelder-Mead fitter) | 405 |
-| `exchange` | EXCHANGE functor interface, Deribit (REST+WS+auth+state machine), Paper, CME/IBKR stubs | 1,219 |
+| `exchange` | EXCHANGE functor interface, Deribit (REST+WS+auth+state machine), Paper, Backtest, CME/IBKR stubs | 1,470 |
 | `trading` | Async trader loop (functor), strategy dispatch, delta hedge, vol arb, market maker (A-S), A-C/TWAP/VWAP slicing, Kyle's Lambda, propagator, feed metrics, order tracker, slippage metrics, margin cache, position flattening, portfolio, checkpoint, logging | 2,800 |
 | `risk` | Kill switch (auto-triggers + checkpoint), Greeks limits + validator, position limits (4-layer), VPIN estimator, PIN model (Lee-Ready), margin | 1,140 |
 | `config` | TOML parser, config schema (exchange, risk, strategy, VPIN, execution, impact models, market maker, PIN) | 803 |
 | `ipc` | File-based bridge (atomic JSON: positions, signals, halt, heartbeat) | 200 |
-| **Total lib** | | **6,900** |
-| `bin/main.ml` | CLI: `paper` (live trading), `status` (checkpoint viewer) | 560 |
-| **Tests** | 34 test files, 460 tests (Alcotest) | 7,400 |
+| `backtesting` | Backtest exchange, data loader (JSON + synthetic), result metrics, engine orchestrator | 630 |
+| **Total lib** | | **7,700** |
+| `bin/main.ml` | CLI: `paper` (live trading), `status` (checkpoint viewer), `backtest` (historical sim) | 720 |
+| **Tests** | 37 test files, 520 tests (Alcotest) | 8,900 |
 
 ## Python Parity Tracker
 
@@ -74,6 +75,10 @@ What has been ported from Python Sibyl, what hasn't, and what's OCaml-native.
 | `trading/order_tracker.ml` | Order lifecycle tracking (submit/fill/cancel/stale, snapshot/restore) |
 | `trading/slippage.ml` | Execution slippage metrics (rolling window, per-side BPS tracking) |
 | `trading/margin_cache.ml` | TTL-based balance caching (avoids per-signal exchange roundtrips) |
+| `exchange/backtest.ml` | Timeline-backed backtest exchange (EXCHANGE implementation) |
+| `backtesting/data_loader.ml` | JSON + synthetic GBM timeline generation |
+| `backtesting/result.ml` | PnL, Sharpe, drawdown, trade statistics |
+| `backtesting/engine.ml` | Backtest orchestrator (Trader functor + timeline loop) |
 
 ### Not Ported (Python-only, by design)
 
@@ -108,11 +113,14 @@ opam install . --deps-only --with-test
 eval $(opam env)
 dune build
 
-# Test (460 tests)
+# Test (520 tests)
 dune test
 
 # Run paper trading
 dune exec bin/main.exe -- paper --config configs/paper_delta_hedge.toml
+
+# Run backtest with synthetic data
+dune exec bin/main.exe -- backtest -config configs/backtest_delta_hedge.toml
 
 # View checkpoint
 dune exec bin/main.exe -- status --checkpoint /tmp/sibyl-dx-checkpoint.json
@@ -132,6 +140,7 @@ dune exec bin/main.exe -- status --checkpoint /tmp/sibyl-dx-checkpoint.json
 | 7 | `c0b2022` | Execution alpha: TWAP/VWAP schedulers, Kyle's Lambda, Bouchaud propagator, WS state machine, feed metrics (325 tests) |
 | 8 | `<commit>` | Market Making: A-S optimal quoting, PIN guard, adverse selection (395 tests) |
 | 9 | `<commit>` | Production hardening: order tracker, slippage metrics, Greeks validation, margin cache, position flattening (460 tests) |
+| 10 | `<commit>` | Backtesting: timeline exchange, data loader, result metrics, engine orchestrator, CLI (520 tests) |
 
 ## Dependencies
 
@@ -155,16 +164,18 @@ ocaml/
 ├── configs/
 │   ├── paper_delta_hedge.toml     # Delta hedge paper config
 │   ├── paper_vol_arb.toml        # Vol arb paper config
-│   └── paper_market_maker.toml   # Market maker paper config
+│   ├── paper_market_maker.toml   # Market maker paper config
+│   └── backtest_delta_hedge.toml  # Backtest config (synthetic data)
 ├── lib/
 │   ├── contract/                  # Instrument types, Greeks
 │   ├── pricing/                   # Black-Scholes, vol surface
-│   ├── exchange/                  # EXCHANGE interface, Deribit, Paper
+│   ├── exchange/                  # EXCHANGE interface, Deribit, Paper, Backtest
 │   ├── trading/                   # Trader loop, strategy dispatch, delta hedge, vol arb, market maker, A-C/TWAP/VWAP slicing, impact models, feed metrics
 │   ├── risk/                      # Kill switch, position limits, VPIN, PIN model, Greeks risk
 │   ├── config/                    # TOML loader, schema
-│   └── ipc/                       # Cross-system bridge
-├── test/                          # 32 unit test suites
+│   ├── ipc/                       # Cross-system bridge
+│   └── backtesting/               # Backtest engine, data loader, result metrics
+├── test/                          # 35 unit test suites
 │   └── integration/               # 2 integration test suites
 ├── dune-project
 └── sibyl_dx.opam

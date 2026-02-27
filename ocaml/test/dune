@@ -31,7 +31,10 @@
   test_ws_resilience
   test_execution_quality
   test_order_tracker
-  test_margin_cache)
+  test_margin_cache
+  test_backtest_exchange
+  test_backtest_engine
+  test_backtest_cli)
  (libraries
   alcotest
   core
@@ -46,6 +49,7 @@
   sibyl_risk
   sibyl_trading
   sibyl_config
-  sibyl_ipc)
+  sibyl_ipc
+  sibyl_backtesting)
  (preprocess
   (pps ppx_jane ppx_yojson_conv)))

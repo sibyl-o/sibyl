@@ -141,6 +141,10 @@ type t =
   ; stale_order_threshold_s : float  (** Order staleness threshold (default 30.0) *)
   ; margin_cache_ttl_s : float       (** Margin cache TTL seconds (default 5.0) *)
   ; flatten_on_shutdown : bool       (** Flatten all positions on shutdown (default true) *)
+  ; backtest_data_path : string option     (** None = synthetic data *)
+  ; backtest_snapshots : int option        (** Number of synthetic snapshots, default 1000 *)
+  ; backtest_start_price : int option      (** Start price in cents, default 5000000 = $50,000 *)
+  ; backtest_output_path : string option   (** Path to write JSON results, None = stdout only *)
   }
 [@@deriving sexp]
 
@@ -245,4 +249,8 @@ let default =
   ; stale_order_threshold_s = 30.0
   ; margin_cache_ttl_s = 5.0
   ; flatten_on_shutdown = true
+  ; backtest_data_path = None
+  ; backtest_snapshots = None
+  ; backtest_start_price = None
+  ; backtest_output_path = None
   }

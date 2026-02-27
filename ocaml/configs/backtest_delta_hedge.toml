@@ -1,0 +1,30 @@
+[exchange]
+exchange = "deribit"
+paper_mode = true
+
+[risk]
+max_abs_delta = 100.0
+max_abs_gamma = 50.0
+max_abs_vega = 10000.0
+max_concentration = 0.30
+initial_balance_cents = 1000000
+max_daily_loss_pct = 0.10
+max_drawdown_pct = 0.20
+max_consecutive_errors = 10
+
+[strategy]
+name = "delta_hedge"
+
+[delta_hedge]
+hedge_tolerance = 0.5
+hedge_instrument = "BTC-PERPETUAL"
+rebalance_interval_s = 10.0
+max_hedge_lots = 10
+
+[general]
+instruments = "BTC-PERPETUAL"
+checkpoint_path = "/tmp/sibyl-dx-bt-checkpoint.json"
+log_level = "info"
+rate = 0.05
+backtest_snapshots = 5000
+backtest_start_price = 5000000

@@ -1,0 +1,6 @@
+(library
+ (name sibyl_backtesting)
+ (public_name sibyl_dx.backtesting)
+ (libraries core core_unix async yojson ppx_yojson_conv_lib sibyl_contract sibyl_exchange sibyl_trading sibyl_risk sibyl_config)
+ (preprocess
+  (pps ppx_jane ppx_yojson_conv)))

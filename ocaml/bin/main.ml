@@ -178,6 +178,159 @@ let status_command =
           | None -> ());
          printf "\n")
 
+(* ── Backtest subcommand ────────────────────── *)
+
+let backtest_command =
+  Command.basic
+    ~summary:"Run backtest with synthetic or historical data"
+    (let%map_open.Command config_path =
+       flag "-config"
+         (optional_with_default "configs/backtest_delta_hedge.toml" string)
+         ~doc:"PATH TOML config file (default: configs/backtest_delta_hedge.toml)"
+     in
+     fun () ->
+       let config = Sibyl_config.Config.load config_path in
+       (* Parse instruments *)
+       let instruments =
+         List.filter_map config.instruments ~f:(fun name ->
+           match Sibyl_exchange.Deribit.parse_instrument_name name with
+           | Some inst -> Some inst
+           | None ->
+             eprintf "  Warning: could not parse instrument '%s'\n" name;
+             None)
+       in
+       if List.is_empty instruments then
+         eprintf "Error: No valid instruments configured\n"
+       else begin
+         let instrument = List.hd_exn instruments in
+         (* Load or generate timeline *)
+         let timeline =
+           match config.backtest_data_path with
+           | Some path ->
+             (match Sibyl_backtesting.Data_loader.load_json path with
+              | Ok tl -> tl
+              | Error e -> failwith (sprintf "Failed to load backtest data: %s" e))
+           | None ->
+             let n = Option.value config.backtest_snapshots ~default:1000 in
+             let start_price = Option.value config.backtest_start_price ~default:5000000 in
+             Sibyl_backtesting.Data_loader.synthetic_timeline
+               ~instrument ~n_snapshots:n
+               ~start_price_cents:start_price
+               ~vol_per_step:0.001
+               ~spread_cents:100
+         in
+         printf "\n";
+         printf "  Sibyl-DX Backtest\n";
+         printf "  Strategy    : %s\n" config.strategy.name;
+         printf "  Instruments : %s\n"
+           (String.concat ~sep:", " (List.map instruments ~f:instrument_to_string));
+         printf "  Timeline    : %d snapshots%s\n"
+           (Array.length timeline)
+           (match config.backtest_data_path with
+            | Some p -> sprintf " (from %s)" p
+            | None -> " (synthetic)");
+         printf "\n";
+         (* Build strategy factory — same dispatch logic as paper_command *)
+         let parse_instrument_or_default name =
+           match Sibyl_exchange.Deribit.parse_instrument_name name with
+           | Some inst -> inst
+           | None ->
+             Future { underlying = "BTC"; expiry = Perpetual
+                    ; multiplier = 1; tick_size_cents = 1; exchange = Deribit }
+         in
+         let strategy_factory () =
+           match config.strategy.name with
+           | "vol_arb" ->
+             let va_config =
+               Option.value config.strategy.vol_arb
+                 ~default:Sibyl_config.Schema.default_vol_arb
+             in
+             let va_strat_config : Sibyl_trading.Vol_arb.config =
+               { entry_z = va_config.entry_z
+               ; exit_z = va_config.exit_z
+               ; max_lots = va_config.max_lots
+               ; refit_ticks = va_config.refit_ticks
+               ; instrument = parse_instrument_or_default va_config.hedge_instrument
+               ; rate = config.rate
+               }
+             in
+             Sibyl_trading.Vol_arb.create_strategy
+               ~config:va_strat_config ~spot_price:0.0
+           | "market_maker" ->
+             let mm_schema =
+               Option.value config.strategy.market_maker
+                 ~default:Sibyl_config.Schema.default_market_maker
+             in
+             let mm_config : Sibyl_trading.Market_maker.config =
+               { gamma = mm_schema.gamma; sigma = mm_schema.sigma
+               ; k = mm_schema.k; horizon_s = mm_schema.horizon_s
+               ; max_position = mm_schema.max_position
+               ; min_spread_cents = mm_schema.min_spread_cents
+               ; skew_factor = mm_schema.skew_factor
+               ; instrument = parse_instrument_or_default mm_schema.mm_instrument
+               ; refresh_threshold_pct = mm_schema.refresh_threshold_pct
+               ; adverse_threshold_bps = mm_schema.adverse_threshold_bps
+               ; adverse_eval_delay_s = mm_schema.adverse_eval_delay_s
+               ; adverse_spread_mult = mm_schema.adverse_spread_mult
+               }
+             in
+             Sibyl_trading.Market_maker.create_strategy ~config:mm_config ()
+           | _ ->
+             let dh_config =
+               Option.value config.strategy.delta_hedge
+                 ~default:Sibyl_config.Schema.default_delta_hedge
+             in
+             let dh_strat_config : Sibyl_trading.Delta_hedge.config =
+               { tolerance = dh_config.hedge_tolerance
+               ; hedge_instrument = parse_instrument_or_default dh_config.hedge_instrument
+               ; max_hedge_lots = dh_config.max_hedge_lots
+               ; rate = config.rate
+               ; vol_override = None
+               }
+             in
+             Sibyl_trading.Delta_hedge.create_strategy
+               ~config:dh_strat_config ~positions:[] ~spot_price:0.0
+         in
+         let risk_limits : Sibyl_risk.Greeks_risk.limits =
+           { max_abs_delta = config.risk.max_abs_delta
+           ; max_abs_gamma = config.risk.max_abs_gamma
+           ; max_abs_vega = config.risk.max_abs_vega
+           ; max_concentration = config.risk.max_concentration
+           }
+         in
+         let ks_config : Sibyl_risk.Kill_switch.config =
+           { max_daily_loss_pct = config.risk.max_daily_loss_pct
+           ; max_drawdown_pct = config.risk.max_drawdown_pct
+           ; max_consecutive_errors = config.risk.max_consecutive_errors
+           }
+         in
+         let engine_config : Sibyl_backtesting.Engine.config =
+           { timeline
+           ; instruments
+           ; strategy_factory
+           ; initial_equity_cents = config.risk.initial_balance_cents
+           ; risk_limits
+           ; kill_switch_config = ks_config
+           ; position_limits = Some
+               { max_position_pct = config.risk.max_position_pct
+               ; max_exposure_pct = config.risk.max_exposure_pct
+               ; max_underlying_pct = config.risk.max_underlying_pct
+               ; min_margin_reserve_pct = config.risk.min_margin_reserve_pct
+               }
+           ; rate = config.rate
+           }
+         in
+         let result = Sibyl_backtesting.Engine.run engine_config in
+         printf "  %s\n\n" (Sibyl_backtesting.Result.summary_string result);
+         (* Write JSON output if configured *)
+         match config.backtest_output_path with
+         | Some path ->
+           let json = Sibyl_backtesting.Result.to_json result in
+           Out_channel.write_all path ~data:(Yojson.Safe.pretty_to_string json ^ "\n");
+           printf "  Full results written to %s\n\n" path
+         | None -> ()
+       end)
+
 (* ── Paper subcommand (async — delta hedge with live data) ── *)
 
 let paper_command =
@@ -564,6 +717,7 @@ let command =
     ; "risk", risk_command
     ; "paper", paper_command
     ; "status", status_command
+    ; "backtest", backtest_command
     ]
 
 let () = Command_unix.run ~version:"0.3.0" command

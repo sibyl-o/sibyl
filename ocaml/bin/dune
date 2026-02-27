@@ -13,6 +13,7 @@
   sibyl_risk
   sibyl_trading
   sibyl_ipc
-  sibyl_config)
+  sibyl_config
+  sibyl_backtesting)
  (preprocess
   (pps ppx_jane ppx_yojson_conv)))

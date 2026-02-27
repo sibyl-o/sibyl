@@ -532,6 +532,26 @@ let load (path : string) : Schema.t =
     | Some "true" -> true
     | _ -> default.flatten_on_shutdown
   in
+  let backtest_data_path =
+    match find ~section:"general" ~key:"backtest_data_path" with
+    | Some p -> Some p
+    | None -> default.backtest_data_path
+  in
+  let backtest_snapshots =
+    match find ~section:"general" ~key:"backtest_snapshots" with
+    | Some s -> (try Some (Int.of_string s) with _ -> default.backtest_snapshots)
+    | None -> default.backtest_snapshots
+  in
+  let backtest_start_price =
+    match find ~section:"general" ~key:"backtest_start_price" with
+    | Some s -> (try Some (Int.of_string s) with _ -> default.backtest_start_price)
+    | None -> default.backtest_start_price
+  in
+  let backtest_output_path =
+    match find ~section:"general" ~key:"backtest_output_path" with
+    | Some p -> Some p
+    | None -> default.backtest_output_path
+  in
   { exchange =
       { exchange = default.exchange.exchange
       ; paper_mode
@@ -575,6 +595,10 @@ let load (path : string) : Schema.t =
   ; stale_order_threshold_s
   ; margin_cache_ttl_s
   ; flatten_on_shutdown
+  ; backtest_data_path
+  ; backtest_snapshots
+  ; backtest_start_price
+  ; backtest_output_path
   }
 
 let default = Schema.default
