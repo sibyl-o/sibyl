@@ -12,11 +12,14 @@ Usage:
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sibyl.domains.base import ContractMetadata, DomainPlugin, PredictionModel
 from sibyl.domains.weather.model import WeatherPredictionModel
 from sibyl.domains.weather.parser import WeatherContractParser
+
+if TYPE_CHECKING:
+    from sibyl.domains.weather.data.forecast_service import WeatherForecastService
 
 
 class WeatherDomainPlugin(DomainPlugin):
@@ -25,17 +28,20 @@ class WeatherDomainPlugin(DomainPlugin):
     Args:
         model_dir: Path to directory containing bias correction artifacts.
         config: Optional configuration dict.
+        forecast_service: Optional forecast cache for production trading.
     """
 
     def __init__(
         self,
         model_dir: str = "",
         config: dict[str, Any] | None = None,
+        forecast_service: WeatherForecastService | None = None,
     ) -> None:
         self._model_dir = model_dir
         self._config = config or {}
         self._parser = WeatherContractParser()
         self._model: WeatherPredictionModel | None = None
+        self._forecast_service = forecast_service
 
     @property
     def name(self) -> str:
@@ -52,11 +58,24 @@ class WeatherDomainPlugin(DomainPlugin):
     def get_prediction_context(self, metadata: ContractMetadata) -> dict[str, Any]:
         """Return weather-specific context for predict_full().
 
-        The live trader or paper trader should populate this with
-        forecast data from the OpenMeteoFetcher before each prediction.
+        Looks up the forecast from WeatherForecastService if available,
+        falling back to static config values for backward compatibility.
         """
         ctx: dict[str, Any] = {}
-        # Propagate any pre-fetched forecast data from config
+
+        # Try forecast service first (production path)
+        if self._forecast_service is not None:
+            city = metadata.extra.get("city", "")
+            target_date = metadata.extra.get("target_date", "")
+            if city and target_date:
+                forecast = self._forecast_service.get_forecast(city, target_date)
+                if forecast is not None:
+                    ctx["forecast_high_f"] = forecast.forecast_high_f
+                    ctx["forecast_low_f"] = forecast.forecast_low_f
+                    ctx["forecast_date"] = forecast.forecast_date
+                    return ctx
+
+        # Fallback: static config values (tests, manual usage)
         if "forecast_high_f" in self._config:
             ctx["forecast_high_f"] = self._config["forecast_high_f"]
         if "forecast_low_f" in self._config:

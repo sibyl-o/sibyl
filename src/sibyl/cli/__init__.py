@@ -1093,8 +1093,12 @@ def train(
         )
         return
 
+    if domain == "weather":
+        _train_weather(output=output)
+        return
+
     if domain != "nfl":
-        console.print(f"[red]Unknown domain: {domain}. Valid: nfl, crypto, mlb, nhl[/]")
+        console.print(f"[red]Unknown domain: {domain}. Valid: nfl, crypto, mlb, nhl, weather[/]")
         raise typer.Exit(1)
 
     season_list = [int(s.strip()) for s in seasons.split(",")]
@@ -1525,6 +1529,45 @@ def _train_nhl(
 
     # Auto-register in model registry
     _auto_register_model(output_dir, "nhl", metrics)
+
+
+def _train_weather(
+    output: str | None = None,
+    n_days: int = 90,
+) -> None:
+    """Train weather bias corrections from historical data."""
+    import asyncio
+
+    from sibyl.domains.weather.bias_trainer import train_bias
+
+    output_dir = output or "models/weather_v1"
+
+    console.print("[bold green]Sibyl Train[/] -- Weather domain (bias correction)")
+    console.print(f"  Lookback:   [cyan]{n_days} days[/]")
+    console.print(f"  Output:     [cyan]{output_dir}[/]")
+    console.print()
+
+    try:
+        result = asyncio.run(train_bias(
+            n_days=n_days, output_dir=output_dir,
+        ))
+    except Exception as e:
+        console.print(f"[red]Bias training failed: {e}[/]")
+        raise typer.Exit(1) from e
+
+    console.print()
+    table = Table(title="Weather Bias Training Results")
+    table.add_column("Metric", style="cyan")
+    table.add_column("Value", justify="right")
+
+    for key, value in result.items():
+        if isinstance(value, float):
+            table.add_row(key, f"{value:.4f}")
+        else:
+            table.add_row(key, str(value))
+
+    console.print(table)
+    console.print(f"\n[green]Bias corrections saved to {result['output_path']}[/]")
 
 
 @app.command()
@@ -2097,8 +2140,19 @@ def markets(
                         " | sibyl markets event --event KXSB-25[/]",
                     )
                     raise typer.Exit(1)
+            elif domain == "weather":
+                from sibyl.domains.weather.market_scanner import WeatherMarketScanner
+
+                wx_scanner = WeatherMarketScanner(client)
+                if action == "scan":
+                    console.print("[bold green]Scanning Kalshi[/] for weather markets...")
+                    wx_summary = await wx_scanner.scan(status=None if show_all else "open")
+                    _display_weather_scan(wx_summary, output)
+                else:
+                    console.print("[red]Usage: sibyl markets scan --domain weather[/]")
+                    raise typer.Exit(1)
             else:
-                console.print(f"[red]Unknown domain: {domain}. Valid: nfl, crypto[/]")
+                console.print(f"[red]Unknown domain: {domain}. Valid: nfl, crypto, weather[/]")
                 raise typer.Exit(1)
         finally:
             await client.close()
@@ -2134,6 +2188,48 @@ def _display_crypto_scan(summary: Any, output: str | None) -> None:
                 str(mkt.volume) if mkt.volume else "-",
             )
         console.print(table)
+
+
+def _display_weather_scan(summary: Any, output: str | None) -> None:
+    """Display weather scan summary grouped by city."""
+    console.print("\n[bold]Weather Scan Results[/]")
+    console.print(f"  Events searched: [cyan]{summary.events_searched}[/]")
+    console.print(f"  Markets found:   [cyan]{summary.markets_found}[/]")
+    console.print(f"  Markets parsed:  [cyan]{summary.markets_parsed}[/]")
+
+    for city, markets in sorted(summary.by_city.items()):
+        console.print(f"\n[bold yellow]{city}[/] ({len(markets)} markets)")
+        table = Table()
+        table.add_column("Ticker", style="cyan", max_width=40)
+        table.add_column("Type", max_width=12)
+        table.add_column("Date", max_width=12)
+        table.add_column("Threshold", justify="right")
+        table.add_column("Bid", justify="right")
+        table.add_column("Ask", justify="right")
+        table.add_column("Vol", justify="right")
+
+        for mkt in sorted(markets, key=lambda m: m.volume, reverse=True):
+            table.add_row(
+                mkt.ticker,
+                mkt.contract_type,
+                mkt.target_date,
+                str(mkt.threshold),
+                str(mkt.yes_bid) if mkt.yes_bid else "-",
+                str(mkt.yes_ask) if mkt.yes_ask else "-",
+                str(mkt.volume) if mkt.volume else "-",
+            )
+        console.print(table)
+
+    if output:
+        import json
+        Path(output).write_text(json.dumps(
+            [{"ticker": m.ticker, "city": m.city, "type": m.contract_type,
+              "date": m.target_date, "threshold": m.threshold,
+              "yes_bid": m.yes_bid, "yes_ask": m.yes_ask,
+              "volume": m.volume} for m in summary.markets],
+            indent=2,
+        ))
+        console.print(f"\n[green]Results written to {output}[/]")
 
 
 def _display_scan_summary(summary: ScanSummary, output: str | None) -> None:

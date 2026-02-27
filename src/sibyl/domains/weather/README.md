@@ -84,13 +84,58 @@ Confidence = 0.4 * signal_strength + 0.3 * precision + 0.3 * observation_factor
 - Precision: `1 - sigma / 10`
 - Observation factor: `min(1, n_obs / 100)`
 
+## Production Trading
+
+### Paper Trading
+
+```bash
+# 1. Train bias corrections (fetches ~90 days of historical data)
+uv run sibyl train weather --output models/weather_v1
+
+# 2. Scan live Kalshi weather markets
+uv run sibyl markets scan --domain weather
+
+# 3. Run paper trader
+uv run sibyl run --paper --config configs/paper_weather_v1.toml --domain weather
+```
+
+**Scope**: Temperature contracts only (KXHIGH/KXLOW). Snowfall deferred.
+
+### Data Flow (Production)
+
+```
+WeatherForecastService.refresh()
+    │  (async, fetches all cities × 7 days)
+    ▼
+In-memory forecast cache
+    │
+    ▼
+WeatherDomainPlugin.get_prediction_context(metadata)
+    │  (sync lookup by city + target_date)
+    ▼
+WeatherPredictionModel.predict_full(**context)
+    │  (bias correction → normal CDF → probability)
+    ▼
+Trading signal
+```
+
+### Contract Generation (Paper Mode)
+
+When no live Kalshi markets, paper mode generates synthetic contracts:
+- 14 cities × 7 days × 3 thresholds × 2 types (high/low) = ~588 contracts
+- Thresholds: forecast ± [-5, 0, +5]°F (with forecast) or seasonal fallback
+
 ## Component Table
 
 | File | Purpose |
 |------|---------|
-| `plugin.py` | `WeatherDomainPlugin` -- 2 feature health groups (forecast, bias) |
+| `plugin.py` | `WeatherDomainPlugin` -- forecast service integration, 2 feature health groups |
 | `parser.py` | `WeatherContractParser` -- 3 regex patterns (high/low/snow) |
 | `model.py` | `WeatherPredictionModel` -- bias-corrected GFS, normal CDF |
+| `market_scanner.py` | `WeatherMarketScanner` -- Kalshi KXHIGH/KXLOW discovery |
+| `contract_generator.py` | `generate_paper_contracts()` -- synthetic contract IDs for paper mode |
+| `bias_trainer.py` | `train_bias()` -- bootstrap bias corrections from historical data |
+| `data/forecast_service.py` | `WeatherForecastService` -- sync-access forecast cache (async refresh) |
 | `data/openmeteo_fetcher.py` | `OpenMeteoFetcher` -- GFS forecasts via Open-Meteo, file-cached |
 | `data/nws_fetcher.py` | `NWSFetcher` -- NWS observations (settlement source), C-to-F conversion |
 | `data/bias_correction.py` | `BiasCorrector` -- per-city/season bias model, JSON save/load |

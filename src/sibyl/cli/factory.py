@@ -221,8 +221,20 @@ def create_domain_plugin(
         from sibyl.domains.weather.plugin import WeatherDomainPlugin
 
         domain_cfg = config.domains.get("weather")
+        forecast_svc = None
+        if domain_cfg:
+            cache_dir = domain_cfg.extra.get(
+                "cache_dir", "data/weather/forecast_cache",
+            )
+            from sibyl.domains.weather.data.forecast_service import (
+                WeatherForecastService,
+            )
+
+            forecast_svc = WeatherForecastService(cache_dir=cache_dir)
+
         weather_plugin = WeatherDomainPlugin(
             model_dir=domain_cfg.model_dir if domain_cfg else "",
+            forecast_service=forecast_svc,
         )
         if domain_cfg:
             weather_plugin.configure({"model_dir": domain_cfg.model_dir, **domain_cfg.extra})
@@ -1239,6 +1251,40 @@ def create_live_trader(
             contract_ids = contract_ids + econ_contracts
             logger.info(
                 "Auto-generated %d economics paper contracts", len(econ_contracts),
+            )
+
+    # Auto-generate weather contracts if enabled
+    if paper and "weather" in domain_names:
+        from sibyl.domains.weather.contract_generator import (
+            generate_paper_contracts as generate_wx_contracts,
+        )
+
+        # Try to use forecast service for smarter thresholds
+        wx_forecast_svc = None
+        wx_domain_cfg = config.domains.get("weather")
+        if wx_domain_cfg:
+            cache_dir = wx_domain_cfg.extra.get(
+                "cache_dir", "data/weather/forecast_cache",
+            )
+            from sibyl.domains.weather.data.forecast_service import (
+                WeatherForecastService,
+            )
+
+            wx_forecast_svc = WeatherForecastService(cache_dir=cache_dir)
+            try:
+                import asyncio
+                loop = asyncio.get_event_loop()
+                if not loop.is_running():
+                    loop.run_until_complete(wx_forecast_svc.refresh())
+            except Exception:
+                logger.warning("Weather forecast refresh failed, using seasonal fallback")
+                wx_forecast_svc = None
+
+        wx_contracts = generate_wx_contracts(forecast_service=wx_forecast_svc)
+        if wx_contracts:
+            contract_ids = contract_ids + wx_contracts
+            logger.info(
+                "Auto-generated %d weather paper contracts", len(wx_contracts),
             )
 
     trader_config = LiveTraderConfig(
