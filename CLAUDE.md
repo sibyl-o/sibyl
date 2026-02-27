@@ -157,11 +157,25 @@ Dev: pytest, ruff, mypy
 - 337 source files (314 Python + 19 R + 3 SQL + 1 Stan) + 26 deploy files, ~89K LOC src, ~101K LOC tests
 - 6973 unit tests + 50 integration tests (all passing)
 - 6 domains: NFL, Crypto, Economics, MLB, NHL, Weather
-- Trained models: NFL v3 (418 features, 61.8% acc, 0.661 AUC), Crypto v9 (51 features, 77.47% acc, 0.879 AUC, PBO 0.800) — production; Crypto v6-v8/v10 experimental, Crypto v11 (31 features from 129, 87.45% acc, 0.963 AUC, PBO 0.838, +ChronosLite +NeuralRegime +HMM passthrough +liquidity features) — experimental, Crypto v12 (32 features from 129, 76.21% acc, 0.879 AUC, PBO 0.810, all 6 DL expert artifacts: TFT+ChronosLite+NeuralRegime+iTransformer+PatchTST+Mamba) — experimental
+- Trained models: NFL v3 (418 features, 61.8% acc, 0.661 AUC), Crypto v11 (31 features from 129, 87.45% acc, 0.963 AUC, PBO 0.838, +ChronosLite +NeuralRegime +HMM passthrough +liquidity features) — production; Crypto v6-v10 experimental/deprecated, Crypto v12 (32 features from 129, 76.21% acc, 0.879 AUC, PBO 0.810, all 6 DL expert artifacts: TFT+ChronosLite+NeuralRegime+iTransformer+PatchTST+Mamba) — experimental
 - Production infra: 14 systemd units, deploy hook, 3 bootstraps
 - Research registry: 144 items across 16 categories (118 implemented, 25 proposed, 1 superseded)
 
 > Full session-by-session changelog: `docs/SESSION_LOG.md`
+
+## OCaml Sibyl-DX (Derivatives Engine)
+
+Located in `ocaml/` — runs alongside Python via file-based IPC (`/tmp/sibyl-dx/`).
+
+- **OCaml handles**: Black-Scholes pricing, Greeks, delta hedge, vol arb, market maker (Avellaneda-Stoikov), execution (Almgren-Chriss/TWAP/VWAP)
+- **Python handles**: ML signals, domain logic, model training
+- **Stats**: 59 lib files (9,638 LOC), 47 test files (10,937 LOC), 645 tests across 45 suites
+- **Risk hierarchy**: Kill Switch → VPIN → LiquidityGate → Greeks Risk → Position Limits → DataQualityGate → CVaRGate → Execute
+- **Strategies**: delta hedge, vol arb (SVI fitter), market maker (Avellaneda-Stoikov)
+- **Exchange**: Deribit REST+WS+HMAC, Paper, Backtest (timeline-based)
+- **Regime**: Two-axis regime state (direction from Python HMM via IPC × volatility from native rolling percentile), 3×3 multiplier adapter, IPC-primary with native fallback
+- **Flash crash**: Composite CUSUM+VPIN+spread blow-out detector, auto-trips kill switch with 600s cooldown
+- **Build**: `cd ocaml && eval $(opam env) && dune build && dune test`
 
 ## Documentation Sync
 

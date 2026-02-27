@@ -217,6 +217,11 @@ OCaml derivatives engine — regime-aware execution:
 - **DX12b**: Native vol regime classification (rolling percentile) as fallback when Python IPC unavailable.
 - **DX12c**: Regime adapter with 3×3 multiplier lookup tables (vol regime × trend regime → qty/spread/hedge multipliers).
 - **DX12d**: Added `regime_state` option to strategy `on_tick` interface, regime router with IPC-primary + native-vol fallback.
+- **DX12e**: Flash crash detector — composite CUSUM+VPIN+spread blow-out, 3 severity levels (Normal/Warning/Critical), 600s cooldown, auto-trips kill switch on Critical.
+- **DX12f**: Flash crash wiring — kill switch integration, TOML config (`[flash_crash]`), trader loop per-cycle update.
+- **DX12g**: Trader loop regime wiring — 3 optional params (`?vol_regime`, `?bridge_for_regime`, `?regime_max_stale_s`), per-cycle regime state computation, TOML `[regime]` section.
+- **DX12h**: Integration tests (regime→adapter→strategy, vol regime classify, flash crash→kill switch) + README update.
+- Stats: 59 lib files (9,638 LOC), 47 test files (10,937 LOC), 645 tests across 45 suites (+80 new).
 
 ### S2: BayesianExpert Framework + Domain Experts
 - **Phase 1**: `BayesianExpert` base class (`src/sibyl/learning/bayesian_expert.py`, ~330 LOC) — R/Stan posterior → Python prior integration. ABC with `_load_posterior()`, `predict()`, `update_prior()`, `blend()`. Supports conjugate updating and generic R script execution via subprocess.

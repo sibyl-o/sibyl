@@ -148,7 +148,7 @@ git diff
 ```bash
 # Build + test (must be in ocaml/ dir with opam env)
 cd ocaml && eval $(opam env) && dune build
-dune test                                    # 565 tests across 38 suites
+dune test                                    # 645 tests across 45 suites
 dune test --force                            # Force re-run (no cache)
 
 # Paper trading

@@ -44,8 +44,8 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 - Located in `ocaml/` — runs alongside Python via file-based IPC (`/tmp/sibyl-dx/`)
 - OCaml handles: Black-Scholes pricing, Greeks, delta hedge, vol arb, market maker (A-S), execution (A-C/TWAP/VWAP)
 - Python handles: ML signals, domain logic, model training
-- 59 lib files (9,567 LOC), 46 test files (10,847 LOC), 600+ tests across 40+ suites
-- Phase 11 complete: 3 risk gates (LiquidityGate, DataQualityGate, CVaRGate) wired into trader loop
+- 59 lib files (9,638 LOC), 47 test files (10,937 LOC), 645 tests across 45 suites
+- Phase 12 complete: regime router (IPC primary + native vol fallback), regime adapter (3×3 multiplier), strategy on_tick regime_state interface, flash crash detector (composite CUSUM+VPIN+spread, 600s cooldown), trader loop regime wiring
 - OCaml risk hierarchy: Kill Switch → VPIN → LiquidityGate → Greeks Risk → Position Limits → DataQualityGate → CVaRGate → Execute
 - Strategies: delta hedge, vol arb (SVI fitter), market maker (Avellaneda-Stoikov)
 - Exchange: Deribit REST+WS+HMAC, Paper, Backtest (timeline-based)
