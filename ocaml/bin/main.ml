@@ -366,6 +366,7 @@ type trading_context =
   ; margin_gate_config : Sibyl_risk.Margin_gate.config option
   ; signal_consumer : Sibyl_trading.Signal_consumer.t option
   ; reconciliation_config : Sibyl_config.Schema.reconciliation_config option
+  ; pnl_tracker : Sibyl_trading.Pnl_tracker.t
   }
 
 (** Parse instrument name or return default BTC perpetual. *)
@@ -637,12 +638,17 @@ let build_trading_context
         ~max_quantity:sc.max_quantity)
     else None) in
   let reconciliation_config = config.reconciliation in
+  let pnl_tracker =
+    Sibyl_trading.Pnl_tracker.create
+      ~initial_equity_cents:initial_equity_cents ()
+  in
   { config; instruments; strategy; interval; kill_switch; risk_limits
   ; bridge; position_limits; logger; order_tracker; slippage; margin_cache
   ; checkpoint_path; preflight; vpin; execution_config; kyle_lambda
   ; propagator; feed_metrics; exec_algorithm; liquidity_config
   ; data_quality_gate; cvar_gate; flash_crash; vol_regime; regime_max_stale_s
   ; margin_gate_config; signal_consumer; reconciliation_config
+  ; pnl_tracker
   }
 
 (* ── Paper subcommand (async — delta hedge with live data) ── *)
@@ -771,6 +777,23 @@ let paper_command =
                ~current_equity_cents:balance.total_equity_cents
                : Sibyl_risk.Kill_switch.event option);
              let ks_snapshot = Sibyl_risk.Kill_switch.snapshot_state ctx.kill_switch in
+             (* Update P&L tracker with current mark-to-market *)
+             let unrealized =
+               List.fold positions ~init:0 ~f:(fun acc p -> acc + p.unrealized_pnl_cents)
+             in
+             Sibyl_trading.Pnl_tracker.update_mark ctx.pnl_tracker
+               ~unrealized_cents:unrealized
+               ~equity_cents:balance.total_equity_cents;
+             let greeks_snap =
+               let g = ctx.strategy.portfolio_greeks () in
+               `Assoc
+                 [ ("delta", `Float g.delta)
+                 ; ("gamma", `Float g.gamma)
+                 ; ("theta", `Float g.theta)
+                 ; ("vega", `Float g.vega)
+                 ; ("rho", `Float g.rho)
+                 ]
+             in
              let ckpt =
                Sibyl_trading.Checkpoint.from_paper_state
                  ~positions ~balance
@@ -779,6 +802,8 @@ let paper_command =
                  ~kill_switch_state:ks_snapshot
                  ~order_tracker_state:(Sibyl_trading.Order_tracker.snapshot ctx.order_tracker)
                  ~slippage_state:(Sibyl_trading.Slippage.snapshot ctx.slippage)
+                 ~pnl_tracker_state:(Sibyl_trading.Pnl_tracker.snapshot ctx.pnl_tracker)
+                 ~greeks_snapshot:greeks_snap
                  ()
              in
              (match Sibyl_trading.Checkpoint.save ckpt ~path:ctx.checkpoint_path with
@@ -812,7 +837,8 @@ let paper_command =
                ?signal_consumer:ctx.signal_consumer
                ?reconciliation_config:ctx.reconciliation_config
                ?margin_gate_config:ctx.margin_gate_config
-               ~preflight:ctx.preflight ~logger:ctx.logger ()
+               ~preflight:ctx.preflight ~logger:ctx.logger
+               ~pnl_tracker:ctx.pnl_tracker ()
            in
            (* Graceful shutdown *)
            let%bind () =
@@ -823,6 +849,8 @@ let paper_command =
                ~checkpoint_path:ctx.checkpoint_path
                ~logger:(Some ctx.logger)
                ~reason:"user shutdown"
+               ~pnl_tracker:ctx.pnl_tracker
+               ~strategy:ctx.strategy ()
            in
            (match live_feed_opt with
             | Some feed ->
@@ -938,6 +966,19 @@ let live_command =
              let%bind pos_result = Sibyl_exchange.Deribit_client.get_positions deribit_conn in
              let positions = match pos_result with Ok p -> p | Error _ -> [] in
              let ks_snapshot = Sibyl_risk.Kill_switch.snapshot_state ctx.kill_switch in
+             let unrealized =
+               List.fold positions ~init:0 ~f:(fun acc p -> acc + p.unrealized_pnl_cents)
+             in
+             Sibyl_trading.Pnl_tracker.update_mark ctx.pnl_tracker
+               ~unrealized_cents:unrealized
+               ~equity_cents:balance.total_equity_cents;
+             let greeks_snap =
+               let g = ctx.strategy.portfolio_greeks () in
+               `Assoc
+                 [ ("delta", `Float g.delta); ("gamma", `Float g.gamma)
+                 ; ("theta", `Float g.theta); ("vega", `Float g.vega)
+                 ; ("rho", `Float g.rho) ]
+             in
              let ckpt =
                Sibyl_trading.Checkpoint.from_paper_state
                  ~positions ~balance
@@ -946,6 +987,8 @@ let live_command =
                  ~kill_switch_state:ks_snapshot
                  ~order_tracker_state:(Sibyl_trading.Order_tracker.snapshot ctx.order_tracker)
                  ~slippage_state:(Sibyl_trading.Slippage.snapshot ctx.slippage)
+                 ~pnl_tracker_state:(Sibyl_trading.Pnl_tracker.snapshot ctx.pnl_tracker)
+                 ~greeks_snapshot:greeks_snap
                  ()
              in
              (match Sibyl_trading.Checkpoint.save ckpt ~path:ctx.checkpoint_path with
@@ -979,7 +1022,8 @@ let live_command =
                ?signal_consumer:ctx.signal_consumer
                ?reconciliation_config:ctx.reconciliation_config
                ?margin_gate_config:ctx.margin_gate_config
-               ~preflight:true ~logger:ctx.logger ()
+               ~preflight:true ~logger:ctx.logger
+               ~pnl_tracker:ctx.pnl_tracker ()
            in
            (* Graceful shutdown *)
            let%bind () =
@@ -990,6 +1034,8 @@ let live_command =
                ~checkpoint_path:ctx.checkpoint_path
                ~logger:(Some ctx.logger)
                ~reason:"user shutdown"
+               ~pnl_tracker:ctx.pnl_tracker
+               ~strategy:ctx.strategy ()
            in
            let%bind () = Sibyl_exchange.Deribit_client.disconnect deribit_conn in
            return (Ok ())))

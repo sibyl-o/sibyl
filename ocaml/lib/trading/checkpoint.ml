@@ -37,6 +37,8 @@ type t =
   ; kill_switch_state : json_blob option [@yojson.option]
   ; slippage_state : json_blob option [@yojson.option]
   ; order_tracker_state : json_blob option [@yojson.option]
+  ; pnl_tracker_state : json_blob option [@yojson.option]
+  ; greeks_snapshot : json_blob option [@yojson.option]
   }
 [@@deriving yojson]
 
@@ -74,6 +76,8 @@ let from_paper_state
   ?(kill_switch_state : Yojson.Safe.t option)
   ?(slippage_state : Yojson.Safe.t option)
   ?(order_tracker_state : Yojson.Safe.t option)
+  ?(pnl_tracker_state : Yojson.Safe.t option)
+  ?(greeks_snapshot : Yojson.Safe.t option)
   ()
   : t
   =
@@ -98,6 +102,8 @@ let from_paper_state
   ; kill_switch_state
   ; slippage_state
   ; order_tracker_state
+  ; pnl_tracker_state
+  ; greeks_snapshot
   }
 
 (** Restore checkpoint into paper client state. *)

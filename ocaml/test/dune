@@ -51,7 +51,9 @@
   test_margin_gate
   test_partial_fill
   test_preflight
-  test_live_wiring)
+  test_live_wiring
+  test_pnl_tracker
+  test_rate_limiter)
  (libraries
   alcotest
   core

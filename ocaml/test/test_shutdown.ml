@@ -124,7 +124,7 @@ let test_full_shutdown_sequence () =
     let logger = Sibyl_trading.Log.create ~min_level:Debug ~path:log_path () in
     let%bind () = PaperTrader.graceful_shutdown state
       ~kill_switch ~order_tracker:(Some ot) ~bridge:(Some bridge)
-      ~checkpoint_path:ckpt_path ~logger:(Some logger) ~reason:"test stop"
+      ~checkpoint_path:ckpt_path ~logger:(Some logger) ~reason:"test stop" ()
     in
     Sibyl_trading.Log.close logger;
     (* Checkpoint exists *)
@@ -152,7 +152,7 @@ let test_shutdown_no_bridge () =
     let ckpt_path = test_path () ^ "_ckpt.json" in
     let%bind () = PaperTrader.graceful_shutdown state
       ~kill_switch ~order_tracker:None ~bridge:None
-      ~checkpoint_path:ckpt_path ~logger:None ~reason:"no bridge"
+      ~checkpoint_path:ckpt_path ~logger:None ~reason:"no bridge" ()
     in
     Alcotest.(check bool) "running=false" false state.running;
     Alcotest.(check bool) "checkpoint exists" true
@@ -170,7 +170,7 @@ let test_shutdown_empty_portfolio () =
     let ckpt_path = test_path () ^ "_ckpt.json" in
     let%bind () = PaperTrader.graceful_shutdown state
       ~kill_switch ~order_tracker:None ~bridge:None
-      ~checkpoint_path:ckpt_path ~logger:None ~reason:"empty"
+      ~checkpoint_path:ckpt_path ~logger:None ~reason:"empty" ()
     in
     (* Load checkpoint and verify 0 positions *)
     (match Checkpoint.load ~path:ckpt_path with

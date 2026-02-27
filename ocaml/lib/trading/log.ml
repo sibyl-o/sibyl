@@ -86,6 +86,55 @@ let log_signal (t : t) ~(instrument : string) ~(side : string)
          ; "reason", `String reason
          ])
 
+(** Log an order fill event. *)
+let log_fill (t : t) ~(instrument : string) ~(side : string)
+    ~(quantity : int) ~(fill_price_cents : int) ~(signal_reason : string)
+    ~(slippage_bps : float) ~(partial : bool) =
+  if should_log t Info then
+    write_json t
+      (`Assoc
+         [ "timestamp", `String (timestamp ())
+         ; "level", `String "info"
+         ; "event", `String "fill"
+         ; "instrument", `String instrument
+         ; "side", `String side
+         ; "quantity", `Int quantity
+         ; "fill_price_cents", `Int fill_price_cents
+         ; "signal_reason", `String signal_reason
+         ; "slippage_bps", `Float slippage_bps
+         ; "partial", `Bool partial
+         ])
+
+(** Log a regime state transition. *)
+let log_regime_transition (t : t) ~(vol_level : string) ~(direction : string)
+    ~(source : string) ~(realized_vol : float) =
+  if should_log t Info then
+    write_json t
+      (`Assoc
+         [ "timestamp", `String (timestamp ())
+         ; "level", `String "info"
+         ; "event", `String "regime_transition"
+         ; "vol_level", `String vol_level
+         ; "direction", `String direction
+         ; "source", `String source
+         ; "realized_vol", `Float realized_vol
+         ])
+
+(** Log per-cycle P&L snapshot. *)
+let log_pnl (t : t) ~(realized_cents : int) ~(unrealized_cents : int)
+    ~(session_realized_cents : int) ~(equity_cents : int) =
+  if should_log t Info then
+    write_json t
+      (`Assoc
+         [ "timestamp", `String (timestamp ())
+         ; "level", `String "info"
+         ; "event", `String "pnl"
+         ; "realized_cents", `Int realized_cents
+         ; "unrealized_cents", `Int unrealized_cents
+         ; "session_realized_cents", `Int session_realized_cents
+         ; "equity_cents", `Int equity_cents
+         ])
+
 (** Log a cycle result. *)
 let log_cycle (t : t) ~(cycle : int) ~(signals : int) ~(orders : int)
     ~(errors : string list) ~(net_delta : float) =

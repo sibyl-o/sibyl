@@ -49,6 +49,7 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
     ; mutable total_orders : int
     ; mutable running : bool
     ; mutable pending_slices : pending_slice list
+    ; mutable last_regime : Regime.regime_state option
     }
 
   (** Create initial state from a connection. *)
@@ -58,6 +59,7 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
     ; total_orders = 0
     ; running = true
     ; pending_slices = []
+    ; last_regime = None
     }
 
   (** Execute a single signal by placing an order. *)
@@ -188,6 +190,8 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
     ?(signal_consumer : Signal_consumer.t option)
     ?(reconciliation_config : Sibyl_config.Schema.reconciliation_config option)
     ?(margin_gate_config : Sibyl_risk.Margin_gate.config option)
+    ?(pnl_tracker : Pnl_tracker.t option)
+    ?(logger : Dx_log.t option)
     ()
     =
     (* Propagator is threaded through for future impact-aware slicing *)
@@ -355,6 +359,19 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
                   ; source = "native"
                   })
       in
+      (* Log regime transition if changed *)
+      (match regime_state, state.last_regime with
+       | Some rs, Some prev
+         when not (Regime.compare_vol_level rs.vol_level prev.vol_level = 0)
+           || not (Regime.compare_direction rs.direction prev.direction = 0) ->
+         Option.iter logger ~f:(fun l ->
+           Dx_log.log_regime_transition l
+             ~vol_level:(Sexp.to_string_hum (Regime.sexp_of_vol_level rs.vol_level))
+             ~direction:(Sexp.to_string_hum (Regime.sexp_of_direction rs.direction))
+             ~source:rs.source
+             ~realized_vol:rs.realized_vol)
+       | _ -> ());
+      state.last_regime <- regime_state;
       (* Generate signals from strategy *)
       let native_signals = strategy.on_tick orderbooks regime_state in
       (* Merge with external IPC signals if signal consumer is configured *)
@@ -586,6 +603,33 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
                       ~fill_price_cents:filled.price_cents
                       ~fill_quantity:filled.filled_quantity
                   | None -> ());
+                 (* Log fill event *)
+                 (match logger with
+                  | Some l ->
+                    let slip_bps =
+                      if sig_.price_cents > 0 then
+                        Float.abs (Float.of_int (filled.price_cents - sig_.price_cents))
+                        /. Float.of_int sig_.price_cents *. 10_000.0
+                      else 0.0
+                    in
+                    Dx_log.log_fill l
+                      ~instrument:(instrument_to_string filled.instrument)
+                      ~side:(match filled.side with Buy -> "BUY" | Sell -> "SELL")
+                      ~quantity:filled.filled_quantity
+                      ~fill_price_cents:filled.price_cents
+                      ~signal_reason:sig_.reason
+                      ~slippage_bps:slip_bps
+                      ~partial:(filled.filled_quantity < final_qty)
+                  | None -> ());
+                 (* Record P&L from fill *)
+                 (match pnl_tracker with
+                  | Some pt ->
+                    let realized =
+                      (filled.price_cents - sig_.price_cents) * filled.filled_quantity
+                      * (if equal_side filled.side Sell then 1 else -1)
+                    in
+                    Pnl_tracker.record_fill pt ~realized_cents:realized
+                  | None -> ());
                  (* Log partial fills as warnings *)
                  (if filled.filled_quantity < final_qty then
                     errors := (sprintf "partial fill %s: got %d/%d"
@@ -624,6 +668,15 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
           end else return ()
       in
       state.cycle_count <- state.cycle_count + 1;
+      (* P&L snapshot *)
+      (match pnl_tracker, logger with
+       | Some pt, Some l ->
+         Dx_log.log_pnl l
+           ~realized_cents:0
+           ~unrealized_cents:pt.session_unrealized_cents
+           ~session_realized_cents:pt.session_realized_cents
+           ~equity_cents:pt.last_equity_cents
+       | _ -> ());
       return
         { orderbook_ok = ob_ok
         ; signals_generated = signals_total
@@ -736,6 +789,7 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
     ?(margin_gate_config : Sibyl_risk.Margin_gate.config option)
     ?(preflight = false)
     ?(logger : Dx_log.t option)
+    ?(pnl_tracker : Pnl_tracker.t option)
     ()
     =
     (* Preflight: run connectivity checks before trading loop *)
@@ -769,7 +823,7 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
             ?order_tracker ?margin_cache ?liquidity_config ?data_quality_gate
             ?cvar_gate ?flash_crash ?vol_regime ?bridge_for_regime
             ?regime_max_stale_s ?signal_consumer ?reconciliation_config
-            ?margin_gate_config ()
+            ?margin_gate_config ?pnl_tracker ?logger ()
         in
         let%bind () = on_cycle result in
         let%bind () = on_checkpoint () in
@@ -904,6 +958,9 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
     ~(checkpoint_path : string)
     ~(logger : Dx_log.t option)
     ~(reason : string)
+    ?(pnl_tracker : Pnl_tracker.t option)
+    ?(strategy : Strategy_intf.strategy option)
+    ()
     =
     let all_errors = ref [] in
     (* Step 1: Cancel all open orders *)
@@ -927,11 +984,24 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
           { available_cents = 0; total_equity_cents = 0
           ; margin_used_cents = 0; currency = USD }
       in
+      let pnl_snapshot = Option.map pnl_tracker ~f:Pnl_tracker.snapshot in
+      let greeks_snap = Option.map strategy ~f:(fun s ->
+        let g = s.Strategy_intf.portfolio_greeks () in
+        `Assoc
+          [ ("delta", `Float g.delta)
+          ; ("gamma", `Float g.gamma)
+          ; ("theta", `Float g.theta)
+          ; ("vega", `Float g.vega)
+          ; ("rho", `Float g.rho)
+          ])
+      in
       let ckpt = Checkpoint.from_paper_state
         ~positions ~balance
         ~cycle_count:state.cycle_count
         ~total_orders:state.total_orders
         ?order_tracker_state:(Option.map order_tracker ~f:Order_tracker.snapshot)
+        ?pnl_tracker_state:pnl_snapshot
+        ?greeks_snapshot:greeks_snap
         ()
       in
       (match Checkpoint.save ckpt ~path:checkpoint_path with

@@ -16,6 +16,7 @@ type connection =
   ; price_conv : Deribit_price.t
   ; testnet : bool
   ; credentials : Deribit_auth.credentials option
+  ; rate_limiter : Rate_limiter.t
   }
 
 let exchange_id = Deribit
@@ -54,6 +55,7 @@ let connect () =
       ; price_conv
       ; testnet
       ; credentials
+      ; rate_limiter = Rate_limiter.create ()
       }
     in
     (* Authenticate if credentials available *)
@@ -113,6 +115,7 @@ let parse_orderbook (conn : connection) (inst : instrument) (json : Yojson.Safe.
 
 (** Get orderbook snapshot for an instrument. *)
 let get_orderbook conn inst =
+  let%bind () = Rate_limiter.acquire_non_matching conn.rate_limiter in
   let inst_name = instrument_to_string inst in
   let%bind result =
     Deribit_ws.call conn.transport
@@ -129,6 +132,7 @@ let place_order conn (ord : order) =
   match conn.token with
   | None -> return (Error "Not authenticated — cannot place orders")
   | Some _tok ->
+    let%bind () = Rate_limiter.acquire_matching conn.rate_limiter in
     let inst_name = instrument_to_string ord.instrument in
     let underlying = underlying_of ord.instrument in
     let price_crypto =
@@ -180,6 +184,7 @@ let cancel_order conn order_id =
   match conn.token with
   | None -> return (Error "Not authenticated")
   | Some _tok ->
+    let%bind () = Rate_limiter.acquire_matching conn.rate_limiter in
     let%bind result =
       Deribit_ws.call conn.transport
         ~method_:"private/cancel"
@@ -195,6 +200,7 @@ let get_positions conn =
   match conn.token with
   | None -> return (Error "Not authenticated")
   | Some _tok ->
+    let%bind () = Rate_limiter.acquire_non_matching conn.rate_limiter in
     let%bind result =
       Deribit_ws.call conn.transport
         ~method_:"private/get_positions"
@@ -238,6 +244,7 @@ let get_balance conn =
   match conn.token with
   | None -> return (Error "Not authenticated")
   | Some _tok ->
+    let%bind () = Rate_limiter.acquire_non_matching conn.rate_limiter in
     let%bind result =
       Deribit_ws.call conn.transport
         ~method_:"private/get_account_summary"
