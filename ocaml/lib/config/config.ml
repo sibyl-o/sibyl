@@ -708,6 +708,33 @@ let load (path : string) : Schema.t =
                    ; cooldown_s; spread_baseline_window; enabled }
     else None
   in
+  let reg_default = Schema.default_regime in
+  let regime =
+    let has_key = List.exists entries ~f:(fun (s, _, _) -> String.equal s "regime") in
+    if has_key then
+      let max_stale_s =
+        match find ~section:"regime" ~key:"max_stale_s" with
+        | Some s -> (try Float.of_string s with _ -> reg_default.max_stale_s)
+        | None -> reg_default.max_stale_s
+      in
+      let vol_short_window =
+        match find ~section:"regime" ~key:"vol_short_window" with
+        | Some s -> (try Int.of_string s with _ -> reg_default.vol_short_window)
+        | None -> reg_default.vol_short_window
+      in
+      let vol_long_window =
+        match find ~section:"regime" ~key:"vol_long_window" with
+        | Some s -> (try Int.of_string s with _ -> reg_default.vol_long_window)
+        | None -> reg_default.vol_long_window
+      in
+      let enabled =
+        match find ~section:"regime" ~key:"enabled" with
+        | Some s -> (try Bool.of_string s with _ -> reg_default.enabled)
+        | None -> reg_default.enabled
+      in
+      Some Schema.{ max_stale_s; vol_short_window; vol_long_window; enabled }
+    else None
+  in
   { exchange =
       { exchange = default.exchange.exchange
       ; paper_mode
@@ -759,6 +786,7 @@ let load (path : string) : Schema.t =
   ; data_quality
   ; cvar
   ; flash_crash
+  ; regime
   }
 
 let default = Schema.default

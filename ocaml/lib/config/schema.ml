@@ -154,6 +154,14 @@ type flash_crash_config =
   }
 [@@deriving sexp]
 
+type regime_config =
+  { max_stale_s : float           (** Max age of IPC regime before fallback, default 30.0 *)
+  ; vol_short_window : int        (** Short vol window for realized vol, default 30 *)
+  ; vol_long_window : int         (** Long vol history window for percentile, default 720 *)
+  ; enabled : bool                (** Master enable/disable, default false *)
+  }
+[@@deriving sexp]
+
 type strategy_config =
   { name : string
   ; params : (string * string) list
@@ -189,6 +197,7 @@ type t =
   ; data_quality : data_quality_config option
   ; cvar : cvar_config option
   ; flash_crash : flash_crash_config option
+  ; regime : regime_config option
   }
 [@@deriving sexp]
 
@@ -267,6 +276,9 @@ let default_flash_crash =
   ; spread_multiplier = 3.0; cooldown_s = 600.0; spread_baseline_window = 50
   ; enabled = false }
 
+let default_regime =
+  { max_stale_s = 30.0; vol_short_window = 30; vol_long_window = 720; enabled = false }
+
 let default =
   { exchange =
       { exchange = Deribit
@@ -319,4 +331,5 @@ let default =
   ; data_quality = None
   ; cvar = None
   ; flash_crash = None
+  ; regime = None
   }

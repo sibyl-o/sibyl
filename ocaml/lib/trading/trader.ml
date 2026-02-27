@@ -179,6 +179,9 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
     ?(data_quality_gate : Sibyl_risk.Data_quality_gate.t option)
     ?(cvar_gate : Sibyl_risk.Cvar_gate.t option)
     ?(flash_crash : Sibyl_risk.Flash_crash.t option)
+    ?(vol_regime : Vol_regime.t option)
+    ?(bridge_for_regime : Sibyl_ipc.Bridge.t option)
+    ?(regime_max_stale_s : float option)
     ()
     =
     (* Propagator is threaded through for future impact-aware slicing *)
@@ -289,8 +292,31 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
         return { orderbook_ok = ob_ok; signals_generated = 0
                ; orders_placed = 0; errors = List.rev !errors }
       else
+      (* Compute regime state if vol_regime is configured *)
+      let regime_state =
+        match vol_regime with
+        | None -> None
+        | Some vr ->
+          (* Update vol regime with latest mid prices *)
+          List.iter orderbooks ~f:(fun ob ->
+            match mid_price_cents ob with
+            | Some mid -> Vol_regime.update vr ~mid_price:(Float.of_int mid /. 100.0)
+            | None -> ());
+          let max_stale = Option.value regime_max_stale_s ~default:30.0 in
+          (match bridge_for_regime with
+           | Some b -> Some (Regime_router.resolve ~bridge:b ~vol_regime:vr ~max_stale_s:max_stale)
+           | None ->
+             (* No bridge → use native vol regime only, default direction *)
+             let vol_level = Vol_regime.classify vr in
+             Some { Regime.default_regime_state with
+                    vol_level
+                  ; realized_vol = Vol_regime.realized_vol vr
+                  ; updated_at = Unix.gettimeofday ()
+                  ; source = "native"
+                  })
+      in
       (* Generate signals from strategy *)
-      let signals = strategy.on_tick orderbooks None in
+      let signals = strategy.on_tick orderbooks regime_state in
       let signals_total = List.length signals in
       (* Merge new signals with pending slices.
          New signals for an instrument replace its pending slices. *)
@@ -552,6 +578,9 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
     ?(data_quality_gate : Sibyl_risk.Data_quality_gate.t option)
     ?(cvar_gate : Sibyl_risk.Cvar_gate.t option)
     ?(flash_crash : Sibyl_risk.Flash_crash.t option)
+    ?(vol_regime : Vol_regime.t option)
+    ?(bridge_for_regime : Sibyl_ipc.Bridge.t option)
+    ?(regime_max_stale_s : float option)
     ()
     =
     Deferred.repeat_until_finished () (fun () ->
@@ -563,7 +592,8 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
             ?bridge ?position_limits ?get_margin ?vpin ?execution_config
             ?kyle_lambda ?propagator ?feed_metrics ?exec_algorithm ?slippage
             ?order_tracker ?margin_cache ?liquidity_config ?data_quality_gate
-            ?cvar_gate ?flash_crash ()
+            ?cvar_gate ?flash_crash ?vol_regime ?bridge_for_regime
+            ?regime_max_stale_s ()
         in
         let%bind () = on_cycle result in
         let%bind () = on_checkpoint () in

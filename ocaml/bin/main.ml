@@ -637,6 +637,18 @@ let paper_command =
                  ; spread_baseline_window = fc.spread_baseline_window
                  })
              else None) in
+           (* Regime awareness (optional) *)
+           let vol_regime =
+             Option.bind config.regime ~f:(fun rc ->
+               if rc.enabled then
+                 Some (Sibyl_trading.Vol_regime.create
+                   ~short_window:rc.vol_short_window
+                   ~long_window:rc.vol_long_window ())
+               else None)
+           in
+           let regime_max_stale_s =
+             Option.map config.regime ~f:(fun rc -> rc.max_stale_s)
+           in
            (* Create trader *)
            let module PaperTrader = Sibyl_trading.Trader.Make(Sibyl_exchange.Paper) in
            let trader_state = PaperTrader.create_state paper_conn in
@@ -723,7 +735,9 @@ let paper_command =
                ~position_limits ?vpin ?execution_config
                ?kyle_lambda ?propagator ?feed_metrics ?exec_algorithm
                ~slippage ~order_tracker ~margin_cache
-               ?liquidity_config ?data_quality_gate ?cvar_gate ?flash_crash ()
+               ?liquidity_config ?data_quality_gate ?cvar_gate ?flash_crash
+               ?vol_regime ~bridge_for_regime:bridge
+               ?regime_max_stale_s ()
            in
            (* Flatten positions on shutdown if configured *)
            let%bind () =
