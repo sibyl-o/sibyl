@@ -13,6 +13,8 @@ Utility and diagnostic scripts for development, debugging, and Polymarket wallet
 | `test_polymarket_connection.py` | Validate Polymarket API credentials and connectivity | `uv run python scripts/test_polymarket_connection.py` |
 | `return_funds_to_ledger.py` | Send USDC + POL from hot wallet back to Ledger | `uv run python scripts/return_funds_to_ledger.py` |
 | `swap_usdc_to_usdce.py` | Swap native USDC to USDC.e via ParaSwap (Polymarket requires USDC.e) | `uv run python scripts/swap_usdc_to_usdce.py` |
+| `compare_paper.py` | Compare paper trading results across model versions | `uv run python scripts/compare_paper.py` |
+| `migrate_registry.py` | Migrate research registry from single JSON to per-category files | `uv run python scripts/migrate_registry.py` |
 
 ## Categories
 

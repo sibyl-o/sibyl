@@ -16,21 +16,21 @@ Local model registry for Sibyl's prediction models. 14 trained models across 2 d
 
 The two models currently serving live predictions:
 
-| | Crypto v6 | NFL v3 |
+| | Crypto v9 | NFL v3 |
 |---|---|---|
 | **Status** | Production | Production |
-| **Accuracy** | 80.78% | 61.76% |
-| **AUC** | 0.893 | 0.661 |
-| **Brier** | 0.133 | 0.229 |
-| **Features** | 36 (from 56) | 418 |
+| **Accuracy** | 77.47% | 61.76% |
+| **AUC** | 0.879 | 0.661 |
+| **Brier** | 0.152 | 0.229 |
+| **Features** | 51 (from 88) | 418 |
 | **Assets** | BTC, ETH | -- |
-| **Training set** | 138,960 samples | 1,349 games |
-| **Validation** | 32,780 (2025) | 272 (2025 season) |
-| **Model size** | 387 KB | 1.04 MB |
+| **Training set** | ~160K samples | 1,349 games |
+| **Validation** | 2025 | 272 (2025 season) |
 | **Sub-models** | 1 (binary classifier) | 3 (win_prob, spread, total) |
 | **Calibration** | Platt + Beta + Venn-ABERS | -- |
 | **Ensemble** | 5-seed XGB + LGB + CB | 5-seed XGB |
-| **Description** | Microstructure features (IBS, skewness, SMA cross) | 3 sub-models, 418 features |
+| **PBO** | 0.800 | -- |
+| **Description** | Sample uniqueness + denoise + tuned | 3 sub-models, 418 features |
 
 ## Version Evolution
 
@@ -42,12 +42,13 @@ graph LR
     v2 --> v3["v3\n51 features\n79.9% acc"]:::dep
     v3 --> v4["v4\n53 features\n79.4% acc\n(regressed)"]:::dead
     v3 --> v5["v5\n33 features\n80.8% acc\n(pruned)"]:::dep
-    v5 --> v6["v6\n36 features\n80.8% acc"]:::prod
+    v5 --> v6["v6\n36 features\n80.8% acc"]:::dep
     v6 --> v7["v7\n44 features\n76.7% acc\n(A/B testing)"]:::exp
     v6 --> v8["v8\n50 features\n74.8% acc\n(CUSUM enabled)"]:::exp
-    v8 --> v9["v9\n51 features\n77.5% acc\n(uniqueness+denoise)"]:::exp
+    v8 --> v9["v9\n51 features\n77.5% acc"]:::prod
     v9 --> v9r["v9_rmoe\n51 features\n77.5% acc\n(regime-MOE)"]:::exp
     v9 --> v10["v10\n32 features\n77.0% acc\n(Phase 1-6, 118→32)"]:::exp
+    v10 --> v11["v11\n31 features\n87.5% acc\n(+DL experts, 129→31)"]:::exp
 
     classDef prod fill:#2d6a4f,stroke:#1b4332,color:#d8f3dc
     classDef exp fill:#92400e,stroke:#78350f,color:#fde68a
@@ -58,15 +59,12 @@ graph LR
 ```
   v1 ──▶ v2 ──▶ v3 ──▶ v4 (dead end: Fear & Greed was noisy)
                   │
-                  └──▶ v5 ──▶ v6 [PRODUCTION] ──▶ v7 [EXPERIMENTAL]
-                       (pruned)  (+ microstructure)  ──▶ v8 [EXPERIMENTAL]
-                                                        (CUSUM features enabled)
-                                                         ──▶ v9 [EXPERIMENTAL]
-                                                             (uniqueness+denoise)
-                                                              ──▶ v9_rmoe [EXPERIMENTAL]
-                                                                  (regime-MOE)
-                                                         ──▶ v10 [EXPERIMENTAL]
-                                                             (Phase 1-6 features, 118→32 Boruta)
+                  └──▶ v5 ──▶ v6 ──▶ v7 [EXPERIMENTAL]
+                       (pruned)       ──▶ v8 ──▶ v9 [PRODUCTION]
+                                                  │    (uniqueness+denoise)
+                                                  ├──▶ v9_rmoe [EXPERIMENTAL]
+                                                  └──▶ v10 ──▶ v11 [EXPERIMENTAL]
+                                                       (118→32)   (129→31, 87.5% acc, 0.963 AUC)
 ```
 
 | Version | Features | Accuracy | AUC | Brier | What Changed |
@@ -82,6 +80,7 @@ graph LR
 | v9 | 51 | 77.47% | 0.879 | 0.152 | + sample uniqueness + denoise + tune, PBO=0.800 |
 | v9_rmoe | 51 | 77.45% | 0.878 | 0.153 | + regime-MOE + regime conformal, PBO=0.829 |
 | v10 | 32 | 76.97% | 0.883 | 0.154 | Phase 1-6 features (118 original), aggressive Boruta pruning, PBO=0.867 |
+| **v11** | **31** | **87.45%** | **0.963** | **0.106** | +LLM signals, iTransformer, HMM passthrough, momentum fix (129→31 Boruta), PBO=0.838 |
 
 ### NFL Model Lineage
 
@@ -106,10 +105,10 @@ graph LR
 ```mermaid
 xychart-beta
     title "Crypto Model Metrics by Version"
-    x-axis ["v1", "v2", "v3", "v4", "v5", "v6", "v7", "v8", "v9", "v10"]
-    y-axis "Score" 0.7 --> 0.95
-    line "AUC" [0.872, 0.883, 0.885, 0.883, 0.892, 0.893, 0.890, 0.872, 0.879, 0.883]
-    line "Accuracy" [0.784, 0.796, 0.799, 0.794, 0.808, 0.808, 0.767, 0.748, 0.775, 0.770]
+    x-axis ["v1", "v2", "v3", "v4", "v5", "v6", "v7", "v8", "v9", "v10", "v11"]
+    y-axis "Score" 0.7 --> 1.0
+    line "AUC" [0.872, 0.883, 0.885, 0.883, 0.892, 0.893, 0.890, 0.872, 0.879, 0.883, 0.963]
+    line "Accuracy" [0.784, 0.796, 0.799, 0.794, 0.808, 0.808, 0.767, 0.748, 0.775, 0.770, 0.875]
 ```
 
 ### Crypto Brier Score (Lower is Better)
@@ -117,9 +116,9 @@ xychart-beta
 ```mermaid
 xychart-beta
     title "Crypto Brier Score by Version"
-    x-axis ["v1", "v2", "v3", "v4", "v5", "v6", "v7", "v8", "v9", "v10"]
-    y-axis "Brier" 0.12 --> 0.17
-    line "Brier" [0.152, 0.144, 0.143, 0.145, 0.134, 0.133, 0.159, 0.163, 0.152, 0.154]
+    x-axis ["v1", "v2", "v3", "v4", "v5", "v6", "v7", "v8", "v9", "v10", "v11"]
+    y-axis "Brier" 0.10 --> 0.17
+    line "Brier" [0.152, 0.144, 0.143, 0.145, 0.134, 0.133, 0.159, 0.163, 0.152, 0.154, 0.106]
 ```
 
 ### Feature Count vs Accuracy

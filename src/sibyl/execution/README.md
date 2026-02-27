@@ -202,3 +202,5 @@ Designed as a daily scheduled task (cron 6am ET). Supports alert dispatch and co
 | `trade_classifier.py` | `TradeClassifier`: Lee-Ready buy/sell classification |
 | `pin_model.py` | `PINModel`: Easley-O'Hara probability of informed trading |
 | `price_discovery.py` | `PriceDiscovery`: Hasbrouck information share |
+| `adaptive_aggression.py` | `AdaptiveAggression`: edge-dependent execution aggression scaling |
+| `algo_execution.py` | `TWAPScheduler`, `VWAPScheduler`: time/volume-weighted execution algorithms |

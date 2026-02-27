@@ -137,3 +137,4 @@ Kill switch and drawdown monitor serialize state to the PnL checkpoint via `snap
 | `drawdown_monitor.py` | Equity analytics: peak/trough tracking, rolling Sharpe/Sortino, recovery factor |
 | `expiry_scaler.py` | `ExpiryGammaScaler`: linear ramp scaling position size near contract expiry |
 | `drawdown_predictor.py` | `DrawdownPredictor`: XGBClassifier on 9 daily metrics, kelly_scale() for defensive sizing |
+| `correlation_stress.py` | `CorrelationStressTest`: Monte Carlo copula VaR/CVaR stress testing |

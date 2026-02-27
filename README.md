@@ -61,7 +61,7 @@ Six domains route through a shared plugin architecture. Each domain implements `
 | Domain | Parser Patterns | Model | Data Source |
 |--------|----------------|-------|------------|
 | NFL | `KXNFL-*`, `KXSB-*` + 8 more | XGBoost 5-seed ensemble (418 features) | nflfastR → PostgreSQL |
-| Crypto | `KXBTC*`, `KXETH*` + Polymarket tokens | XGBoost + Black-Scholes + DirichletStacker (88→36 features) | Binance/Deribit/FRED → Parquet |
+| Crypto | `KXBTC*`, `KXETH*` + Polymarket tokens | XGBoost + Black-Scholes + DirichletStacker (129→36 features) | Binance/Deribit/FRED → Parquet |
 | Economics | `KXCPI*`, `KXGDP*`, `KXRATE*`, `KXPAY*` | Rule-based (17 FRED features) | FRED API |
 | MLB | `KXMLB-*` | XGBoost win/spread/total (~80 features) | MLB Stats API → PostgreSQL |
 | NHL | `KXNHLGAME-*`, `KXNHL-*` | XGBoost win/puck_line/total (~80 features) | NHL Stats API → PostgreSQL |
@@ -288,12 +288,16 @@ Every trade signal passes through 6 sequential risk layers. Layers 1-5 fail-clos
        XGB-1 · XGB-2 · XGB-3 · LGB · CatBoost
                          │
                          ▼
-     DirichletStacker (up to 5 experts)
+     DirichletStacker (up to 9 experts)
        ML Ensemble ···· 5 models voting
        Black-Scholes ·· N(d2) fallback
        OptionsImplied · 3 methods
        TabPFN ········· in-context learning
        TFT ··········· LSTM+attention ~500K params
+       ChronosLite ···· tokenized OHLCV ~67K params
+       PatchTST ······· channel-independent ~200K params
+       Mamba ·········· selective SSM ~300K params
+       iTransformer ··· inverted attention ~100K params
                          │
               responsibility-weighted
                          │
@@ -327,7 +331,7 @@ Every trade signal passes through 6 sequential risk layers. Layers 1-5 fail-clos
        F&G ········ index        Sentiment · social
                          │
                          ▼
-     CryptoFeatureExtractor (97 features, 17+ groups)
+     CryptoFeatureExtractor (129 features, 22+ groups)
        momentum(8) · volatility(6) · volume(4)
        regime(3) · contract(4) · calendar(3) · micro(3)
        derivs(7) · macro(9) · VRP(3) · events(6)

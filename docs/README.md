@@ -7,7 +7,7 @@ Documentation and planning artifacts for Sibyl.
 | Path | Purpose |
 |------|---------|
 | `KEY_CLASSES.md` | Full class catalog with descriptions (extracted from CLAUDE.md) |
-| `SESSION_LOG.md` | Implementation history and per-session changelog (S1-H8) |
+| `SESSION_LOG.md` | Implementation history and per-session changelog (S1-P1) |
 | `POLYMARKET_SETUP.md` | Production deployment guide for Polymarket integration (credentials, wallet, config) |
 | `plans/` | Session design and implementation plans (archived) |
 
@@ -41,12 +41,12 @@ Primary documentation lives across multiple locations in the repository:
   │
   ├── docs/
   │   ├── KEY_CLASSES.md           Full class catalog with descriptions
-  │   ├── SESSION_LOG.md           Per-session changelog (S1-H8)
+  │   ├── SESSION_LOG.md           Per-session changelog (S1-P1)
   │   ├── POLYMARKET_SETUP.md      Polymarket credential + wallet setup
   │   └── plans/                   Archived design documents
   │
   ├── research/
-  │   └── README.md          Research registry: 66 ML items, category maps, Mermaid graphs
+  │   └── README.md          Research registry: 144 ML items, category maps, Mermaid graphs
   │
   ├── models/
   │   └── README.md          Model registry: version lineage, metrics, feature importance

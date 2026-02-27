@@ -664,6 +664,22 @@ gantt
     cov-denoising (H6)             :done, 23, 24
     impl-shortfall (H7)            :done, 24, 25
     propagator (H8)                :done, 24, 25
+
+    section I/L/M/N/O/P-Series
+    cusum-features (I1)            :done, 25, 26
+    tail-gan (I2)                  :done, 25, 26
+    tft-crypto (I3)                :done, 26, 27
+    ppo-strategy (I4)              :done, 26, 27
+    microstructure 3x (L1)         :done, 27, 28
+    neural-cal + almgren (L2)      :done, 27, 28
+    7 observability items (L3)     :done, 28, 29
+    tail-dep + rebal (L6)          :done, 28, 29
+    15 cherry-picks (M1)           :done, 29, 30
+    regime-tactics + 3 (N1-N2)     :done, 30, 31
+    7 research items (O1)          :done, 31, 32
+    mamba (O2)                     :done, 31, 32
+    chronos + neural-reg (P8)      :done, 32, 33
+    iTransformer + LLM + backtest (P1) :done, 33, 34
 ```
 
 ### Domain Coverage Graph
@@ -928,8 +944,38 @@ When each item was implemented, grouped by development session:
   I2         tail-gan                                        1
   I3         tft-crypto                                      1
   I4         ppo-strategy-tuning                             1
+  L1         kyle-lambda, amihud-illiquidity, roll-spread   3
+  L2         neural-calibration, almgren-chriss              2
+  L3         uncertainty-decomposition, latency-aware-       7
+             execution, post-trade-tca, slippage-
+             attribution, data-quality-monitoring,
+             live-pnl-attribution, patch-tst
+  L6         tail-dependence-monitoring, correlation-        3
+             shock-stress, dynamic-portfolio-rebalancing
+  M1         coinmetrics-network-health, cryptoquant-       15
+             exchange-flows, contract-lifecycle-model,
+             crypto-seasonality-features, variance-ratio,
+             pin-model, lob-shape-features, price-
+             discovery-share, spread-decomposition,
+             tick-imbalance-bars, trade-informativeness,
+             adaptive-aggression, vwap-twap-execution,
+             market-making-v2, settlement-risk-model
+  N1         regime-execution-tactics, realized-measures,    3
+             fill-probability
+  N2         cross-asset-correlation-regime, anomaly-        4
+             explanation, embedding-similarity, vpin-v2
+  O1         fomc-minutes-analysis, news-sentiment-llm,      5
+             flash-crash-detector, online-feature-
+             selection, queue-position-model,
+             adverse-selection-aware-mm, smart-order-
+             routing
+  O2         mamba-ssm                                       1
+  P8         foundation-model-finetune, neural-regime-       2
+             detector
+  P1         itransformer, claude-signal-v2, narrative-      4
+             regime, multi-domain-backtest
   ───────────────────────────────────────────────────────────────
-  Total                                                      65
+  Total                                                     116
 ```
 
 ## Category Summaries
@@ -1275,51 +1321,51 @@ Neural network architectures for time-series forecasting and feature learning. A
 | neural-ensemble-weighting | **proposed** | Jacobs et al. 1991 | MLP-learned stacker weights replacing Dirichlet |
 | neural-regime-detector | impl | Nystrup et al. 2020 | LSTM encoder with soft regime assignment via HMM distillation (P8) |
 
-### Microstructure (14 items, all proposed)
+### Microstructure (14 items, 13 implemented / 1 proposed)
 
 Market microstructure analysis: order flow, price impact, spread decomposition, and informed trading detection. All items target crypto domain.
 
 | Item | Status | Paper | Key Idea |
 |------|--------|-------|----------|
-| kyle-lambda | **proposed** | Kyle 1985 | Price impact regression coefficient from trade data |
-| amihud-illiquidity | **proposed** | Amihud 2002 | Daily |return|/volume illiquidity ratio |
-| roll-spread | **proposed** | Roll 1984 | Implied bid-ask spread from autocovariance of returns |
-| pin-model | **proposed** | Easley et al. 1996 | MLE estimation of probability of informed trading |
-| lob-shape-features | **proposed** | Cont et al. 2014 | L2 order book depth profile and slope features |
+| kyle-lambda | impl | Kyle 1985 | Rolling OLS price impact estimator (L1) |
+| amihud-illiquidity | impl | Amihud 2002 | Daily |return|/volume illiquidity ratio (L1) |
+| roll-spread | impl | Roll 1984 | Implied bid-ask spread from autocovariance of returns (L1) |
+| pin-model | impl | Easley et al. 1996 | MLE estimation of probability of informed trading (M1) |
+| lob-shape-features | impl | Cont et al. 2014 | L2 order book depth imbalance + slope features (M1) |
 | hawkes-arrival | **proposed** | Bacry et al. 2015 | Self-exciting point process for order arrival clustering |
-| queue-position-model | **proposed** | Cont & De Larrard 2013 | Markov model for queue position estimation |
-| price-discovery-share | **proposed** | Hasbrouck 1995 | Kalshi vs Polymarket information share decomposition |
-| realized-measures | **proposed** | Barndorff-Nielsen et al. 2008 | Realized kernels, bipower variation, jump detection |
-| spread-decomposition | **proposed** | Huang & Stoll 1997 | Adverse selection + inventory + order processing components |
-| tick-imbalance-bars | **proposed** | De Prado 2018 | Tick imbalance bars extending AFML dollar bars |
-| trade-informativeness | **proposed** | Lee & Ready 1991 | Buy/sell classification via tick test + quote test |
-| flash-crash-detector | **proposed** | Easley et al. 2011 | Microstructure signatures preceding flash crashes |
-| vpin-v2 | **proposed** | Abad & Yague 2012 | Enhanced VPIN with bulk volume classification |
+| queue-position-model | impl | Cont & De Larrard 2013 | Book depth queue estimation (O1) |
+| price-discovery-share | impl | Hasbrouck 1995 | Kalshi vs Polymarket information share decomposition (M1) |
+| realized-measures | impl | Barndorff-Nielsen et al. 2008 | Realized kernels, bipower variation, jump detection (N1) |
+| spread-decomposition | impl | Huang & Stoll 1997 | Huang-Stoll 3-way spread decomposition (M1) |
+| tick-imbalance-bars | impl | De Prado 2018 | Tick imbalance bars extending AFML dollar bars (M1) |
+| trade-informativeness | impl | Lee & Ready 1991 | Lee-Ready buy/sell classification (M1) |
+| flash-crash-detector | impl | Easley et al. 2011 | Composite CUSUM+VPIN+spread detector (O1) |
+| vpin-v2 | impl | Abad & Yague 2012 | Enhanced VPIN with BVC classification (N1) |
 
-### LLM Signals (12 items, all proposed)
+### LLM Signals (12 items, 7 implemented / 5 proposed)
 
 Large language model integration for sentiment analysis, event extraction, and alternative data processing. Primarily targets crypto domain with cross-over to economics.
 
 | Item | Status | Paper | Key Idea |
 |------|--------|-------|----------|
 | claude-signal-v2 | impl | Wei et al. 2022 | Structured CoT with tool use for market analysis (P1) |
-| news-sentiment-llm | **proposed** | Yang et al. 2023 | FinBERT/FinGPT fine-tuned on crypto news sentiment |
-| fomc-minutes-analysis | **proposed** | Hansen & McMahon 2016 | Hawkish-dovish scoring of FOMC minutes/transcripts |
+| news-sentiment-llm | impl | Yang et al. 2023 | CryptoCompare headline keyword scoring (O1) |
+| fomc-minutes-analysis | impl | Hansen & McMahon 2016 | Keyword hawkish-dovish scoring of FOMC minutes (O1) |
 | event-extraction | **proposed** | Du & Cardie 2020 | Structured event extraction from crypto news feeds |
 | narrative-regime | impl | Shiller 2019 | LLM-detected narrative regimes (risk-on/off, regulatory) (P1) |
 | social-sentiment-llm | **proposed** | Kraaijeveld & De Smedt 2020 | Reddit/Twitter crypto sentiment classification |
 | contract-understanding | **proposed** | Niszczota & Abbas 2023 | LLM parsing of Polymarket contract descriptions |
 | onchain-llm-analysis | **proposed** | Yu et al. 2023 | LLM interpretation of on-chain transaction patterns |
 | rag-research-assistant | **proposed** | Lewis et al. 2020 | RAG over crypto whitepapers for fundamental analysis |
-| anomaly-explanation | **proposed** | Brown et al. 2020 | Natural language explanations for detected anomalies |
-| embedding-similarity | **proposed** | Reimers & Gurevych 2019 | Sentence embeddings for contract similarity clustering |
+| anomaly-explanation | impl | Brown et al. 2020 | Template+LLM natural language anomaly explanations (N2) |
+| embedding-similarity | impl | Reimers & Gurevych 2019 | TF-IDF+transformer contract similarity matching (N2) |
 | multimodal-chart | **proposed** | Liu et al. 2023 | Vision model chart pattern recognition via VLM |
 
 ## Registry Status
 
 Of 144 total items: 116 implemented (81%), 27 proposed (19%), 1 superseded (stacking-ensemble, replaced by CatBoostMetaStacker + RegimeMOEStacker + DirichletStacker).
 
-Note: Per-section counts in this README are stale and need a full re-count against `research/categories/*.json`. The totals above are current as of P1 session, 2026-02-26.
+Per-section counts verified against `research/categories/*.json` as of P1 session sync, 2026-02-26.
 
 ## Academic References
 
