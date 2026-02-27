@@ -24,5 +24,9 @@ data/paper_state*.json
 data/signal_registry.json
 data/monitor_experiment*.jsonl
 
+# R / renv
+renv/library/
+renv/staging/
+
 # Large binary files
 *.pdf

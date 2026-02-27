@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from pathlib import Path
 
 import numpy as np
@@ -284,3 +285,108 @@ class TestSigmoid:
         result = _sigmoid(x)
         assert np.all(np.isfinite(result))
         np.testing.assert_almost_equal(result, [1.0, 0.0])
+
+
+# ---------------------------------------------------------------------------
+# Tests: load() schema validation
+# ---------------------------------------------------------------------------
+
+def _write_artifact(tmp_path: Path, artifact: dict) -> Path:
+    """Write a JSON artifact dict to tmp_path/posterior.json."""
+    d = tmp_path / "model"
+    d.mkdir(exist_ok=True)
+    with open(d / "posterior.json", "w") as f:
+        json.dump(artifact, f)
+    return d
+
+
+def _minimal_valid_artifact() -> dict:
+    """Smallest valid artifact that load() accepts."""
+    return {
+        "feature_names": ["x"],
+        "fixed_effects": {
+            "intercept": [0.1, 0.2],
+            "x": [0.3, 0.4],
+        },
+        "n_draws": 2,
+    }
+
+
+class TestBayesianExpertLoadValidation:
+    def test_load_missing_keys(self, tmp_path: Path):
+        art = {"feature_names": ["x"]}  # missing fixed_effects, n_draws
+        d = _write_artifact(tmp_path, art)
+        with pytest.raises(ValueError, match="missing required keys"):
+            BayesianExpert.load(d)
+
+    def test_load_missing_intercept(self, tmp_path: Path):
+        art = _minimal_valid_artifact()
+        del art["fixed_effects"]["intercept"]
+        d = _write_artifact(tmp_path, art)
+        with pytest.raises(ValueError, match="must contain 'intercept'"):
+            BayesianExpert.load(d)
+
+    def test_load_invalid_json(self, tmp_path: Path):
+        d = tmp_path / "model"
+        d.mkdir()
+        (d / "posterior.json").write_text("{bad json")
+        with pytest.raises(ValueError, match="Invalid JSON"):
+            BayesianExpert.load(d)
+
+    def test_load_bad_feature_names_type(self, tmp_path: Path):
+        art = _minimal_valid_artifact()
+        art["feature_names"] = "not_a_list"
+        d = _write_artifact(tmp_path, art)
+        with pytest.raises(ValueError, match="feature_names must be a list"):
+            BayesianExpert.load(d)
+
+    def test_load_bad_fixed_effects_type(self, tmp_path: Path):
+        art = _minimal_valid_artifact()
+        art["fixed_effects"] = [[1, 2], [3, 4]]
+        d = _write_artifact(tmp_path, art)
+        with pytest.raises(ValueError, match="fixed_effects must be a dict"):
+            BayesianExpert.load(d)
+
+    def test_load_rhat_warning(self, tmp_path: Path, caplog):
+        art = _minimal_valid_artifact()
+        art["diagnostics"] = {"max_rhat": 1.2}
+        d = _write_artifact(tmp_path, art)
+        with caplog.at_level(logging.WARNING, logger="sibyl.learning.bayesian_expert"):
+            expert = BayesianExpert.load(d)
+        assert expert.is_fitted
+        assert "Rhat > 1.05" in caplog.text
+
+    def test_load_ess_warning(self, tmp_path: Path, caplog):
+        art = _minimal_valid_artifact()
+        art["diagnostics"] = {"min_ess_ratio": 0.05}
+        d = _write_artifact(tmp_path, art)
+        with caplog.at_level(logging.WARNING, logger="sibyl.learning.bayesian_expert"):
+            expert = BayesianExpert.load(d)
+        assert expert.is_fitted
+        assert "ESS ratio < 0.1" in caplog.text
+
+    def test_load_no_diagnostics_no_warning(self, tmp_path: Path, caplog):
+        art = _minimal_valid_artifact()
+        # No diagnostics key at all
+        d = _write_artifact(tmp_path, art)
+        with caplog.at_level(logging.WARNING, logger="sibyl.learning.bayesian_expert"):
+            BayesianExpert.load(d)
+        assert "Rhat" not in caplog.text
+        assert "ESS" not in caplog.text
+
+    def test_load_good_diagnostics_no_warning(self, tmp_path: Path, caplog):
+        art = _minimal_valid_artifact()
+        art["diagnostics"] = {"max_rhat": 1.01, "min_ess_ratio": 0.5}
+        d = _write_artifact(tmp_path, art)
+        with caplog.at_level(logging.WARNING, logger="sibyl.learning.bayesian_expert"):
+            BayesianExpert.load(d)
+        assert "Rhat" not in caplog.text
+        assert "ESS" not in caplog.text
+
+    def test_load_minimal_valid(self, tmp_path: Path):
+        art = _minimal_valid_artifact()
+        d = _write_artifact(tmp_path, art)
+        expert = BayesianExpert.load(d)
+        assert expert.is_fitted
+        assert expert.feature_names == ["x"]
+        assert expert.n_draws == 2

@@ -115,16 +115,13 @@ for (yr in unique(coaching$season)) {
     season_count <- 0
     for (i in seq_len(nrow(season_rows))) {
       row <- season_rows[i, ]
-      query <- sprintf(
+      dbExecute(con,
         "INSERT INTO coaching_staff (team, season, week, head_coach, updated_at)
-         VALUES ('%s', %d, NULL, '%s', NOW())
+         VALUES ($1, $2, NULL, $3, NOW())
          ON CONFLICT (team, season) WHERE week IS NULL
          DO UPDATE SET head_coach = EXCLUDED.head_coach, updated_at = NOW()",
-        gsub("'", "''", row$team),
-        row$season,
-        gsub("'", "''", row$head_coach)
+        params = list(row$team, row$season, row$head_coach)
       )
-      dbExecute(con, query)
       season_count <- season_count + 1
     }
     dbCommit(con)
@@ -152,14 +149,11 @@ for (yr in unique(sched$season)) {
     season_updated <- 0
     for (j in seq_len(nrow(season_games))) {
       g <- season_games[j, ]
-      query <- sprintf(
-        "UPDATE games SET home_coach = '%s', away_coach = '%s'
-         WHERE game_id = '%s' AND (home_coach IS NULL OR away_coach IS NULL)",
-        gsub("'", "''", g$home_coach),
-        gsub("'", "''", g$away_coach),
-        g$game_id
+      n <- dbExecute(con,
+        "UPDATE games SET home_coach = $1, away_coach = $2
+         WHERE game_id = $3 AND (home_coach IS NULL OR away_coach IS NULL)",
+        params = list(g$home_coach, g$away_coach, g$game_id)
       )
-      n <- dbExecute(con, query)
       season_updated <- season_updated + n
     }
     dbCommit(con)

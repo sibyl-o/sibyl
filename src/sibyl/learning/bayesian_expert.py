@@ -232,6 +232,8 @@ class BayesianExpert:
 
     # -- Persistence ------------------------------------------------------------
 
+    _REQUIRED_KEYS = frozenset({"feature_names", "fixed_effects", "n_draws"})
+
     def save(self, path: str | Path) -> None:
         """Save posterior draws and metadata as JSON artifact."""
         if not self.is_fitted:
@@ -294,7 +296,40 @@ class BayesianExpert:
             raise FileNotFoundError(f"No posterior.json in {p}")
 
         with open(artifact_path) as f:
-            artifact = json.load(f)
+            try:
+                artifact = json.load(f)
+            except json.JSONDecodeError as exc:
+                raise ValueError(
+                    f"Invalid JSON in {artifact_path}: {exc}"
+                ) from exc
+
+        # Schema validation
+        missing = cls._REQUIRED_KEYS - set(artifact.keys())
+        if missing:
+            raise ValueError(
+                f"posterior.json missing required keys: {missing}"
+            )
+        if not isinstance(artifact["feature_names"], list):
+            raise ValueError("feature_names must be a list")
+        if not isinstance(artifact["fixed_effects"], dict):
+            raise ValueError("fixed_effects must be a dict")
+        if "intercept" not in artifact["fixed_effects"]:
+            raise ValueError("fixed_effects must contain 'intercept'")
+
+        # Diagnostics warnings (non-fatal)
+        diag = artifact.get("diagnostics", {})
+        max_rhat = diag.get("max_rhat")
+        min_ess = diag.get("min_ess_ratio")
+        if max_rhat is not None and max_rhat > 1.05:
+            logger.warning(
+                "Rhat > 1.05 (%s) in %s — MCMC may not have converged",
+                max_rhat, p,
+            )
+        if min_ess is not None and min_ess < 0.1:
+            logger.warning(
+                "ESS ratio < 0.1 (%s) in %s — posterior draws may be unreliable",
+                min_ess, p,
+            )
 
         feature_names: list[str] = artifact["feature_names"]
         fixed = artifact["fixed_effects"]
