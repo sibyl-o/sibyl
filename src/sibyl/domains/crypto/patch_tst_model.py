@@ -34,6 +34,8 @@ except ImportError:
     nn = None  # type: ignore[assignment]
     torch_F = None  # type: ignore[assignment]
 
+_BaseModule = nn.Module if nn is not None else object
+
 
 def _check_torch() -> None:
     if torch is None:
@@ -42,7 +44,7 @@ def _check_torch() -> None:
         )
 
 
-class _PatchTSTNetwork(nn.Module):  # type: ignore[misc]
+class _PatchTSTNetwork(_BaseModule):  # type: ignore[misc]
     """Channel-independent patch embedding → Transformer encoder → binary head."""
 
     def __init__(

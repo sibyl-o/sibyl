@@ -30,6 +30,8 @@ except ImportError:
     torch = None  # type: ignore[assignment]
     nn = None  # type: ignore[assignment]
 
+_BaseModule = nn.Module if nn is not None else object
+
 
 def _check_torch() -> None:
     if torch is None:
@@ -38,7 +40,7 @@ def _check_torch() -> None:
         )
 
 
-class _TFTNetwork(nn.Module):  # type: ignore[misc]
+class _TFTNetwork(_BaseModule):  # type: ignore[misc]
     """LSTM encoder → multi-head attention → binary output head."""
 
     def __init__(

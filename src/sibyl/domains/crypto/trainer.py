@@ -467,45 +467,51 @@ class CryptoModelTrainer:
                 f for f in feature_cols
                 if importance.get(f, 0) >= min_feature_importance
             ]
+
+        # Retrain on pruned features if any selection method reduced the set
+        # (Boruta, target permutation, or threshold pruning).
+        # BUG FIX: Previously Boruta set min_feature_importance=0, which
+        # skipped this retrain block entirely — XGBoost was trained on 118
+        # features but features.json saved only the 32 Boruta-selected names.
+        pruning_happened = len(pruned_features) < len(feature_cols) and len(pruned_features) >= 5
+        if pruning_happened:
             n_pruned = len(feature_cols) - len(pruned_features)
+            logger.info(
+                "Retraining on %d/%d selected features (pruned %d)...",
+                len(pruned_features), len(feature_cols), n_pruned,
+            )
 
-            if n_pruned > 0 and len(pruned_features) >= 5:
-                logger.info(
-                    "Pruning %d/%d features below %.4f importance, retraining...",
-                    n_pruned, len(feature_cols), min_feature_importance,
-                )
+            pruned_idx = [feature_cols.index(f) for f in pruned_features]
+            X_train_p = X_train[:, pruned_idx]
+            X_val_es_p = X_val_es[:, pruned_idx]
+            # Prune columns for both val_cal splits
+            X_val_cal_prune = X_val_cal_prune[:, pruned_idx]
+            X_val_cal = X_val_cal[:, pruned_idx]
 
-                pruned_idx = [feature_cols.index(f) for f in pruned_features]
-                X_train_p = X_train[:, pruned_idx]
-                X_val_es_p = X_val_es[:, pruned_idx]
-                # Prune columns for both val_cal splits
-                X_val_cal_prune = X_val_cal_prune[:, pruned_idx]
-                X_val_cal = X_val_cal[:, pruned_idx]
+            model = xgb.XGBClassifier(
+                **params,
+                early_stopping_rounds=15,
+                eval_metric="logloss",
+                random_state=42,
+            )
+            model.fit(
+                X_train_p, y_train,
+                sample_weight=weights,
+                eval_set=[(X_val_es_p, y_val_es)],
+                verbose=False,
+            )
 
-                model = xgb.XGBClassifier(
-                    **params,
-                    early_stopping_rounds=15,
-                    eval_metric="logloss",
-                    random_state=42,
-                )
-                model.fit(
-                    X_train_p, y_train,
-                    sample_weight=weights,
-                    eval_set=[(X_val_es_p, y_val_es)],
-                    verbose=False,
-                )
+            # Update importance for pruned model
+            importance = {
+                f: float(v)
+                for f, v in zip(pruned_features, model.feature_importances_)
+            }
 
-                # Update importance for pruned model
-                importance = {
-                    f: float(v)
-                    for f, v in zip(pruned_features, model.feature_importances_)
-                }
-
-                best_iteration = getattr(model, "best_iteration", params["n_estimators"])
-                logger.info(
-                    "Retrained with %d features, %d/%d trees",
-                    len(pruned_features), best_iteration + 1, params["n_estimators"],
-                )
+            best_iteration = getattr(model, "best_iteration", params["n_estimators"])
+            logger.info(
+                "Retrained with %d features, %d/%d trees",
+                len(pruned_features), best_iteration + 1, params["n_estimators"],
+            )
 
         # Train diverse ensemble: 2 XGBoost + 1 LightGBM + 1 CatBoost
         # Seeds 42 (primary, already trained) + 43 (XGBoost) + 44 (XGBoost shallow)
@@ -514,8 +520,7 @@ class CryptoModelTrainer:
 
         ensemble_learners: list[BaseLearner] = []
 
-        # Determine which training arrays to use (pruned or original)
-        pruning_happened = min_feature_importance > 0 and len(pruned_features) < len(feature_cols)
+        # Use pruned arrays for ensemble when feature selection happened
         if pruning_happened:
             pruned_idx = [feature_cols.index(f) for f in pruned_features]
             _X_train_ens = X_train[:, pruned_idx]

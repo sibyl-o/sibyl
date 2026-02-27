@@ -35,6 +35,8 @@ except ImportError:
     nn = None  # type: ignore[assignment]
     F = None  # type: ignore[assignment]
 
+_BaseModule = nn.Module if nn is not None else object
+
 
 def _check_torch() -> None:
     if torch is None:
@@ -43,7 +45,7 @@ def _check_torch() -> None:
         )
 
 
-class _MambaBlock(nn.Module):  # type: ignore[misc]
+class _MambaBlock(_BaseModule):  # type: ignore[misc]
     """Single Mamba block: Conv1d -> SSM scan -> output gate.
 
     Implements the selective state-space mechanism where SSM parameters
@@ -188,7 +190,7 @@ class _MambaBlock(nn.Module):  # type: ignore[misc]
         return torch.stack(ys, dim=1)  # (B, L, d_inner)
 
 
-class _MambaNetwork(nn.Module):  # type: ignore[misc]
+class _MambaNetwork(_BaseModule):  # type: ignore[misc]
     """Stack of Mamba blocks -> binary output."""
 
     def __init__(

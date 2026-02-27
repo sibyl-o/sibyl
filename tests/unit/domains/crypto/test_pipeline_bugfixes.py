@@ -134,18 +134,18 @@ class TestHMMRegimePassthrough:
         m.save_model(str(model_dir / "model.json"))
         (model_dir / "features.json").write_text(json.dumps(["f1", "f2", "f3"]))
 
-        # Save HMM detector
-        try:
-            from sibyl.learning.hmm_regime import HMMRegimeDetector
-        except ImportError:
-            pytest.skip("hmmlearn not installed")
+        # Save HMM detector (requires hmmlearn at fit time)
+        from sibyl.learning.hmm_regime import HMMRegimeDetector
 
         rng = np.random.default_rng(42)
         # Use log-normal random walk with enough variance for 3 distinct regimes
         log_prices = np.cumsum(rng.normal(0, 0.03, 500))
         prices = 100.0 * np.exp(log_prices)
         hmm = HMMRegimeDetector()
-        hmm.fit(prices)
+        try:
+            hmm.fit(prices)
+        except ImportError:
+            pytest.skip("hmmlearn not installed")
         hmm.save(model_dir / "hmm_regime.json")
 
         # Load model and check detector is present
@@ -400,7 +400,7 @@ class TestNeuralRegimeInference:
 
         try:
             from sibyl.learning.neural_regime import NeuralRegimeDetector
-        except ImportError:
+        except (ImportError, AttributeError):
             pytest.skip("torch not installed")
 
         # Create a NeuralRegimeDetector and save
@@ -560,3 +560,114 @@ class TestTrainerHMMSave:
             assert "n_states" in data
             assert data["n_states"] == 3
             assert "state_order" in data
+
+
+# ======================================================================
+# Fix 5: Feature Shape Mismatch (Boruta retrain bug)
+# ======================================================================
+
+
+class TestFeatureShapeMismatch:
+    """Model.load() handles XGBoost trained on N features but features.json has M < N.
+
+    This happens when Boruta selected M features but the model was not
+    retrained on the pruned subset (bug in trainer before the retrain fix).
+    """
+
+    def test_model_loads_xgb_feature_names_on_mismatch(self, tmp_path):
+        """When XGBoost expects 10 features but features.json has 3,
+        model should use feature_importance.json keys."""
+        import xgboost as xgb
+
+        model_dir = tmp_path / "model"
+        model_dir.mkdir()
+
+        # Train on 10 features
+        all_features = [f"f{i}" for i in range(10)]
+        m = xgb.XGBClassifier(n_estimators=2, max_depth=1)
+        X = np.random.default_rng(42).normal(size=(20, 10))
+        y = np.random.default_rng(42).integers(0, 2, size=20)
+        m.fit(X, y)
+        m.save_model(str(model_dir / "model.json"))
+
+        # features.json has only 3 (Boruta-selected)
+        pruned = ["f2", "f5", "f8"]
+        (model_dir / "features.json").write_text(json.dumps(pruned))
+
+        # feature_importance.json has all 10
+        imp = {f: float(m.feature_importances_[i]) for i, f in enumerate(all_features)}
+        (model_dir / "feature_importance.json").write_text(json.dumps(imp))
+
+        model = CryptoPredictionModel(model_dir=str(model_dir))
+        model.load()
+
+        assert model._xgb_feature_names is not None
+        assert len(model._xgb_feature_names) == 10
+        assert model._xgb_feature_names == all_features
+        # Original feature_names still has pruned set
+        assert model._feature_names == pruned
+
+    def test_model_no_mismatch_no_xgb_feature_names(self, tmp_path):
+        """When features.json matches XGBoost, _xgb_feature_names stays None."""
+        import xgboost as xgb
+
+        model_dir = tmp_path / "model"
+        model_dir.mkdir()
+
+        features = ["f0", "f1", "f2"]
+        m = xgb.XGBClassifier(n_estimators=2, max_depth=1)
+        X = np.random.default_rng(42).normal(size=(20, 3))
+        y = np.random.default_rng(42).integers(0, 2, size=20)
+        m.fit(X, y)
+        m.save_model(str(model_dir / "model.json"))
+        (model_dir / "features.json").write_text(json.dumps(features))
+
+        model = CryptoPredictionModel(model_dir=str(model_dir))
+        model.load()
+
+        assert model._xgb_feature_names is None
+
+    def test_inference_uses_xgb_feature_names(self, tmp_path):
+        """_predict_ml builds X with full feature set for mismatched models."""
+        import xgboost as xgb
+
+        model_dir = tmp_path / "model"
+        model_dir.mkdir()
+
+        # Train on 5 features
+        all_features = ["a", "b", "c", "d", "e"]
+        m = xgb.XGBClassifier(n_estimators=2, max_depth=1)
+        X = np.random.default_rng(42).normal(size=(20, 5))
+        y = np.random.default_rng(42).integers(0, 2, size=20)
+        m.fit(X, y)
+        m.save_model(str(model_dir / "model.json"))
+
+        # features.json has only 2
+        (model_dir / "features.json").write_text(json.dumps(["a", "c"]))
+
+        # feature_importance.json has all 5
+        imp = {f: float(m.feature_importances_[i]) for i, f in enumerate(all_features)}
+        (model_dir / "feature_importance.json").write_text(json.dumps(imp))
+
+        model = CryptoPredictionModel(model_dir=str(model_dir))
+        model.load()
+
+        # Mock extractor to return all 5 features
+        model._extractor = MagicMock()
+        model._extractor.extract.return_value = {
+            "a": 0.1, "b": 0.2, "c": 0.3, "d": 0.4, "e": 0.5,
+        }
+
+        prices = _make_prices(50)
+        meta = _btc_metadata()
+        result = model._predict_ml(meta, prices=prices)
+
+        # Should succeed (not crash with shape mismatch)
+        assert result is not None
+        assert "probability" in result
+
+    def test_unload_clears_xgb_feature_names(self):
+        model = CryptoPredictionModel(model_dir="nonexistent")
+        model._xgb_feature_names = ["a", "b"]
+        model.unload()
+        assert model._xgb_feature_names is None

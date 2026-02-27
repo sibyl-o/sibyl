@@ -77,6 +77,7 @@ class CryptoPredictionModel(PredictionModel):
         self._venn_abers: Any = None
         self._stacker: Any = None
         self._ensemble_models: list[Any] = []
+        self._xgb_feature_names: list[str] | None = None
         self._meta_labeler: Any = None
         self._conformal: Any = None
         self._catboost_stacker: Any = None
@@ -103,6 +104,37 @@ class CryptoPredictionModel(PredictionModel):
                 self._xgb_model = xgb.XGBClassifier()
                 self._xgb_model.load_model(str(model_path))
                 self._feature_names = json.loads(features_path.read_text())
+
+                # Handle models trained before the Boruta retrain fix:
+                # XGBoost may expect more features than features.json lists.
+                # Fall back to feature_importance.json keys for the full
+                # training-time feature order.
+                xgb_n = getattr(self._xgb_model, "n_features_in_", len(self._feature_names))
+                if xgb_n != len(self._feature_names):
+                    imp_path = Path(self._model_dir) / "feature_importance.json"
+                    if imp_path.exists():
+                        imp_data = json.loads(imp_path.read_text())
+                        self._xgb_feature_names = list(imp_data.keys())
+                        if len(self._xgb_feature_names) == xgb_n:
+                            logger.warning(
+                                "Feature count mismatch: features.json=%d, "
+                                "XGBoost expects=%d. Using feature_importance.json "
+                                "keys for inference (pre-retrain-fix model).",
+                                len(self._feature_names), xgb_n,
+                            )
+                        else:
+                            # Importance file also doesn't match — use features.json
+                            self._xgb_feature_names = None
+                            logger.error(
+                                "Feature count mismatch unresolvable: features.json=%d, "
+                                "XGBoost=%d, importance=%d",
+                                len(self._feature_names), xgb_n,
+                                len(self._xgb_feature_names) if self._xgb_feature_names else 0,
+                            )
+                    else:
+                        self._xgb_feature_names = None
+                else:
+                    self._xgb_feature_names = None
 
                 from sibyl.domains.crypto.features.extractor import (
                     CryptoFeatureExtractor,
@@ -396,6 +428,7 @@ class CryptoPredictionModel(PredictionModel):
         self._loaded = False
         self._xgb_model = None
         self._feature_names = []
+        self._xgb_feature_names = None
         self._extractor = None
         self._platt = None
         self._beta_cal = None
@@ -691,11 +724,14 @@ class CryptoPredictionModel(PredictionModel):
         # Accumulate features for TFT sequence (rolling window)
         self._feature_history.append(features)
 
-        # Build feature vector in correct order
-        X = np.array([[features.get(f, float("nan")) for f in self._feature_names]])
+        # Build feature vector in correct order.
+        # Use _xgb_feature_names when XGBoost expects more features than
+        # features.json lists (pre-retrain-fix models like v10/v11).
+        xgb_cols = self._xgb_feature_names or self._feature_names
+        X = np.array([[features.get(f, float("nan")) for f in xgb_cols]])
 
         # Skip if too many NaNs (insufficient data)
-        if np.isnan(X).sum() > len(self._feature_names) // 2:
+        if np.isnan(X).sum() > len(xgb_cols) // 2:
             return None
 
         # Replace inf with NaN — XGBoost handles NaN natively via

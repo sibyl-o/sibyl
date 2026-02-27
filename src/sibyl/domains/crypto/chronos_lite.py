@@ -44,6 +44,9 @@ def _check_torch() -> None:
         )
 
 
+_BaseModule = nn.Module if nn is not None else object
+
+
 # ---------------------------------------------------------------------------
 # Configuration
 # ---------------------------------------------------------------------------
@@ -77,7 +80,7 @@ class ChronosLiteConfig:
 # Sinusoidal Positional Encoding
 # ---------------------------------------------------------------------------
 
-class _SinusoidalPE(nn.Module):  # type: ignore[misc]
+class _SinusoidalPE(_BaseModule):  # type: ignore[misc]
     """Fixed sinusoidal positional encoding (Vaswani et al. 2017)."""
 
     def __init__(self, d_model: int, max_len: int = 512) -> None:
@@ -102,7 +105,7 @@ class _SinusoidalPE(nn.Module):  # type: ignore[misc]
 # Network
 # ---------------------------------------------------------------------------
 
-class _ChronosLiteNetwork(nn.Module):  # type: ignore[misc]
+class _ChronosLiteNetwork(_BaseModule):  # type: ignore[misc]
     """Linear tokenizer -> sinusoidal PE -> TransformerEncoder -> mean-pool -> sigmoid."""
 
     def __init__(
