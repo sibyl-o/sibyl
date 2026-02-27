@@ -17,7 +17,8 @@
   test_trader_strategy
   test_kill_switch
   test_ipc_bridge
-  test_position_limits)
+  test_position_limits
+  test_vol_surface_fit)
  (libraries
   alcotest
   core
