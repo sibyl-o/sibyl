@@ -296,7 +296,7 @@ Items with explicit `depends_on` / `blocks` relationships. Arrows point from dep
 
 ### Full Research Item Graph
 
-All 138 items grouped by category, with dependency edges and status coloring. Green = implemented, orange = proposed.
+All 144 items grouped by category, with dependency edges and status coloring. Green = implemented, orange = proposed.
 
 ```mermaid
 graph TB
@@ -1323,9 +1323,9 @@ Large language model integration for sentiment analysis, event extraction, and a
 
 ## Registry Status
 
-Of 138 total items: 65 implemented (47%), 72 proposed (52%), 1 superseded (stacking-ensemble, replaced by CatBoostMetaStacker + RegimeMOEStacker + DirichletStacker).
+Of 144 total items: 109 implemented (76%), 34 proposed (24%), 1 superseded (stacking-ensemble, replaced by CatBoostMetaStacker + RegimeMOEStacker + DirichletStacker).
 
-The 72 P5 proposed items introduce 3 entirely new categories (Deep Learning, Microstructure, LLM Signals) and expand 11 existing categories. Deep Learning (15 items) adds neural architectures from foundation models to state space models. Microstructure (14 items) covers order flow analysis from Kyle's lambda to Hawkes processes. LLM Signals (12 items) brings NLP-driven alternative data from sentiment to narrative regime detection. The remaining 31 proposed items deepen execution (12), feature engineering (4), feature selection (3), ensemble (3), monitoring (2), portfolio (2), and 5 single-item expansions across regime, calibration, risk, strategy, and backtesting.
+Note: Per-section counts in this README are stale and need a full re-count against `research/categories/*.json`. The totals above are current as of 2026-02-26.
 
 ## Academic References
 
