@@ -267,18 +267,11 @@ let paper_command =
                Core.printf "  Warning: checkpoint load failed: %s\n" e;
                (0, 0)
            in
-           (* Get delta hedge config *)
-           let dh_config =
-             Option.value config.strategy.delta_hedge
-               ~default:Sibyl_config.Schema.default_delta_hedge
-           in
-           (* Parse hedge instrument *)
-           let hedge_instrument =
-             match Sibyl_exchange.Deribit.parse_instrument_name
-                     dh_config.hedge_instrument with
+           (* Parse instrument helper — fallback to BTC perpetual *)
+           let parse_instrument_or_default name =
+             match Sibyl_exchange.Deribit.parse_instrument_name name with
              | Some inst -> inst
              | None ->
-               (* Fallback to BTC perpetual *)
                Future
                  { underlying = "BTC"; expiry = Perpetual
                  ; multiplier = 1; tick_size_cents = 1; exchange = Deribit }
@@ -286,17 +279,50 @@ let paper_command =
            (* Get current positions for portfolio init *)
            let%bind pos_result = Sibyl_exchange.Paper.get_positions paper_conn in
            let positions = match pos_result with Ok p -> p | Error _ -> [] in
-           (* Build delta hedge strategy *)
-           let dh_state = ref
-             (Sibyl_trading.Delta_hedge.create
-                { tolerance = dh_config.hedge_tolerance
-                ; hedge_instrument
-                ; max_hedge_lots = dh_config.max_hedge_lots
-                ; rate = config.rate
-                ; vol_override = None
-                }
-                ~positions
-                ~spot_price:0.0)  (* updated by live feed *)
+           (* Build strategy and interval based on config.strategy.name *)
+           let strategy, interval =
+             match config.strategy.name with
+             | "vol_arb" ->
+               let va_config =
+                 Option.value config.strategy.vol_arb
+                   ~default:Sibyl_config.Schema.default_vol_arb
+               in
+               let va_strat_config : Sibyl_trading.Vol_arb.config =
+                 { entry_z = va_config.entry_z
+                 ; exit_z = va_config.exit_z
+                 ; max_lots = va_config.max_lots
+                 ; refit_ticks = va_config.refit_ticks
+                 ; instrument = parse_instrument_or_default va_config.hedge_instrument
+                 ; rate = config.rate
+                 }
+               in
+               let strat =
+                 Sibyl_trading.Vol_arb.create_strategy
+                   ~config:va_strat_config ~spot_price:0.0
+               in
+               (* Vol arb uses a 5s default interval *)
+               (strat, Time_float.Span.of_sec 5.0)
+             | name ->
+               (* Default to delta_hedge for "delta_hedge" or unknown names *)
+               if not (String.equal name "delta_hedge") then
+                 Core.eprintf "  Warning: unknown strategy '%s', defaulting to delta_hedge\n" name;
+               let dh_config =
+                 Option.value config.strategy.delta_hedge
+                   ~default:Sibyl_config.Schema.default_delta_hedge
+               in
+               let dh_strat_config : Sibyl_trading.Delta_hedge.config =
+                 { tolerance = dh_config.hedge_tolerance
+                 ; hedge_instrument = parse_instrument_or_default dh_config.hedge_instrument
+                 ; max_hedge_lots = dh_config.max_hedge_lots
+                 ; rate = config.rate
+                 ; vol_override = None
+                 }
+               in
+               let strat =
+                 Sibyl_trading.Delta_hedge.create_strategy
+                   ~config:dh_strat_config ~positions ~spot_price:0.0
+               in
+               (strat, Time_float.Span.of_sec dh_config.rebalance_interval_s)
            in
            let risk_limits : Sibyl_risk.Greeks_risk.limits =
              { max_abs_delta = config.risk.max_abs_delta
@@ -377,65 +403,14 @@ let paper_command =
                 (b.available_cents / 100) (b.available_cents mod 100)
             | Error _ -> ());
            Core.printf "\n  Paper trading active. Press Ctrl-C to exit.\n\n";
-           (* Strategy record wrapping delta hedge closures *)
-           let strategy : Sibyl_trading.Strategy_intf.strategy =
-             { name = config.strategy.name
-             ; on_tick = (fun orderbooks ->
-                 (* Update spot price from live feed or first orderbook *)
-                 let spot =
-                   match live_feed_opt with
-                   | Some feed ->
-                     let sp = Sibyl_trading.Live_feed.spot_price feed in
-                     if Float.(sp > 0.0) then sp
-                     else
-                       List.find_map orderbooks ~f:(fun ob ->
-                         match mid_price_cents ob with
-                         | Some mid -> Some (Float.of_int mid /. 100.0)
-                         | None -> None)
-                       |> Option.value ~default:0.0
-                   | None ->
-                     List.find_map orderbooks ~f:(fun ob ->
-                       match mid_price_cents ob with
-                       | Some mid -> Some (Float.of_int mid /. 100.0)
-                       | None -> None)
-                     |> Option.value ~default:0.0
-                 in
-                 if Float.(spot > 0.0) then
-                   dh_state := Sibyl_trading.Delta_hedge.update_spot !dh_state ~spot_price:spot;
-                 (* Delta hedge processes each orderbook individually *)
-                 let signals =
-                   List.concat_map orderbooks ~f:(fun ob ->
-                     let sigs, new_state =
-                       Sibyl_trading.Delta_hedge.on_tick !dh_state ob
-                     in
-                     dh_state := new_state;
-                     sigs)
-                 in
-                 (* Log signals *)
-                 List.iter signals ~f:(fun (s : Sibyl_trading.Strategy_intf.signal) ->
-                   Sibyl_trading.Log.log_signal logger
-                     ~instrument:(instrument_to_string s.instrument)
-                     ~side:(match s.side with Buy -> "BUY" | Sell -> "SELL")
-                     ~quantity:s.quantity
-                     ~price_cents:s.price_cents
-                     ~reason:s.reason);
-                 signals)
-             ; on_fill = (fun (fill : fill) ->
-                 dh_state := Sibyl_trading.Delta_hedge.on_fill !dh_state fill)
-             ; portfolio_greeks = (fun () ->
-                 (!dh_state).portfolio.aggregate)
-             }
-           in
-           let interval =
-             Time_float.Span.of_sec dh_config.rebalance_interval_s
-           in
            let on_cycle (result : Sibyl_trading.Trader.cycle_result) =
+             let greeks = strategy.portfolio_greeks () in
              Sibyl_trading.Log.log_cycle logger
                ~cycle:trader_state.cycle_count
                ~signals:result.signals_generated
                ~orders:result.orders_placed
                ~errors:result.errors
-               ~net_delta:(!dh_state).portfolio.net_delta;
+               ~net_delta:greeks.delta;
              return ()
            in
            let on_checkpoint () =
