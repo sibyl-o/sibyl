@@ -9,7 +9,7 @@ Python Sibyl (ML + domains)          OCaml Sibyl-DX (pricing + hedging)
   6 domain plugins                     Black-Scholes / Greeks
   XGBoost / ensemble models            Delta hedge strategy
   Risk hierarchy (6 layers)            Position limits (4 layers)
-  15+ trading strategies               Vol arb (planned)
+  15+ trading strategies               Vol arb + delta hedge strategies
            │                                    │
            └──── /tmp/sibyl-dx/ ────────────────┘
                  ├── positions.json   (OCaml writes, Python reads)
@@ -23,15 +23,15 @@ Python Sibyl (ML + domains)          OCaml Sibyl-DX (pricing + hedging)
 | Library | Purpose | LOC |
 |---------|---------|-----|
 | `contract` | Instrument types, Greeks, orderbook, order/fill/position records | 293 |
-| `pricing` | Black-Scholes, implied vol, normal CDF, vol surface interpolation | 259 |
+| `pricing` | Black-Scholes, implied vol, normal CDF, vol surface (SVI + Nelder-Mead fitter) | 405 |
 | `exchange` | EXCHANGE functor interface, Deribit (REST+WS+auth), Paper, CME/IBKR stubs | 685 |
-| `trading` | Async trader loop (functor), delta hedge strategy, portfolio, checkpoint, logging, IPC-aware cycle | 832 |
-| `risk` | Kill switch (auto-triggers + checkpoint), Greeks limits, position limits (4-layer), margin | 670 |
-| `config` | TOML parser, config schema (exchange, risk, strategy, delta hedge) | 372 |
+| `trading` | Async trader loop (functor), delta hedge, vol arb, Almgren-Chriss scheduler, portfolio, checkpoint, logging | 1,280 |
+| `risk` | Kill switch (auto-triggers + checkpoint), Greeks limits, position limits (4-layer), VPIN estimator, margin | 880 |
+| `config` | TOML parser, config schema (exchange, risk, strategy, VPIN, execution) | 440 |
 | `ipc` | File-based bridge (atomic JSON: positions, signals, halt, heartbeat) | 200 |
-| **Total lib** | | **3,879** |
-| `bin/main.ml` | CLI: `paper` (live trading), `status` (checkpoint viewer) | 462 |
-| **Tests** | 20 test files, 204 tests (Alcotest) | 3,757 |
+| **Total lib** | | **4,852** |
+| `bin/main.ml` | CLI: `paper` (live trading), `status` (checkpoint viewer) | 488 |
+| **Tests** | 24 test files, 244 tests (Alcotest) | 4,367 |
 
 ## Python Parity Tracker
 
