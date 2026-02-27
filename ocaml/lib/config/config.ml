@@ -208,6 +208,39 @@ let load (path : string) : Schema.t =
       Some Schema.{ hedge_tolerance; hedge_instrument; rebalance_interval_s; max_hedge_lots }
     else None
   in
+  (* Vol arb config *)
+  let va_default = Schema.default_vol_arb in
+  let vol_arb =
+    if String.equal strategy_name "vol_arb"
+    then
+      let entry_z =
+        match find ~section:"vol_arb" ~key:"entry_z" with
+        | Some s -> (try Float.of_string s with _ -> va_default.entry_z)
+        | None -> va_default.entry_z
+      in
+      let exit_z =
+        match find ~section:"vol_arb" ~key:"exit_z" with
+        | Some s -> (try Float.of_string s with _ -> va_default.exit_z)
+        | None -> va_default.exit_z
+      in
+      let max_lots =
+        match find ~section:"vol_arb" ~key:"max_lots" with
+        | Some s -> (try Int.of_string s with _ -> va_default.max_lots)
+        | None -> va_default.max_lots
+      in
+      let refit_ticks =
+        match find ~section:"vol_arb" ~key:"refit_ticks" with
+        | Some s -> (try Int.of_string s with _ -> va_default.refit_ticks)
+        | None -> va_default.refit_ticks
+      in
+      let hedge_instrument =
+        match find ~section:"vol_arb" ~key:"hedge_instrument" with
+        | Some s -> s
+        | None -> va_default.hedge_instrument
+      in
+      Some Schema.{ entry_z; exit_z; max_lots; refit_ticks; hedge_instrument }
+    else None
+  in
   (* General config *)
   let instruments =
     match find ~section:"general" ~key:"instruments" with
@@ -260,6 +293,7 @@ let load (path : string) : Schema.t =
       { name = strategy_name
       ; params = []
       ; delta_hedge
+      ; vol_arb
       }
   ; instruments
   ; checkpoint_path

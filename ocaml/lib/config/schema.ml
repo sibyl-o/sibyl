@@ -39,10 +39,20 @@ type delta_hedge_config =
   }
 [@@deriving sexp]
 
+type vol_arb_config =
+  { entry_z : float              (** z-score threshold to open, default 2.0 *)
+  ; exit_z : float               (** z-score threshold to close, default 0.5 *)
+  ; max_lots : int               (** max signals per tick, default 5 *)
+  ; refit_ticks : int            (** refit SVI every N ticks, default 10 *)
+  ; hedge_instrument : string    (** perp for delta hedge, default "BTC-PERPETUAL" *)
+  }
+[@@deriving sexp]
+
 type strategy_config =
   { name : string
   ; params : (string * string) list
   ; delta_hedge : delta_hedge_config option
+  ; vol_arb : vol_arb_config option
   }
 [@@deriving sexp]
 
@@ -63,6 +73,14 @@ let default_delta_hedge =
   ; hedge_instrument = "BTC-PERPETUAL"
   ; rebalance_interval_s = 10.0
   ; max_hedge_lots = 10
+  }
+
+let default_vol_arb =
+  { entry_z = 2.0
+  ; exit_z = 0.5
+  ; max_lots = 5
+  ; refit_ticks = 10
+  ; hedge_instrument = "BTC-PERPETUAL"
   }
 
 let default =
@@ -92,6 +110,7 @@ let default =
       { name = "delta_hedge"
       ; params = []
       ; delta_hedge = Some default_delta_hedge
+      ; vol_arb = None
       }
   ; instruments = [ "BTC-PERPETUAL" ]
   ; checkpoint_path = "data/dx_paper_checkpoint.json"

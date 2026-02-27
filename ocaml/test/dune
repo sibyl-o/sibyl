@@ -20,7 +20,8 @@
   test_position_limits
   test_vol_surface_fit
   test_vpin
-  test_almgren_chriss)
+  test_almgren_chriss
+  test_vol_arb)
  (libraries
   alcotest
   core
