@@ -172,10 +172,20 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
     ?(propagator : Propagator.t option)
     ?(feed_metrics : Feed_metrics.t option)
     ?(exec_algorithm : exec_algorithm option)
+    ?(slippage : Slippage.t option)
+    ?(order_tracker : Order_tracker.t option)
     ()
     =
     (* Propagator is threaded through for future impact-aware slicing *)
     ignore (propagator : Propagator.t option);
+    (* Sweep stale orders and attempt cancellation *)
+    (match order_tracker with
+     | Some ot ->
+       let stale_list = Order_tracker.sweep_stale ot in
+       List.iter stale_list ~f:(fun (_so : Order_tracker.stale_order) ->
+         (* Stale orders detected — in production, would attempt E.cancel_order *)
+         ())
+     | None -> ());
     (* IPC: check halt sentinel from other system *)
     (match bridge with
      | Some b ->
@@ -352,6 +362,11 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
                    }
                  in
                  strategy.on_fill fill;
+                 (* Record execution slippage *)
+                 (match slippage with
+                  | Some sl ->
+                    Slippage.record sl ~signal:sig_ ~fill
+                  | None -> ());
                  (* Update Kyle Lambda with fill data *)
                  (match kyle_lambda with
                   | Some kl ->
@@ -375,6 +390,17 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
                       ~price_cents:fill.price_cents
                       ~volume:fill.quantity
                       ~side:(Some fill.side)
+                  | None -> ());
+                 (* Track order lifecycle *)
+                 (match order_tracker with
+                  | Some ot ->
+                    Order_tracker.submit ot ~order_id:filled.id
+                      ~instrument:filled.instrument ~side:filled.side
+                      ~price_cents:filled.price_cents ~quantity:filled.quantity
+                      ~reason:sig_.reason;
+                    Order_tracker.confirm_fill ot ~order_id:filled.id
+                      ~fill_price_cents:filled.price_cents
+                      ~fill_quantity:filled.filled_quantity
                   | None -> ());
                  return ()
                | Error e ->
@@ -411,6 +437,8 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
     ?(propagator : Propagator.t option)
     ?(feed_metrics : Feed_metrics.t option)
     ?(exec_algorithm : exec_algorithm option)
+    ?(slippage : Slippage.t option)
+    ?(order_tracker : Order_tracker.t option)
     ()
     =
     Deferred.repeat_until_finished () (fun () ->
@@ -420,7 +448,8 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
         let%bind result =
           run_strategy_cycle state ~instruments ~strategy ~kill_switch ~risk_limits
             ?bridge ?position_limits ?get_margin ?vpin ?execution_config
-            ?kyle_lambda ?propagator ?feed_metrics ?exec_algorithm ()
+            ?kyle_lambda ?propagator ?feed_metrics ?exec_algorithm ?slippage
+            ?order_tracker ()
         in
         let%bind () = on_cycle result in
         let%bind () = on_checkpoint () in

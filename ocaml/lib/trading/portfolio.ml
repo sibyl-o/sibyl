@@ -59,6 +59,14 @@ let position_greeks_of
       | Ok g -> g
       | Error _ -> Sibyl_contract.Greeks.zero
     in
+    (* Validate and clamp per-unit Greeks *)
+    let per_unit_greeks, _violations =
+      Sibyl_risk.Greeks_validator.validated_greeks
+        Sibyl_risk.Greeks_validator.default_bounds
+        ~greeks:per_unit_greeks ~quantity:1
+        ~instrument:(instrument_to_string pos.instrument)
+        ~clamp:true
+    in
     let greeks = Sibyl_contract.Greeks.scale per_unit_greeks qty in
     { position = pos; greeks }
   | Binary _ ->

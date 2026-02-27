@@ -35,6 +35,8 @@ type t =
   ; total_orders : int
   ; saved_at : string  (** ISO 8601 timestamp *)
   ; kill_switch_state : json_blob option [@yojson.option]
+  ; slippage_state : json_blob option [@yojson.option]
+  ; order_tracker_state : json_blob option [@yojson.option]
   }
 [@@deriving yojson]
 
@@ -70,6 +72,8 @@ let from_paper_state
   ~(cycle_count : int)
   ~(total_orders : int)
   ?(kill_switch_state : Yojson.Safe.t option)
+  ?(slippage_state : Yojson.Safe.t option)
+  ?(order_tracker_state : Yojson.Safe.t option)
   ()
   : t
   =
@@ -92,6 +96,8 @@ let from_paper_state
   ; total_orders
   ; saved_at
   ; kill_switch_state
+  ; slippage_state
+  ; order_tracker_state
   }
 
 (** Restore checkpoint into paper client state. *)

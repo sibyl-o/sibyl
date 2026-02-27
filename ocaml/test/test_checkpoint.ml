@@ -37,6 +37,8 @@ let test_save_load_roundtrip () =
     ; total_orders = 7
     ; saved_at = "2026-02-26T12:00:00Z"
     ; kill_switch_state = None
+    ; slippage_state = None
+    ; order_tracker_state = None
     }
   in
   (match Sibyl_trading.Checkpoint.save ckpt ~path with
@@ -82,7 +84,8 @@ let test_atomic_write () =
   let ckpt : Sibyl_trading.Checkpoint.t =
     { positions = []; available_cents = 500_00
     ; total_equity_cents = 500_00; cycle_count = 1
-    ; total_orders = 0; saved_at = "2026-01-01T00:00:00Z"; kill_switch_state = None }
+    ; total_orders = 0; saved_at = "2026-01-01T00:00:00Z"
+    ; kill_switch_state = None; slippage_state = None; order_tracker_state = None }
   in
   (* Save should not leave .tmp file behind *)
   (match Sibyl_trading.Checkpoint.save ckpt ~path with
@@ -126,6 +129,8 @@ let test_restore_to_paper () =
       ; total_orders = 8
       ; saved_at = "2026-02-26T00:00:00Z"
       ; kill_switch_state = None
+      ; slippage_state = None
+      ; order_tracker_state = None
       }
     in
     Sibyl_trading.Checkpoint.restore_to_paper conn ckpt;
@@ -166,6 +171,8 @@ let test_multiple_positions () =
     ; cycle_count = 5; total_orders = 3
     ; saved_at = "2026-02-26T12:00:00Z"
     ; kill_switch_state = None
+    ; slippage_state = None
+    ; order_tracker_state = None
     }
   in
   (match Sibyl_trading.Checkpoint.save ckpt ~path with
