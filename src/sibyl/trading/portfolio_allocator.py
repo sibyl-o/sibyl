@@ -302,6 +302,34 @@ class BlackLittermanAllocator:
 
     # -- Internal ---------------------------------------------------------
 
+    @staticmethod
+    def _equilibrium_weights_static(
+        config: PortfolioConfig,
+        tracker: Any,
+        domains: list[str],
+        n: int,
+    ) -> np.ndarray:
+        """Compute equilibrium weights (static helper for reuse)."""
+        if config.equilibrium_method == "tracker" and tracker is not None:
+            try:
+                tracker_weights = np.zeros(n)
+                total_accuracy = 0.0
+                for i, domain in enumerate(domains):
+                    acc = getattr(
+                        tracker, "get_domain_accuracy", lambda d: None,
+                    )(domain)
+                    if acc is not None and acc > 0:
+                        tracker_weights[i] = acc
+                        total_accuracy += acc
+
+                if total_accuracy > 0:
+                    tracker_weights /= total_accuracy
+                    return tracker_weights
+            except Exception:
+                logger.debug("Tracker equilibrium failed, using equal", exc_info=True)
+
+        return np.full(n, 1.0 / n)
+
     def _equilibrium_weights(self) -> np.ndarray:
         """Compute equilibrium weights.
 
@@ -327,3 +355,263 @@ class BlackLittermanAllocator:
 
         # Default: equal-weighted
         return np.full(self._n, 1.0 / self._n)
+
+
+class HRPAllocator:
+    """Hierarchical Risk Parity allocator (Lopez de Prado).
+
+    Allocates capital across domains using recursive bisection on a
+    hierarchically-clustered covariance matrix.  Unlike Black-Litterman
+    this requires no equilibrium or views -- only a return history per
+    domain.
+
+    Algorithm:
+        1. Build return matrix from domain return histories
+        2. Compute covariance and correlation matrices
+        3. Distance matrix: sqrt(0.5 * (1 - corr))
+        4. Hierarchical clustering via single-linkage
+        5. Leaf ordering from dendrogram
+        6. Recursive bisection: inverse-variance weights along dendrogram
+        7. Clip to [min_weight, max_weight] and renormalize
+
+    Args:
+        config: Portfolio configuration (uses min_weight, max_weight).
+    """
+
+    def __init__(self, config: PortfolioConfig | None = None) -> None:
+        self._config = config or PortfolioConfig()
+        self._domains = list(self._config.domains)
+        self._weights: dict[str, float] = {}
+
+    def allocate(self, returns: dict[str, list[float]]) -> AllocationResult:
+        """Compute HRP weights from domain return histories.
+
+        Args:
+            returns: Mapping of domain name to list of period returns.
+                     All lists should have the same length.
+
+        Returns:
+            AllocationResult with HRP-derived weights.
+        """
+        domains = [d for d in self._domains if d in returns]
+        n = len(domains)
+
+        # Edge case: no domains
+        if n == 0:
+            self._weights = {}
+            return AllocationResult(
+                weights={},
+                posterior_returns={},
+                equilibrium_returns={},
+                n_views=0,
+            )
+
+        # Edge case: single domain
+        if n == 1:
+            self._weights = {domains[0]: 1.0}
+            return AllocationResult(
+                weights={domains[0]: 1.0},
+                posterior_returns={domains[0]: 0.0},
+                equilibrium_returns={domains[0]: 0.0},
+                n_views=0,
+            )
+
+        # Check minimum data points
+        min_len = min(len(returns[d]) for d in domains)
+        if min_len < 2:
+            eq = 1.0 / n
+            w = {d: eq for d in domains}
+            self._weights = w
+            return AllocationResult(
+                weights=w,
+                posterior_returns={d: 0.0 for d in domains},
+                equilibrium_returns={d: 0.0 for d in domains},
+                n_views=0,
+            )
+
+        # Build return matrix (observations x domains)
+        ret_matrix = np.column_stack(
+            [np.array(returns[d][:min_len], dtype=np.float64) for d in domains]
+        )
+
+        # Covariance and correlation
+        cov = np.cov(ret_matrix, rowvar=False)
+        # Handle 1D edge (np.cov returns scalar for single column)
+        if cov.ndim == 0:
+            cov = np.array([[float(cov)]])
+
+        # Add epsilon for zero-variance domains
+        diag = np.diag(cov)
+        zero_mask = diag < 1e-16
+        if zero_mask.any():
+            cov[zero_mask, zero_mask] = 1e-10
+
+        std = np.sqrt(np.diag(cov))
+        std[std < 1e-10] = 1e-10
+        corr = cov / np.outer(std, std)
+        np.clip(corr, -1.0, 1.0, out=corr)
+
+        # Distance matrix
+        dist = np.sqrt(0.5 * (1.0 - corr))
+        np.fill_diagonal(dist, 0.0)
+
+        # Hierarchical clustering
+        from scipy.cluster.hierarchy import leaves_list, linkage
+        from scipy.spatial.distance import squareform
+
+        condensed = squareform(dist, checks=False)
+        link = linkage(condensed, method="single")
+        order = list(leaves_list(link))
+
+        # Recursive bisection
+        raw_weights = self._recursive_bisection(cov, order)
+
+        # Map back to domain names
+        w = {domains[order[i]]: raw_weights[i] for i in range(n)}
+
+        # Clip and renormalize
+        w = self._clip_and_renormalize(w)
+        self._weights = w
+
+        # Mean returns for reporting
+        mean_returns = {
+            d: float(np.mean(returns[d][:min_len])) for d in domains
+        }
+
+        logger.info(
+            "HRP allocation: %s",
+            {d: f"{v:.3f}" for d, v in w.items()},
+        )
+
+        return AllocationResult(
+            weights=dict(w),
+            posterior_returns=mean_returns,
+            equilibrium_returns=mean_returns,
+            n_views=0,
+        )
+
+    @staticmethod
+    def _recursive_bisection(
+        cov: np.ndarray,
+        order: list[int],
+    ) -> list[float]:
+        """Assign inverse-variance weights along the dendrogram.
+
+        Args:
+            cov: Full covariance matrix (n x n).
+            order: Leaf ordering from hierarchical clustering.
+
+        Returns:
+            List of weights aligned with *order* (not original indices).
+        """
+        n = len(order)
+        weights = np.ones(n, dtype=np.float64)
+
+        # Stack: (start, end) index pairs into order
+        stack = [(0, n)]
+        while stack:
+            start, end = stack.pop()
+            if end - start <= 1:
+                continue
+
+            mid = (start + end) // 2
+            left_indices = order[start:mid]
+            right_indices = order[mid:end]
+
+            # Cluster variance = inverse-variance portfolio variance
+            left_var = HRPAllocator._cluster_variance(cov, left_indices)
+            right_var = HRPAllocator._cluster_variance(cov, right_indices)
+
+            total_var = left_var + right_var
+            if total_var < 1e-16:
+                alpha = 0.5
+            else:
+                alpha = 1.0 - left_var / total_var  # More weight to less risky
+
+            # Scale weights
+            weights[start:mid] *= alpha
+            weights[mid:end] *= (1.0 - alpha)
+
+            stack.append((start, mid))
+            stack.append((mid, end))
+
+        return list(weights)
+
+    @staticmethod
+    def _cluster_variance(cov: np.ndarray, indices: list[int]) -> float:
+        """Compute inverse-variance portfolio variance for a cluster.
+
+        The cluster variance is the variance of the inverse-variance
+        weighted portfolio of the assets in the cluster.
+        """
+        sub_cov = cov[np.ix_(indices, indices)]
+        diag = np.diag(sub_cov)
+        # Inverse variance weights
+        inv_var = 1.0 / np.maximum(diag, 1e-10)
+        w = inv_var / inv_var.sum()
+        return float(w @ sub_cov @ w)
+
+    def _clip_and_renormalize(self, w: dict[str, float]) -> dict[str, float]:
+        """Clip weights to [min_weight, max_weight] and renormalize to 1.0.
+
+        Iterative clip-and-renormalize until convergence (max 50 iters),
+        then a final hard clip to guarantee bounds.
+        """
+        min_w = self._config.min_weight
+        max_w = self._config.max_weight
+
+        result = dict(w)
+        for _ in range(50):
+            clipped = {d: max(min_w, min(max_w, v)) for d, v in result.items()}
+            total = sum(clipped.values())
+            if total > 0:
+                result = {d: v / total for d, v in clipped.items()}
+            else:
+                eq = 1.0 / len(result)
+                result = {d: eq for d in result}
+                break
+
+            # Check if converged (all within bounds)
+            if all(min_w - 1e-12 <= v <= max_w + 1e-12 for v in result.values()):
+                break
+
+        # Final hard clip to guarantee bounds (float precision)
+        result = {d: float(max(min_w, min(max_w, v))) for d, v in result.items()}
+        total = sum(result.values())
+        if total > 0 and abs(total - 1.0) > 1e-12:
+            result = {d: v / total for d, v in result.items()}
+
+        return result
+
+    # -- Persistence ------------------------------------------------------
+
+    def save(self, path: str) -> None:
+        """Save allocator state to JSON."""
+        data = {
+            "type": "hrp",
+            "domains": self._domains,
+            "weights": self._weights,
+            "config": {
+                "min_weight": self._config.min_weight,
+                "max_weight": self._config.max_weight,
+                "risk_aversion": self._config.risk_aversion,
+                "tau": self._config.tau,
+            },
+        }
+        Path(path).write_text(json.dumps(data, indent=2))
+
+    @classmethod
+    def load(cls, path: str) -> HRPAllocator:
+        """Load allocator state from JSON."""
+        data = json.loads(Path(path).read_text())
+        cfg_data = data.get("config", {})
+        config = PortfolioConfig(
+            domains=data.get("domains", list(_DOMAINS)),
+            min_weight=cfg_data.get("min_weight", 0.05),
+            max_weight=cfg_data.get("max_weight", 0.60),
+            risk_aversion=cfg_data.get("risk_aversion", 2.5),
+            tau=cfg_data.get("tau", 0.05),
+        )
+        allocator = cls(config=config)
+        allocator._weights = data.get("weights", {})
+        return allocator
