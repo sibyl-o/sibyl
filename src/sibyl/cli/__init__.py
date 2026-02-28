@@ -1056,6 +1056,10 @@ def train(
         False, "--neural-stacker",
         help="Use MLP neural stacker instead of Dirichlet (crypto)",
     ),
+    use_pretrain: bool = typer.Option(
+        False, "--pretrain",
+        help="Self-supervised MAE pretraining before DL experts (crypto)",
+    ),
 ) -> None:
     """Train prediction models for a domain."""
     if domain == "crypto":
@@ -1081,6 +1085,7 @@ def train(
             use_mamba=use_mamba,
             use_kan=use_kan,
             use_neural_stacker=use_neural_stacker,
+            use_pretrain=use_pretrain,
         )
         return
 
@@ -1225,6 +1230,7 @@ def _train_crypto(
     use_mamba: bool = False,
     use_kan: bool = False,
     use_neural_stacker: bool = False,
+    use_pretrain: bool = False,
 ) -> None:
     """Train crypto XGBoost model."""
     from sibyl.domains.crypto.trainer import CryptoModelTrainer
@@ -1277,6 +1283,8 @@ def _train_crypto(
         console.print("  KAN:        [cyan]enabled[/]")
     if use_neural_stacker:
         console.print("  NeuStacker: [cyan]enabled[/]")
+    if use_pretrain:
+        console.print("  Pretrain:   [cyan]enabled[/]")
     if mlflow:
         console.print(f"  MLflow:     [cyan]{experiment}[/]")
     console.print()
@@ -1330,6 +1338,7 @@ def _train_crypto(
                 use_mamba=use_mamba,
                 use_kan=use_kan,
                 use_neural_stacker=use_neural_stacker,
+                use_pretrain=use_pretrain,
             )
             if tracker_ctx is not None:
                 with tracker_ctx as tracker:
@@ -2173,8 +2182,8 @@ def markets(
                     _display_mlb_scan(mlb_summary, output)
                 elif action == "event" and event_ticker:
                     console.print(f"[bold green]Scanning event[/] [cyan]{event_ticker}[/]")
-                    results = await mlb_scanner.scan_event(event_ticker)
-                    _display_mlb_event(results)
+                    mlb_results = await mlb_scanner.scan_event(event_ticker)
+                    _display_mlb_event(mlb_results)
                 else:
                     console.print(
                         "[red]Usage: sibyl markets scan --domain mlb"
@@ -2194,8 +2203,8 @@ def markets(
                     _display_nhl_scan(nhl_summary, output)
                 elif action == "event" and event_ticker:
                     console.print(f"[bold green]Scanning event[/] [cyan]{event_ticker}[/]")
-                    results = await nhl_scanner.scan_event(event_ticker)
-                    _display_nhl_event(results)
+                    nhl_results = await nhl_scanner.scan_event(event_ticker)
+                    _display_nhl_event(nhl_results)
                 else:
                     console.print(
                         "[red]Usage: sibyl markets scan --domain nhl"

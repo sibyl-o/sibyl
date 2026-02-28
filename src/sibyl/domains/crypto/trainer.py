@@ -888,6 +888,24 @@ class CryptoModelTrainer:
         # Uses the training split only — never validation data.
         self._save_psi_reference(train_df, pruned_features)
 
+        # Phase 0.5 (optional): Self-supervised MAE pretraining on ALL data
+        if use_pretrain:
+            with log_timing(logger, "mae_pretrain"):
+                try:
+                    from sibyl.domains.crypto.pretrainer import MaskedAutoencoderPretrainer
+
+                    pretrainer = MaskedAutoencoderPretrainer(lookback=30)
+                    # Use full samples DataFrame (train + val) for pretraining
+                    pretrainer.pretrain(
+                        df=samples,
+                        feature_cols=pruned_features,
+                        output_dir=self._output_dir,
+                    )
+                except ImportError:
+                    logger.warning("MAE pretraining skipped: torch not available")
+                except Exception:
+                    logger.warning("MAE pretraining failed", exc_info=True)
+
         # Optional: Train TFT ensemble expert (requires torch)
         if use_tft:
             with log_timing(logger, "dl_expert_tft"):
