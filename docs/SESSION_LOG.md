@@ -2,7 +2,7 @@
 
 > Extracted from CLAUDE.md. Full implementation history by session.
 
-## Summary Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D9 + E1-E5 + F1-F4 + G1-G10 + H1-H8 + I1-I4 + J1-J2 + K1 + L1-L3 + M1 + N1-N2 + Phase 8 DL + Pre-v11 Bugfixes + O1-O2 + P1 + v11 Retrain + Q1 + DX11 + R1 + DX12 + S2 + Integration Testing + DX14 + DX13/15 + Live Hardening + Logging P2 + R Audit + Q2 + T1 + U1 + Post-U1 + V1)
+## Summary Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D9 + E1-E5 + F1-F4 + G1-G10 + H1-H8 + I1-I4 + J1-J2 + K1 + L1-L3 + M1 + N1-N2 + Phase 8 DL + Pre-v11 Bugfixes + O1-O2 + P1 + v11 Retrain + Q1 + DX11 + R1 + DX12 + S2 + Integration Testing + DX14 + DX13/15 + Live Hardening + Logging P2 + R Audit + Q2 + T1 + U1 + Post-U1 + V1 + W1 + X1)
 
 - 357 source files (334 Python + 19 R + 3 SQL + 1 Stan) + 26 deploy files, ~94K LOC src, ~107K LOC tests
 - 7282 unit tests + 78 integration tests (all passing, 78 deselected)
@@ -342,3 +342,24 @@ MLB/NHL market scanners, HRP allocator, 5-bucket price-edge refinement:
 - **CLI Flags**: `--neural-stacker`, `--pretrain` added to `sibyl model train --domain crypto`.
 - Registry: 4 items proposed → implemented (vol-surface-dynamics, neural-ensemble-weighting, american-option-pricing, self-supervised-pretraining). Research 136→140 implemented, 35→31 proposed.
 - Stats: 357 source files (334 Python + 19 R + 3 SQL + 1 Stan), 7282 unit tests + 78 integration.
+
+### W1: Post-Crash Hardening + ROCm GPU
+System hardening after AMD driver crash + GPU acceleration:
+- **amdxdna blacklist**: `/etc/modprobe.d/blacklist-amdxdna.conf` — prevents SMU death spiral on udev reload.
+- **EFI fallback**: rEFInd copied to UEFI fallback path `/boot/EFI/BOOT/BOOTX64.EFI`.
+- **ROCm GPU**: PyTorch switched from CPU to ROCm 6.4 (`pyproject.toml` → `pytorch-rocm` index). 7 DL modules auto-detect GPU via `_get_device()`.
+- **Doc sync**: Feature count assertions fixed (143→155) across 6 test files.
+
+### X1: Phase 4 — Execution Module Wiring + DXBridge Config
+Wire 7 standalone execution modules into production pipeline via opt-in TOML config:
+- **DXBridge** (`config/schema.py → loader.py → factory.py → live_trader.py`): `DXBridgeConfig` wired into SibylConfig, loader imports, factory instantiation, LiveTrader attributes (`_dx_bridge`, `_dx_signal_instruments`, `_dx_position_stale_s`).
+- **ExecutionQualityTrigger** (`factory.py`): Subscribes to SettlementBus, domain-filtered edge capture ratio monitoring.
+- **HawkesEstimator** (`live_trader.py:_on_fill_callback`): Fill timestamps fed to self-exciting point process. `hawkes_intensity` property on LiveTrader.
+- **ExecutionTimingAnalyzer** (`live_trader.py:_handle_market_data`): Timing deferral before risk check based on liquidity profiling.
+- **MakerTakerOptimizer** (`live_trader.py:_handle_market_data`): Limit vs market decision after risk approval.
+- **ExecutionMLSelector** (`live_trader.py:_handle_market_data`): XGBoost order type prediction before submit.
+- **LogitDiffusionCalibrator** (`domains/crypto/features/extractor.py`): 4 new features (logit_sigma, logit_jump_intensity, logit_total_vol, logit_post_jump). Post-jump edge scaling in `directional.py`.
+- **Config**: 6 new dataclasses (ExecutionQualityConfig, HawkesConfig, ExecutionTimingConfig, MakerTakerConfig, ExecutionMLConfig + StreamingConfig wiring). All `enabled: false` by default.
+- **Integration test**: `tests/integration/test_execution_modules_wiring.py` — full pipeline smoke with all 7 modules enabled.
+- **Fix**: VPIN test `LiveTrader.__new__()` mock missing `_hawkes_estimator` attribute.
+- Stats: 359 source files (336 Python + 19 R + 3 SQL + 1 Stan), 7461 unit tests + 83 integration.

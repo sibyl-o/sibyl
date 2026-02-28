@@ -268,3 +268,14 @@
 - `BAWResult` — dataclass: european_price, american_price, early_exercise_premium, critical_price, implied_prob
 - `MaskedAutoencoderNetwork` — Transformer-based MAE for time-series pretraining: patch embedding + positional encoding + TransformerEncoder (matches PatchTST for weight transfer), learnable mask_token, MSE loss on masked patches. `forward_pretrain(x, mask_ratio)` → scalar loss, `get_encoder_state_dict()` for transfer
 - `MaskedAutoencoderPretrainer` — orchestrates self-supervised pretraining on unlabeled OHLCV sequences: `_build_sequences()` sliding windows, `pretrain()` training loop with early stopping, saves `pretrained_encoder.pt`. Optional Phase 0.5 in crypto training pipeline (--pretrain flag)
+
+## X1: Execution Module Wiring
+
+- `DXBridgeConfig` — config dataclass for OCaml derivatives engine IPC bridge: enabled, base_dir (`/tmp/sibyl-dx/`), heartbeat_interval_s, position_stale_s, signal_instruments. Opt-in via `[dx_bridge]` TOML section
+- `ExecutionQualityConfig` — config dataclass for execution quality monitoring retrain trigger: enabled, min_trades, edge_capture_threshold. Wired to SettlementBus via `[execution_quality]`
+- `HawkesConfig` — config dataclass for Hawkes self-exciting point process: enabled, mu (baseline), alpha (excitation), beta (decay). Wired to LiveTrader `_on_fill` path via `[hawkes]`
+- `ExecutionTimingConfig` — config dataclass for execution timing analyzer: enabled, max_deferral_hours, liquidity_threshold. Defers signals to liquid windows in LiveTrader `_handle_market_data` via `[execution_timing]`
+- `MakerTakerConfig` — config dataclass for maker/taker optimizer: enabled, fee_cents, expected_queue_hours. Overrides order style in LiveTrader signal pipeline via `[maker_taker]`
+- `ExecutionMLConfig` — config dataclass for XGBoost execution ML selector: enabled, model_path. Predicts order type in LiveTrader pre-submit via `[execution_ml]`
+- `DirectionalConfig.use_logit_diffusion` — opt-in logit jump-diffusion post-jump edge scaling (logit_jump_scale multiplier)
+- 4 logit diffusion features added to crypto extractor: `logit_sigma`, `logit_jump_intensity`, `logit_total_vol`, `logit_post_jump` (159 total features)

@@ -7,7 +7,7 @@
 - FLB: TTE decay (exp decay as expiry approaches), split crypto/economics categories, updated multipliers (politics=1.3, sports=1.0, economics=0.9, weather=0.8, crypto=0.7, finance=0.5)
 - scripts/compare_paper.py for model version comparison
 - Prior: U1 (Phase 3 execution alpha), T1 (multi-domain infra)
-- Python: 7139 unit tests + 78 integration (all passing)
+- Python: 7461 unit tests + 83 integration (all passing)
 - OCaml: 65 lib files (10,752 LOC), 58 test files (13,005 LOC), 765 tests across 58 suites
 
 ## Uncommitted Work
@@ -21,6 +21,6 @@
 
 ## Branch State
 - On `main`, pushed through e77ec5a
-- Python: 353 source files (330 Py + 19 R + 3 SQL + 1 Stan), 7139 unit + 78 integration tests
-- Research registry: 172 items (136 implemented, 35 proposed, 1 superseded)
+- Python: 359 source files (336 Py + 19 R + 3 SQL + 1 Stan), 7461 unit + 83 integration tests
+- Research registry: 172 items (140 implemented, 31 proposed, 1 superseded)
 - OCaml: 65 lib + 58 test files, 765 tests across 58 suites

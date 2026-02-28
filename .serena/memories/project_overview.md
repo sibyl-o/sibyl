@@ -30,20 +30,21 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 - **TOML config**: Cascade: `/etc/sibyl/config.toml` → `~/.config/sibyl/` → `./sibyl.toml` → explicit path → `SIBYL_CONFIG` env var
 - **systemd ready**: LiveTrader has sd_notify watchdog, SIGTERM/SIGUSR1 signal handlers
 
-## Stats (as of U1 session, 2026-02-28)
-- 353 source files (330 Python + 19 R + 3 SQL + 1 Stan) + 26 deploy files
-- 7139 unit tests + 78 integration tests (all passing)
+## Stats (as of X1 session, 2026-02-28)
+- 359 source files (336 Python + 19 R + 3 SQL + 1 Stan) + 28 deploy files
+- 7461 unit tests + 83 integration tests (all passing)
 - 6 domains: NFL, Crypto, Economics, MLB, NHL, Weather
-- Research registry: 172 items (136 implemented, 35 proposed, 1 superseded) across 16 categories
-- Crypto features: 129 (with 7 LLM signal features), DirichletStacker: up to 11 experts (ml, bs, options, tabpfn, tft, chronos_lite, patch_tst, mamba, itransformer, kan, bayesian)
+- Research registry: 172 items (140 implemented, 31 proposed, 1 superseded) across 16 categories
+- Crypto features: 159 (with 7 LLM signals, 4 logit diffusion, 3 eSSVI), DirichletStacker: up to 11 experts (ml, bs, options, tabpfn, tft, chronos_lite, patch_tst, mamba, itransformer, kan, bayesian)
 - Production models: NFL v3 (418 features, 61.8% acc, 0.661 AUC), Crypto v11 (31 features from 129, 87.45% acc, 0.963 AUC)
 - Experimental: Crypto v12 (32/129, 0.879 AUC, PBO 0.810), v13 (60/129, 0.883 AUC, 7-expert stacker), Weather v1 (bias-corrected GFS)
 - Portfolio: BlackLitterman allocator + HRP allocator (Lopez de Prado 2016)
 - Market scanners: NFL, Crypto, Weather, MLB, NHL (all 5 Kalshi-traded domains covered)
 - Deploy: 14 systemd units, post-receive hook, 3 bootstraps
-- Execution: HawkesEstimator, ExecutionMLSelector, ExecutionTimingAnalyzer, MakerTakerOptimizer, FillProbabilityModel (7 features)
-- Monitoring: ExecutionQualityTrigger (edge capture ratio retrain signal)
-- Shared: LogitDiffusionCalibrator (jump-diffusion pricing for prediction markets)
+- Execution: HawkesEstimator, ExecutionMLSelector, ExecutionTimingAnalyzer, MakerTakerOptimizer, FillProbabilityModel (7 features) — all wired into LiveTrader via opt-in config (X1 session)
+- Monitoring: ExecutionQualityTrigger (edge capture ratio retrain signal) — wired to SettlementBus via config
+- Shared: LogitDiffusionCalibrator (jump-diffusion pricing for prediction markets) — 4 features wired into crypto extractor
+- Config: 6 new execution config dataclasses (DXBridgeConfig, ExecutionQualityConfig, HawkesConfig, ExecutionTimingConfig, MakerTakerConfig, ExecutionMLConfig) in schema.py, all opt-in (enabled: false)
 
 ## OCaml Sibyl-DX (Derivatives Engine)
 - Located in `ocaml/` — runs alongside Python via file-based IPC (`/tmp/sibyl-dx/`)

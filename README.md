@@ -288,10 +288,10 @@ Every trade signal passes through 6 sequential risk layers. Layers 1-5 fail-clos
        XGB-1 · XGB-2 · XGB-3 · LGB · CatBoost
                          │
                          ▼
-     DirichletStacker (up to 9 experts)
+     DirichletStacker (up to 11 experts)
        ML Ensemble ···· 5 models voting
        Black-Scholes ·· N(d2) fallback
-       OptionsImplied · 3 methods
+       OptionsImplied · 4 methods
        TabPFN ········· in-context learning
        TFT ··········· LSTM+attention ~500K params
        ChronosLite ···· tokenized OHLCV ~67K params
@@ -331,7 +331,7 @@ Every trade signal passes through 6 sequential risk layers. Layers 1-5 fail-clos
        F&G ········ index        Sentiment · social
                          │
                          ▼
-     CryptoFeatureExtractor (129 features, 22+ groups)
+     CryptoFeatureExtractor (159 features, 22+ groups)
        momentum(8) · volatility(6) · volume(4)
        regime(3) · contract(4) · calendar(3) · micro(3)
        derivs(7) · macro(9) · VRP(3) · events(6)

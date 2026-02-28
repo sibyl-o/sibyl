@@ -122,12 +122,12 @@ initial_prompt: "Sibyl: prediction market trading system (Kalshi/Polymarket). 6 
   matching), Economics (rule-based, FRED), MLB (XGBoost, PostgreSQL), NHL (XGBoost,
   PostgreSQL), Weather (bias-corrected GFS, Open-Meteo + NWS). Production models:
   NFL v3 (418 features, 61.8% acc, 0.661 AUC), Crypto v11 (31 features from 129,
-  87.45% acc, 0.963 AUC). Python 3.13, src layout, 340 source files,
-  7044 unit tests + 78 integration. Entry: src/sibyl/cli/, Factory: src/sibyl/cli/factory.py."
+  87.45% acc, 0.963 AUC). Python 3.13, src layout, 359 source files,
+  7461 unit tests + 83 integration. Entry: src/sibyl/cli/, Factory: src/sibyl/cli/factory.py."
 
 # override of the corresponding setting in serena_config.yml, see the documentation there.
 # Time budget (seconds) for symbol info requests. Global default is 10s.
-# Increased for Sibyl's 340-file, 6-domain codebase to avoid truncated results.
+# Increased for Sibyl's 359-file, 6-domain codebase to avoid truncated results.
 symbol_info_budget: 30.0
 
 # The language backend to use for this project.
