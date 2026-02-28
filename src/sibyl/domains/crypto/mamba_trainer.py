@@ -51,6 +51,17 @@ class MambaTrainer:
         model.save("models/crypto_v12/mamba")
     """
 
+    @staticmethod
+    def _get_device() -> torch.device:
+        if torch is not None and torch.cuda.is_available():
+            try:
+                t = torch.randn(2, 2, device="cuda")
+                _ = t @ t
+                return torch.device("cuda")
+            except Exception:
+                pass
+        return torch.device("cpu")
+
     def train(
         self,
         df: pd.DataFrame,
@@ -116,6 +127,8 @@ class MambaTrainer:
         n_val = max(1, int(len(X_seq) * val_frac))
         n_train = len(X_seq) - n_val
 
+        device = self._get_device()
+
         X_train = torch.nan_to_num(
             torch.from_numpy(X_seq[:n_train].astype(np.float32)), nan=0.0,
         )
@@ -124,9 +137,6 @@ class MambaTrainer:
             torch.from_numpy(X_seq[n_train:].astype(np.float32)), nan=0.0,
         )
         y_val = torch.from_numpy(y_seq[n_train:].astype(np.float32))
-
-        train_ds = TensorDataset(X_train, y_train)
-        train_loader = DataLoader(train_ds, batch_size=batch_size, shuffle=True)
 
         input_dim = len(feature_cols)
         model = MambaCryptoModel(
@@ -139,6 +149,25 @@ class MambaTrainer:
             conv_kernel=conv_kernel,
             dropout=dropout,
         )
+
+        if device.type == "cuda":
+            try:
+                model._net.to(device)
+                with torch.no_grad():
+                    model._net(X_train[:1].to(device))
+            except RuntimeError:
+                logger.warning("GPU forward pass failed, falling back to CPU")
+                device = torch.device("cpu")
+                model._net.to(device)
+        logger.info("Mamba training on %s", device)
+
+        X_train = X_train.to(device)
+        y_train = y_train.to(device)
+        X_val = X_val.to(device)
+        y_val = y_val.to(device)
+
+        train_ds = TensorDataset(X_train, y_train)
+        train_loader = DataLoader(train_ds, batch_size=batch_size, shuffle=True)
 
         optimizer = torch.optim.Adam(model._net.parameters(), lr=lr)
         criterion = nn.BCELoss()
@@ -201,9 +230,10 @@ class MambaTrainer:
         # Validation accuracy for logging
         model._net.eval()
         with torch.no_grad():
-            val_probs = model._net(X_val).squeeze(-1).numpy()
+            val_probs = model._net(X_val).squeeze(-1).cpu().numpy()
             val_preds_int = (val_probs > 0.5).astype(int)
             val_acc = float(np.mean(val_preds_int == y_seq[n_train:]))
+        model._net.to("cpu")
 
         logger.info(
             "Mamba training complete: %d sequences, %d epochs, "

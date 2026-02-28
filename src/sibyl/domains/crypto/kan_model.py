@@ -290,7 +290,7 @@ class KANModel:
         with torch.no_grad():
             x = torch.from_numpy(X_seq.astype(np.float32))
             x = torch.nan_to_num(x, nan=0.0)
-            probs = self._net(x).squeeze(-1).numpy()
+            probs = self._net(x).squeeze(-1).cpu().numpy()
 
         return float(probs[0]) if single else probs
 
@@ -339,7 +339,7 @@ class KANModel:
             dropout=meta.get("dropout", 0.1),
         )
         model._net.load_state_dict(
-            torch.load(load_dir / "kan.pt", weights_only=True),
+            torch.load(load_dir / "kan.pt", weights_only=True, map_location="cpu"),
         )
         model._fitted = meta.get("fitted", True)
         return model
