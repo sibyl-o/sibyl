@@ -1,0 +1,437 @@
+{
+  "weather-training-pipeline": {
+    "title": "Weather Training Pipeline (train_from_api)",
+    "category": "weather",
+    "status": "implemented",
+    "priority": 5,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/weather/trainer.py",
+        "symbol": "WeatherModelTrainer.train_from_api",
+        "action": "new",
+        "notes": "Async wrapper fetching historical GFS+NWS, merging into observations, calling train(). Fixed CLI gap at cli/__init__.py:1580."
+      }
+    ],
+    "depends_on": [],
+    "blocks": ["weather-ecmwf-integration"],
+    "new_deps": [],
+    "domains": ["weather"],
+    "notes_file": null,
+    "proposed_at": "2026-02-28T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": "2026-02-28",
+    "implemented_in_session": "Weather-Alpha",
+    "benchmark": null
+  },
+  "weather-ecmwf-integration": {
+    "title": "ECMWF IFS Data Source Integration",
+    "category": "weather",
+    "status": "implemented",
+    "priority": 5,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/weather/data/ecmwf_fetcher.py",
+        "symbol": "ECMWFFetcher",
+        "action": "new",
+        "notes": "ECMWF IFS via Open-Meteo, same ForecastData return, file-cached per city-date."
+      },
+      {
+        "file": "src/sibyl/domains/weather/feature_extractor.py",
+        "symbol": "WeatherFeatureExtractor.extract",
+        "action": "extend",
+        "notes": "Added 9 ECMWF consensus features: ecmwf_high_f, ecmwf_low_f, ecmwf_gfs_high_diff, nwp_consensus_temp, nwp_disagreement_f, etc."
+      }
+    ],
+    "depends_on": ["weather-training-pipeline"],
+    "blocks": ["weather-nwp-consensus"],
+    "new_deps": [],
+    "domains": ["weather"],
+    "notes_file": null,
+    "proposed_at": "2026-02-28T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": "2026-02-28",
+    "implemented_in_session": "Weather-Alpha",
+    "benchmark": null
+  },
+  "weather-nwp-consensus": {
+    "title": "NWP Model Consensus Features",
+    "category": "weather",
+    "status": "implemented",
+    "priority": 4,
+    "effort": "low",
+    "ev_impact": "moderate",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/weather/feature_extractor.py",
+        "symbol": "WeatherFeatureExtractor.extract",
+        "action": "extend",
+        "notes": "nwp_consensus_temp, nwp_disagreement_f, nwp_ensemble_vs_deterministic — GFS/ECMWF agreement strongest predictor of uncertainty."
+      }
+    ],
+    "depends_on": ["weather-ecmwf-integration"],
+    "blocks": [],
+    "new_deps": [],
+    "domains": ["weather"],
+    "notes_file": null,
+    "proposed_at": "2026-02-28T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": "2026-02-28",
+    "implemented_in_session": "Weather-Alpha",
+    "benchmark": null
+  },
+  "weather-threshold-arb": {
+    "title": "Threshold Monotonicity Arbitrage Scanner",
+    "category": "weather",
+    "status": "implemented",
+    "priority": 5,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/weather/threshold_arb.py",
+        "symbol": "ThresholdArbScanner",
+        "action": "new",
+        "notes": "Detects monotonicity violations in threshold ladders (P(T>30)>P(T>35) should hold). Returns mispriced pairs with edge in cents."
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": ["weather"],
+    "notes_file": null,
+    "proposed_at": "2026-02-28T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": "2026-02-28",
+    "implemented_in_session": "Weather-Alpha",
+    "benchmark": null
+  },
+  "weather-consensus-sizing": {
+    "title": "NWP Consensus Confidence Scaling",
+    "category": "weather",
+    "status": "implemented",
+    "priority": 4,
+    "effort": "low",
+    "ev_impact": "moderate",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "src/sibyl/trading/directional.py",
+        "symbol": "DirectionalStrategy",
+        "action": "extend",
+        "notes": "Weather-specific Kelly multiplier: 1.5x when GFS/ECMWF agree (<2F), 0.5x when disagree (>5F)."
+      },
+      {
+        "file": "src/sibyl/config/schema.py",
+        "symbol": "DirectionalStrategyConfig",
+        "action": "extend",
+        "notes": "weather_consensus_scale, weather_disagreement_scale TOML config fields."
+      }
+    ],
+    "depends_on": ["weather-ecmwf-integration"],
+    "blocks": [],
+    "new_deps": [],
+    "domains": ["weather"],
+    "notes_file": null,
+    "proposed_at": "2026-02-28T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": "2026-02-28",
+    "implemented_in_session": "Weather-Alpha",
+    "benchmark": null
+  },
+  "weather-gfs-cycle-exploit": {
+    "title": "GFS Cycle Exploitation (6h Advantage)",
+    "category": "weather",
+    "status": "implemented",
+    "priority": 4,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/weather/data/staleness.py",
+        "symbol": "forecast_cycle_advantage",
+        "action": "extend",
+        "notes": "Detect cycles of advantage from GFS run timing. Market embeds prior run; new run with >=2F shift = edge."
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": ["weather"],
+    "notes_file": null,
+    "proposed_at": "2026-02-28T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": "2026-02-28",
+    "implemented_in_session": "Weather-Alpha",
+    "benchmark": null
+  },
+  "weather-seasonal-weighting": {
+    "title": "Seasonal Model Blend Weighting",
+    "category": "weather",
+    "status": "implemented",
+    "priority": 3,
+    "effort": "low",
+    "ev_impact": "moderate",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/weather/model.py",
+        "symbol": "WeatherPredictionModel._predict_xgb",
+        "action": "extend",
+        "notes": "Parameterized _xgb_weight by season: winter 0.70/0.30 (bias correction heavier), summer 0.55/0.45 (XGBoost stronger)."
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": ["weather"],
+    "notes_file": null,
+    "proposed_at": "2026-02-28T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": "2026-02-28",
+    "implemented_in_session": "Weather-Alpha",
+    "benchmark": null
+  },
+  "weather-straddle": {
+    "title": "Weather Temperature Straddle Strategy",
+    "category": "weather",
+    "status": "implemented",
+    "priority": 4,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "src/sibyl/trading/weather_straddle.py",
+        "symbol": "WeatherStraddleStrategy",
+        "action": "new",
+        "notes": "Triggers on high NWP disagreement (>5F): buys both high and low contracts at half-Kelly, 1-3 day leads only."
+      }
+    ],
+    "depends_on": ["weather-ecmwf-integration"],
+    "blocks": [],
+    "new_deps": [],
+    "domains": ["weather"],
+    "notes_file": null,
+    "proposed_at": "2026-02-28T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": "2026-02-28",
+    "implemented_in_session": "Weather-Alpha",
+    "benchmark": null
+  },
+  "weather-wind-contracts": {
+    "title": "KXWIND Contract Support (Weibull CDF)",
+    "category": "weather",
+    "status": "implemented",
+    "priority": 3,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/weather/parser.py",
+        "symbol": "WeatherContractParser",
+        "action": "extend",
+        "notes": "Added KXWIND regex pattern, _parse_wind() method."
+      },
+      {
+        "file": "src/sibyl/domains/weather/model.py",
+        "symbol": "WeatherPredictionModel._predict_wind",
+        "action": "new",
+        "notes": "Weibull CDF model for wind speed (k=2 Rayleigh, lambda=forecast_max*sqrt(2))."
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": ["weather"],
+    "notes_file": null,
+    "proposed_at": "2026-02-28T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": "2026-02-28",
+    "implemented_in_session": "Weather-Alpha",
+    "benchmark": null
+  },
+  "weather-hrrr-integration": {
+    "title": "HRRR Short-Range Data Integration",
+    "category": "weather",
+    "status": "implemented",
+    "priority": 4,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/weather/data/hrrr_fetcher.py",
+        "symbol": "HRRRFetcher",
+        "action": "new",
+        "notes": "3km resolution, hourly updates, max 18h lead, US CONUS only. Via Open-Meteo models=hrrr_conus."
+      },
+      {
+        "file": "src/sibyl/domains/weather/feature_extractor.py",
+        "symbol": "WeatherFeatureExtractor.extract",
+        "action": "extend",
+        "notes": "4 HRRR features: hrrr_high_f, hrrr_low_f, hrrr_gfs_diff, hrrr_wind_speed_max_mph."
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": ["weather"],
+    "notes_file": null,
+    "proposed_at": "2026-02-28T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": "2026-02-28",
+    "implemented_in_session": "Weather-Alpha",
+    "benchmark": null
+  },
+  "weather-precip-xgboost": {
+    "title": "XGBoost for Precipitation/Snowfall",
+    "category": "weather",
+    "status": "implemented",
+    "priority": 3,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/weather/trainer.py",
+        "symbol": "WeatherModelTrainer._generate_samples",
+        "action": "extend",
+        "notes": "Extended sample generation with precip/snow offsets. 60/40 log-normal/XGBoost blend."
+      },
+      {
+        "file": "src/sibyl/domains/weather/model.py",
+        "symbol": "WeatherPredictionModel._predict_xgb_precip",
+        "action": "new",
+        "notes": "XGBoost blend for precip/snow: 60% domain prior (log-normal) + 40% learned pattern."
+      }
+    ],
+    "depends_on": ["weather-training-pipeline"],
+    "blocks": [],
+    "new_deps": [],
+    "domains": ["weather"],
+    "notes_file": null,
+    "proposed_at": "2026-02-28T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": "2026-02-28",
+    "implemented_in_session": "Weather-Alpha",
+    "benchmark": null
+  },
+  "weather-spatial-correlation": {
+    "title": "Multi-City Spatial Correlation Edge Scanner",
+    "category": "weather",
+    "status": "implemented",
+    "priority": 4,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/weather/spatial_correlation.py",
+        "symbol": "SpatialEdgeScanner",
+        "action": "new",
+        "notes": "City adjacency graph (15 cities), detects forecast shift lags between adjacent cities. Configurable min_shift, min_lag, cents_per_degree."
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": ["weather"],
+    "notes_file": null,
+    "proposed_at": "2026-02-28T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": "2026-02-28",
+    "implemented_in_session": "Weather-Alpha",
+    "benchmark": null
+  },
+  "weather-metar-nowcast": {
+    "title": "METAR Real-Time Nowcast Correction",
+    "category": "weather",
+    "status": "implemented",
+    "priority": 4,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/weather/data/metar_fetcher.py",
+        "symbol": "METARFetcher",
+        "action": "new",
+        "notes": "NWS METAR API for real-time surface observations. 15 cities mapped to ICAO stations. C→F, km/h→mph, Pa→mb conversions."
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": ["weather"],
+    "notes_file": null,
+    "proposed_at": "2026-02-28T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": "2026-02-28",
+    "implemented_in_session": "Weather-Alpha",
+    "benchmark": null
+  },
+  "weather-backtesting": {
+    "title": "Weather Backtesting Infrastructure",
+    "category": "weather",
+    "status": "implemented",
+    "priority": 3,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/weather/backtest.py",
+        "symbol": "WeatherBacktester",
+        "action": "new",
+        "notes": "Generates synthetic contracts from historical observations, scores accuracy + Brier + PnL. Per-type breakdown."
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": ["weather"],
+    "notes_file": null,
+    "proposed_at": "2026-02-28T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": "2026-02-28",
+    "implemented_in_session": "Weather-Alpha",
+    "benchmark": null
+  },
+  "weather-gem-integration": {
+    "title": "Canadian GEM (Third NWP Model)",
+    "category": "weather",
+    "status": "implemented",
+    "priority": 2,
+    "effort": "low",
+    "ev_impact": "low",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/weather/data/gem_fetcher.py",
+        "symbol": "GEMFetcher",
+        "action": "new",
+        "notes": "Environment Canada GEM via Open-Meteo models=gem_seamless. Third independent NWP source for consensus."
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": ["weather"],
+    "notes_file": null,
+    "proposed_at": "2026-02-28T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": "2026-02-28",
+    "implemented_in_session": "Weather-Alpha",
+    "benchmark": null
+  }
+}

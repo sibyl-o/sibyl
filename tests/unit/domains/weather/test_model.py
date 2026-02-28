@@ -758,3 +758,60 @@ class TestSeasonalBlendWeights:
         # Should return defaults (0.6, 0.4)
         assert xw == pytest.approx(0.6)
         assert cw == pytest.approx(0.4)
+
+
+class TestPrecipXGBoostBlend:
+    """Precip/snow XGBoost blending with log-normal baseline."""
+
+    def test_precip_lognormal_without_xgb(self) -> None:
+        """Without XGBoost, precipitation uses pure log-normal."""
+        model = WeatherPredictionModel(bias_corrector=BiasCorrector())
+        meta = ContractMetadata(
+            domain="weather", contract_type="precipitation",
+            raw_id="KXRAIN-26JAN15-CHI-R050",
+            extra={
+                "city": "CHI", "target_date": "2026-01-15",
+                "threshold": 0.50, "year": 2026,
+                "game_key": "2026-01-15-CHI-precipitation-R050",
+            },
+        )
+        result = model.predict_full(
+            "KXRAIN-26JAN15-CHI-R050", meta,
+            precip_sum_in=0.3, precip_probability_max=60.0,
+        )
+        assert result["model_type"] == "weather_precip_lognormal"
+        assert 0.01 <= result["probability"] <= 0.99
+
+    def test_snow_lognormal_without_xgb(self) -> None:
+        """Without XGBoost, snowfall uses pure log-normal."""
+        model = WeatherPredictionModel(bias_corrector=BiasCorrector())
+        meta = ContractMetadata(
+            domain="weather", contract_type="snowfall",
+            raw_id="KXSNOW-26JAN15-CHI-S200",
+            extra={
+                "city": "CHI", "target_date": "2026-01-15",
+                "threshold": 2.0, "year": 2026,
+                "game_key": "2026-01-15-CHI-snowfall-S200",
+            },
+        )
+        result = model.predict_full(
+            "KXSNOW-26JAN15-CHI-S200", meta,
+            snowfall_sum_in=1.5, forecast_high_f=28.0,
+        )
+        assert result["model_type"] == "weather_snow_lognormal"
+        assert 0.01 <= result["probability"] <= 0.99
+
+    def test_precip_returns_valid_without_forecast(self) -> None:
+        """Missing precip forecast → no prediction."""
+        model = WeatherPredictionModel(bias_corrector=BiasCorrector())
+        meta = ContractMetadata(
+            domain="weather", contract_type="precipitation",
+            raw_id="KXRAIN-26JAN15-CHI-R050",
+            extra={
+                "city": "CHI", "target_date": "2026-01-15",
+                "threshold": 0.50, "year": 2026,
+                "game_key": "2026-01-15-CHI-precipitation-R050",
+            },
+        )
+        result = model.predict_full("KXRAIN-26JAN15-CHI-R050", meta)
+        assert result["probability"] == 0.5  # default no-prediction

@@ -96,6 +96,8 @@ def _make_observations(n: int = 50) -> list[dict]:
             "precip_probability_max": float(rng.uniform(0, 100)),
             "precip_sum_in": float(rng.exponential(0.2)),
             "snowfall_sum_in": float(rng.exponential(0.1)) if month <= 3 or month >= 11 else 0.0,
+            "observed_precip_in": float(rng.exponential(0.2)),
+            "observed_snowfall_in": float(rng.exponential(0.1)) if month <= 3 or month >= 11 else None,
             "apparent_temp_max_f": forecast_high - float(rng.uniform(0, 5)),
             "apparent_temp_min_f": forecast_low - float(rng.uniform(0, 10)),
             "sunshine_duration_s": float(rng.uniform(0, 43200)),
@@ -138,14 +140,16 @@ class TestConstruction:
 
 
 class TestGenerateSamples:
-    def test_generates_14_per_observation(self) -> None:
+    def test_generates_samples_per_observation(self) -> None:
         with patch.dict(sys.modules, {"xgboost": FakeXGBModule}):
             from sibyl.domains.weather.trainer import WeatherModelTrainer
 
             trainer = WeatherModelTrainer()
             obs = _make_observations(5)
             features, labels, dates, _groups = trainer._generate_samples(obs)
-            assert len(features) == 5 * 14  # 7 offsets × 2 types
+            # 14 temp samples per obs; +6 precip; +6 snow (when available)
+            assert len(features) >= 5 * 14  # At least temp samples
+            assert len(features) > 5 * 14   # Precip/snow add more
 
     def test_labels_are_binary(self) -> None:
         with patch.dict(sys.modules, {"xgboost": FakeXGBModule}):
@@ -473,7 +477,8 @@ class TestTrainEndToEnd:
                 obs = _make_observations(50)  # Uses 5 cities
                 features, _, _, _ = trainer._generate_samples(obs)
                 # All observations should generate samples
-                assert len(features) == 50 * 14
+                # 14 temp + 6 precip per obs; some also have snow samples
+                assert len(features) >= 50 * 20  # At least temp + precip
 
     def test_strike_offsets_in_metadata(self) -> None:
         with patch.dict(sys.modules, {"xgboost": FakeXGBModule}):
@@ -545,7 +550,8 @@ class TestArtifactContents:
                 with open(Path(td) / "metadata.json") as f:
                     metadata = json.load(f)
                 assert metadata["n_observations"] == 50
-                assert metadata["n_samples"] == 50 * 14
+                # Samples: 14 temp + 6 precip per obs; some have snow too
+                assert metadata["n_samples"] >= 50 * 20
 
     def test_metadata_has_metrics(self) -> None:
         with patch.dict(sys.modules, {"xgboost": FakeXGBModule}):
@@ -927,3 +933,98 @@ class TestTuneHyperparams:
                 base_params=base,
             )
             assert result == base
+
+
+# -------------------------------------------------------------------
+# TestPrecipSnowSamples
+# -------------------------------------------------------------------
+
+
+class TestPrecipSnowSamples:
+    """Precip and snowfall training sample generation."""
+
+    def test_precip_samples_generated(self) -> None:
+        """Observations with precip data generate additional samples."""
+        with patch.dict(sys.modules, {"xgboost": FakeXGBModule}):
+            from sibyl.domains.weather.trainer import WeatherModelTrainer
+
+            trainer = WeatherModelTrainer()
+            obs = [{
+                "city": "CHI", "target_date": "2025-07-15",
+                "forecast_date": "2025-07-13",
+                "forecast_high_f": 85.0, "forecast_low_f": 65.0,
+                "observed_high_f": 87.0, "observed_low_f": 66.0,
+                "precip_sum_in": 0.5, "observed_precip_in": 0.3,
+            }]
+            features, labels, _, _ = trainer._generate_samples(obs)
+            # 14 temp + 6 precip = 20
+            assert len(features) == 20
+
+    def test_snow_samples_generated(self) -> None:
+        """Observations with snow data generate additional samples."""
+        with patch.dict(sys.modules, {"xgboost": FakeXGBModule}):
+            from sibyl.domains.weather.trainer import WeatherModelTrainer
+
+            trainer = WeatherModelTrainer()
+            obs = [{
+                "city": "CHI", "target_date": "2025-01-15",
+                "forecast_date": "2025-01-13",
+                "forecast_high_f": 30.0, "forecast_low_f": 15.0,
+                "observed_high_f": 28.0, "observed_low_f": 14.0,
+                "precip_sum_in": 0.5, "observed_precip_in": 0.3,
+                "snowfall_sum_in": 2.0, "observed_snowfall_in": 1.5,
+            }]
+            features, labels, _, _ = trainer._generate_samples(obs)
+            # 14 temp + 6 precip + 6 snow = 26
+            assert len(features) == 26
+
+    def test_precip_samples_have_indicator(self) -> None:
+        """Precip samples should have is_precip_contract=1."""
+        with patch.dict(sys.modules, {"xgboost": FakeXGBModule}):
+            from sibyl.domains.weather.trainer import WeatherModelTrainer
+
+            trainer = WeatherModelTrainer()
+            obs = [{
+                "city": "CHI", "target_date": "2025-07-15",
+                "forecast_date": "2025-07-13",
+                "forecast_high_f": 85.0, "forecast_low_f": 65.0,
+                "observed_high_f": 87.0, "observed_low_f": 66.0,
+                "precip_sum_in": 0.5, "observed_precip_in": 0.3,
+            }]
+            features, _, _, _ = trainer._generate_samples(obs)
+            precip_mask = features["is_precip_contract"] == 1.0
+            assert precip_mask.sum() == 6  # 6 precip offset samples
+
+    def test_no_precip_no_extra_samples(self) -> None:
+        """Missing observed_precip_in → no precip samples."""
+        with patch.dict(sys.modules, {"xgboost": FakeXGBModule}):
+            from sibyl.domains.weather.trainer import WeatherModelTrainer
+
+            trainer = WeatherModelTrainer()
+            obs = [{
+                "city": "CHI", "target_date": "2025-07-15",
+                "forecast_date": "2025-07-13",
+                "forecast_high_f": 85.0, "forecast_low_f": 65.0,
+                "observed_high_f": 87.0, "observed_low_f": 66.0,
+                # No precip data
+            }]
+            features, _, _, _ = trainer._generate_samples(obs)
+            assert len(features) == 14  # Only temp samples
+
+    def test_precip_threshold_offset_varies(self) -> None:
+        """precip_threshold_offset should vary across precip samples."""
+        with patch.dict(sys.modules, {"xgboost": FakeXGBModule}):
+            from sibyl.domains.weather.trainer import WeatherModelTrainer
+
+            trainer = WeatherModelTrainer()
+            obs = [{
+                "city": "CHI", "target_date": "2025-07-15",
+                "forecast_date": "2025-07-13",
+                "forecast_high_f": 85.0, "forecast_low_f": 65.0,
+                "observed_high_f": 87.0, "observed_low_f": 66.0,
+                "precip_sum_in": 0.5, "observed_precip_in": 0.3,
+            }]
+            features, _, _, _ = trainer._generate_samples(obs)
+            precip_rows = features[features["is_precip_contract"] == 1.0]
+            offsets = precip_rows["precip_threshold_offset"].unique()
+            assert len(offsets) == 6  # 6 offset values

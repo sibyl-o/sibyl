@@ -1,4 +1,4 @@
-"""Tests for WeatherFeatureExtractor — 55-feature extraction from ForecastData."""
+"""Tests for WeatherFeatureExtractor — 58-feature extraction from ForecastData."""
 
 from __future__ import annotations
 
@@ -80,7 +80,7 @@ def minimal_forecast() -> ForecastData:
 
 class TestFeatureNames:
     def test_count(self) -> None:
-        assert len(FEATURE_NAMES) == 55
+        assert len(FEATURE_NAMES) == 58
 
     def test_no_duplicates(self) -> None:
         assert len(FEATURE_NAMES) == len(set(FEATURE_NAMES))
@@ -631,3 +631,43 @@ class TestHRRRFeatures:
         )
         assert math.isnan(f["hrrr_high_f"])
         assert math.isnan(f["hrrr_gfs_diff"])
+
+
+# -------------------------------------------------------------------
+# TestPrecipSnowFeatures
+# -------------------------------------------------------------------
+
+
+class TestPrecipSnowFeatures:
+    """Precipitation and snowfall contract indicator features."""
+
+    def test_default_zero(
+        self, extractor: WeatherFeatureExtractor, full_forecast: ForecastData,
+    ) -> None:
+        """By default, precip/snow indicators are 0."""
+        f = extractor.extract(full_forecast, target_date="2026-01-15")
+        assert f["is_precip_contract"] == 0.0
+        assert f["is_snow_contract"] == 0.0
+        assert f["precip_threshold_offset"] == 0.0
+
+    def test_precip_contract_flag(
+        self, extractor: WeatherFeatureExtractor, full_forecast: ForecastData,
+    ) -> None:
+        f = extractor.extract(
+            full_forecast, target_date="2026-01-15",
+            is_precip_contract=True, precip_threshold_offset=0.5,
+        )
+        assert f["is_precip_contract"] == 1.0
+        assert f["is_snow_contract"] == 0.0
+        assert f["precip_threshold_offset"] == pytest.approx(0.5)
+
+    def test_snow_contract_flag(
+        self, extractor: WeatherFeatureExtractor, full_forecast: ForecastData,
+    ) -> None:
+        f = extractor.extract(
+            full_forecast, target_date="2026-01-15",
+            is_snow_contract=True, precip_threshold_offset=-0.2,
+        )
+        assert f["is_snow_contract"] == 1.0
+        assert f["is_precip_contract"] == 0.0
+        assert f["precip_threshold_offset"] == pytest.approx(-0.2)

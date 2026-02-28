@@ -1,4 +1,4 @@
-"""Weather feature extractor — 55 features for XGBoost binary classification.
+"""Weather feature extractor — 58 features for XGBoost binary classification.
 
 Transforms a ForecastData instance into a flat feature dict for the
 weather XGBoost ensemble model. Features cover:
@@ -99,6 +99,10 @@ FEATURE_NAMES: list[str] = [
     "hrrr_low_f",
     "hrrr_gfs_diff",
     "hrrr_wind_speed_max_mph",
+    # Precip/snow contract type indicators and threshold offset
+    "is_precip_contract",
+    "is_snow_contract",
+    "precip_threshold_offset",
 ]
 
 
@@ -183,6 +187,9 @@ class WeatherFeatureExtractor:
         ensemble: Any | None = None,
         ecmwf: Any | None = None,
         hrrr: Any | None = None,
+        is_precip_contract: bool = False,
+        is_snow_contract: bool = False,
+        precip_threshold_offset: float = 0.0,
     ) -> dict[str, Any]:
         """Extract feature dict from a ForecastData instance.
 
@@ -436,6 +443,11 @@ class WeatherFeatureExtractor:
             features["hrrr_low_f"] = nan
             features["hrrr_gfs_diff"] = nan
             features["hrrr_wind_speed_max_mph"] = nan
+
+        # --- Precip/snow contract indicators ---
+        features["is_precip_contract"] = 1.0 if is_precip_contract else 0.0
+        features["is_snow_contract"] = 1.0 if is_snow_contract else 0.0
+        features["precip_threshold_offset"] = precip_threshold_offset
 
         return features
 

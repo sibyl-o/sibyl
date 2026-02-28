@@ -65,6 +65,9 @@ class WeatherModelTrainer:
     # Synthetic threshold offsets from forecast temperature
     _STRIKE_OFFSETS = [-10, -5, -3, 0, 3, 5, 10]
 
+    # Precip/snow threshold offsets (in inches from forecast amount)
+    _PRECIP_OFFSETS = [-0.5, -0.2, 0.0, 0.2, 0.5, 1.0]
+
     def __init__(
         self,
         output_dir: str = "models/weather_v2",
@@ -349,6 +352,44 @@ class WeatherModelTrainer:
                 labels_list.append(label_low)
                 dates_list.append(target_date)
                 groups_list.append(group_id)
+
+            # Precipitation samples: P(actual_precip > threshold)
+            forecast_precip = obs.get("precip_sum_in")
+            observed_precip = obs.get("observed_precip_in")
+            if forecast_precip is not None and observed_precip is not None:
+                for p_offset in self._PRECIP_OFFSETS:
+                    threshold_precip = max(forecast_precip + p_offset, 0.0)
+                    features_precip = extractor.extract(
+                        forecast,
+                        target_date=target_date,
+                        forecast_date=obs.get("forecast_date", ""),
+                        is_precip_contract=True,
+                        precip_threshold_offset=p_offset,
+                    )
+                    label_precip = 1 if observed_precip > threshold_precip else 0
+                    rows.append(features_precip)
+                    labels_list.append(label_precip)
+                    dates_list.append(target_date)
+                    groups_list.append(group_id)
+
+            # Snowfall samples: P(actual_snow > threshold)
+            forecast_snow = obs.get("snowfall_sum_in")
+            observed_snow = obs.get("observed_snowfall_in")
+            if forecast_snow is not None and observed_snow is not None:
+                for p_offset in self._PRECIP_OFFSETS:
+                    threshold_snow = max(forecast_snow + p_offset, 0.0)
+                    features_snow = extractor.extract(
+                        forecast,
+                        target_date=target_date,
+                        forecast_date=obs.get("forecast_date", ""),
+                        is_snow_contract=True,
+                        precip_threshold_offset=p_offset,
+                    )
+                    label_snow = 1 if observed_snow > threshold_snow else 0
+                    rows.append(features_snow)
+                    labels_list.append(label_snow)
+                    dates_list.append(target_date)
+                    groups_list.append(group_id)
 
         features_df = pd.DataFrame(rows)
         labels = pd.Series(labels_list, dtype=int)

@@ -598,6 +598,71 @@ class WeatherPredictionModel(PredictionModel):
 
         return prob
 
+    def _predict_xgb_precip(
+        self,
+        *,
+        city: str,
+        target_date: str,
+        threshold: float,
+        forecast_amount: float,
+        contract_type: str,
+        context: dict[str, Any],
+    ) -> float | None:
+        """Get XGBoost probability for a precip/snow contract.
+
+        Returns None if XGBoost model is not loaded or prediction fails.
+        """
+        if self._xgb_model is None:
+            return None
+
+        from sibyl.domains.weather.data.openmeteo_fetcher import ForecastData
+
+        offset = threshold - forecast_amount
+
+        forecast = ForecastData(
+            city=city,
+            target_date=target_date,
+            forecast_high_f=context.get("forecast_high_f"),
+            forecast_low_f=context.get("forecast_low_f"),
+            forecast_date=context.get("forecast_date", ""),
+            wind_speed_max_mph=context.get("wind_speed_max_mph"),
+            wind_gusts_max_mph=context.get("wind_gusts_max_mph"),
+            wind_direction_dominant_deg=context.get("wind_direction_dominant_deg"),
+            precip_probability_max=context.get("precip_probability_max"),
+            precip_probability_mean=context.get("precip_probability_mean"),
+            precip_sum_in=context.get("precip_sum_in"),
+            snowfall_sum_in=context.get("snowfall_sum_in"),
+            precip_hours=context.get("precip_hours"),
+            apparent_temp_max_f=context.get("apparent_temp_max_f"),
+            apparent_temp_min_f=context.get("apparent_temp_min_f"),
+            sunshine_duration_s=context.get("sunshine_duration_s"),
+            daylight_duration_s=context.get("daylight_duration_s"),
+            shortwave_radiation_sum_mj=context.get("shortwave_radiation_sum_mj"),
+            et0_evapotranspiration_mm=context.get("et0_evapotranspiration_mm"),
+        )
+
+        features = self._feature_extractor.extract(
+            forecast,
+            target_date=target_date,
+            forecast_date=context.get("forecast_date", ""),
+            is_precip_contract=(contract_type == "precipitation"),
+            is_snow_contract=(contract_type == "snowfall"),
+            precip_threshold_offset=offset,
+            ensemble=context.get("ensemble"),
+            ecmwf=context.get("ecmwf"),
+            hrrr=context.get("hrrr"),
+        )
+
+        try:
+            import numpy as np
+
+            feature_names = self._xgb_features or list(features.keys())
+            X = np.array([[features.get(f, float("nan")) for f in feature_names]])
+            prob = float(self._xgb_model.predict_proba(X)[0, 1])
+            return max(0.01, min(0.99, prob))
+        except Exception:
+            return None
+
     def _predict_snowfall(
         self,
         city: str,
@@ -605,7 +670,11 @@ class WeatherPredictionModel(PredictionModel):
         threshold: float,
         context: dict[str, Any],
     ) -> dict[str, Any]:
-        """Predict P(snowfall > threshold) using zero-inflated log-normal."""
+        """Predict P(snowfall > threshold) using zero-inflated log-normal.
+
+        When XGBoost model is available, blends XGBoost and log-normal
+        predictions (40/60 — log-normal is the domain expert).
+        """
         snowfall_in = context.get("snowfall_sum_in")
         forecast_high = context.get("forecast_high_f")
 
@@ -630,6 +699,17 @@ class WeatherPredictionModel(PredictionModel):
         probability = _precip_probability(
             threshold, snowfall_in, p_zero, sigma_ln=snow_sigma,
         )
+        model_type = "weather_snow_lognormal"
+
+        # XGBoost blend if model is loaded
+        xgb_prob = self._predict_xgb_precip(
+            city=city, target_date=target_date, threshold=threshold,
+            forecast_amount=snowfall_in, contract_type="snowfall",
+            context=context,
+        )
+        if xgb_prob is not None:
+            probability = 0.6 * probability + 0.4 * xgb_prob
+            model_type = "weather_snow_xgb_blend"
 
         return {
             "probability": probability,
@@ -639,7 +719,7 @@ class WeatherPredictionModel(PredictionModel):
             "city": city,
             "contract_type": "snowfall",
             "p_zero": p_zero,
-            "model_type": "weather_snow_lognormal",
+            "model_type": model_type,
         }
 
     def _predict_precipitation(
@@ -649,7 +729,11 @@ class WeatherPredictionModel(PredictionModel):
         threshold: float,
         context: dict[str, Any],
     ) -> dict[str, Any]:
-        """Predict P(precipitation > threshold) using zero-inflated log-normal."""
+        """Predict P(precipitation > threshold) using zero-inflated log-normal.
+
+        When XGBoost model is available, blends XGBoost and log-normal
+        predictions (40/60 — log-normal is the domain expert).
+        """
         precip_in = context.get("precip_sum_in")
         precip_prob = context.get("precip_probability_max")
 
@@ -667,6 +751,17 @@ class WeatherPredictionModel(PredictionModel):
         probability = _precip_probability(
             threshold, precip_in, p_zero, sigma_ln=rain_sigma,
         )
+        model_type = "weather_precip_lognormal"
+
+        # XGBoost blend if model is loaded
+        xgb_prob = self._predict_xgb_precip(
+            city=city, target_date=target_date, threshold=threshold,
+            forecast_amount=precip_in, contract_type="precipitation",
+            context=context,
+        )
+        if xgb_prob is not None:
+            probability = 0.6 * probability + 0.4 * xgb_prob
+            model_type = "weather_precip_xgb_blend"
 
         return {
             "probability": probability,
@@ -676,7 +771,7 @@ class WeatherPredictionModel(PredictionModel):
             "city": city,
             "contract_type": "precipitation",
             "p_zero": p_zero,
-            "model_type": "weather_precip_lognormal",
+            "model_type": model_type,
         }
 
     def _predict_wind(
