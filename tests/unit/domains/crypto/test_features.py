@@ -66,7 +66,7 @@ class TestExtract:
         assert set(features.keys()) == set(expected_names)
 
     def test_feature_count(self, extractor):
-        assert len(extractor.feature_names()) == 152
+        assert len(extractor.feature_names()) == 155
 
     def test_insufficient_data_returns_nan(self, extractor):
         prices = _make_prices(1)
@@ -883,6 +883,9 @@ class TestBackwardCompat:
             # Phase 2: OCaml DX IPC
             "ocaml_vol_regime", "ocaml_vol_percentile",
             "vol_arb_mean_zscore", "vol_arb_net_skew",
+            # eSSVI vol surface
+            "vol_surface_term_slope", "vol_surface_power_law_gamma",
+            "vol_surface_vol_of_vol",
         }
         assert supplementary == expected_supplementary
 
