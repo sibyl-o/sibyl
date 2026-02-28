@@ -40,7 +40,7 @@ MarketData update
 | `ArbitrageStrategy` | Cross-contract | Exploits mispricing between related contracts on the same exchange. |
 | `StatArbStrategy` | Statistical | Mean-reversion on contract pairs using z-score signals. |
 | `CrossExchangeArbStrategy` | Cross-exchange | Kalshi vs Polymarket price divergences. Paired signals with `arb_pair_id`. |
-| `LongshotFaderStrategy` | Structural bias | Fades favorite-longshot bias (Becker 2025). NO signals on <15c contracts, half-Kelly. |
+| `LongshotFaderStrategy` | Structural bias | Fades favorite-longshot bias (Becker 2025 + Burgi 2025). TTE decay, split crypto/economics categories, half-Kelly. |
 | `MeanReversionStrategy` | Mean-reversion | Bollinger-band Z-score mean-reversion with deque ring buffer, velocity deceleration filter, time decay. |
 | `IntraMarketMicroArbStrategy` | Micro-arb | Detects YES+NO < $1 mispricing within single contracts, emits paired buy signals. |
 
@@ -52,8 +52,9 @@ Exploits the well-documented bias where contracts priced under a threshold are s
 |-----------|---------|-------------|
 | `threshold_cents` | 15 | Fade contracts below this price |
 | `skip_zone` | [40, 60] | Skip the weakest-bias zone |
-| `category_multipliers` | sports=1.0, finance=0.3 | Bias strength by category |
+| `category_multipliers` | politics=1.3, sports=1.0, economics=0.9, weather=0.8, crypto=0.7, finance=0.5 | Bias strength by category |
 | `kelly_fraction_cap` | 0.125 | Half-Kelly (conservative) |
+| `tte_decay_rate` | 2.0 | Exponential decay: FLB strongest far from expiry |
 
 ## Signal Ensemble
 

@@ -11,8 +11,8 @@
 - `ContextualStrategySelector(ThompsonStrategySelector)` — LinUCB contextual bandit for strategy selection: 7-dim context (spread_pct, vol, time_to_expiry, depth_ratio, regime, domain, win_rate), falls back to Thompson when context unavailable
 - `LinUCBArm` — per-arm d×d matrix A + d×1 vector b, UCB score = θᵀx + α√(xᵀA⁻¹x), rank-1 Sherman-Morrison update
 - `ContextualBanditConfig` — alpha=1.0, context_dim=7, fallback_to_thompson=True, min_context_updates=10
-- `LongshotFaderStrategy` — standalone strategy exploiting favorite-longshot bias: NO signals on contracts below threshold_cents (default 15¢), category multipliers (sports 1.0x, finance 0.3x), skip zone [40-60], half-Kelly sizing (0.125)
-- `LongshotFaderConfig` — threshold_cents, skip_zone, category_multipliers, half-Kelly config
+- `LongshotFaderStrategy` — standalone strategy exploiting favorite-longshot bias (Becker 2025 + Burgi 2025): TTE exponential decay (FLB strongest far from expiry), split crypto/economics categories, category multipliers (politics=1.3x, sports=1.0x, economics=0.9x, weather=0.8x, crypto=0.7x, finance=0.5x), skip zone [40-60], half-Kelly sizing (0.125)
+- `LongshotFaderConfig` — threshold_cents, skip_zone, category_multipliers, tte_decay_rate=2.0, half-Kelly config
 - `BlackLittermanAllocator` — cross-domain capital allocation: 6×6 domain covariance, equilibrium from PerModelTracker or equal-weighted, views from signal edges, weights constrained [0.05, 0.60]
 - `PortfolioConfig` — BL allocator config: risk_aversion=2.5, tau=0.05, min_weight=0.05, max_weight=0.60, equilibrium_method="equal"
 - `HRPAllocator` — Hierarchical Risk Parity (Lopez de Prado 2016): correlation distance → hierarchical clustering → quasi-diag covariance → recursive inverse-variance bisection → clip weights [0.05, 0.60]

@@ -248,7 +248,7 @@ sibyl report --checkpoint data/paper_state.json
 
 | File | Purpose |
 |------|---------|
-| `pnl_tracker.py` | `PnLTracker`: FIFO P&L, cash tracking, checkpoint save/load |
+| `pnl_tracker.py` | `PnLTracker`: FIFO P&L, cash tracking, checkpoint save/load, equity history (Sharpe/Sortino/Calmar dashboard) |
 | `trade_logger.py` | `TradeLogger`: JSONL structured logging, rotation, trace ID, health monitoring |
 | `alert_manager.py` | `AlertManager`: webhook dispatch with per-title cooldown and retry |
 | `calibration_audit.py` | `CalibrationAuditor`: Brier decomposition, regime classification, ECE, `sibyl calibrate` CLI |

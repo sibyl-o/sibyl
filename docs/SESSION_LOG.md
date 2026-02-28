@@ -2,7 +2,7 @@
 
 > Extracted from CLAUDE.md. Full implementation history by session.
 
-## Summary Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D9 + E1-E5 + F1-F4 + G1-G10 + H1-H8 + I1-I4 + J1-J2 + K1 + L1-L3 + M1 + N1-N2 + Phase 8 DL + Pre-v11 Bugfixes + O1-O2 + P1 + v11 Retrain + Q1 + DX11 + R1 + DX12 + S2 + Integration Testing + DX14 + DX13/15 + Live Hardening + Logging P2 + R Audit + Q2 + T1 + U1)
+## Summary Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D9 + E1-E5 + F1-F4 + G1-G10 + H1-H8 + I1-I4 + J1-J2 + K1 + L1-L3 + M1 + N1-N2 + Phase 8 DL + Pre-v11 Bugfixes + O1-O2 + P1 + v11 Retrain + Q1 + DX11 + R1 + DX12 + S2 + Integration Testing + DX14 + DX13/15 + Live Hardening + Logging P2 + R Audit + Q2 + T1 + U1 + Post-U1)
 
 - 353 source files (330 Python + 19 R + 3 SQL + 1 Stan) + 26 deploy files, ~94K LOC src, ~107K LOC tests
 - 7139 unit tests + 78 integration tests (all passing, 78 deselected)
@@ -323,3 +323,11 @@ MLB/NHL market scanners, HRP allocator, 5-bucket price-edge refinement:
 - **Execution Quality Trigger** (`monitoring/execution_quality_trigger.py`): `ExecutionQualityTrigger` — rolling edge capture ratio (sum(captured)/sum(predicted)), retrain signal when ratio < 0.3 over 50+ trades. `ExecutionQualityRefitTrigger` adapter in `refit_trigger.py`. (+11 tests)
 - Registry: 7 Phase 1 items + logit-jump-diffusion + hawkes-arrival + execution-quality-retrain-trigger + execution-timing-analytics + maker-taker-optimizer + execution-ml-selector → implemented. 2 new items added (timing + maker/taker). Registry 123→136 implemented, 46→35 proposed, 170→172 total.
 - Stats: 353 source files (330 Python + 19 R + 3 SQL + 1 Stan), 7139 unit tests + 78 integration.
+
+### Post-U1: GPU + NWS + Dashboard + FLB Refinement
+4 commits of incremental improvements:
+- **GPU DL Trainers**: `_get_device()` static method on all 6 DL trainers (TFT, ChronosLite, PatchTST, Mamba, iTransformer, KAN) — CUDA probe with small matmul, graceful CPU fallback.
+- **NWS Precipitation**: `NWSFetcher` now parses `precipitationLastHour` and `snowfallLastHour` from hourly observations (was TODO). mm→inches conversion.
+- **PnL Dashboard**: `PnLTracker` gains equity history tracking (`_pnl_history` list), checkpoint save/restore. Supports Calmar, Sharpe, Sortino, capital utilization metrics.
+- **FLB TTE Decay**: `LongshotFaderStrategy` — exponential TTE decay (FLB strongest far from expiry, diminishes as TTE→0), split crypto/economics categories from generic "finance", updated multipliers (politics=1.3, sports=1.0, economics=0.9, weather=0.8, crypto=0.7, finance=0.5).
+- **Paper Comparison**: `scripts/compare_paper.py` for comparing paper trading results across model versions.
