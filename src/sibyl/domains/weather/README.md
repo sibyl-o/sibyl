@@ -1,33 +1,34 @@
 # Weather Domain
 
-Sixth domain plugin. Bias-corrected GFS forecasts for Kalshi weather contracts (daily high, daily low, snowfall). No ML -- uses statistical forecast bias correction with normal CDF probability.
+Sixth domain plugin. XGBoost ensemble + bias-corrected GFS forecasts for Kalshi weather contracts (daily high, daily low, snowfall, precipitation). 42-feature extractor with GFS ensemble uncertainty, 4-season bias correction, logistic snow gate, PAVA monotonicity enforcement.
 
 ## Model Architecture
 
 ```
 Contract ID ──▶ WeatherContractParser
                      │
-          ┌──────────┼──────────┐
-          ▼          ▼          ▼
-     KXHIGH-*    KXLOW-*   KXSNOW-*
-     daily_high  daily_low  snowfall
-          │          │          │
-          └──────────┼──────────┘
+          ┌──────────┼──────────┬──────────┐
+          ▼          ▼          ▼          ▼
+     KXHIGH-*    KXLOW-*   KXSNOW-*   KXRAIN-*
+     daily_high  daily_low  snowfall  precipitation
+          │          │          │          │
+          └──────────┴──────────┴──────────┘
                      ▼
           WeatherPredictionModel
                      │
-          ┌──────────┴──────────┐
-          ▼                     ▼
-   OpenMeteoFetcher        BiasCorrector
-   (GFS forecast)         (per-city/season)
-          │                     │
-          └──────────┬──────────┘
+     ┌───────────────┼───────────────┐
+     ▼               ▼               ▼
+XGBoost          BiasCorrector   EnsembleFetcher
+(42 features)   (4-season,      (31-member GFS,
+                 per-city)       uncertainty)
+     │               │               │
+     └───────────────┼───────────────┘
                      ▼
-            corrected_temp, sigma
+          Temperature: bias-corrected normal CDF
+          Snow/Precip: zero-inflated log-normal
                      │
                      ▼
-            P(temp > threshold) = 1 - Phi(z)
-            via math.erfc (no scipy)
+          enforce_monotonicity(PAVA) per city/date batch
 ```
 
 ### Edge Source
@@ -35,14 +36,16 @@ Contract ID ──▶ WeatherContractParser
 GFS has systematic per-city, per-season biases that raw market prices do not fully account for:
 - Under-predicts summer highs in desert cities (PHX, DFW)
 - Over-predicts lows in cities with marine influence (SFO, SEA)
+- Ensemble spread provides day-specific uncertainty (vs seasonal average)
 
-## Contract Parser Patterns (3)
+## Contract Parser Patterns (4)
 
 | Pattern | Type | Example |
 |---------|------|---------|
 | `KXHIGH-{YY}{MON}{DD}-{CITY}-T{TEMP}` | daily_high | `KXHIGH-26JAN15-CHI-T35` |
 | `KXLOW-{YY}{MON}{DD}-{CITY}-T{TEMP}` | daily_low | `KXLOW-26JAN15-NYC-T20` |
 | `KXSNOW-{YY}{MON}{DD}-{CITY}-S{INCHES}` | snowfall | `KXSNOW-26JAN15-CHI-S6` |
+| `KXRAIN-{YY}{MON}{DD}-{CITY}-R{INCHES}` | precipitation | `KXRAIN-26JAN15-CHI-R1` |
 
 ## Supported Cities (15)
 
@@ -53,44 +56,87 @@ ATL  BOS  MSP  DTW  STL  SFO  DCA
 
 `SFO` is marked unreliable (marine layer causes large GFS errors).
 
+## Feature Extractor (42 features)
+
+| Category | Features | Count |
+|----------|----------|-------|
+| Temperature | forecast_high/low, departure_from_norm_high/low, temp_spread, apparent_temp_max/min, apparent_temp_spread | 8 |
+| Wind | wind_speed_max, wind_gusts_max, wind_direction, wind_gust_ratio | 4 |
+| Precipitation | precip_sum, snowfall_sum, precip_probability_max/mean, precip_prob_spread, precip_hours | 6 |
+| Solar/Comfort | sunshine_duration, shortwave_radiation, daylight_hours, et0_evapotranspiration | 4 |
+| Temporal | month_sin/cos, day_of_year_sin/cos, days_until_target, forecast_lead_hours | 6 |
+| Geographic | latitude, longitude, is_coastal | 3 |
+| Threshold | threshold_offset | 1 |
+| Ensemble (6) | ensemble_temp_std, ensemble_temp_iqr, ensemble_agreement, ensemble_skew, ensemble_precip_prob_any, ensemble_spread_ratio | 6 |
+| Metadata | contract_type_high, contract_type_low, contract_type_snow, contract_type_precip | 4 |
+
 ## Data Sources
 
 | Source | API | Auth | Usage |
 |--------|-----|------|-------|
-| Open-Meteo GFS | `api.open-meteo.com/v1/gfs` | None (free) | Forecast high/low temperatures |
+| Open-Meteo GFS | `api.open-meteo.com/v1/gfs` | None (free) | Deterministic forecasts (all daily variables) |
 | Open-Meteo Historical | `historical-forecast-api.open-meteo.com` | None (free) | Historical forecasts for bias training |
-| NWS Observations | `api.weather.gov` | None (free) | Settlement source (actual temperatures) |
+| Open-Meteo Ensemble | `ensemble-api.open-meteo.com/v1/ensemble` | None (free) | 31-member GFS ensemble (uncertainty) |
+| NWS Observations | `api.weather.gov` | None (free) | Settlement source (actual temperatures, precip, snow) |
 
-Forecast data is file-cached per city-date to avoid redundant API calls.
+Forecast data is file-cached per city-date. Cache TTL configurable (default 6h). Retry logic with 3 retries via `httpx.AsyncHTTPTransport`.
 
-## Bias Correction
+## Bias Correction (4-season)
 
 | Parameter | Description |
 |-----------|-------------|
 | `bias_mean` | Mean(GFS - NWS) in Fahrenheit |
 | `bias_std` | Std(GFS - NWS) = forecast uncertainty |
 | `n_observations` | Training sample count per city/season |
-| Season split | Summer (May-Sep) vs Winter (Oct-Apr) |
+| Seasons | Winter (Dec-Feb), Spring (Mar-Apr), Summer (May-Sep), Fall (Oct-Nov) |
 
 Correction: `corrected_temp = forecast_temp - bias_mean`, `sigma = bias_std`
 
-Defaults: `bias_mean=0.0`, `sigma=3.5 (summer) / 4.5 (winter)` -- conservative until trained.
+Defaults: `bias_mean=0.0`, `sigma=4.0-4.5` -- conservative until trained.
+
+Backward compat: old 2-season JSON files auto-interpolate spring/fall from winter+summer.
+
+## Snow/Precip Model
+
+- **Snow gate**: Logistic function `_snow_p_zero_from_temp(temp, midpoint, scale)` — smooth P(no snow) from temperature. City-specific midpoints (Denver snows warmer than Atlanta).
+- **Precip model**: Zero-inflated log-normal. `p_zero` from `precip_probability_max` (1 - prob/100). When precip > 0, log-normal exceedance `P(X > threshold)`.
+- **Learned sigma**: `sigma_ln` fitted from historical `(forecast, observed)` pairs via MLE. Saved as `precip_params.json`.
+
+## Training Pipeline
+
+- Group-aware temporal split prevents leakage from synthetic samples (all samples from same `(city, date)` in same split)
+- Optional Optuna hyperparameter tuning (`tune=True`, 50 trials, Brier score objective)
+- Artifacts: XGBoost model, bias corrections JSON, precip_params.json
 
 ## Confidence Model
 
-Confidence = 0.4 * signal_strength + 0.3 * precision + 0.3 * observation_factor
+Base: 0.4 * signal_strength + 0.3 * precision + 0.3 * observation_factor
 
 - Signal strength: `abs(probability - 0.5) * 2`
 - Precision: `1 - sigma / 10`
 - Observation factor: `min(1, n_obs / 100)`
+- Horizon scaling: `confidence *= max(0.3, 1.0 - 0.1 * days_ahead)`
+
+## Monotonicity Enforcement
+
+PAVA (Pool Adjacent Violators Algorithm) ensures:
+- P(T > 30°F) >= P(T > 35°F) for same city/date
+- Applied at batch level after scanning all thresholds per city/date
+
+## Staleness Detection
+
+GFS runs every 6 hours (00Z, 06Z, 12Z, 18Z) with ~4h processing delay:
+- `latest_available_run()` — most recent GFS run available now
+- `is_stale(fetched_at)` — True if a newer model run is available
+- `hours_since_fetch()` — staleness metric
 
 ## Production Trading
 
 ### Paper Trading
 
 ```bash
-# 1. Train bias corrections (fetches ~90 days of historical data)
-uv run sibyl train weather --output models/weather_v1
+# 1. Train bias corrections + XGBoost (fetches ~90-180 days of historical data)
+uv run sibyl train weather --xgboost --n-days 180 --output models/weather_v2
 
 # 2. Scan live Kalshi weather markets
 uv run sibyl markets scan --domain weather
@@ -99,24 +145,25 @@ uv run sibyl markets scan --domain weather
 uv run sibyl run --paper --config configs/paper_weather_v1.toml --domain weather
 ```
 
-**Scope**: Temperature contracts only (KXHIGH/KXLOW). Snowfall deferred.
-
 ### Data Flow (Production)
 
 ```
 WeatherForecastService.refresh()
     │  (async, fetches all cities × 7 days)
+    │  (optional: ensemble=True for uncertainty)
     ▼
-In-memory forecast cache
+In-memory forecast cache + ensemble cache
     │
     ▼
 WeatherDomainPlugin.get_prediction_context(metadata)
     │  (sync lookup by city + target_date)
     ▼
 WeatherPredictionModel.predict_full(**context)
-    │  (bias correction → normal CDF → probability)
+    │  (bias correction → normal CDF / log-normal → probability)
     ▼
-Trading signal
+enforce_monotonicity() per city/date batch
+    ▼
+Trading signal (with horizon-scaled confidence)
 ```
 
 ### Contract Generation (Paper Mode)
@@ -129,15 +176,19 @@ When no live Kalshi markets, paper mode generates synthetic contracts:
 
 | File | Purpose |
 |------|---------|
-| `plugin.py` | `WeatherDomainPlugin` -- forecast service integration, 2 feature health groups |
-| `parser.py` | `WeatherContractParser` -- 3 regex patterns (high/low/snow) |
-| `model.py` | `WeatherPredictionModel` -- bias-corrected GFS, normal CDF |
-| `market_scanner.py` | `WeatherMarketScanner` -- Kalshi KXHIGH/KXLOW discovery |
+| `plugin.py` | `WeatherDomainPlugin` -- forecast service integration, ensemble support, extended context fields |
+| `parser.py` | `WeatherContractParser` -- 4 regex patterns (high/low/snow/precip) |
+| `model.py` | `WeatherPredictionModel` -- XGBoost + bias-corrected GFS, normal CDF, log-normal snow/precip, logistic snow gate, PAVA monotonicity, horizon scaling, ensemble sigma |
+| `feature_extractor.py` | `WeatherFeatureExtractor` -- 42 features, ensemble uncertainty, monthly normals |
+| `trainer.py` | `WeatherTrainer` -- XGBoost training, group-aware split, Optuna tuning, learned precip sigma |
+| `market_scanner.py` | `WeatherMarketScanner` -- Kalshi KXHIGH/KXLOW/KXSNOW/KXRAIN discovery, min_edge/min_hours_to_expiry |
 | `contract_generator.py` | `generate_paper_contracts()` -- synthetic contract IDs for paper mode |
 | `bias_trainer.py` | `train_bias()` -- bootstrap bias corrections from historical data |
-| `data/forecast_service.py` | `WeatherForecastService` -- sync-access forecast cache (async refresh) |
-| `data/openmeteo_fetcher.py` | `OpenMeteoFetcher` -- GFS forecasts via Open-Meteo, file-cached |
+| `data/forecast_service.py` | `WeatherForecastService` -- sync-access forecast cache (async refresh), ensemble option |
+| `data/openmeteo_fetcher.py` | `OpenMeteoFetcher` -- GFS forecasts via Open-Meteo, all daily vars, file-cached, retry, cache TTL |
+| `data/ensemble_fetcher.py` | `EnsembleFetcher` -- 31-member GFS ensemble via Open-Meteo Ensemble API, statistics (mean/std/percentiles/skew) |
 | `data/nws_fetcher.py` | `NWSFetcher` -- NWS observations (settlement source), C-to-F conversion, precipitation/snowfall parsing |
-| `data/bias_correction.py` | `BiasCorrector` -- per-city/season bias model, JSON save/load |
+| `data/bias_correction.py` | `BiasCorrector` -- per-city/4-season bias model, JSON save/load, backward compat for 2-season files |
+| `data/staleness.py` | `is_stale()`, `latest_available_run()`, `hours_since_fetch()` -- GFS run cycle awareness |
 | `bayesian_expert.py` | `WeatherBayesianExpert` -- conjugate normal-normal updating, per-city/variable posterior tracking |
 | `bayesian/` | R scripts (`train_weather.R`, `export_posterior.R`) |

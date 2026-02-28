@@ -2,10 +2,10 @@
 
 > Extracted from CLAUDE.md. Full implementation history by session.
 
-## Summary Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D9 + E1-E5 + F1-F4 + G1-G10 + H1-H8 + I1-I4 + J1-J2 + K1 + L1-L3 + M1 + N1-N2 + Phase 8 DL + Pre-v11 Bugfixes + O1-O2 + P1 + v11 Retrain + Q1 + DX11 + R1 + DX12 + S2 + Integration Testing + DX14 + DX13/15 + Live Hardening + Logging P2 + R Audit + Q2 + T1 + U1 + Post-U1 + V1 + W1 + X1)
+## Summary Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D9 + E1-E5 + F1-F4 + G1-G10 + H1-H8 + I1-I4 + J1-J2 + K1 + L1-L3 + M1 + N1-N2 + Phase 8 DL + Pre-v11 Bugfixes + O1-O2 + P1 + v11 Retrain + Q1 + DX11 + R1 + DX12 + S2 + Integration Testing + DX14 + DX13/15 + Live Hardening + Logging P2 + R Audit + Q2 + T1 + U1 + Post-U1 + V1 + W1 + X1 + DX16 + Weather Alpha)
 
-- 357 source files (334 Python + 19 R + 3 SQL + 1 Stan) + 26 deploy files, ~94K LOC src, ~107K LOC tests
-- 7282 unit tests + 78 integration tests (all passing, 78 deselected)
+- 382 source files (339 Python + 19 R + 3 SQL + 1 Stan) + 26 deploy files, ~83K LOC src, ~111K LOC tests
+- 7558 unit tests + 83 integration tests (all passing, 83 deselected)
 - Integration tests excluded by default (`addopts`), opt-in via `uv run pytest -m integration`
 - ruff src/ tests/: 0 errors
 - 6 domains: NFL (19 DB tables + 1 view, XGBoost + 5-seed ensemble), Crypto (BS baseline + XGBoost + diverse ensemble (XGB+LGB+CB) + beta calibration + DirichletStacker + MetaLabeler + options-implied 3rd expert, parquet store, EWMA correlation tracker), Economics (rule-based, FRED), MLB (6 DB tables, XGBoost win/spread/total + beta calibration, ~80 features), NHL (5 DB tables, XGBoost win/puck_line/total + beta calibration, ~80+ features, 7 sub-extractors), Weather (bias-corrected GFS, normal CDF, Open-Meteo + NWS APIs)
@@ -363,3 +363,23 @@ Wire 7 standalone execution modules into production pipeline via opt-in TOML con
 - **Integration test**: `tests/integration/test_execution_modules_wiring.py` — full pipeline smoke with all 7 modules enabled.
 - **Fix**: VPIN test `LiveTrader.__new__()` mock missing `_hawkes_estimator` attribute.
 - Stats: 359 source files (336 Python + 19 R + 3 SQL + 1 Stan), 7461 unit tests + 83 integration.
+
+### DX16: Close OCaml→Python IPC Feedback Loop
+Close the vol_regime + vol_arb IPC feedback loop — OCaml writes, Python reads:
+- **Message types** (`ipc/message.ml`): `vol_regime_ipc` (vol_regime, vol_percentile, updated_at) and `vol_arb_ipc` (mean_zscore, net_skew, n_expiries, updated_at) with `[@@deriving yojson]`.
+- **Bridge writers** (`ipc/bridge.ml`): `write_vol_regime`, `read_vol_regime`, `write_vol_arb`, `read_vol_arb` — atomic write (tmp + rename). Expanded `ipc_file_status` with `vol_regime_present`, `vol_arb_present`.
+- **Strategy accessor** (`trading/strategy_intf.ml`): `vol_arb_summary` type + `get_vol_arb_status : (unit -> vol_arb_summary option) option` on strategy record. Wired in `vol_arb.ml` via `compute_vol_arb_summary` (scores options against SVI surface, computes mean |z|, net skew, distinct expiries). `delta_hedge.ml` and `market_maker.ml` set to `None`.
+- **Trader loop** (`trading/trader.ml`): Two IPC write insertions — vol regime export after `state.last_regime` update, vol arb export after signal aggregation. Uses `Bridge.now_iso()` for timestamps.
+- **Tests**: 10 new tests in `test_ipc_vol_export.ml` (write/read/corrupt/missing/atomic/overwrite/check_files/strategy). Fixed 21 strategy record literal sites across 10 test files for new `get_vol_arb_status` field.
+- OCaml stats: 65 lib files (10,888 LOC), 59 test files (13,230 LOC), 765 tests across 59 suites.
+
+### Weather Alpha: 5-Phase Weather Domain Upgrade
+Comprehensive weather domain improvement — fix training data gap, expand features, improve model architecture:
+- **Phase 1 — Fix historical data gap**: `fetch_historical_forecast()` now requests all GFS daily variables (was only temp_max/min). 4 new ForecastData fields (`precip_hours`, `et0_evapotranspiration_mm`, `daylight_duration_s`, `precip_probability_mean`). Feature extractor 25→42 features (new: departure_from_norm_low, wind_gust_ratio, apparent_temp raw, precip_prob_spread, precip_hours, daylight_hours, et0, longitude, forecast_lead_hours, 6 ensemble features). Retry logic (`httpx.AsyncHTTPTransport(retries=3)`) + cache TTL on fetchers.
+- **Phase 2 — 4-season bias + learned sigma**: Bias correction expanded from 2 seasons (summer/winter) to 4 (winter Dec-Feb, spring Mar-Apr, summer May-Sep, fall Oct-Nov) with backward-compat JSON loader. Logistic snow temperature gate (`_snow_p_zero_from_temp()`) replaces hard 38°F cutoff, with city-specific midpoints (`_SNOW_MIDPOINT_F`). Learned precip sigma via MLE (`_fit_precip_sigma()`, saves `precip_params.json`). `_MONTHLY_NORMAL_LOW` lookup for `departure_from_norm_low_f` feature.
+- **Phase 3 — Model architecture fixes**: Group-aware temporal split (`group_id = f"{city}_{target_date}"`) prevents train/val leakage from synthetic samples. Optuna hyperparameter tuning (`_tune_hyperparams()`, optional import). PAVA monotonicity enforcement (`enforce_monotonicity()`, `_pava_increasing()`) for temperature contract batches.
+- **Phase 4 — GFS ensemble uncertainty**: `EnsembleFetcher` fetches 31-member GFS ensemble from Open-Meteo Ensemble API. `EnsembleForecast` dataclass with statistics (mean, std, p10-p90, skew). 6 ensemble features in extractor (ensemble_temp_std, ensemble_temp_iqr, ensemble_agreement, ensemble_skew, ensemble_precip_prob_any, ensemble_spread_ratio). Ensemble-informed sigma override in model.
+- **Phase 5 — Trading edge**: Forecast staleness detection (`is_stale()`, `latest_available_run()`, GFS 6-hour run cycle aware). Horizon-dependent confidence scaling (`max(0.3, 1.0 - 0.1 * days_ahead)`). Edge-aware contract filtering (`min_edge`, `min_hours_to_expiry` on `WeatherScanResult`).
+- **New files**: `data/ensemble_fetcher.py`, `data/staleness.py`, `test_ensemble_fetcher.py`, `test_staleness.py`
+- **Modified**: 13 source files + 5 test files
+- Stats: 382 source files (339 Python + 19 R + 3 SQL + 1 Stan), 7558 unit tests + 83 integration. Weather: 296 tests (was 222, +74).
