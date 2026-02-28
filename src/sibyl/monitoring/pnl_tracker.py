@@ -21,6 +21,7 @@ import json
 import logging
 from collections import deque
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 
 from sibyl.markets.base import Position, Side
@@ -85,6 +86,10 @@ class PnLTracker:
         # Trade stats (a "trade" = a closing fill that realizes P&L)
         self._trade_count = 0
         self._winning_trades = 0
+
+        # PnL history for Sharpe/Sortino (snapshots appended on checkpoint save)
+        self._pnl_history: list[dict] = []
+        self._start_time: str = datetime.now(UTC).isoformat()
 
         # Auxiliary state (populated by from_checkpoint for factory handoff)
         self._auxiliary: dict = {"kill_switch": None, "drawdown": None}
@@ -398,6 +403,16 @@ class PnLTracker:
                     "fills_fifo": list(pos.fills_fifo),
                 }
 
+        # Append equity snapshot for Sharpe/Sortino calculation
+        equity = self.total_equity_cents
+        self._pnl_history.append({
+            "ts": datetime.now(UTC).isoformat(),
+            "equity_cents": equity,
+        })
+        # Keep last 10000 snapshots to bound checkpoint size
+        if len(self._pnl_history) > 10000:
+            self._pnl_history = self._pnl_history[-10000:]
+
         state: dict = {
             "initial_equity_cents": self._initial_equity_cents,
             "cash_cents": self._cash_cents,
@@ -407,6 +422,8 @@ class PnLTracker:
             "trade_count": self._trade_count,
             "winning_trades": self._winning_trades,
             "positions": positions,
+            "start_time": self._start_time,
+            "pnl_history": self._pnl_history,
         }
 
         if kill_switch_state is not None:
@@ -465,6 +482,12 @@ class PnLTracker:
                     tuple(fill) for fill in pos_data["fills_fifo"]
                 ),
             )
+
+        # Restore PnL history and start time
+        tracker._pnl_history = state.get("pnl_history", [])
+        tracker._start_time = state.get(
+            "start_time", datetime.now(UTC).isoformat(),
+        )
 
         # Stash auxiliary state for factory to read via auxiliary_state()
         tracker._auxiliary = {
