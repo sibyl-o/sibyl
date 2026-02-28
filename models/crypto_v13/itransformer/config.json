@@ -1,0 +1,10 @@
+{
+  "input_dim": 60,
+  "lookback": 24,
+  "d_model": 64,
+  "n_heads": 4,
+  "n_layers": 2,
+  "d_ff": 128,
+  "dropout": 0.1,
+  "fitted": true
+}

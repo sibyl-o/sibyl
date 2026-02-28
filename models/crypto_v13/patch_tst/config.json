@@ -1,0 +1,11 @@
+{
+  "input_dim": 60,
+  "lookback": 30,
+  "patch_size": 6,
+  "d_model": 32,
+  "n_heads": 4,
+  "n_layers": 3,
+  "d_ff": 64,
+  "dropout": 0.1,
+  "fitted": true
+}

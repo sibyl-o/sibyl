@@ -1,0 +1,24 @@
+{
+  "expert_names": [
+    "ml",
+    "bs",
+    "tft",
+    "itransformer",
+    "patch_tst",
+    "mamba",
+    "chronos_lite"
+  ],
+  "alphas": {
+    "ml": 664.1542248250846,
+    "bs": 678.3346530166576,
+    "tft": 505.05618779110154,
+    "itransformer": 509.34341233583814,
+    "patch_tst": 549.3761732930665,
+    "mamba": 509.3341831154483,
+    "chronos_lite": 509.4011656228041
+  },
+  "eta": 1.0,
+  "cache_size": 10000,
+  "n_updates": 3918,
+  "fitted": true
+}
