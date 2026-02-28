@@ -461,6 +461,17 @@ class SmartRouterConfig:
 
 
 @dataclass
+class DXBridgeConfig:
+    """Configuration for OCaml derivatives engine IPC bridge."""
+
+    enabled: bool = False
+    base_dir: str = "/tmp/sibyl-dx/"
+    heartbeat_interval_s: float = 5.0
+    position_stale_s: float = 30.0
+    signal_instruments: list[str] = field(default_factory=list)
+
+
+@dataclass
 class TraderConfig:
     """Live trader runtime configuration (maps to [trader] in TOML)."""
 

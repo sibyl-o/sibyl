@@ -17,7 +17,7 @@ import numpy as np
 import pytest
 
 from sibyl.execution.fill_probability import (
-    _LEGACY_N_FEATURES,
+    _LEGACY_N_FEATURES_V1,
     N_FEATURES,
     FillProbabilityModel,
     FillRecord,
@@ -471,13 +471,13 @@ class TestFillProbabilityIntegration:
 
 
 class TestFillProbability6Features:
-    """N_FEATURES is now 6, with queue_depth_ratio."""
+    """N_FEATURES is now 7, with queue_depth_ratio + hawkes_intensity."""
 
-    def test_n_features_is_6(self) -> None:
-        assert N_FEATURES == 6
+    def test_n_features_is_7(self) -> None:
+        assert N_FEATURES == 7
 
     def test_legacy_n_features_is_5(self) -> None:
-        assert _LEGACY_N_FEATURES == 5
+        assert _LEGACY_N_FEATURES_V1 == 5
 
     def test_fill_record_queue_depth_ratio_default(self) -> None:
         """queue_depth_ratio defaults to 0.0 for backwards compat."""
@@ -537,8 +537,8 @@ class TestFillProbability6Features:
             path = Path(tmpdir) / "model.json"
             model.save(path)
             raw = json.loads(path.read_text())
-        assert raw["n_features"] == 6
-        assert len(raw["weights"]) == 6
+        assert raw["n_features"] == 7
+        assert len(raw["weights"]) == 7
 
 
 # ===========================================================================
