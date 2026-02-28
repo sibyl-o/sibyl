@@ -64,7 +64,9 @@
   test_sabr
   test_heston
   test_rough_heston
-  test_metrics)
+  test_metrics
+  test_nn_inference
+  test_deep_hedger)
  (libraries
   alcotest
   core
@@ -81,6 +83,7 @@
   sibyl_config
   sibyl_ipc
   sibyl_backtesting
-  sibyl_monitoring)
+  sibyl_monitoring
+  sibyl_nn)
  (preprocess
   (pps ppx_jane ppx_yojson_conv)))

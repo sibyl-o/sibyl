@@ -283,6 +283,26 @@ let backtest_command =
                }
              in
              Sibyl_trading.Market_maker.create_strategy ~config:mm_config ()
+           | "deep_hedger" ->
+             let dh2_config =
+               Option.value config.strategy.deep_hedger
+                 ~default:Sibyl_config.Schema.default_deep_hedger
+             in
+             let dh2_strat_config : Sibyl_trading.Deep_hedger.config =
+               { hedge_instrument = parse_instrument_or_default dh2_config.hedge_instrument
+               ; max_hedge_lots = dh2_config.max_hedge_lots
+               ; rate = config.rate
+               ; vol_override = None
+               ; weights_path = dh2_config.weights_path
+               ; normalizer_path = dh2_config.normalizer_path
+               ; window_size = dh2_config.window_size
+               ; cost_bps = dh2_config.cost_bps
+               ; fallback_tolerance = dh2_config.fallback_tolerance
+               ; rebalance_interval_s = dh2_config.rebalance_interval_s
+               }
+             in
+             Sibyl_trading.Deep_hedger.create_strategy
+               ~config:dh2_strat_config ~positions:[] ~spot_price:0.0
            | _ ->
              let dh_config =
                Option.value config.strategy.delta_hedge
@@ -476,6 +496,29 @@ let build_trading_context
           ~config:mm_config ?pin_model ()
       in
       (strat, Time_float.Span.of_sec 1.0)
+    | "deep_hedger" ->
+      let dh2_config =
+        Option.value config.strategy.deep_hedger
+          ~default:Sibyl_config.Schema.default_deep_hedger
+      in
+      let dh2_strat_config : Sibyl_trading.Deep_hedger.config =
+        { hedge_instrument = parse_instrument_or_default dh2_config.hedge_instrument
+        ; max_hedge_lots = dh2_config.max_hedge_lots
+        ; rate = config.rate
+        ; vol_override = None
+        ; weights_path = dh2_config.weights_path
+        ; normalizer_path = dh2_config.normalizer_path
+        ; window_size = dh2_config.window_size
+        ; cost_bps = dh2_config.cost_bps
+        ; fallback_tolerance = dh2_config.fallback_tolerance
+        ; rebalance_interval_s = dh2_config.rebalance_interval_s
+        }
+      in
+      let strat =
+        Sibyl_trading.Deep_hedger.create_strategy
+          ~config:dh2_strat_config ~positions ~spot_price:0.0
+      in
+      (strat, Time_float.Span.of_sec dh2_config.rebalance_interval_s)
     | name ->
       if not (String.equal name "delta_hedge") then
         eprintf "  Warning: unknown strategy '%s', defaulting to delta_hedge\n" name;

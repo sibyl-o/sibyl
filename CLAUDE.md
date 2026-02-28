@@ -42,7 +42,7 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | `src/sibyl/monitoring/` | PnL tracker, trade logger, alert manager, calibration audit, performance report, LogQueryEngine (DuckDB), PaperMonitorEngine, ConfigAdjuster, FeaturePSIMonitor, SHAPMonitor, AdverseSelectionAnalyzer (DuckDB multi-horizon), AlphaDecayAnalyzer, CUSUMDetector, ImplementationShortfallTracker, DataQualityMonitor, PnLAttributor, TransactionCostAnalyzer, TCA (4-way cost decomposition), AnomalyExplainer (template+LLM anomaly explanations), FlashCrashDetector (composite CUSUM+VPIN+spread), SignalCorrelationMonitor (rolling pred-vs-outcome correlation alerting), ExecutionQualityTrigger (edge capture ratio retrain signal) |
 | `src/sibyl/learning/` | SettlementBus, BayesianCalibrationTracker, CalibrationDriftDetector, PerModelTracker, refit triggers, VennAbers, conformal predictors (Split/Adaptive/RegimeConformal), PCA/AE drift, DirichletStacker, CatBoostMetaStacker, RegimeMOEStacker, NeuralStacker (MLP ensemble combiner), BetaCalibrator, MetaLabeler, BaseLearner, HMMRegimeDetector, NeuralRegimeDetector (LSTM), BorutaSHAPSelector, sample uniqueness weights, LaSCalRecalibrator, TabPFNExpert, TemperatureScaler+FocalLoss (neural calibration), UncertaintyDecomposer (epistemic vs aleatoric), CorrelationRegimeDetector (3-state HMM on cross-asset |rho|), OnlineFeatureSelector (ADWIN per-feature importance drift), BayesianExpert (R/Stan posterior → Python prior integration), MaskedAutoencoderNetwork (self-supervised pretraining) |
 | `src/sibyl/domains/nfl/` | NFL plugin, XGBoost model, Elo, futures (MC simulator), market scanner, backtest, R ingestion |
-| `src/sibyl/domains/crypto/` | Crypto plugin, BS+ML models, 164-feature extractor (+4 liquidity, +5 CUSUM, +5 network health, +5 exchange flow, +6 seasonality, +5 realized measures, +2 FOMC, +2 news sentiment, +12 LLM signals, +3 eSSVI, +4 logit diffusion), ChronosLite/TFT/PatchTST/Mamba/iTransformer/KAN/BayesianExpert ensemble members (up to 11 DirichletStacker experts, all with trainers), trainer, backtest, cross-exchange matching, Polymarket scanner/parser, options-implied calculator (4 methods: vertical spread, z-score, touch, BAW American), SVI+eSSVI vol surface, BAW American pricer, MAE pretrainer, contract lifecycle, settlement risk model, variance ratio test, LOB features, EmbeddingSimilarity (TF-IDF+transformer contract matching), LLM signals (ClaudeNewsAnalyzer, NarrativeRegimeDetector, LLMSignalCache, ClaudeContractParser) |
+| `src/sibyl/domains/crypto/` | Crypto plugin, BS+ML models, 164-feature extractor (+4 liquidity, +5 CUSUM, +5 network health, +5 exchange flow, +6 seasonality, +5 realized measures, +2 FOMC, +2 news sentiment, +12 LLM signals, +3 eSSVI, +4 logit diffusion), ChronosLite/TFT/PatchTST/Mamba/iTransformer/KAN/BayesianExpert ensemble members (up to 11 DirichletStacker experts, all with trainers), trainer, backtest, cross-exchange matching, Polymarket scanner/parser, options-implied calculator (4 methods: vertical spread, z-score, touch, BAW American), SVI+eSSVI vol surface, BAW American pricer, MAE pretrainer, contract lifecycle, settlement risk model, variance ratio test, LOB features, EmbeddingSimilarity (TF-IDF+transformer contract matching), LLM signals (ClaudeNewsAnalyzer, NarrativeRegimeDetector, LLMSignalCache, ClaudeContractParser), DeepHedgeTrainer (Heston sim, CVaR loss, NN weight export) |
 | `src/sibyl/domains/crypto/data/` | OHLCV, derivatives/IV/macro/fear-greed/on-chain/DeFi/sentiment/CoinMetrics/CryptoQuant/news-sentiment fetchers, dollar/volume/tick-imbalance bar aggregators, parquet store, price service |
 | `src/sibyl/domains/economics/` | Economics plugin, rule-based model, 17-feature extractor, FRED data, BayesianExpert (regime-switching Stan model) |
 | `src/sibyl/domains/mlb/` | MLB plugin, XGBoost (win/spread/total), 6 sub-extractors (~80 features), 6 DB tables, API/Statcast, market scanner |
@@ -51,7 +51,7 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | `src/sibyl/domains/shared/` | FOMC/CPI calendar, FOMCMinutesAnalyzer (keyword hawkish/dovish scoring), Glicko-2 ratings, Becker loader, CPCVSplitter, target permutation test, TailGAN (WGAN-GP stress scenarios), LogitDiffusionCalibrator (jump-diffusion pricing for prediction markets) |
 | `src/sibyl/models/` | Local model registry (JSON-backed catalog, lifecycle, CLI) |
 | `src/sibyl/cli/` | Typer CLI: `sibyl markets/model/research/compare/arb/calibrate/logs/monitor/execution-report` |
-| `src/sibyl/research/` | Research registry (172 items, 16 per-category files, CLI with --phase filter) |
+| `src/sibyl/research/` | Research registry (187 items, 16 per-category files, CLI with --phase filter) |
 | `src/sibyl/config/` | TOML config loader, schema (TraderConfig, MonitorConfig, PPOTunerConfig) |
 | `src/sibyl/agents/` | Trading validator, portfolio monitor, execution auditor |
 | `src/sibyl/integrations/` | Optional: MLflow, DuckDB analytics, Prefect workflows |
@@ -160,7 +160,7 @@ Dev: pytest, ruff, mypy
 - 6 domains: NFL, Crypto, Economics, MLB, NHL, Weather
 - Trained models: NFL v3 (418 features, 61.8% acc, 0.661 AUC), Crypto v11 (31 features from 129, 87.45% acc, 0.963 AUC, PBO 0.838, +ChronosLite +NeuralRegime +HMM passthrough +liquidity features) — production; Crypto v6-v10 experimental/deprecated, Crypto v12 (32 features from 129, 76.21% acc, 0.879 AUC, PBO 0.810, all 6 DL expert artifacts) — experimental, Crypto v13 (60 features from 129, 76.4% acc, 0.883 AUC) — experimental, Weather v1 (bias-corrected GFS)
 - Production infra: 14 systemd units, deploy hook, 3 bootstraps
-- Research registry: 172 items across 16 categories (144 implemented, 27 proposed, 1 superseded)
+- Research registry: 187 items across 16 categories (162 implemented, 24 proposed, 1 superseded)
 
 > Full session-by-session changelog: `docs/SESSION_LOG.md`
 
@@ -168,12 +168,12 @@ Dev: pytest, ruff, mypy
 
 Located in `ocaml/` — runs alongside Python via file-based IPC (`/tmp/sibyl-dx/`).
 
-- **OCaml handles**: Pricing (BS, SVI, SABR, Heston, Rough Heston), Greeks, delta hedge, vol arb, market maker (Avellaneda-Stoikov), execution (Almgren-Chriss/TWAP/VWAP)
-- **Python handles**: ML signals, domain logic, model training
-- **Stats**: 67 lib files, 65 test files, 866 tests across 65 suites
+- **OCaml handles**: Pricing (BS, SVI, SABR, Heston, Rough Heston), Greeks, delta hedge, deep hedger (NN policy), vol arb, market maker (Avellaneda-Stoikov), execution (Almgren-Chriss/TWAP/VWAP)
+- **Python handles**: ML signals, domain logic, model training, deep hedge training (CVaR loss)
+- **Stats**: 70 lib files, 67 test files, 906 tests across 67 suites
 - **Risk hierarchy**: Kill Switch → VPIN → LiquidityGate → Greeks Risk → Position Limits → DataQualityGate → CVaRGate → MarginGate → Execute
 - **Production readiness**: Graceful shutdown (cancel orders → flatten → checkpoint → halt IPC → log), preflight connectivity checks, margin utilization gate, partial fill handling
-- **Strategies**: delta hedge, vol arb (SVI/SABR/Heston/Rough Heston), market maker (Avellaneda-Stoikov)
+- **Strategies**: delta hedge, deep hedger (Bühler et al. 2019, NN policy + analytical fallback), vol arb (SVI/SABR/Heston/Rough Heston), market maker (Avellaneda-Stoikov)
 - **Exchange**: Deribit REST+WS+HMAC, Paper, Backtest (timeline-based)
 - **Regime**: Two-axis regime state (direction from Python HMM via IPC × volatility from native rolling percentile), 3×3 multiplier adapter, IPC-primary with native fallback
 - **Flash crash**: Composite CUSUM+VPIN+spread blow-out detector, auto-trips kill switch with 600s cooldown
