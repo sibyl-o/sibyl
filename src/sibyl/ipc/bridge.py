@@ -1,0 +1,230 @@
+"""File-based IPC bridge to OCaml Sibyl-DX derivatives engine.
+
+Mirrors OCaml lib/ipc/bridge.ml — atomic writes (tmp + os.rename),
+tolerant reads (None on missing, raise on corrupt JSON).
+
+Protocol files in base_dir (default /tmp/sibyl-dx/):
+  positions.json       — OCaml writes, Python reads
+  signals.json         — Python writes, OCaml reads
+  halt.json            — either writes, both read
+  heartbeat.json       — both write their own timestamp
+  regime.json          — Python writes, OCaml reads
+  vol_regime.json      — OCaml writes, Python reads
+  vol_arb_status.json  — OCaml writes, Python reads
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import tempfile
+from datetime import datetime, timezone
+from pathlib import Path
+
+from sibyl.ipc.message import (
+    HaltState,
+    Heartbeat,
+    MLSignal,
+    PositionLedger,
+    RegimeIPC,
+    SignalQueue,
+    VolArbIPC,
+    VolRegimeIPC,
+    halt_state_from_json,
+    heartbeat_from_json,
+    position_ledger_from_json,
+    regime_ipc_from_json,
+    to_json,
+    vol_arb_ipc_from_json,
+    vol_regime_ipc_from_json,
+)
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_BASE_DIR = "/tmp/sibyl-dx"
+
+
+def _now_iso() -> str:
+    """ISO 8601 UTC timestamp matching OCaml's Time_float.to_string_iso8601_basic."""
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def _parse_iso(ts: str) -> datetime:
+    """Parse ISO 8601 timestamp, tolerating various formats."""
+    # Handle OCaml's basic format (no separators) and standard format
+    for fmt in ("%Y-%m-%dT%H:%M:%S.%fZ", "%Y%m%dT%H%M%S.%fZ", "%Y-%m-%dT%H:%M:%SZ"):
+        try:
+            return datetime.strptime(fmt, fmt).replace(tzinfo=timezone.utc)
+        except ValueError:
+            pass
+    # Fallback: fromisoformat handles most ISO 8601 variants
+    return datetime.fromisoformat(ts.replace("Z", "+00:00"))
+
+
+class DXBridge:
+    """File-based IPC bridge to OCaml Sibyl-DX derivatives engine."""
+
+    def __init__(self, base_dir: str = DEFAULT_BASE_DIR) -> None:
+        self.base_dir = Path(base_dir)
+        self.source = "sibyl"
+        self.base_dir.mkdir(parents=True, exist_ok=True)
+
+    def _path(self, filename: str) -> Path:
+        return self.base_dir / filename
+
+    # ── Atomic I/O ────────────────────────────────────────
+
+    def _atomic_write(self, filename: str, content: str) -> None:
+        """Write content atomically via tmp file + os.rename."""
+        target = self._path(filename)
+        fd, tmp_path = tempfile.mkstemp(
+            dir=str(self.base_dir), suffix=".tmp", prefix=f".{filename}."
+        )
+        try:
+            os.write(fd, content.encode())
+            os.fsync(fd)
+            os.close(fd)
+            fd = -1  # Mark as closed
+            os.rename(tmp_path, str(target))
+        except BaseException:
+            if fd >= 0:
+                os.close(fd)
+            # Clean up tmp on failure
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+            raise
+
+    def _read_json(self, filename: str) -> dict | None:
+        """Read JSON from file. Returns None if missing, raises on corrupt."""
+        path = self._path(filename)
+        try:
+            data = path.read_text()
+        except FileNotFoundError:
+            return None
+        return json.loads(data)
+
+    # ── Signals (Python writes, OCaml reads) ──────────────
+
+    def write_signals(self, signals: list[MLSignal]) -> None:
+        """Write ML signals for OCaml to consume."""
+        queue = SignalQueue(signals=signals, updated_at=_now_iso())
+        self._atomic_write("signals.json", to_json(queue) + "\n")
+        logger.debug("wrote %d signals to IPC", len(signals))
+
+    def clear_signals(self) -> None:
+        """Remove signals file (Python-side cleanup)."""
+        path = self._path("signals.json")
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            pass
+
+    # ── Positions (OCaml writes, Python reads) ────────────
+
+    def read_positions(self) -> PositionLedger | None:
+        """Read OCaml's current derivative positions. None if no file."""
+        data = self._read_json("positions.json")
+        if data is None:
+            return None
+        return position_ledger_from_json(data)
+
+    # ── Halt (either writes, both read) ───────────────────
+
+    def write_halt(self, reason: str) -> None:
+        """Write halt sentinel to stop both systems."""
+        halt = HaltState(
+            halted=True,
+            reason=reason,
+            source=self.source,
+            halted_at=_now_iso(),
+        )
+        self._atomic_write("halt.json", to_json(halt) + "\n")
+        logger.warning("IPC halt written: %s", reason)
+
+    def read_halt(self) -> HaltState | None:
+        """Read halt sentinel. None if no file."""
+        data = self._read_json("halt.json")
+        if data is None:
+            return None
+        return halt_state_from_json(data)
+
+    def clear_halt(self) -> None:
+        """Remove halt sentinel."""
+        path = self._path("halt.json")
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            pass
+
+    # ── Heartbeat ─────────────────────────────────────────
+
+    def write_heartbeat(self) -> None:
+        """Update sibyl_last_seen, preserving dx_last_seen from existing file."""
+        existing = self._read_json("heartbeat.json")
+        hb = Heartbeat(
+            dx_last_seen=existing.get("dx_last_seen") if existing else None,
+            sibyl_last_seen=_now_iso(),
+        )
+        self._atomic_write("heartbeat.json", to_json(hb) + "\n")
+
+    def check_dx_alive(self, max_age_s: float = 30.0) -> bool:
+        """Check if OCaml DX heartbeat is within max_age_s seconds."""
+        data = self._read_json("heartbeat.json")
+        if data is None:
+            return False
+        dx_ts = data.get("dx_last_seen")
+        if dx_ts is None:
+            return False
+        try:
+            seen = _parse_iso(dx_ts)
+            age = (datetime.now(timezone.utc) - seen).total_seconds()
+            return age < max_age_s
+        except (ValueError, TypeError):
+            return False
+
+    # ── Regime (Python writes, OCaml reads) ───────────────
+
+    def write_regime(
+        self,
+        direction: int,
+        probs: list[float],
+        realized_vol: float,
+        source: str = "hmm_v1",
+    ) -> None:
+        """Write HMM regime state for OCaml's regime router."""
+        regime = RegimeIPC(
+            direction=direction,
+            direction_probs=probs,
+            realized_vol_24h=realized_vol,
+            updated_at=_now_iso(),
+            source=source,
+        )
+        self._atomic_write("regime.json", to_json(regime) + "\n")
+
+    def read_regime(self) -> RegimeIPC | None:
+        """Read regime state (for testing/diagnostics)."""
+        data = self._read_json("regime.json")
+        if data is None:
+            return None
+        return regime_ipc_from_json(data)
+
+    # ── Vol Regime (OCaml writes, Python reads) ──────────
+
+    def read_vol_regime(self) -> VolRegimeIPC | None:
+        """Read high-freq vol regime state from OCaml DX."""
+        data = self._read_json("vol_regime.json")
+        if data is None:
+            return None
+        return vol_regime_ipc_from_json(data)
+
+    # ── Vol Arb (OCaml writes, Python reads) ─────────────
+
+    def read_vol_arb(self) -> VolArbIPC | None:
+        """Read SVI fitter vol arb z-scores from OCaml DX."""
+        data = self._read_json("vol_arb_status.json")
+        if data is None:
+            return None
+        return vol_arb_ipc_from_json(data)
