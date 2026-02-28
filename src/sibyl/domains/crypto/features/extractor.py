@@ -1,6 +1,6 @@
 """Crypto feature extractor for ML model training.
 
-Computes ~143 features from OHLCV + supplementary data for a given point in time.
+Computes ~152 features from OHLCV + supplementary data for a given point in time.
 
 Feature groups:
     - Momentum (8): returns at 1h, 4h, 1d, 3d, 7d, 14d, 30d, 90d
