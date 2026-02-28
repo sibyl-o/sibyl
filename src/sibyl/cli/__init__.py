@@ -2151,8 +2151,50 @@ def markets(
                 else:
                     console.print("[red]Usage: sibyl markets scan --domain weather[/]")
                     raise typer.Exit(1)
+            elif domain == "mlb":
+                from sibyl.domains.mlb.market_scanner import MLBMarketScanner
+
+                mlb_scanner = MLBMarketScanner(client)
+                if action == "scan":
+                    console.print("[bold green]Scanning Kalshi[/] for MLB markets...")
+                    mlb_summary = await mlb_scanner.scan(
+                        status=None if show_all else "open",
+                        include_inactive=show_all,
+                    )
+                    _display_mlb_scan(mlb_summary, output)
+                elif action == "event" and event_ticker:
+                    console.print(f"[bold green]Scanning event[/] [cyan]{event_ticker}[/]")
+                    results = await mlb_scanner.scan_event(event_ticker)
+                    _display_mlb_event(results)
+                else:
+                    console.print(
+                        "[red]Usage: sibyl markets scan --domain mlb"
+                        " | sibyl markets event --domain mlb --event KXMLB-26[/]",
+                    )
+                    raise typer.Exit(1)
+            elif domain == "nhl":
+                from sibyl.domains.nhl.market_scanner import NHLMarketScanner
+
+                nhl_scanner = NHLMarketScanner(client)
+                if action == "scan":
+                    console.print("[bold green]Scanning Kalshi[/] for NHL markets...")
+                    nhl_summary = await nhl_scanner.scan(
+                        status=None if show_all else "open",
+                        include_inactive=show_all,
+                    )
+                    _display_nhl_scan(nhl_summary, output)
+                elif action == "event" and event_ticker:
+                    console.print(f"[bold green]Scanning event[/] [cyan]{event_ticker}[/]")
+                    results = await nhl_scanner.scan_event(event_ticker)
+                    _display_nhl_event(results)
+                else:
+                    console.print(
+                        "[red]Usage: sibyl markets scan --domain nhl"
+                        " | sibyl markets event --domain nhl --event KXNHLGAME-26JAN15BOSTOR[/]",
+                    )
+                    raise typer.Exit(1)
             else:
-                console.print(f"[red]Unknown domain: {domain}. Valid: nfl, crypto, weather[/]")
+                console.print(f"[red]Unknown domain: {domain}. Valid: nfl, crypto, weather, mlb, nhl[/]")
                 raise typer.Exit(1)
         finally:
             await client.close()
@@ -2230,6 +2272,124 @@ def _display_weather_scan(summary: Any, output: str | None) -> None:
             indent=2,
         ))
         console.print(f"\n[green]Results written to {output}[/]")
+
+
+def _display_mlb_scan(summary: Any, output: str | None) -> None:
+    """Display MLB scan summary grouped by market group."""
+    console.print("\n[bold]MLB Scan Results[/]")
+    console.print(f"  Events searched: [cyan]{summary.events_searched}[/]")
+    console.print(f"  Markets found:   [cyan]{summary.markets_found}[/]")
+    console.print(f"  Markets parsed:  [cyan]{summary.markets_parsed}[/]")
+
+    for group_name, markets in sorted(summary.by_group.items()):
+        console.print(f"\n[bold yellow]{group_name.upper()}[/] ({len(markets)} markets)")
+        table = Table()
+        table.add_column("Ticker", style="cyan", max_width=40)
+        table.add_column("Type", max_width=14)
+        table.add_column("Bid", justify="right")
+        table.add_column("Ask", justify="right")
+        table.add_column("Vol", justify="right")
+        table.add_column("OI", justify="right")
+
+        for mkt in sorted(markets, key=lambda m: m.volume, reverse=True):
+            table.add_row(
+                mkt.ticker,
+                mkt.parsed.contract_type if mkt.parsed else "-",
+                str(mkt.yes_bid) if mkt.yes_bid else "-",
+                str(mkt.yes_ask) if mkt.yes_ask else "-",
+                str(mkt.volume) if mkt.volume else "-",
+                str(mkt.open_interest) if mkt.open_interest else "-",
+            )
+        console.print(table)
+
+    if output:
+        import json
+        Path(output).write_text(json.dumps(
+            [{"ticker": m.ticker, "group": m.market_group,
+              "type": m.parsed.contract_type if m.parsed else None,
+              "yes_bid": m.yes_bid, "yes_ask": m.yes_ask,
+              "volume": m.volume, "open_interest": m.open_interest}
+             for m in summary.markets],
+            indent=2,
+        ))
+        console.print(f"\n[green]Results written to {output}[/]")
+
+
+def _display_mlb_event(results: list) -> None:
+    """Display results from a single MLB event scan."""
+    table = Table()
+    table.add_column("Ticker", style="cyan", max_width=40)
+    table.add_column("Title", max_width=50)
+    table.add_column("Bid", justify="right")
+    table.add_column("Ask", justify="right")
+    table.add_column("Vol", justify="right")
+    for r in results:
+        table.add_row(
+            r.ticker, r.title[:50],
+            str(r.yes_bid) if r.yes_bid else "-",
+            str(r.yes_ask) if r.yes_ask else "-",
+            str(r.volume) if r.volume else "-",
+        )
+    console.print(table)
+
+
+def _display_nhl_scan(summary: Any, output: str | None) -> None:
+    """Display NHL scan summary grouped by market group."""
+    console.print("\n[bold]NHL Scan Results[/]")
+    console.print(f"  Events searched: [cyan]{summary.events_searched}[/]")
+    console.print(f"  Markets found:   [cyan]{summary.markets_found}[/]")
+    console.print(f"  Markets parsed:  [cyan]{summary.markets_parsed}[/]")
+
+    for group_name, markets in sorted(summary.by_group.items()):
+        console.print(f"\n[bold yellow]{group_name.upper()}[/] ({len(markets)} markets)")
+        table = Table()
+        table.add_column("Ticker", style="cyan", max_width=40)
+        table.add_column("Type", max_width=14)
+        table.add_column("Bid", justify="right")
+        table.add_column("Ask", justify="right")
+        table.add_column("Vol", justify="right")
+        table.add_column("OI", justify="right")
+
+        for mkt in sorted(markets, key=lambda m: m.volume, reverse=True):
+            table.add_row(
+                mkt.ticker,
+                mkt.parsed.contract_type if mkt.parsed else "-",
+                str(mkt.yes_bid) if mkt.yes_bid else "-",
+                str(mkt.yes_ask) if mkt.yes_ask else "-",
+                str(mkt.volume) if mkt.volume else "-",
+                str(mkt.open_interest) if mkt.open_interest else "-",
+            )
+        console.print(table)
+
+    if output:
+        import json
+        Path(output).write_text(json.dumps(
+            [{"ticker": m.ticker, "group": m.market_group,
+              "type": m.parsed.contract_type if m.parsed else None,
+              "yes_bid": m.yes_bid, "yes_ask": m.yes_ask,
+              "volume": m.volume, "open_interest": m.open_interest}
+             for m in summary.markets],
+            indent=2,
+        ))
+        console.print(f"\n[green]Results written to {output}[/]")
+
+
+def _display_nhl_event(results: list) -> None:
+    """Display results from a single NHL event scan."""
+    table = Table()
+    table.add_column("Ticker", style="cyan", max_width=40)
+    table.add_column("Title", max_width=50)
+    table.add_column("Bid", justify="right")
+    table.add_column("Ask", justify="right")
+    table.add_column("Vol", justify="right")
+    for r in results:
+        table.add_row(
+            r.ticker, r.title[:50],
+            str(r.yes_bid) if r.yes_bid else "-",
+            str(r.yes_ask) if r.yes_ask else "-",
+            str(r.volume) if r.volume else "-",
+        )
+    console.print(table)
 
 
 def _display_scan_summary(summary: ScanSummary, output: str | None) -> None:

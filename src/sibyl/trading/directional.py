@@ -120,6 +120,17 @@ class DirectionalConfig(StrategyConfig):
     favorite_threshold_cents: int = 85  # Above this: bonus
     favorite_edge_multiplier: float = 0.6  # Multiply min_edge_cents by this for favorites
 
+    # 5-bucket price regime edge multipliers (Burgi et al. 2025, Fed Reserve).
+    # When non-empty, takes priority over longshot/favorite 2-threshold system.
+    # Keys are "lo-hi" cent ranges, values are multipliers on min_edge_cents.
+    price_bucket_edges: dict[str, float] = field(default_factory=lambda: {
+        "0-10": 3.0,    # Severe longshots: >60% losses documented
+        "10-25": 1.6,   # Low-prob
+        "25-75": 1.0,   # Mid-range: standard
+        "75-90": 0.6,   # Favorites: underpriced per Burgi
+        "90-100": 1.2,  # Near-certainties: low liquidity, high cost
+    })
+
     # YES/NO asymmetry correction (Becker 2025)
     # YES at low prices is structurally disadvantaged; NO at high prices has structural edge.
     yes_lowprice_threshold_cents: int = 10  # YES below this requires extra edge
@@ -1295,7 +1306,16 @@ class DirectionalStrategy(TradingStrategy):
         multiplier = 1.0
 
         # Phase 4A: Favorite-longshot bias
-        if market_price_cents <= self._config.longshot_threshold_cents:
+        # 5-bucket system takes priority when configured
+        if self._config.price_bucket_edges:
+            for bucket, mult in self._config.price_bucket_edges.items():
+                lo_s, hi_s = bucket.split("-")
+                lo, hi = int(lo_s), int(hi_s)
+                if lo <= market_price_cents < hi or (hi == 100 and market_price_cents == 100):
+                    multiplier = mult
+                    break
+        # Fallback: legacy 2-threshold system
+        elif market_price_cents <= self._config.longshot_threshold_cents:
             multiplier = self._config.longshot_edge_multiplier
         elif market_price_cents >= self._config.favorite_threshold_cents:
             multiplier = self._config.favorite_edge_multiplier

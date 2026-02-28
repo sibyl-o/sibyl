@@ -2957,3 +2957,70 @@ class TestUpdateBankroll:
         strat = DummyStrategy()
         # Should not raise
         strat.update_bankroll(200_000)
+
+
+# ============================================================
+# Price-Bucket Edge Refinement (5-bucket system)
+# ============================================================
+
+
+class TestPriceBucketEdge:
+    """Tests for the 5-bucket price regime edge multipliers."""
+
+    def _make_strategy(self, buckets=None, **overrides):
+        """Create a DirectionalStrategy with configurable price buckets."""
+        config = DirectionalConfig(
+            min_edge_cents=5,
+            price_bucket_edges=buckets if buckets is not None else {
+                "0-10": 3.0,
+                "10-25": 1.6,
+                "25-75": 1.0,
+                "75-90": 0.6,
+                "90-100": 1.2,
+            },
+            **overrides,
+        )
+        return DirectionalStrategy(config=config)
+
+    def test_severe_longshot_bucket(self):
+        """Prices 0-10¢ get 3.0x multiplier."""
+        strat = self._make_strategy()
+        # 5 cents * 3.0 = 15
+        assert strat._compute_effective_min_edge(5) == 15
+
+    def test_low_prob_bucket(self):
+        """Prices 10-25¢ get 1.6x multiplier."""
+        strat = self._make_strategy()
+        # 5 cents * 1.6 = 8
+        assert strat._compute_effective_min_edge(15) == 8
+
+    def test_mid_range_bucket(self):
+        """Prices 25-75¢ get 1.0x (no adjustment)."""
+        strat = self._make_strategy()
+        assert strat._compute_effective_min_edge(50) == 5
+
+    def test_favorite_bucket(self):
+        """Prices 75-90¢ get 0.6x multiplier."""
+        strat = self._make_strategy()
+        # 5 cents * 0.6 = 3
+        assert strat._compute_effective_min_edge(80) == 3
+
+    def test_near_certainty_bucket(self):
+        """Prices 90-100¢ get 1.2x multiplier."""
+        strat = self._make_strategy()
+        # 5 cents * 1.2 = 6
+        assert strat._compute_effective_min_edge(95) == 6
+
+    def test_legacy_fallback_when_buckets_empty(self):
+        """Empty price_bucket_edges falls back to 2-threshold system."""
+        strat = self._make_strategy(
+            buckets={},
+            longshot_threshold_cents=15,
+            longshot_edge_multiplier=2.0,
+            favorite_threshold_cents=85,
+            favorite_edge_multiplier=0.6,
+        )
+        # Longshot fallback: 5 * 2.0 = 10
+        assert strat._compute_effective_min_edge(10) == 10
+        # Favorite fallback: 5 * 0.6 = 3
+        assert strat._compute_effective_min_edge(90) == 3
