@@ -3726,6 +3726,31 @@ def train_ppo(
 
 
 @app.command()
+def dashboard(
+    port: int = typer.Option(8271, help="Server port"),
+    host: str = typer.Option("127.0.0.1", help="Bind address"),
+    open_browser: bool = typer.Option(True, "--open/--no-open", help="Open browser on launch"),
+) -> None:
+    """Launch the ops dashboard web UI."""
+    try:
+        import uvicorn  # noqa: F811
+    except ImportError:
+        console.print("[red]Install dashboard deps: uv pip install 'sibyl[dashboard]'")
+        raise typer.Exit(1)
+
+    from sibyl.monitoring.ops_dashboard import create_app
+
+    dash_app = create_app()
+    console.print(f"[green]◈ Sibyl Dashboard → http://{host}:{port}")
+    if open_browser:
+        import threading
+        import webbrowser
+
+        threading.Timer(1.0, webbrowser.open, args=[f"http://{host}:{port}"]).start()
+    uvicorn.run(dash_app, host=host, port=port, log_level="warning")
+
+
+@app.command()
 def version() -> None:
     """Show version information."""
     from sibyl import __version__
