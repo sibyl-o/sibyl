@@ -175,3 +175,75 @@ class BayesianRefitTrigger:
         trigger._beta = data["beta"]
         trigger._n_observations = data["n_observations"]
         return trigger
+
+
+class ExecutionQualityRefitTrigger:
+    """Refit trigger based on execution edge capture degradation.
+
+    Wraps :class:`~sibyl.monitoring.execution_quality_trigger.ExecutionQualityTrigger`
+    and adapts it to the :class:`RefitTrigger` protocol.  Settlement events
+    that carry ``predicted_edge`` and ``captured_edge`` metadata are fed
+    through; all others are ignored.
+    """
+
+    def __init__(
+        self,
+        domain: str,
+        model_name: str,
+        min_trades: int = 50,
+        edge_capture_threshold: float = 0.3,
+    ) -> None:
+        from sibyl.monitoring.execution_quality_trigger import (
+            ExecutionQualityTrigger,
+        )
+
+        self.domain = domain
+        self.model_name = model_name
+        self._trigger = ExecutionQualityTrigger(
+            min_trades=min_trades,
+            edge_capture_threshold=edge_capture_threshold,
+        )
+
+    def on_settlement(self, event: SettlementEvent) -> None:
+        if event.domain != self.domain:
+            return
+        # Edge data may be attached as extra attributes or via a metadata dict
+        meta = getattr(event, "metadata", None) or {}
+        predicted = meta.get("predicted_edge") if isinstance(meta, dict) else None
+        captured = meta.get("captured_edge") if isinstance(meta, dict) else None
+        # Also check direct attributes (for subclasses / duck-typed events)
+        if predicted is None:
+            predicted = getattr(event, "predicted_edge", None)
+        if captured is None:
+            captured = getattr(event, "captured_edge", None)
+        if predicted is None or captured is None:
+            return
+        self._trigger.record_trade(
+            predicted_edge=float(predicted),
+            captured_edge=float(captured),
+        )
+
+    def should_refit(self) -> bool:
+        return self._trigger.should_retrain()
+
+    def get_recommendation(self) -> RefitRecommendation | None:
+        if not self.should_refit():
+            return None
+        return RefitRecommendation(
+            domain=self.domain,
+            model_name=self.model_name,
+            reason=(
+                f"edge capture ratio {self._trigger.edge_capture_ratio:.3f} "
+                f"over {self._trigger.n_trades} trades"
+            ),
+            confidence=min(
+                1.0,
+                max(0.0, (0.3 - self._trigger.edge_capture_ratio) * 5),
+            ),
+            n_observations=self._trigger.n_trades,
+            accuracy_posterior=self._trigger.edge_capture_ratio,
+            triggered_at=datetime.now(UTC),
+        )
+
+    def reset(self) -> None:
+        self._trigger.reset()

@@ -130,7 +130,7 @@
   "execution-quality-retrain-trigger": {
     "title": "Execution Quality \u2192 Retrain Trigger (Closed-Loop Feedback)",
     "category": "monitoring",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 5,
     "effort": "medium",
     "ev_impact": "significant",
@@ -138,15 +138,15 @@
     "code_targets": [
       {
         "file": "src/sibyl/monitoring/execution_quality_trigger.py",
-        "symbol": "ExecutionQualityRetrainer",
+        "symbol": "ExecutionQualityTrigger",
         "action": "new",
-        "notes": "SettlementBus subscriber. Rolling edge_captured_pct from PnLAttributor.TradeAttribution. When <0.3 for 50+ trades, trigger model retrain. Closes outer feedback loop: model \u2192 execution \u2192 model"
+        "notes": "Rolling edge_captured / edge_predicted ratio. Triggers retrain when <0.3 for 50+ trades."
       },
       {
-        "file": "src/sibyl/learning/refit_triggers.py",
-        "symbol": "RefitTrigger",
-        "action": "extend",
-        "notes": "Add execution_quality as a new trigger source alongside drift and calibration degradation"
+        "file": "src/sibyl/learning/refit_trigger.py",
+        "symbol": "ExecutionQualityRefitTrigger",
+        "action": "new",
+        "notes": "RefitTrigger protocol adapter for ExecutionQualityTrigger. Extracts predicted/captured edge from SettlementEvent metadata."
       }
     ],
     "depends_on": [
@@ -161,8 +161,8 @@
     "notes_file": null,
     "proposed_at": "2026-02-27T00:00:00+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-02-28",
+    "implemented_in_session": "U1",
     "benchmark": null
   },
   "adverse-selection-meta-feature": {
