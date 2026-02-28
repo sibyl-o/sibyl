@@ -140,7 +140,7 @@
 - `SavitzkyGolayDenoiser` — S-G polynomial smoothing for noisy time-series features during training (momentum, volatility, volume); handles NaN via interpolation, auto-adjusts window
 - `PermutationResult` / `target_permutation_test()` — null-distribution feature importance test: trains XGBoost on permuted targets, computes per-feature p-values, filters noise features with statistical significance
 - `FractionalDifferentiator` — De Prado AFML Ch.5: ADF grid search for min d per feature achieving stationarity, fit/transform/save/load, training-time only application (tree splits generalize to raw features)
-- `OptionsImpliedCalculator` — 3-method probability extraction from Deribit options chains: vertical spread (Moontower), Z-score (BS normal CDF), touch probability (2×|delta|), weighted consensus
+- `OptionsImpliedCalculator` — 4-method probability extraction from Deribit options chains: vertical spread (Moontower), Z-score (BS normal CDF), touch probability (2×|delta|), BAW American (early-exercise premium), weighted consensus
 - `compute_uniqueness` / `sequential_bootstrap` — De Prado AFML Ch.4 sample uniqueness weights: average uniqueness per observation via concurrent label overlap, sequential bootstrap for IID sampling from dependent data
 
 ## Kelly Sizing
@@ -149,7 +149,7 @@
 
 ## Monitoring
 
-- `ResearchRegistry` — Per-category JSON-backed ML research tracker (144 items across 16 categories, dirty-tracking saves, dependency graph, benchmarks)
+- `ResearchRegistry` — Per-category JSON-backed ML research tracker (172 items across 16 categories, dirty-tracking saves, dependency graph, benchmarks)
 - `ResearchEntry` — dataclass: item_id, status lifecycle, code_targets, papers, benchmark results
 - `CalibrationAuditor` — unified calibration diagnostics: Brier decomposition (Murphy 1973: reliability + resolution + uncertainty), per-bucket regime classification, ECE, rich console report, JSON export for regime gate
 - `CalibrationAuditResult` — dataclass: per-bucket BucketStats, BrierDecomposition, regime_map, ECE, Brier score
@@ -258,3 +258,13 @@
 - `ExecutionMLTrainer` — offline trainer for ExecutionMLSelector: fit(records) → fitted selector, XGBClassifier with multi:softmax objective
 - `ExecutionQualityTrigger` — rolling edge capture ratio monitoring: record_trade(predicted_edge, captured_edge), should_retrain() when ratio < threshold over min_trades
 - `ExecutionQualityRefitTrigger` — RefitTrigger protocol adapter wrapping ExecutionQualityTrigger: on_settlement() extracts edge metadata, emits RefitRecommendation
+
+## V1: eSSVI, NeuralStacker, BAW, MAE Pretrainer
+
+- `ESSVIParams` — dataclass: eta (vol-of-vol), rho (skew), gamma (term structure power) for extended SSVI surface parameterization
+- `ESSVIFitter` — fits eSSVI global surface parameterization (Hendriks & Martini 2019) across multiple expiry slices via L-BFGS-B optimization. Requires ≥2 distinct expiries with ≥3 strikes each. Extracts 3 features: term_slope, power_law_gamma, vol_of_vol
+- `NeuralStacker` — MLP ensemble combiner: numpy-only backprop (no torch dependency), configurable hidden layers, BCE loss with early stopping. `fit(expert_predictions, labels, context)` / `combine(expert_probs, context)` / `save/load` (JSON config + NPZ weights). Alternative to DirichletStacker for context-dependent weighting
+- `BAWPricer` — Barone-Adesi & Whaley (1987) American option approximation: Newton-Raphson critical price S*, early-exercise premium A₂·(S/S*)^q₂, `price_call()` → BAWResult, `implied_probability()` for binary contracts. 4th method in OptionsImpliedCalculator consensus (weight 0.6)
+- `BAWResult` — dataclass: european_price, american_price, early_exercise_premium, critical_price, implied_prob
+- `MaskedAutoencoderNetwork` — Transformer-based MAE for time-series pretraining: patch embedding + positional encoding + TransformerEncoder (matches PatchTST for weight transfer), learnable mask_token, MSE loss on masked patches. `forward_pretrain(x, mask_ratio)` → scalar loss, `get_encoder_state_dict()` for transfer
+- `MaskedAutoencoderPretrainer` — orchestrates self-supervised pretraining on unlabeled OHLCV sequences: `_build_sequences()` sliding windows, `pretrain()` training loop with early stopping, saves `pretrained_encoder.pt`. Optional Phase 0.5 in crypto training pipeline (--pretrain flag)

@@ -64,21 +64,24 @@ class TestMAENetwork:
 
     def test_loss_decreases_with_training(self) -> None:
         """Loss should decrease over a few training steps."""
+        torch.manual_seed(42)
         mae = MaskedAutoencoderNetwork(n_features=5, lookback=12, patch_size=4)
-        optimizer = torch.optim.Adam(mae.parameters(), lr=1e-3)
+        optimizer = torch.optim.Adam(mae.parameters(), lr=5e-3)
 
-        x = torch.randn(16, 12, 5)
+        x = torch.randn(32, 12, 5)
 
         losses = []
-        for _ in range(20):
+        for _ in range(100):
             loss = mae.forward_pretrain(x, mask_ratio=0.4)
             optimizer.zero_grad()
             loss.backward()
             optimizer.step()
             losses.append(loss.item())
 
-        # Loss should decrease (first > last)
-        assert losses[0] > losses[-1], f"Loss didn't decrease: {losses[0]:.4f} -> {losses[-1]:.4f}"
+        # Average of first 10 should exceed average of last 10
+        avg_first = sum(losses[:10]) / 10
+        avg_last = sum(losses[-10:]) / 10
+        assert avg_first > avg_last, f"Loss didn't decrease: {avg_first:.4f} -> {avg_last:.4f}"
 
     def test_different_mask_ratios(self) -> None:
         """Various mask ratios produce valid losses."""

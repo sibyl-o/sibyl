@@ -288,7 +288,7 @@
   "neural-ensemble-weighting": {
     "title": "Neural Ensemble Weighting (MLP-Learned Stacker Weights)",
     "category": "deep_learning",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 5,
     "effort": "medium",
     "ev_impact": "moderate",
@@ -327,8 +327,8 @@
     "notes_file": null,
     "proposed_at": "2026-02-25T00:00:00+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-02-28",
+    "implemented_in_session": "V1",
     "benchmark": null
   },
   "diffusion-forecasting": {
@@ -540,7 +540,7 @@
   "self-supervised-pretraining": {
     "title": "Self-Supervised Pre-Training (Masked Autoencoder on OHLCV)",
     "category": "deep_learning",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 5,
     "effort": "high",
     "ev_impact": "significant",
@@ -579,8 +579,8 @@
     "notes_file": null,
     "proposed_at": "2026-02-25T00:00:00+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-02-28",
+    "implemented_in_session": "V1",
     "benchmark": null
   },
   "wavenet-crypto": {

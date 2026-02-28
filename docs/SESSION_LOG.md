@@ -2,10 +2,10 @@
 
 > Extracted from CLAUDE.md. Full implementation history by session.
 
-## Summary Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D9 + E1-E5 + F1-F4 + G1-G10 + H1-H8 + I1-I4 + J1-J2 + K1 + L1-L3 + M1 + N1-N2 + Phase 8 DL + Pre-v11 Bugfixes + O1-O2 + P1 + v11 Retrain + Q1 + DX11 + R1 + DX12 + S2 + Integration Testing + DX14 + DX13/15 + Live Hardening + Logging P2 + R Audit + Q2 + T1 + U1 + Post-U1)
+## Summary Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D9 + E1-E5 + F1-F4 + G1-G10 + H1-H8 + I1-I4 + J1-J2 + K1 + L1-L3 + M1 + N1-N2 + Phase 8 DL + Pre-v11 Bugfixes + O1-O2 + P1 + v11 Retrain + Q1 + DX11 + R1 + DX12 + S2 + Integration Testing + DX14 + DX13/15 + Live Hardening + Logging P2 + R Audit + Q2 + T1 + U1 + Post-U1 + V1)
 
-- 353 source files (330 Python + 19 R + 3 SQL + 1 Stan) + 26 deploy files, ~94K LOC src, ~107K LOC tests
-- 7139 unit tests + 78 integration tests (all passing, 78 deselected)
+- 357 source files (334 Python + 19 R + 3 SQL + 1 Stan) + 26 deploy files, ~94K LOC src, ~107K LOC tests
+- 7282 unit tests + 78 integration tests (all passing, 78 deselected)
 - Integration tests excluded by default (`addopts`), opt-in via `uv run pytest -m integration`
 - ruff src/ tests/: 0 errors
 - 6 domains: NFL (19 DB tables + 1 view, XGBoost + 5-seed ensemble), Crypto (BS baseline + XGBoost + diverse ensemble (XGB+LGB+CB) + beta calibration + DirichletStacker + MetaLabeler + options-implied 3rd expert, parquet store, EWMA correlation tracker), Economics (rule-based, FRED), MLB (6 DB tables, XGBoost win/spread/total + beta calibration, ~80 features), NHL (5 DB tables, XGBoost win/puck_line/total + beta calibration, ~80+ features, 7 sub-extractors), Weather (bias-corrected GFS, normal CDF, Open-Meteo + NWS APIs)
@@ -15,7 +15,7 @@
 - Observability: signal metadata (JSONL), settlement-outcome pairing, calibration analysis (ECE), per-asset/daily P&L
 - Online learning wired: SettlementBus → PerModelTracker + refit triggers + CalibrationDriftDetector → DriftGate in RiskManager; PCA drift in FeatureHealthChecker; Venn-ABERS prediction intervals in all 4 XGBoost domain models; DirichletStacker for crypto ML+BS combination
 - Integrations: MLflow experiment tracking, DuckDB query engine, Prefect workflow orchestration (all optional)
-- Research registry: 172 ML enhancement items tracked (136 implemented, 35 proposed, 1 superseded) across 16 categories, `sibyl research` CLI
+- Research registry: 172 ML enhancement items tracked (140 implemented, 31 proposed, 1 superseded) across 16 categories, `sibyl research` CLI
 
 ## Per-Session Changelog
 
@@ -331,3 +331,14 @@ MLB/NHL market scanners, HRP allocator, 5-bucket price-edge refinement:
 - **PnL Dashboard**: `PnLTracker` gains equity history tracking (`_pnl_history` list), checkpoint save/restore. Supports Calmar, Sharpe, Sortino, capital utilization metrics.
 - **FLB TTE Decay**: `LongshotFaderStrategy` — exponential TTE decay (FLB strongest far from expiry, diminishes as TTE→0), split crypto/economics categories from generic "finance", updated multipliers (politics=1.3, sports=1.0, economics=0.9, weather=0.8, crypto=0.7, finance=0.5).
 - **Paper Comparison**: `scripts/compare_paper.py` for comparing paper trading results across model versions.
+
+### V1: eSSVI + NeuralStacker + BAW + MAE Pretrainer
+7-task implementation: 3 test fixes, 4 research items (vol surface, ensemble, pricing, self-supervised learning):
+- **Test Fixes**: Feature count assertion (143→155), FillProbability import (`_LEGACY_N_FEATURES` → `_LEGACY_N_FEATURES_V1`, N_FEATURES 6→7), DXBridgeConfig dataclass added to config/schema.py.
+- **eSSVI Vol Surface** (`domains/crypto/vol_surface.py`): `ESSVIFitter` — extended SSVI (Hendriks & Martini 2019) global surface parameterization: φ(θ) = η/(θ^γ·(1+θ)^(1-γ)), 3 params (η, ρ, γ) vs 5 per-slice SVI. L-BFGS-B fit across ≥2 expiry slices. 3 new features (term_slope, power_law_gamma, vol_of_vol). Crypto features 152→155.
+- **Neural Stacker** (`learning/neural_stacker.py`): `NeuralStacker` — MLP ensemble combiner with numpy-only backprop (no torch dep). Context-dependent weighting as alternative to DirichletStacker. BCE loss, early stopping, JSON+NPZ save/load.
+- **BAW American Pricer** (`domains/crypto/american_pricer.py`): `BAWPricer` — Barone-Adesi & Whaley (1987) analytical American option approximation. Newton-Raphson critical price S*, early-exercise premium. 4th method in OptionsImpliedCalculator (weight 0.6). `implied_probability()` for binary contracts.
+- **MAE Pretrainer** (`learning/masked_autoencoder.py`, `domains/crypto/pretrainer.py`): `MaskedAutoencoderNetwork` — Transformer MAE matching PatchTST encoder for weight transfer. `MaskedAutoencoderPretrainer` orchestrates self-supervised pretraining on unlabeled OHLCV. Optional Phase 0.5 (--pretrain flag).
+- **CLI Flags**: `--neural-stacker`, `--pretrain` added to `sibyl model train --domain crypto`.
+- Registry: 4 items proposed → implemented (vol-surface-dynamics, neural-ensemble-weighting, american-option-pricing, self-supervised-pretraining). Research 136→140 implemented, 35→31 proposed.
+- Stats: 357 source files (334 Python + 19 R + 3 SQL + 1 Stan), 7282 unit tests + 78 integration.

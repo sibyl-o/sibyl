@@ -738,7 +738,7 @@ class TestExchangeFlowFeatures:
 
 class TestFeatureIntegration:
     def test_total_feature_count(self, extractor):
-        assert len(extractor.feature_names()) == 143
+        assert len(extractor.feature_names()) == 155
 
     def test_new_features_in_supplementary(self, extractor):
         core = set(extractor.core_feature_names())

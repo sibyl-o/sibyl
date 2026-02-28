@@ -1138,7 +1138,7 @@
   "american-option-pricing": {
     "title": "American Option Pricing (BAW/Crank-Nicolson/Longstaff-Schwartz)",
     "category": "execution",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 5,
     "effort": "medium",
     "ev_impact": "significant",
@@ -1193,8 +1193,8 @@
     "notes_file": "research/papers/american-option-pricing.md",
     "proposed_at": "2026-02-27T00:00:00+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-02-28",
+    "implemented_in_session": "V1",
     "benchmark": null
   },
   "exotic-option-framework": {

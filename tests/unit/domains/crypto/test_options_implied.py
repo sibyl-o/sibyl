@@ -196,12 +196,13 @@ class TestVerticalSpreadProb:
 
 class TestImpliedProb:
     def test_zscore_only(self, calc: OptionsImpliedCalculator) -> None:
-        """Only IV available → Z-score method only."""
+        """IV available → Z-score + BAW American methods."""
         result = calc.implied_prob(
             spot=60000, target=65000, iv=0.60, days_to_expiry=7,
         )
-        assert result.n_methods == 1
+        assert result.n_methods == 2  # z-score + BAW american
         assert result.zscore_prob is not None
+        assert result.american_prob is not None
         assert result.vertical_spread_prob is None
         assert result.touch_prob is None
         assert 0.01 <= result.consensus <= 0.99
