@@ -433,5 +433,173 @@
     "implemented_at": "2026-02-28",
     "implemented_in_session": "Weather-Alpha",
     "benchmark": null
+  },
+  "weather-cycle-sniper": {
+    "title": "GFS Cycle Sniper Strategy",
+    "category": "weather",
+    "status": "implemented",
+    "priority": 4,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/weather/cycle_sniper.py",
+        "symbol": "CycleSniperStrategy",
+        "action": "new",
+        "notes": "Exploits GFS 6h run freshness. Tracks inter-run temp shifts, adds 0-3c edge bonus when cycles_ahead >= 1 and |shift| >= 2F."
+      }
+    ],
+    "depends_on": ["weather-gfs-cycle-exploit"],
+    "blocks": [],
+    "new_deps": [],
+    "domains": ["weather"],
+    "notes_file": null,
+    "proposed_at": "2026-02-28T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": "2026-02-28",
+    "implemented_in_session": "Weather-Strategies",
+    "benchmark": null
+  },
+  "weather-hrrr-override": {
+    "title": "HRRR Short-Range Override Strategy",
+    "category": "weather",
+    "status": "implemented",
+    "priority": 4,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/weather/hrrr_override.py",
+        "symbol": "HRRROverrideStrategy",
+        "action": "new",
+        "notes": "3km HRRR overrides 25km GFS for 0-1 day leads. 80% HRRR weight when disagreement >= 3F. Normal CDF probability blend."
+      }
+    ],
+    "depends_on": ["weather-hrrr-integration"],
+    "blocks": [],
+    "new_deps": [],
+    "domains": ["weather"],
+    "notes_file": null,
+    "proposed_at": "2026-02-28T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": "2026-02-28",
+    "implemented_in_session": "Weather-Strategies",
+    "benchmark": null
+  },
+  "weather-pair-trader": {
+    "title": "Cross-City Pair Trader Strategy",
+    "category": "weather",
+    "status": "implemented",
+    "priority": 4,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/weather/pair_trader.py",
+        "symbol": "CrossCityPairTrader",
+        "action": "new",
+        "notes": "Wraps SpatialEdgeScanner. When source city shifts >= 4F and adjacent target hasn't moved, trades target directionally. Max 3 open pairs, 900s cooldown."
+      }
+    ],
+    "depends_on": ["weather-spatial-correlation"],
+    "blocks": [],
+    "new_deps": [],
+    "domains": ["weather"],
+    "notes_file": null,
+    "proposed_at": "2026-02-28T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": "2026-02-28",
+    "implemented_in_session": "Weather-Strategies",
+    "benchmark": null
+  },
+  "weather-tail-harvester": {
+    "title": "Ensemble Tail Harvester Strategy",
+    "category": "weather",
+    "status": "implemented",
+    "priority": 4,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/weather/tail_harvester.py",
+        "symbol": "EnsembleTailHarvester",
+        "action": "new",
+        "notes": "Exploits fat tails in 31-member GFS ensemble. Buys cheap contracts (<25c) at extreme thresholds where ensemble supports >15% probability. Skewness-aware."
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": ["weather"],
+    "notes_file": null,
+    "proposed_at": "2026-02-28T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": "2026-02-28",
+    "implemented_in_session": "Weather-Strategies",
+    "benchmark": null
+  },
+  "weather-precip-timing": {
+    "title": "Precipitation Timing Scanner Strategy",
+    "category": "weather",
+    "status": "implemented",
+    "priority": 3,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/weather/precip_timing.py",
+        "symbol": "PrecipTimingScanner",
+        "action": "new",
+        "notes": "Analyzes hourly precip distribution. Fades expensive rain contracts when concentration > 0.8 (thunderstorm), buys cheap when < 0.3 (steady). New fetch_hourly_precip() on OpenMeteoFetcher."
+      },
+      {
+        "file": "src/sibyl/domains/weather/data/openmeteo_fetcher.py",
+        "symbol": "OpenMeteoFetcher.fetch_hourly_precip",
+        "action": "new",
+        "notes": "Fetches 24 hourly precipitation values from Open-Meteo GFS API."
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": ["weather"],
+    "notes_file": null,
+    "proposed_at": "2026-02-28T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": "2026-02-28",
+    "implemented_in_session": "Weather-Strategies",
+    "benchmark": null
+  },
+  "weather-market-maker": {
+    "title": "Weather Market Maker (Config Preset + Bridge)",
+    "category": "weather",
+    "status": "implemented",
+    "priority": 3,
+    "effort": "low",
+    "ev_impact": "moderate",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/weather/weather_mm.py",
+        "symbol": "create_weather_market_maker",
+        "action": "new",
+        "notes": "Factory configures existing MarketMaker with weather-optimized params. WeatherFairValueBridge injects model probabilities. Widens spread when ensemble std > 5F. Only quotes lead_days >= 2."
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": ["weather"],
+    "notes_file": null,
+    "proposed_at": "2026-02-28T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": "2026-02-28",
+    "implemented_in_session": "Weather-Strategies",
+    "benchmark": null
   }
 }

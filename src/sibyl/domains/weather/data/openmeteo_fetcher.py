@@ -221,6 +221,36 @@ class OpenMeteoFetcher:
         result.forecast_date = target_date
         return result
 
+    async def fetch_hourly_precip(
+        self, city: str, target_date: str,
+    ) -> list[float]:
+        """Fetch 24 hourly precipitation values (inches) for a city/date.
+
+        Returns list of up to 24 floats (precip per hour in inches).
+        Returns empty list on failure or unknown city.
+        """
+        coords = CITY_COORDS.get(city.upper())
+        if coords is None:
+            return []
+        lat, lon = coords
+        try:
+            resp = await self._client.get(GFS_BASE, params={
+                "latitude": lat,
+                "longitude": lon,
+                "hourly": "precipitation",
+                "precipitation_unit": "inch",
+                "start_date": target_date,
+                "end_date": target_date,
+                "timezone": "America/New_York",
+            })
+            resp.raise_for_status()
+            data = resp.json()
+        except (httpx.HTTPStatusError, httpx.ConnectError, httpx.TimeoutException):
+            return []
+        hourly = data.get("hourly", {})
+        values = hourly.get("precipitation", [])
+        return [v if v is not None else 0.0 for v in values[:24]]
+
     # ------------------------------------------------------------------
     # Cache helpers
     # ------------------------------------------------------------------
