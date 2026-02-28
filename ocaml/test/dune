@@ -63,6 +63,7 @@
   test_slippage
   test_sabr
   test_heston
+  test_rough_heston
   test_metrics)
  (libraries
   alcotest

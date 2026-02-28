@@ -1034,7 +1034,7 @@
   "rough-volatility": {
     "title": "Rough Volatility Models (rBergomi, Quintic OU)",
     "category": "feature_engineering",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 4,
     "effort": "high",
     "ev_impact": "significant",
@@ -1060,16 +1060,10 @@
     ],
     "code_targets": [
       {
-        "file": "ocaml/lib/pricing/rough_vol.ml",
-        "symbol": "RoughVol",
+        "file": "ocaml/lib/pricing/rough_heston.ml",
+        "symbol": "Rough_heston",
         "action": "new",
-        "notes": "rBergomi kernel: K(t) = t^{H-1/2} with H \u2248 0.1, hybrid scheme Monte Carlo pricing"
-      },
-      {
-        "file": "ocaml/lib/pricing/quintic_ou.ml",
-        "symbol": "QuinticOU",
-        "action": "new",
-        "notes": "Quintic OU model: fast calibration via polynomial drift, production-viable rough vol"
+        "notes": "El Euch & Rosenbaum 2019: fractional Riccati via Adams predictor-corrector, H in (0, 0.5), Lewis pricing"
       }
     ],
     "depends_on": [
@@ -1084,8 +1078,8 @@
     "notes_file": "research/papers/rough-volatility.md",
     "proposed_at": "2026-02-27T00:00:00+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-02-28",
+    "implemented_in_session": "DX19",
     "benchmark": null
   },
   "dollar-bar-live-inference": {
