@@ -1,10 +1,10 @@
 (** Volatility surface arbitrage strategy.
 
-    Buys underpriced vol, sells overpriced vol relative to a fitted SVI
-    surface.  Delta-hedges each option leg via the configured perp.
+    Buys underpriced vol, sells overpriced vol relative to a fitted
+    surface (SVI or SABR).  Delta-hedges each option leg via the configured perp.
 
     Algorithm:
-    1. Periodically refit SVI surface from options orderbook IV
+    1. Periodically refit surface from options orderbook IV
     2. Score each option: z = (market_iv - fair_iv) / fair_iv
     3. |z| > entry_z  → open new vol position (buy cheap / sell rich)
     4. |z| < exit_z   → close existing vol position
@@ -12,6 +12,9 @@
 
 open! Core
 open Sibyl_contract.Instrument
+
+(** Which volatility surface model to use. *)
+type surface_model = SVI | SABR
 
 (** Strategy configuration. *)
 type config =
@@ -21,6 +24,7 @@ type config =
   ; refit_ticks : int          (** refit SVI every N ticks *)
   ; instrument : instrument    (** perp/future for delta hedge *)
   ; rate : float               (** risk-free rate for BS *)
+  ; surface_model : surface_model  (** SVI or SABR, default SVI *)
   }
 
 (** A tracked open position in vol-arb. *)
@@ -32,6 +36,7 @@ type vol_position =
 (** Strategy state. *)
 type state =
   { surface : Sibyl_pricing.Vol_surface.params option
+  ; sabr_surface : Sibyl_pricing.Sabr.params option
   ; positions : vol_position list
   ; ticks_since_fit : int
   ; spot_price : float
@@ -41,6 +46,7 @@ type state =
 (** Create initial state from config. *)
 let create (config : config) ~(spot_price : float) : state =
   { surface = None
+  ; sabr_surface = None
   ; positions = []
   ; ticks_since_fit = 0
   ; spot_price
@@ -76,11 +82,11 @@ let extract_vol_points (orderbooks : orderbook list) ~(spot : float) ~(rate : fl
               Some Sibyl_pricing.Vol_surface.{ strike; tte_years = tte; iv; log_moneyness }))
     | _ -> None)
 
-(** Score a single option against the SVI surface.
+(** Score a single option against the fitted surface (SVI or SABR).
 
     Returns [Some z] where z = (market_iv - fair_iv) / fair_iv,
     or [None] if the surface cannot interpolate at this point. *)
-let score_option
+let score_option_svi
   (params : Sibyl_pricing.Vol_surface.params)
   ~(spot : float)
   ~(strike : float)
@@ -94,6 +100,32 @@ let score_option
   | Some fair_iv ->
     if Float.(fair_iv <= 1e-12) then None
     else Some ((market_iv -. fair_iv) /. fair_iv)
+
+let score_option_sabr
+  (params : Sibyl_pricing.Sabr.params)
+  ~(spot : float)
+  ~(strike : float)
+  ~(tte : float)
+  ~(rate : float)
+  ~(market_iv : float)
+  : float option
+  =
+  let fwd = spot *. Float.exp (rate *. tte) in
+  match Sibyl_pricing.Sabr.implied_vol params ~f:fwd ~k:strike ~tte with
+  | None -> None
+  | Some fair_iv ->
+    if Float.(fair_iv <= 1e-12) then None
+    else Some ((market_iv -. fair_iv) /. fair_iv)
+
+(** Unified score_option that dispatches on surface model. *)
+let score_option (state : state) ~spot ~strike ~tte ~market_iv : float option =
+  match state.config.surface_model with
+  | SVI ->
+    Option.bind state.surface ~f:(fun p ->
+      score_option_svi p ~spot ~strike ~tte ~market_iv)
+  | SABR ->
+    Option.bind state.sabr_surface ~f:(fun p ->
+      score_option_sabr p ~spot ~strike ~tte ~rate:state.config.rate ~market_iv)
 
 (** Compute Black-Scholes delta for an option. *)
 let option_delta
@@ -122,9 +154,13 @@ let generate_signals
   (orderbooks : orderbook list)
   : Strategy_intf.signal list
   =
-  match state.surface with
-  | None -> []
-  | Some params ->
+  (* Check if the appropriate surface is fitted *)
+  let has_surface = match state.config.surface_model with
+    | SVI -> Option.is_some state.surface
+    | SABR -> Option.is_some state.sabr_surface
+  in
+  if not has_surface then []
+  else
     let cfg = state.config in
     let spot = state.spot_price in
     let signals = ref [] in
@@ -151,7 +187,7 @@ let generate_signals
             (match market_iv with
              | None -> ()
              | Some iv ->
-               (match score_option params ~spot ~strike ~tte ~market_iv:iv with
+               (match score_option state ~spot ~strike ~tte ~market_iv:iv with
                 | None -> ()
                 | Some z ->
                   (* Check for exit signals on existing positions *)
@@ -272,21 +308,31 @@ let on_tick (state : state) (orderbooks : orderbook list) : Strategy_intf.signal
   in
   let ticks_since_fit = state.ticks_since_fit + 1 in
   (* Refit surface if enough ticks have elapsed *)
-  let surface =
+  let surface, sabr_surface =
     if ticks_since_fit >= state.config.refit_ticks
     then
       let points =
         extract_vol_points orderbooks ~spot:spot_price ~rate:state.config.rate
       in
-      match Sibyl_pricing.Vol_surface.fit points ~spot:spot_price with
-      | Some p -> Some p
-      | None -> state.surface  (* keep old surface on fit failure *)
-    else state.surface
+      match state.config.surface_model with
+      | SVI ->
+        let svi = match Sibyl_pricing.Vol_surface.fit points ~spot:spot_price with
+          | Some p -> Some p
+          | None -> state.surface
+        in
+        svi, state.sabr_surface
+      | SABR ->
+        let sabr = match Sibyl_pricing.Sabr.calibrate points ~spot:spot_price ~rate:state.config.rate with
+          | Some p -> Some p
+          | None -> state.sabr_surface
+        in
+        state.surface, sabr
+    else state.surface, state.sabr_surface
   in
   let ticks_since_fit =
     if ticks_since_fit >= state.config.refit_ticks then 0 else ticks_since_fit
   in
-  let state = { state with surface; ticks_since_fit; spot_price } in
+  let state = { state with surface; sabr_surface; ticks_since_fit; spot_price } in
   let signals = generate_signals state orderbooks in
   (signals, state)
 
@@ -315,9 +361,12 @@ let on_fill (state : state) (fill : fill) : state =
 let compute_vol_arb_summary (state : state) (orderbooks : orderbook list)
   : Strategy_intf.vol_arb_summary option
   =
-  match state.surface with
-  | None -> None
-  | Some params ->
+  let has_surface = match state.config.surface_model with
+    | SVI -> Option.is_some state.surface
+    | SABR -> Option.is_some state.sabr_surface
+  in
+  if not has_surface then None
+  else
     let spot = state.spot_price in
     let rate = state.config.rate in
     let zscores =
@@ -338,7 +387,7 @@ let compute_vol_arb_summary (state : state) (orderbooks : orderbook list)
                    ~option_type:o.option_type ~market_price:mp ()
                in
                Option.bind iv ~f:(fun market_iv ->
-                 score_option params ~spot ~strike ~tte ~market_iv))
+                 score_option state ~spot ~strike ~tte ~market_iv))
         | _ -> None)
     in
     (match zscores with

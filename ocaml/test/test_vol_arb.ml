@@ -37,6 +37,7 @@ let default_config : Sibyl_trading.Vol_arb.config =
   ; refit_ticks = 10
   ; instrument = btc_perp
   ; rate = 0.05
+  ; surface_model = SVI
   }
 
 let make_ob inst ~bid ~ask =

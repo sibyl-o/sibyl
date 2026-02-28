@@ -87,3 +87,11 @@ type vol_arb_ipc =
   ; updated_at : string  (** ISO 8601 UTC *)
   }
 [@@deriving yojson]
+
+(** Engine metrics snapshot — raw JSON from Metrics.snapshot, passed through.
+    We manually derive yojson since Yojson.Safe.t doesn't have ppx converters. *)
+type metrics_ipc =
+  { metrics_json : string  (** JSON-encoded metrics snapshot *)
+  ; updated_at : string    (** ISO 8601 UTC *)
+  }
+[@@deriving yojson]

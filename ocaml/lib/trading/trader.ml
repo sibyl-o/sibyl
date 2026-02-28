@@ -193,8 +193,10 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
     ?(pnl_tracker : Pnl_tracker.t option)
     ?(logger : Dx_log.t option)
     ?(ipc_heartbeat_timeout_s : float option)
+    ?(metrics : Sibyl_monitoring.Metrics.t option)
     ()
     =
+    let cycle_start = Time_ns.now () in
     (* Propagator is threaded through for future impact-aware slicing *)
     ignore (propagator : Propagator.t option);
     let errors = ref [] in
@@ -297,13 +299,14 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
           if not result.approved then (true, 0.0)
           else (false, result.scale)
       in
-      if vpin_blocked then
+      if vpin_blocked then begin
         (* VPIN toxic -- pause but DON'T clear pending slices *)
+        Option.iter metrics ~f:(fun m -> Sibyl_monitoring.Metrics.record_risk_block m ~layer:"vpin");
         return
           { orderbook_ok = true; signals_generated = 0
           ; orders_placed = 0
           ; errors = List.rev ("VPIN: toxic order flow, blocking" :: !errors) }
-      else
+      end else
       (* Collect all orderbooks *)
       let%bind orderbooks, ob_errors = collect_orderbooks state ~instruments in
       let ob_ok = List.is_empty ob_errors in
@@ -615,6 +618,10 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
                    }
                  in
                  strategy.on_fill fill;
+                 (* Record fill in monitoring metrics *)
+                 Option.iter metrics ~f:(fun m ->
+                   Sibyl_monitoring.Metrics.record_fill m
+                     ~partial:(filled.filled_quantity < final_qty));
                  (* Record execution slippage *)
                  (match slippage with
                   | Some sl ->
@@ -689,6 +696,7 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
                  return ()
                | Error e ->
                  ignore (Sibyl_risk.Kill_switch.record_error kill_switch : Sibyl_risk.Kill_switch.event option);
+                 Option.iter metrics ~f:(fun m -> Sibyl_monitoring.Metrics.record_error m);
                  errors := e :: !errors;
                  return ())))
       in
@@ -720,6 +728,22 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
           end else return ()
       in
       state.cycle_count <- state.cycle_count + 1;
+      (* Record cycle metrics *)
+      let elapsed_ms =
+        Time_ns.Span.to_ms (Time_ns.diff (Time_ns.now ()) cycle_start) in
+      Option.iter metrics ~f:(fun m ->
+        Sibyl_monitoring.Metrics.record_cycle m
+          ~duration_ms:elapsed_ms ~signals:signals_total);
+      (* IPC: export metrics snapshot every 50 cycles *)
+      (match metrics, bridge_for_regime with
+       | Some m, Some b when state.cycle_count % 50 = 0 ->
+         let snap = Sibyl_monitoring.Metrics.snapshot m in
+         let msg : Sibyl_ipc.Message.metrics_ipc =
+           { metrics_json = Yojson.Safe.to_string snap
+           ; updated_at = Sibyl_ipc.Bridge.now_iso ()
+           } in
+         ignore (Sibyl_ipc.Bridge.write_metrics b msg : (unit, string) Result.t)
+       | _ -> ());
       (* P&L snapshot *)
       (match pnl_tracker, logger with
        | Some pt, Some l ->

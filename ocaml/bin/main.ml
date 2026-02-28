@@ -246,6 +246,10 @@ let backtest_command =
                Option.value config.strategy.vol_arb
                  ~default:Sibyl_config.Schema.default_vol_arb
              in
+             let surface_model = match va_config.surface_model with
+               | "sabr" -> Sibyl_trading.Vol_arb.SABR
+               | _ -> Sibyl_trading.Vol_arb.SVI
+             in
              let va_strat_config : Sibyl_trading.Vol_arb.config =
                { entry_z = va_config.entry_z
                ; exit_z = va_config.exit_z
@@ -253,6 +257,7 @@ let backtest_command =
                ; refit_ticks = va_config.refit_ticks
                ; instrument = parse_instrument_or_default va_config.hedge_instrument
                ; rate = config.rate
+               ; surface_model
                }
              in
              Sibyl_trading.Vol_arb.create_strategy
@@ -414,6 +419,10 @@ let build_trading_context
         Option.value config.strategy.vol_arb
           ~default:Sibyl_config.Schema.default_vol_arb
       in
+      let surface_model = match va_config.surface_model with
+        | "sabr" -> Sibyl_trading.Vol_arb.SABR
+        | _ -> Sibyl_trading.Vol_arb.SVI
+      in
       let va_strat_config : Sibyl_trading.Vol_arb.config =
         { entry_z = va_config.entry_z
         ; exit_z = va_config.exit_z
@@ -421,6 +430,7 @@ let build_trading_context
         ; refit_ticks = va_config.refit_ticks
         ; instrument = parse_instrument_or_default va_config.hedge_instrument
         ; rate = config.rate
+        ; surface_model
         }
       in
       let strat =

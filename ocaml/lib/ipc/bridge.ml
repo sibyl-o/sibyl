@@ -153,6 +153,7 @@ type ipc_file_status =
   ; heartbeat_present : bool
   ; vol_regime_present : bool
   ; vol_arb_present : bool
+  ; metrics_present : bool
   }
 
 let check_files t =
@@ -162,6 +163,7 @@ let check_files t =
   ; heartbeat_present = Sys_unix.file_exists_exn (path_of t "heartbeat.json")
   ; vol_regime_present = Sys_unix.file_exists_exn (path_of t "vol_regime.json")
   ; vol_arb_present = Sys_unix.file_exists_exn (path_of t "vol_arb_status.json")
+  ; metrics_present = Sys_unix.file_exists_exn (path_of t "metrics.json")
   }
 
 let is_regime_stale t ~max_age_s =
@@ -197,3 +199,15 @@ let read_vol_arb t =
   read_json
     ~path:(path_of t "vol_arb_status.json")
     ~of_yojson:Message.vol_arb_ipc_of_yojson
+
+(* ── Metrics (OCaml writes, Python reads) ─────── *)
+
+let write_metrics t (msg : Message.metrics_ipc) =
+  let json = Message.yojson_of_metrics_ipc msg in
+  let content = Yojson.Safe.pretty_to_string json ^ "\n" in
+  atomic_write ~path:(path_of t "metrics.json") ~content
+
+let read_metrics t =
+  read_json
+    ~path:(path_of t "metrics.json")
+    ~of_yojson:Message.metrics_ipc_of_yojson

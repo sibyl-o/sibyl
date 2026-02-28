@@ -456,7 +456,7 @@ let test_delta_hedge_strategy_record () =
 let test_vol_arb_strategy_record () =
   let strategy = Sibyl_trading.Vol_arb.create_strategy
     ~config:{ entry_z = 2.0; exit_z = 0.5; max_lots = 5; refit_ticks = 10
-            ; instrument = btc_perp; rate = 0.05 }
+            ; instrument = btc_perp; rate = 0.05; surface_model = SVI }
     ~spot_price:95000.0 in
   Alcotest.(check string) "name" "vol_arb" strategy.name;
   let signals = strategy.on_tick [] None in
