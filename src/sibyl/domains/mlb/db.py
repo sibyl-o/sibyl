@@ -14,6 +14,7 @@ Usage:
 from __future__ import annotations
 
 import logging
+import os
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -28,13 +29,13 @@ logger = logging.getLogger(__name__)
 # Path to the SQL schema file relative to this module.
 _SCHEMA_PATH = Path(__file__).parent / "schema.sql"
 
-# Default connection parameters.
+# Default connection parameters (read from environment with fallbacks).
 _DEFAULTS: dict[str, Any] = {
-    "host": "localhost",
-    "port": 5544,
-    "dbname": "devdb01",
-    "user": "dro",
-    "password": "",
+    "host": os.environ.get("DB_HOST", "localhost"),
+    "port": int(os.environ.get("DB_PORT", "5544")),
+    "dbname": os.environ.get("DB_NAME", "devdb01"),
+    "user": os.environ.get("DB_USER", "dro"),
+    "password": os.environ.get("DB_PASSWORD", ""),
 }
 
 
