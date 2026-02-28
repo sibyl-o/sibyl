@@ -392,6 +392,22 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
              ~realized_vol:rs.realized_vol)
        | _ -> ());
       state.last_regime <- regime_state;
+      (* IPC: export vol regime classification to Python *)
+      (match bridge_for_regime, vol_regime with
+       | Some b, Some vr ->
+         let vol_str = match Vol_regime.classify vr with
+           | Regime.Low_vol -> "low"
+           | Regime.Normal_vol -> "medium"
+           | Regime.High_vol -> "high"
+         in
+         let msg : Sibyl_ipc.Message.vol_regime_ipc =
+           { vol_regime = vol_str
+           ; vol_percentile = Vol_regime.current_percentile vr
+           ; updated_at = Sibyl_ipc.Bridge.now_iso ()
+           }
+         in
+         ignore (Sibyl_ipc.Bridge.write_vol_regime b msg : (unit, string) Result.t)
+       | _ -> ());
       (* Generate signals from strategy *)
       let native_signals = strategy.on_tick orderbooks regime_state in
       (* Merge with external IPC signals if signal consumer is configured *)
@@ -405,6 +421,22 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
             ~native:native_signals ~external_:external_signals
       in
       let signals_total = List.length signals in
+      (* IPC: export vol arb z-score summary to Python *)
+      (match bridge_for_regime with
+       | Some b ->
+         (match strategy.Strategy_intf.get_vol_arb_status with
+          | Some get_status ->
+            Option.iter (get_status ()) ~f:(fun status ->
+              let msg : Sibyl_ipc.Message.vol_arb_ipc =
+                { mean_zscore = status.mean_zscore
+                ; net_skew = status.net_skew
+                ; n_expiries = status.n_expiries
+                ; updated_at = Sibyl_ipc.Bridge.now_iso ()
+                }
+              in
+              ignore (Sibyl_ipc.Bridge.write_vol_arb b msg : (unit, string) Result.t))
+          | None -> ())
+       | None -> ());
       (* Merge new signals with pending slices.
          New signals for an instrument replace its pending slices. *)
       let new_instruments =

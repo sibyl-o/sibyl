@@ -93,6 +93,7 @@ let () =
         ; on_fill = (fun fill ->
             dh_state := Sibyl_trading.Delta_hedge.on_fill !dh_state fill)
         ; portfolio_greeks = (fun () -> (!dh_state).portfolio.aggregate)
+        ; get_vol_arb_status = None
         }
       in
       let on_cycle (result : Sibyl_trading.Trader.cycle_result) =

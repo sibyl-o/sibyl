@@ -311,6 +311,52 @@ let on_fill (state : state) (fill : fill) : state =
   in
   { state with positions }
 
+(** Compute aggregate z-score summary across all options vs fitted surface. *)
+let compute_vol_arb_summary (state : state) (orderbooks : orderbook list)
+  : Strategy_intf.vol_arb_summary option
+  =
+  match state.surface with
+  | None -> None
+  | Some params ->
+    let spot = state.spot_price in
+    let rate = state.config.rate in
+    let zscores =
+      List.filter_map orderbooks ~f:(fun ob ->
+        match ob.instrument with
+        | Option o ->
+          let strike = Float.of_int o.strike_cents /. 100.0 in
+          let tte = Portfolio.tte_years o.expiry in
+          (match mid_price_cents ob with
+           | None -> None
+           | Some mc ->
+             let mp = Float.of_int mc /. 100.0 in
+             if Float.(mp <= 0.0) then None
+             else
+               let iv =
+                 Sibyl_pricing.Black_scholes.implied_vol
+                   ~spot ~strike ~tte ~rate
+                   ~option_type:o.option_type ~market_price:mp ()
+               in
+               Option.bind iv ~f:(fun market_iv ->
+                 score_option params ~spot ~strike ~tte ~market_iv))
+        | _ -> None)
+    in
+    (match zscores with
+     | [] -> None
+     | zs ->
+       let n = Float.of_int (List.length zs) in
+       let mean_abs = List.fold zs ~init:0.0 ~f:(fun a z -> a +. Float.abs z) /. n in
+       let net = List.fold zs ~init:0.0 ~f:(fun a z -> a +. z) /. n in
+       let expiries =
+         List.filter_map orderbooks ~f:(fun ob ->
+           match ob.instrument with Option o -> Some o.expiry | _ -> None)
+         |> List.dedup_and_sort ~compare:Date.compare
+       in
+       Some { Strategy_intf.mean_zscore = mean_abs
+            ; net_skew = net
+            ; n_expiries = List.length expiries
+            })
+
 (** Strategy name for logging. *)
 let name = "vol_arb"
 
@@ -322,8 +368,10 @@ let create_strategy
   : Strategy_intf.strategy
   =
   let state = ref (create config ~spot_price) in
+  let last_obs = ref [] in
   { Strategy_intf.name
   ; on_tick = (fun orderbooks regime ->
+      last_obs := orderbooks;
       (* Apply regime adaptation to entry_z *)
       let adapted_config = match regime with
         | None -> !state.config
@@ -340,4 +388,5 @@ let create_strategy
   ; portfolio_greeks = (fun () ->
       (* Vol arb doesn't maintain a Portfolio.t — return zero *)
       Sibyl_contract.Greeks.zero)
+  ; get_vol_arb_status = Some (fun () -> compute_vol_arb_summary !state !last_obs)
   }

@@ -27,6 +27,7 @@ let make_strategy ?(fill_cb = fun _ -> ()) signals =
     ; on_tick = (fun _obs _regime -> signals)
     ; on_fill = fill_cb
     ; portfolio_greeks = (fun () -> Sibyl_contract.Greeks.zero)
+    ; get_vol_arb_status = None
     }
 
 (* -- Kill switch blocks everything ----------- *)
@@ -44,6 +45,7 @@ let test_kill_switch_blocks () =
       ; on_tick = (fun _ _regime -> tick_called := true; [])
       ; on_fill = (fun _ -> ())
       ; portfolio_greeks = (fun () -> Sibyl_contract.Greeks.zero)
+      ; get_vol_arb_status = None
       } in
     let risk_limits = Sibyl_risk.Greeks_risk.default_limits in
     let%bind result =
@@ -77,6 +79,7 @@ let test_risk_violation_blocks () =
       ; portfolio_greeks = (fun () ->
           Sibyl_contract.Greeks.{ delta = 50.0; gamma = 0.0; theta = 0.0
                                 ; vega = 0.0; rho = 0.0 })
+      ; get_vol_arb_status = None
       } in
     let%bind result =
       PaperTrader.run_strategy_cycle state
@@ -109,6 +112,7 @@ let test_normal_cycle () =
             ; quantity = 1; reason = "test signal" } ])
       ; on_fill = (fun _ -> fill_called := true)
       ; portfolio_greeks = (fun () -> Sibyl_contract.Greeks.zero)
+      ; get_vol_arb_status = None
       } in
     let%bind result =
       PaperTrader.run_strategy_cycle state
@@ -198,6 +202,7 @@ let test_multiple_instruments () =
           [])
       ; on_fill = (fun _ -> ())
       ; portfolio_greeks = (fun () -> Sibyl_contract.Greeks.zero)
+      ; get_vol_arb_status = None
       } in
     let%bind _result =
       PaperTrader.run_strategy_cycle state
@@ -225,6 +230,7 @@ let test_fill_record () =
             ; quantity = 2; reason = "test" } ])
       ; on_fill = (fun fill -> received_fill := Some fill)
       ; portfolio_greeks = (fun () -> Sibyl_contract.Greeks.zero)
+      ; get_vol_arb_status = None
       } in
     let%bind _result =
       PaperTrader.run_strategy_cycle state
@@ -318,6 +324,7 @@ let test_slices_drain () =
           else [])
       ; on_fill = (fun _ -> ())
       ; portfolio_greeks = (fun () -> Sibyl_contract.Greeks.zero)
+      ; get_vol_arb_status = None
       } in
     let exec_config : Sibyl_trading.Almgren_chriss.config =
       { risk_aversion = 1e-6; temporary_impact = 0.1
@@ -409,6 +416,7 @@ let test_new_signal_replaces_pending () =
             ; reason = sprintf "order-%d" !cycle } ])
       ; on_fill = (fun _ -> ())
       ; portfolio_greeks = (fun () -> Sibyl_contract.Greeks.zero)
+      ; get_vol_arb_status = None
       } in
     let exec_config : Sibyl_trading.Almgren_chriss.config =
       { risk_aversion = 1e-6; temporary_impact = 0.1

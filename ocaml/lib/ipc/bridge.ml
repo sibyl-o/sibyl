@@ -151,6 +151,8 @@ type ipc_file_status =
   ; regime_present : bool
   ; halt_present : bool
   ; heartbeat_present : bool
+  ; vol_regime_present : bool
+  ; vol_arb_present : bool
   }
 
 let check_files t =
@@ -158,6 +160,8 @@ let check_files t =
   ; regime_present = Sys_unix.file_exists_exn (path_of t "regime.json")
   ; halt_present = Sys_unix.file_exists_exn (path_of t "halt.json")
   ; heartbeat_present = Sys_unix.file_exists_exn (path_of t "heartbeat.json")
+  ; vol_regime_present = Sys_unix.file_exists_exn (path_of t "vol_regime.json")
+  ; vol_arb_present = Sys_unix.file_exists_exn (path_of t "vol_arb_status.json")
   }
 
 let is_regime_stale t ~max_age_s =
@@ -169,3 +173,27 @@ let is_regime_stale t ~max_age_s =
        Float.(Time_float.Span.to_sec age > max_age_s)
      with _ -> true)
   | _ -> true
+
+(* ── Vol regime (OCaml writes, Python reads) ── *)
+
+let write_vol_regime t (msg : Message.vol_regime_ipc) =
+  let json = Message.yojson_of_vol_regime_ipc msg in
+  let content = Yojson.Safe.pretty_to_string json ^ "\n" in
+  atomic_write ~path:(path_of t "vol_regime.json") ~content
+
+let read_vol_regime t =
+  read_json
+    ~path:(path_of t "vol_regime.json")
+    ~of_yojson:Message.vol_regime_ipc_of_yojson
+
+(* ── Vol arb status (OCaml writes, Python reads) ── *)
+
+let write_vol_arb t (msg : Message.vol_arb_ipc) =
+  let json = Message.yojson_of_vol_arb_ipc msg in
+  let content = Yojson.Safe.pretty_to_string json ^ "\n" in
+  atomic_write ~path:(path_of t "vol_arb_status.json") ~content
+
+let read_vol_arb t =
+  read_json
+    ~path:(path_of t "vol_arb_status.json")
+    ~of_yojson:Message.vol_arb_ipc_of_yojson

@@ -148,4 +148,5 @@ let create_strategy
       state := on_fill !state fill)
   ; portfolio_greeks = (fun () ->
       (!state).portfolio.aggregate)
+  ; get_vol_arb_status = None
   }
