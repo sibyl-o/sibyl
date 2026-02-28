@@ -26,8 +26,10 @@ except ImportError:
     torch = None  # type: ignore[assignment]
     nn = None  # type: ignore[assignment]
 
+_BaseModule = nn.Module if nn is not None else object
 
-class HedgePolicy(nn.Module):
+
+class HedgePolicy(_BaseModule):  # type: ignore[valid-type, misc]
     """MLP: (batch, input_dim) → (batch, 1) via tanh output."""
 
     def __init__(self, input_dim: int, hidden1: int = 64, hidden2: int = 32) -> None:
@@ -415,7 +417,7 @@ class DeepHedgeTrainer:
 
     def export_weights(
         self,
-        model: nn.Module,
+        model: Any,
         output_path: str,
         normalizer_path: str,
         feature_means: np.ndarray,
