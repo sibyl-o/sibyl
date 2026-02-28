@@ -65,7 +65,7 @@ class DeepHedgeTrainer:
     """
 
     @staticmethod
-    def _get_device() -> "torch.device":
+    def _get_device() -> torch.device:
         if torch is not None and torch.cuda.is_available():
             try:
                 t = torch.randn(2, 2, device="cuda")
@@ -248,8 +248,8 @@ class DeepHedgeTrainer:
 
     @staticmethod
     def cvar_loss(
-        pnl: "torch.Tensor", alpha: float = 0.95
-    ) -> "torch.Tensor":
+        pnl: torch.Tensor, alpha: float = 0.95
+    ) -> torch.Tensor:
         """Differentiable CVaR loss (Rockafellar-Uryasev formulation).
 
         Minimizes the expected shortfall at confidence level alpha.
@@ -414,7 +414,7 @@ class DeepHedgeTrainer:
 
     def export_weights(
         self,
-        model: "nn.Module",
+        model: nn.Module,
         output_path: str,
         normalizer_path: str,
         feature_means: np.ndarray,
@@ -422,7 +422,8 @@ class DeepHedgeTrainer:
     ) -> None:
         """Export model weights to JSON matching OCaml Nn_inference.load schema.
 
-        Schema: { "layers": [{ "weights": [[...]], "biases": [...], "activation": "relu"|"tanh"|"linear" }] }
+        Schema: ``{ "layers": [{ "weights": [[...]], "biases": [...],
+        "activation": "relu"|"tanh"|"linear" }] }``
         """
         layers = []
         # Walk Sequential layers
