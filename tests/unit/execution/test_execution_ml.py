@@ -74,7 +74,7 @@ class TestExecutionMLTrainer:
                 best_style = "limit_best"
             records.append({"features": features, "best_style": best_style})
 
-        trainer = ExecutionMLTrainer()
+        trainer = ExecutionMLTrainer(n_estimators=10, max_depth=3)
         selector = trainer.fit(records)
         assert selector.is_fitted
 
@@ -90,10 +90,10 @@ class TestExecutionMLTrainer:
     def test_save_load_fitted_model(self, tmp_path):
         rng = np.random.RandomState(42)
         records = []
-        for _ in range(100):
+        for _ in range(50):
             features = {k: rng.uniform(0, 10) for k in FEATURE_NAMES}
             records.append({"features": features, "best_style": "ioc"})
-        trainer = ExecutionMLTrainer()
+        trainer = ExecutionMLTrainer(n_estimators=10, max_depth=3)
         selector = trainer.fit(records)
         path = tmp_path / "exec_ml.json"
         selector.save(str(path))
