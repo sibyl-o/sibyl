@@ -122,50 +122,5 @@
     "implemented_in_session": null,
     "benchmark": null,
     "session": "E4 (RegimeMOEStacker in learning/regime_moe_stacker.py)"
-  },
-  "discounted-thompson-nonstationary": {
-    "title": "Discounted Thompson Sampling for Non-Stationary Strategy Selection",
-    "category": "regime",
-    "status": "proposed",
-    "priority": 5,
-    "effort": "low",
-    "ev_impact": "significant",
-    "papers": [
-      {
-        "title": "Discounted Thompson Sampling for Non-Stationary Bandit Problems",
-        "authors": "Qi, Y. & Wang, M.",
-        "year": "2024",
-        "url": "https://arxiv.org/abs/2305.10718"
-      },
-      {
-        "title": "Improving Portfolio Optimization Results with Bandit Networks",
-        "authors": "arXiv:2410.04217",
-        "year": "2024",
-        "url": "https://arxiv.org/abs/2410.04217"
-      }
-    ],
-    "code_targets": [
-      {
-        "file": "src/sibyl/trading/thompson_selector.py",
-        "symbol": "ThompsonStrategySelector",
-        "action": "extend",
-        "notes": "Drop-in replacement: add discount factor \u03b3 to Beta posterior update. ADTS: \u03b1_t = \u03b3\u00b7\u03b1_{t-1} + r, \u03b2_t = \u03b3\u00b7\u03b2_{t-1} + (1-r). Handles regime changes by discounting stale observations. ~50 LOC change"
-      }
-    ],
-    "depends_on": [
-      "thompson-strategy"
-    ],
-    "blocks": [],
-    "new_deps": [],
-    "domains": [
-      "crypto",
-      "nfl"
-    ],
-    "notes_file": null,
-    "proposed_at": "2026-02-27T00:00:00+00:00",
-    "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
-    "benchmark": null
   }
 }
