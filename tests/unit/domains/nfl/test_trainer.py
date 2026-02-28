@@ -205,14 +205,20 @@ class TestTrainPipeline:
     def test_train_returns_metrics(self, mock_db, tmp_path):
         """Train returns metrics dict with expected keys."""
         n_games = 20
+        rng_scores = np.random.RandomState(123)
+        home_scores = rng_scores.randint(14, 35, n_games)
+        away_scores = rng_scores.randint(14, 35, n_games)
+        # Ensure both classes present in val set (last 5 games)
+        away_scores[-1] = home_scores[-1] + 3  # force at least one away win
+        away_scores[-2] = home_scores[-2] - 3  # force at least one home win
         games_df = pd.DataFrame({
             "game_id": [f"g{i}" for i in range(n_games)],
             "season": [2023] * 15 + [2024] * 5,
             "week": list(range(1, 16)) + list(range(1, 6)),
             "home_team": ["KC"] * n_games,
             "away_team": ["DEN"] * n_games,
-            "home_score": np.random.randint(14, 35, n_games),
-            "away_score": np.random.randint(14, 35, n_games),
+            "home_score": home_scores,
+            "away_score": away_scores,
         })
         mock_db.fetch_dataframe.return_value = games_df
 
