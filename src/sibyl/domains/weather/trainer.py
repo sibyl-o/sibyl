@@ -35,6 +35,12 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from sibyl.domains.weather.data.nws_fetcher import NWSFetcher
+from sibyl.domains.weather.data.openmeteo_fetcher import (
+    CITY_COORDS,
+    OpenMeteoFetcher,
+)
+
 logger = logging.getLogger(__name__)
 
 
@@ -96,12 +102,6 @@ class WeatherModelTrainer:
         Returns:
             Dict with training metrics and output_path.
         """
-        from sibyl.domains.weather.data.nws_fetcher import NWSFetcher
-        from sibyl.domains.weather.data.openmeteo_fetcher import (
-            CITY_COORDS,
-            OpenMeteoFetcher,
-        )
-
         target_cities = cities or [c for c in CITY_COORDS if c != "SFO"]
         today = datetime.now(UTC).date()
 

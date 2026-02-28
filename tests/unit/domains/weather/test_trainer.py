@@ -728,7 +728,7 @@ class TestTrainFromApi:
                     MockNWS.return_value = mock_nws
 
                     result = asyncio.run(
-                        trainer.train_from_api(n_days=5, cities=["CHI", "NYC"]),
+                        trainer.train_from_api(n_days=15, cities=["CHI", "NYC"]),
                     )
 
                 assert "accuracy" in result
@@ -904,7 +904,7 @@ class TestTrainFromApi:
 
                     asyncio.run(
                         trainer.train_from_api(
-                            n_days=5, cities=["CHI"], progress_cb=cb,
+                            n_days=25, cities=["CHI"], progress_cb=cb,
                         ),
                     )
 
