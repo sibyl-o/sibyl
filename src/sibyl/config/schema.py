@@ -218,6 +218,10 @@ class DirectionalStrategyConfig:
     unknown_regime_mult: float = 1.0
     unknown_kelly_scale: float = 1.0
 
+    # Logit diffusion post-jump edge scaling
+    use_logit_diffusion: bool = False
+    logit_jump_scale: float = 0.5
+
     # VolatilityTracker: EWMA realized-vol from settlement P&L
     use_vol_tracker: bool = False
     vol_tracker_window: int = 50

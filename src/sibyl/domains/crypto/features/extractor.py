@@ -339,6 +339,9 @@ class CryptoFeatureExtractor:
             features["vol_arb_mean_zscore"] = float("nan")
             features["vol_arb_net_skew"] = float("nan")
 
+        # --- Logit diffusion features (4) ---
+        features.update(self._logit_diffusion_features(close))
+
         return features
 
     def feature_names(self) -> list[str]:
@@ -424,6 +427,9 @@ class CryptoFeatureExtractor:
             # OCaml DX IPC features require running DX engine
             "ocaml_vol_regime", "ocaml_vol_percentile",
             "vol_arb_mean_zscore", "vol_arb_net_skew",
+            # Logit diffusion requires sufficient close price history
+            "logit_sigma", "logit_jump_intensity",
+            "logit_total_vol", "logit_post_jump",
         }
         return [n for n in self.feature_names() if n not in supplementary]
 
@@ -540,6 +546,11 @@ class CryptoFeatureExtractor:
             # OCaml DX IPC — vol arb (SVI fitter surface dislocation)
             "vol_arb_mean_zscore",
             "vol_arb_net_skew",
+            # Logit diffusion calibrator (jump-diffusion in logit space)
+            "logit_sigma",
+            "logit_jump_intensity",
+            "logit_total_vol",
+            "logit_post_jump",
         ]
         return {n: float("nan") for n in names}
 
@@ -2357,3 +2368,57 @@ class CryptoFeatureExtractor:
                 social_sentiment, "overall_sentiment", nan,
             ),
         }
+
+    def _logit_diffusion_features(self, close: np.ndarray) -> dict[str, float]:
+        """Logit jump-diffusion features (4).
+
+        Calibrates a jump-diffusion process in logit space on the recent
+        price history.  Returns calibrated volatility, jump intensity,
+        total vol, and a binary post-jump flag.
+
+        Features:
+            logit_sigma: Diffusion volatility in logit space.
+            logit_jump_intensity: Poisson jump rate (events/day).
+            logit_total_vol: Total vol including jump contribution.
+            logit_post_jump: 1.0 if last move was a jump, else 0.0.
+        """
+        nan = float("nan")
+        defaults = {
+            "logit_sigma": nan,
+            "logit_jump_intensity": nan,
+            "logit_total_vol": nan,
+            "logit_post_jump": nan,
+        }
+        min_bars = self._bars(7)
+        if len(close) < min_bars:
+            return defaults
+        try:
+            from sibyl.domains.shared.logit_diffusion import (
+                LogitDiffusionCalibrator,
+                is_post_jump,
+            )
+
+            # Convert close prices to probabilities in (0, 1)
+            # Close prices are actual asset prices — normalize to [0.01, 0.99]
+            recent = close[-min_bars:]
+            p_min, p_max = float(np.min(recent)), float(np.max(recent))
+            if p_max <= p_min:
+                return defaults
+            # Map to probability space via min-max normalization
+            probs = [
+                max(0.01, min(0.99, (float(v) - p_min) / (p_max - p_min) * 0.98 + 0.01))
+                for v in recent
+            ]
+
+            dt = 1 / 24 if self._interval == "1h" else 1.0 / (24 / 4) if self._interval == "4h" else 1.0
+            calibrator = LogitDiffusionCalibrator()
+            params = calibrator.fit(probs, dt=dt)
+
+            return {
+                "logit_sigma": params.sigma,
+                "logit_jump_intensity": params.jump_intensity,
+                "logit_total_vol": params.total_vol(),
+                "logit_post_jump": 1.0 if is_post_jump(probs, params.sigma, dt=dt) else 0.0,
+            }
+        except Exception:
+            return defaults

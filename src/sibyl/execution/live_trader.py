@@ -465,6 +465,25 @@ class LiveTrader:
                 )
                 continue
 
+            # Execution timing: defer to more liquid windows
+            if self._timing_analyzer is not None:
+                try:
+                    now = datetime.now(UTC)
+                    delay = self._timing_analyzer.optimal_delay_hours(
+                        contract_type=getattr(signal, "domain", "default"),
+                        current_hour=now.hour,
+                        current_dow=now.weekday(),
+                        is_time_critical=signal.edge_cents >= 15,
+                    )
+                    if delay > 0:
+                        logger.debug(
+                            "Timing deferral: %s deferred %dh",
+                            signal.contract_id, delay,
+                        )
+                        continue  # defer, re-evaluate next cycle
+                except Exception:
+                    logger.debug("Timing analyzer error", exc_info=True)
+
             # Risk check (includes liquidity gate via order book)
             positions = await self._client.get_positions()
             result = self._risk_manager.check_signal(signal, positions=positions, orderbook=ob)
@@ -487,6 +506,61 @@ class LiveTrader:
                     "edge_cents": signal.edge_cents,
                     "metadata": getattr(signal, "metadata", {}),
                 }
+                # Maker/taker optimizer: recommend limit vs market
+                if self._maker_taker_optimizer is not None:
+                    try:
+                        spread = ob.spread_cents if ob and ob.spread_cents else 0
+                        decision = self._maker_taker_optimizer.recommend(
+                            edge_cents=float(signal.edge_cents),
+                            fill_prob=0.5,
+                            spread_cents=float(spread),
+                            edge_half_life_hours=2.0,
+                        )
+                        signal.metadata["maker_taker_style"] = decision.style
+                        if (
+                            decision.style == "maker"
+                            and "execution_style" not in signal.metadata
+                        ):
+                            signal.metadata["execution_style"] = "maker"
+                            signal.metadata.setdefault(
+                                "maker_max_wait_seconds", 60.0,
+                            )
+                    except Exception:
+                        logger.debug("Maker/taker optimizer error", exc_info=True)
+
+                # Execution ML selector: learned order type prediction
+                if (
+                    self._execution_ml is not None
+                    and self._execution_ml.is_fitted
+                ):
+                    try:
+                        ml_features = {
+                            "spread_bps": (
+                                float(ob.spread_cents or 0) if ob else 0.0
+                            ),
+                            "hawkes_intensity": self.hawkes_intensity,
+                            "vpin": (
+                                self._vpin_estimator.vpin
+                                if self._vpin_estimator
+                                else 0.0
+                            ),
+                            "edge_cents": float(signal.edge_cents),
+                            "hour_of_day": float(
+                                datetime.now(UTC).hour,
+                            ),
+                        }
+                        predicted = self._execution_ml.predict(ml_features)
+                        signal.metadata["execution_ml_style"] = predicted
+                        if (
+                            "execution_style" not in signal.metadata
+                            and predicted == "passive"
+                        ):
+                            signal.metadata["execution_style"] = "maker"
+                    except Exception:
+                        logger.debug(
+                            "Execution ML selector error", exc_info=True,
+                        )
+
                 order = await self._executor.submit_signal(result.signal)
                 self._cycle_signals.append({
                     "contract_id": signal.contract_id,

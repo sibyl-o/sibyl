@@ -1518,6 +1518,61 @@ def create_live_trader(
         except Exception:
             logger.warning("Failed to create execution quality trigger", exc_info=True)
 
+    # Execution ML selector (opt-in — learned order type prediction)
+    if config.execution_ml.enabled and config.execution_ml.model_path:
+        try:
+            from sibyl.execution.execution_ml import ExecutionMLSelector
+
+            ml_path = Path(config.execution_ml.model_path)
+            if ml_path.is_file():
+                trader._execution_ml = ExecutionMLSelector.load(str(ml_path))
+                logger.info(
+                    "Execution ML selector loaded (fitted=%s) from %s",
+                    trader._execution_ml.is_fitted,
+                    ml_path,
+                )
+            else:
+                logger.info(
+                    "Execution ML model not found at %s — selector inactive",
+                    ml_path,
+                )
+        except Exception:
+            logger.warning("Failed to load execution ML selector", exc_info=True)
+
+    # Execution timing analyzer (opt-in — defer to liquid windows)
+    if config.execution_timing.enabled:
+        try:
+            from sibyl.execution.execution_timing import ExecutionTimingAnalyzer
+
+            trader._timing_analyzer = ExecutionTimingAnalyzer(
+                max_deferral_hours=config.execution_timing.max_deferral_hours,
+                liquidity_threshold=config.execution_timing.liquidity_threshold,
+            )
+            logger.info(
+                "Execution timing analyzer enabled (max_deferral=%dh, liq_threshold=%.2f)",
+                config.execution_timing.max_deferral_hours,
+                config.execution_timing.liquidity_threshold,
+            )
+        except Exception:
+            logger.warning("Failed to create execution timing analyzer", exc_info=True)
+
+    # Maker/taker optimizer (opt-in — limit vs market order selection)
+    if config.maker_taker.enabled:
+        try:
+            from sibyl.execution.maker_taker import MakerTakerOptimizer
+
+            trader._maker_taker_optimizer = MakerTakerOptimizer(
+                fee_cents=config.maker_taker.fee_cents,
+                expected_queue_hours=config.maker_taker.expected_queue_hours,
+            )
+            logger.info(
+                "Maker/taker optimizer enabled (fee=%.1f¢, queue=%.1fh)",
+                config.maker_taker.fee_cents,
+                config.maker_taker.expected_queue_hours,
+            )
+        except Exception:
+            logger.warning("Failed to create maker/taker optimizer", exc_info=True)
+
     # Hawkes self-exciting point process (opt-in — order flow intensity)
     if config.hawkes.enabled:
         try:

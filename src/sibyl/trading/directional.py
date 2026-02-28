@@ -849,6 +849,27 @@ class DirectionalStrategy(TradingStrategy):
                         next_evt.event_type.value, hours_until,
                     )
 
+        # Logit diffusion post-jump scaling: reduce edge after detected jumps
+        _fo = prediction.full_output or {}
+        _feats = _fo.get("_features") or _fo
+        logit_post = _feats.get("logit_post_jump", 0.0)
+        if (
+            self._config.use_logit_diffusion
+            and isinstance(logit_post, (int, float))
+            and logit_post > 0.5
+        ):
+            pre_jump = options_adjusted_edge
+            options_adjusted_edge = round(
+                options_adjusted_edge * self._config.logit_jump_scale,
+            )
+            logger.debug(
+                "%s: post-jump scaling %.2fx → edge %d¢→%d¢",
+                contract_id,
+                self._config.logit_jump_scale,
+                pre_jump,
+                options_adjusted_edge,
+            )
+
         # Build signal
         signal_metadata = self._build_signal_metadata(prediction, contract_id)
         signal_metadata["gross_edge_cents"] = abs(gross_edge_cents)
