@@ -1,0 +1,39 @@
+{
+  "train_seasons": [
+    2024,
+    2025,
+    2026
+  ],
+  "val_season": 2026,
+  "n_train": 2631,
+  "n_val": 933,
+  "n_features": 54,
+  "n_features_original": 75,
+  "n_pruned": 21,
+  "hyperparams": {
+    "max_depth": 5,
+    "learning_rate": 0.05,
+    "n_estimators": 500,
+    "subsample": 0.8,
+    "colsample_bytree": 0.8,
+    "reg_alpha": 0.1,
+    "reg_lambda": 1.5
+  },
+  "metrics": {
+    "spread_mae": 2.1,
+    "spread_rmse": 2.5,
+    "total_mae": 1.78,
+    "total_rmse": 2.24,
+    "win_accuracy": 0.5882,
+    "win_auc": 0.6462,
+    "win_brier": 0.2367,
+    "n_features": 54,
+    "n_features_original": 75,
+    "n_pruned": 21,
+    "n_val_es": 559,
+    "n_val_cal": 374
+  },
+  "puck_uncertainty": 2.5,
+  "total_uncertainty": 2.24,
+  "training_time_seconds": 83.7
+}

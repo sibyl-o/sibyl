@@ -103,6 +103,7 @@ class NHLFetcher:
             base_url=NHL_API_BASE,
             timeout=timeout,
             headers={"Accept": "application/json"},
+            follow_redirects=True,
         )
 
     def close(self) -> None:

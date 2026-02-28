@@ -150,8 +150,15 @@ class NHLIngestion:
         return len(games)
 
     def _ingest_standings(self, season: int) -> int:
-        """Fetch and insert current standings snapshot."""
-        standings = self._fetcher.fetch_standings(season)
+        """Fetch and insert standings snapshot.
+
+        For past seasons, fetches end-of-regular-season standings (April 15).
+        For the current season, fetches today's standings.
+        """
+        today = date.today()
+        season_end = date(season, 4, 15)
+        as_of = season_end if season_end < today else None
+        standings = self._fetcher.fetch_standings(season, as_of=as_of)
         if not standings:
             logger.info("No standings returned for season %d", season)
             return 0
