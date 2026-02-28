@@ -10,10 +10,15 @@ import pandas as pd
 import pytest
 
 from sibyl.domains.crypto.vol_surface import (
+    ESSVI_FEATURE_NAMES,
     VOL_SURFACE_FEATURE_NAMES,
+    ESSVIFitter,
+    ESSVIParams,
     SVIParams,
     VolPoint,
     VolSurfaceFitter,
+    _essvi_phi,
+    _essvi_total_variance,
     _svi_total_variance,
 )
 
@@ -472,3 +477,162 @@ class TestExtractorIntegration:
 
         for name in VOL_SURFACE_FEATURE_NAMES:
             assert math.isnan(features[name])
+
+
+# ===================================================================
+# eSSVI (extended SSVI) — Hendriks & Martini 2019
+# ===================================================================
+
+
+def _generate_essvi_points(
+    params: ESSVIParams,
+    spot: float = 60000.0,
+    ttes: tuple[float, ...] = (7 / 365.25, 30 / 365.25, 90 / 365.25),
+    n_strikes: int = 10,
+    k_range: tuple[float, float] = (-0.3, 0.3),
+) -> list[VolPoint]:
+    """Generate synthetic VolPoints from known eSSVI params across multiple expiries."""
+    points: list[VolPoint] = []
+    for tte in ttes:
+        # Compute ATM total variance (theta) at this tte
+        # For synthetic data, assume theta scales linearly with tte (simple model)
+        theta = 0.5**2 * tte  # ATM vol ~50%, total var = vol^2 * tte
+        ks = np.linspace(k_range[0], k_range[1], n_strikes)
+        for k in ks:
+            w = float(_essvi_total_variance(k, theta, params))
+            iv = math.sqrt(max(w / tte, 1e-12))
+            strike = spot * math.exp(k)
+            points.append(VolPoint(
+                strike=strike,
+                tte_years=tte,
+                iv=iv,
+                log_moneyness=k,
+            ))
+    return points
+
+
+class TestESSVIFormula:
+    def test_phi_positive_for_positive_theta(self) -> None:
+        """φ(θ) > 0 for θ > 0."""
+        for theta in [0.01, 0.1, 0.5, 1.0, 5.0]:
+            phi = _essvi_phi(theta, eta=1.0, gamma=0.5)
+            assert phi > 0, f"phi({theta}) should be positive"
+
+    def test_phi_zero_for_zero_theta(self) -> None:
+        """φ(0) = 0 (boundary)."""
+        assert _essvi_phi(0.0, eta=1.0, gamma=0.5) == 0.0
+
+    def test_phi_decreases_with_theta(self) -> None:
+        """φ(θ) decreases as θ increases (smile flattens with tenor)."""
+        phis = [_essvi_phi(t, eta=1.0, gamma=0.5) for t in [0.01, 0.05, 0.1, 0.5]]
+        for i in range(len(phis) - 1):
+            assert phis[i] > phis[i + 1]
+
+    def test_total_variance_positive(self) -> None:
+        """eSSVI total variance is positive for reasonable params."""
+        params = ESSVIParams(eta=1.0, rho=-0.3, gamma=0.5)
+        for theta in [0.01, 0.05, 0.1]:
+            for k in [-0.2, 0.0, 0.2]:
+                w = float(_essvi_total_variance(k, theta, params))
+                assert w > 0, f"w({k}, {theta}) = {w} should be positive"
+
+    def test_total_variance_symmetry_rho_zero(self) -> None:
+        """ρ=0 → symmetric smile."""
+        params = ESSVIParams(eta=1.0, rho=0.0, gamma=0.5)
+        theta = 0.05
+        for k in [0.05, 0.1, 0.2]:
+            w_pos = float(_essvi_total_variance(k, theta, params))
+            w_neg = float(_essvi_total_variance(-k, theta, params))
+            assert abs(w_pos - w_neg) < 1e-12
+
+    def test_total_variance_vectorized(self) -> None:
+        """eSSVI works with numpy arrays."""
+        params = ESSVIParams(eta=1.0, rho=-0.3, gamma=0.5)
+        ks = np.array([-0.2, -0.1, 0.0, 0.1, 0.2])
+        ws = _essvi_total_variance(ks, 0.05, params)
+        assert isinstance(ws, np.ndarray)
+        assert ws.shape == (5,)
+        assert np.all(ws > 0)
+
+
+class TestESSVIFit:
+    def test_fit_synthetic_surface(self) -> None:
+        """Fit eSSVI to synthetic multi-expiry data, recovers params."""
+        true_params = ESSVIParams(eta=1.5, rho=-0.3, gamma=0.5)
+        points = _generate_essvi_points(true_params)
+        fitter = ESSVIFitter()
+        result = fitter.fit(points, spot=60000.0)
+        assert result is not None
+        assert abs(result.rho - true_params.rho) < 0.15
+        assert 0.01 < result.eta < 10.0
+        assert 0.01 < result.gamma < 0.99
+
+    def test_fit_insufficient_slices(self) -> None:
+        """Only 1 expiry slice → returns None."""
+        params = ESSVIParams(eta=1.0, rho=-0.3, gamma=0.5)
+        # Only one tte value
+        points = _generate_essvi_points(params, ttes=(30 / 365.25,))
+        fitter = ESSVIFitter()
+        result = fitter.fit(points, spot=60000.0)
+        assert result is None
+
+    def test_fit_empty(self) -> None:
+        """Empty list → None."""
+        fitter = ESSVIFitter()
+        assert fitter.fit([], spot=60000.0) is None
+
+    def test_fit_too_few_strikes_per_slice(self) -> None:
+        """Slices with < 3 strikes each → None."""
+        points = [
+            VolPoint(strike=60000.0, tte_years=0.1, iv=0.5, log_moneyness=0.0),
+            VolPoint(strike=60000.0, tte_years=0.2, iv=0.5, log_moneyness=0.0),
+        ]
+        fitter = ESSVIFitter()
+        assert fitter.fit(points, spot=60000.0) is None
+
+
+class TestESSVIFeatures:
+    def test_extract_features_keys(self) -> None:
+        """3 features returned with correct keys."""
+        params = ESSVIParams(eta=1.5, rho=-0.3, gamma=0.5)
+        fitter = ESSVIFitter()
+        features = fitter.extract_features(params)
+        assert set(features.keys()) == set(ESSVI_FEATURE_NAMES)
+        assert len(features) == 3
+        for v in features.values():
+            assert isinstance(v, float)
+            assert math.isfinite(v)
+
+    def test_extract_features_nan_on_none(self) -> None:
+        """None → 3 NaN features."""
+        fitter = ESSVIFitter()
+        features = fitter.extract_features(None)
+        assert len(features) == 3
+        for v in features.values():
+            assert math.isnan(v)
+
+    def test_gamma_in_range(self) -> None:
+        """Fitted gamma is bounded in (0.01, 0.99)."""
+        params = ESSVIParams(eta=1.0, rho=-0.2, gamma=0.6)
+        points = _generate_essvi_points(params)
+        fitter = ESSVIFitter()
+        result = fitter.fit(points, spot=60000.0)
+        assert result is not None
+        features = fitter.extract_features(result)
+        assert 0.01 <= features["vol_surface_power_law_gamma"] <= 0.99
+
+    def test_vol_of_vol_positive(self) -> None:
+        """η > 0."""
+        params = ESSVIParams(eta=2.0, rho=0.1, gamma=0.4)
+        fitter = ESSVIFitter()
+        features = fitter.extract_features(params)
+        assert features["vol_surface_vol_of_vol"] > 0
+
+    def test_feature_names_stable(self) -> None:
+        """Feature name list matches expected."""
+        expected = [
+            "vol_surface_term_slope",
+            "vol_surface_power_law_gamma",
+            "vol_surface_vol_of_vol",
+        ]
+        assert ESSVI_FEATURE_NAMES == expected

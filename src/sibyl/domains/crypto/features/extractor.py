@@ -387,6 +387,9 @@ class CryptoFeatureExtractor:
             "vol_surface_atm_level", "vol_surface_skew",
             "vol_surface_curvature", "vol_surface_min_variance_moneyness",
             "vol_surface_smile_width",
+            # eSSVI requires ≥2 expiry slices
+            "vol_surface_term_slope", "vol_surface_power_law_gamma",
+            "vol_surface_vol_of_vol",
             # Liquidity features depend on volume quality
             "amihud_illiquidity_20d", "amihud_illiquidity_60d",
             "roll_spread_20d", "roll_spread_60d",
@@ -486,6 +489,9 @@ class CryptoFeatureExtractor:
             "vol_surface_atm_level", "vol_surface_skew",
             "vol_surface_curvature", "vol_surface_min_variance_moneyness",
             "vol_surface_smile_width",
+            # eSSVI surface (Hendriks & Martini 2019)
+            "vol_surface_term_slope", "vol_surface_power_law_gamma",
+            "vol_surface_vol_of_vol",
             # CUSUM structural break
             "cusum_pos", "cusum_neg", "cusum_break_count",
             "cusum_time_since_break_pct", "cusum_max_stat",
@@ -1674,12 +1680,15 @@ class CryptoFeatureExtractor:
             Dict of 5 vol_surface_* features (float or NaN).
         """
         from sibyl.domains.crypto.vol_surface import (
+            ESSVI_FEATURE_NAMES,
             VOL_SURFACE_FEATURE_NAMES,
+            ESSVIFitter,
             VolPoint,
             VolSurfaceFitter,
         )
 
-        nan_dict: dict[str, float] = {n: float("nan") for n in VOL_SURFACE_FEATURE_NAMES}
+        all_names = VOL_SURFACE_FEATURE_NAMES + ESSVI_FEATURE_NAMES
+        nan_dict: dict[str, float] = {n: float("nan") for n in all_names}
 
         if options_chain is None or options_chain.empty:
             return nan_dict
@@ -1760,7 +1769,14 @@ class CryptoFeatureExtractor:
 
         fitter = VolSurfaceFitter()
         params = fitter.fit(points, spot=current_price)
-        return fitter.extract_features(params)
+        result = fitter.extract_features(params)
+
+        # eSSVI: needs ≥2 expiry slices; fall back to NaN otherwise
+        essvi_fitter = ESSVIFitter()
+        essvi_params = essvi_fitter.fit(points, spot=current_price)
+        result.update(essvi_fitter.extract_features(essvi_params))
+
+        return result
 
     def _cusum_features(
         self, close: np.ndarray, threshold: float = 0.15, drift: float = 0.5,

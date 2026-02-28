@@ -80,6 +80,34 @@ VOL_SURFACE_FEATURE_NAMES: list[str] = [
     "vol_surface_smile_width",
 ]
 
+# Additional features from eSSVI surface fitting
+ESSVI_FEATURE_NAMES: list[str] = [
+    "vol_surface_term_slope",
+    "vol_surface_power_law_gamma",
+    "vol_surface_vol_of_vol",
+]
+
+
+@dataclass
+class ESSVIParams:
+    """Extended SSVI (eSSVI) surface parameterization (Hendriks & Martini 2019).
+
+    Total variance across the surface:
+        w(k, θ) = θ/2 · (1 + ρ·φ(θ)·k + √((φ(θ)·k + ρ)² + (1 - ρ²)))
+
+    where φ(θ) = η / (θ^γ · (1+θ)^(1-γ)) is the power-law smile decay,
+    and θ is ATM total variance for the slice.
+
+    Attributes:
+        eta: Vol-of-vol — overall smile magnitude.
+        rho: Skew direction, -1 < rho < 1.
+        gamma: Term structure power — how fast smile decays with tenor.
+    """
+
+    eta: float
+    rho: float
+    gamma: float
+
 
 def _svi_total_variance(k: float | np.ndarray, params: SVIParams) -> float | np.ndarray:
     """Evaluate SVI total variance w(k) at log-moneyness k."""
@@ -231,4 +259,174 @@ class VolSurfaceFitter:
             "vol_surface_curvature": params.b * math.sqrt(1.0 - params.rho**2),
             "vol_surface_min_variance_moneyness": params.m,
             "vol_surface_smile_width": params.sigma,
+        }
+
+
+# ──────────────────────────────────────────────────────────────────
+# eSSVI (extended SSVI) — Hendriks & Martini 2019
+# ──────────────────────────────────────────────────────────────────
+
+
+def _essvi_phi(theta: float, eta: float, gamma: float) -> float:
+    """Power-law smile decay: φ(θ) = η / (θ^γ · (1+θ)^(1-γ)).
+
+    Controls how the smile amplitude decays with ATM total variance θ.
+    """
+    if theta <= 0:
+        return 0.0
+    return eta / (theta**gamma * (1.0 + theta) ** (1.0 - gamma))
+
+
+def _essvi_total_variance(
+    k: float | np.ndarray,
+    theta: float,
+    params: ESSVIParams,
+) -> float | np.ndarray:
+    """Evaluate eSSVI total variance w(k, θ) at log-moneyness k.
+
+    w(k, θ) = θ/2 · (1 + ρ·φ(θ)·k + √((φ(θ)·k + ρ)² + (1 - ρ²)))
+    """
+    phi = _essvi_phi(theta, params.eta, params.gamma)
+    pk = phi * k
+    return (theta / 2.0) * (
+        1.0 + params.rho * pk + np.sqrt((pk + params.rho) ** 2 + (1.0 - params.rho**2))
+    )
+
+
+class ESSVIFitter:
+    """Fit eSSVI surface parameterization across multiple expiry slices.
+
+    Requires ≥2 distinct expiry slices (each with ≥3 strikes). Fits 3 global
+    parameters (η, ρ, γ) by minimizing total variance residuals across all
+    slices simultaneously.
+
+    References:
+        Hendriks, S. & Martini, C. (2019). "Extended SSVI Volatility Surfaces."
+    """
+
+    MIN_SLICES = 2
+    MIN_STRIKES_PER_SLICE = 3
+
+    def fit(
+        self,
+        options: list[VolPoint],
+        spot: float,
+    ) -> ESSVIParams | None:
+        """Fit eSSVI parameters across expiry slices.
+
+        Groups options by tte_years, computes per-slice ATM total variance θ,
+        then optimizes (η, ρ, γ) globally.
+
+        Returns:
+            Fitted ESSVIParams, or None if insufficient data.
+        """
+        if not options or spot <= 0:
+            return None
+
+        # Group by tte (discretize to avoid floating point grouping issues)
+        slices: dict[float, list[VolPoint]] = {}
+        for p in options:
+            if not (math.isfinite(p.iv) and p.iv > 0 and p.tte_years > 0):
+                continue
+            # Round tte to 4 decimal places for grouping
+            tte_key = round(p.tte_years, 4)
+            slices.setdefault(tte_key, []).append(p)
+
+        # Filter slices with enough strikes
+        valid_slices = {
+            tte: pts
+            for tte, pts in slices.items()
+            if len(pts) >= self.MIN_STRIKES_PER_SLICE
+        }
+
+        if len(valid_slices) < self.MIN_SLICES:
+            return None
+
+        # Compute per-slice ATM total variance θ (interpolated at k=0)
+        slice_data: list[tuple[float, np.ndarray, np.ndarray]] = []
+        for tte, pts in sorted(valid_slices.items()):
+            ks = np.array([p.log_moneyness for p in pts])
+            ws = np.array([p.iv**2 * p.tte_years for p in pts])
+
+            # ATM total variance: linear interpolation at k=0
+            sorted_idx = np.argsort(ks)
+            ks_sorted = ks[sorted_idx]
+            ws_sorted = ws[sorted_idx]
+            theta = float(np.interp(0.0, ks_sorted, ws_sorted))
+            if theta <= 0:
+                theta = float(np.mean(ws))
+            if theta <= 0:
+                continue
+
+            slice_data.append((theta, ks, ws))
+
+        if len(slice_data) < self.MIN_SLICES:
+            return None
+
+        # Optimize (eta, rho, gamma)
+        x0 = np.array([1.0, -0.3, 0.5])  # eta, rho, gamma
+        bounds = [
+            (0.01, 10.0),      # eta
+            (-0.999, 0.999),   # rho
+            (0.01, 0.99),      # gamma
+        ]
+
+        def objective(x: np.ndarray) -> float:
+            eta, rho, gamma = x
+            p = ESSVIParams(eta=eta, rho=rho, gamma=gamma)
+            total_err = 0.0
+            for theta, ks, ws_obs in slice_data:
+                ws_model = _essvi_total_variance(ks, theta, p)
+                total_err += float(np.sum((ws_obs - ws_model) ** 2))
+            return total_err
+
+        try:
+            result = minimize(
+                objective,
+                x0,
+                method="L-BFGS-B",
+                bounds=bounds,
+                options={"maxiter": 500, "ftol": 1e-12},
+            )
+        except Exception:
+            logger.debug("eSSVI optimization raised exception", exc_info=True)
+            return None
+
+        if not result.success:
+            logger.debug("eSSVI optimization did not converge: %s", result.message)
+            # Still use the result if residual is small enough
+            if result.fun > 1.0:
+                return None
+
+        eta, rho, gamma = result.x
+        return ESSVIParams(
+            eta=float(eta),
+            rho=float(rho),
+            gamma=float(gamma),
+        )
+
+    def extract_features(self, params: ESSVIParams | None) -> dict[str, float]:
+        """Extract 3 ML features from fitted eSSVI parameters.
+
+        Features:
+            vol_surface_term_slope: dATM/dT approximation from φ decay.
+            vol_surface_power_law_gamma: γ — term structure power.
+            vol_surface_vol_of_vol: η — overall smile magnitude.
+
+        Returns:
+            Dict of 3 features. All NaN if params is None.
+        """
+        if params is None:
+            return {name: float("nan") for name in ESSVI_FEATURE_NAMES}
+
+        # Term slope: derivative of φ at θ=0.1 (short-term) vs θ=0.5 (medium)
+        # Positive slope = term structure is increasing (contango-like)
+        phi_short = _essvi_phi(0.1, params.eta, params.gamma)
+        phi_medium = _essvi_phi(0.5, params.eta, params.gamma)
+        term_slope = phi_medium - phi_short  # negative = smile decays faster
+
+        return {
+            "vol_surface_term_slope": term_slope,
+            "vol_surface_power_law_gamma": params.gamma,
+            "vol_surface_vol_of_vol": params.eta,
         }
