@@ -1318,7 +1318,7 @@
   "logit-jump-diffusion-predmarket": {
     "title": "Logit Jump-Diffusion Kernel for Prediction Markets",
     "category": "execution",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 5,
     "effort": "medium",
     "ev_impact": "significant",
@@ -1332,16 +1332,10 @@
     ],
     "code_targets": [
       {
-        "file": "src/sibyl/domains/crypto/logit_diffusion.py",
-        "symbol": "LogitDiffusionPricer",
+        "file": "src/sibyl/domains/shared/logit_diffusion.py",
+        "symbol": "LogitDiffusionCalibrator",
         "action": "new",
-        "notes": "Log-odds jump-diffusion model for event contracts. Belief-volatility surface, EM calibration separating diffusion from jumps. Enables implied vol, hedging, relative value for Kalshi/Polymarket"
-      },
-      {
-        "file": "ocaml/lib/pricing/logit_diffusion.ml",
-        "symbol": "LogitDiffusion",
-        "action": "new",
-        "notes": "OCaml implementation: logit-space BS analogue, variance/corridor instruments, first-passage probabilities"
+        "notes": "EM calibration separating diffusion from jumps, implied belief vol, first-passage probabilities. Cross-domain (shared/)."
       }
     ],
     "depends_on": [],
@@ -1350,13 +1344,16 @@
     "domains": [
       "crypto",
       "nfl",
-      "economics"
+      "economics",
+      "mlb",
+      "nhl",
+      "weather"
     ],
     "notes_file": "research/papers/logit-jump-diffusion.md",
     "proposed_at": "2026-02-27T00:00:00+00:00",
-    "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "evaluated_at": "2026-02-28T00:00:00+00:00",
+    "implemented_at": "2026-02-28",
+    "implemented_in_session": "U1",
     "benchmark": null
   },
   "rl-adaptive-execution": {
