@@ -1401,6 +1401,40 @@
     "implemented_in_session": null,
     "benchmark": null
   },
+  "maker-taker-optimizer": {
+    "title": "Maker/Taker Optimizer (Limit vs Market Order Selection)",
+    "category": "execution",
+    "status": "implemented",
+    "priority": 4,
+    "effort": "low",
+    "ev_impact": "moderate",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "src/sibyl/execution/maker_taker.py",
+        "symbol": "MakerTakerOptimizer",
+        "action": "new",
+        "notes": "EV comparison of taker (certain fill, pay spread) vs maker (uncertain fill, save spread, edge decays). Kalshi flat 1c fee."
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "nfl",
+      "mlb",
+      "nhl",
+      "economics",
+      "weather"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-28T00:00:00+00:00",
+    "evaluated_at": "2026-02-28T00:00:00+00:00",
+    "implemented_at": "2026-02-28",
+    "implemented_in_session": "U1",
+    "benchmark": null
+  },
   "execution-timing-analytics": {
     "title": "Execution Timing Analytics (Hour-of-Day Liquidity Profiling)",
     "category": "execution",
