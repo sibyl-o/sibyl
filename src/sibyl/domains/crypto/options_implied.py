@@ -45,8 +45,9 @@ class ImpliedProbResult:
     vertical_spread_prob: float | None
     zscore_prob: float | None
     touch_prob: float | None
-    consensus: float  # Weighted average of available methods
-    n_methods: int    # Number of methods that produced results
+    american_prob: float | None = None  # BAW American option pricing
+    consensus: float = 0.5  # Weighted average of available methods
+    n_methods: int = 0    # Number of methods that produced results
 
 
 class OptionsImpliedCalculator:
@@ -219,6 +220,20 @@ class OptionsImpliedCalculator:
             if nearest is not None and nearest.delta is not None:
                 t_prob = self.touch_prob(nearest.delta)
 
+        # Method 4: BAW American option approximation
+        a_prob: float | None = None
+        if iv is not None:
+            try:
+                from sibyl.domains.crypto.american_pricer import BAWPricer
+
+                baw = BAWPricer()
+                tte_years = days_to_expiry / 365.25
+                a_prob = baw.implied_probability(
+                    S=spot, target=target, T=tte_years, sigma=iv,
+                )
+            except Exception:
+                logger.debug("BAW pricing failed", exc_info=True)
+
         # Build consensus
         probs: list[tuple[float, float]] = []  # (prob, weight)
         if z_prob is not None:
@@ -227,6 +242,8 @@ class OptionsImpliedCalculator:
             probs.append((v_prob, 0.8))     # Vertical spread
         if t_prob is not None:
             probs.append((t_prob, 0.5))     # Touch prob (upper bound)
+        if a_prob is not None:
+            probs.append((a_prob, 0.6))     # American option (BAW)
 
         n_methods = len(probs)
         if n_methods == 0:
@@ -239,6 +256,7 @@ class OptionsImpliedCalculator:
             vertical_spread_prob=v_prob,
             zscore_prob=z_prob,
             touch_prob=t_prob,
+            american_prob=a_prob,
             consensus=max(0.01, min(0.99, consensus)),
             n_methods=n_methods,
         )
