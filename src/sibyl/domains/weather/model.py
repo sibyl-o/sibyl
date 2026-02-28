@@ -133,7 +133,6 @@ def _pava_increasing(values: list[float]) -> list[float]:
 
     result = list(values)
     # Merge violating blocks
-    block_start = list(range(n))
     block_size = [1] * n
 
     i = 0

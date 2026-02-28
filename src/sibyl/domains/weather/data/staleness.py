@@ -15,7 +15,6 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
-
 # GFS runs at these hours UTC
 _GFS_RUN_HOURS = [0, 6, 12, 18]
 

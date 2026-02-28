@@ -2431,7 +2431,11 @@ class CryptoFeatureExtractor:
                 for v in recent
             ]
 
-            dt = 1 / 24 if self._interval == "1h" else 1.0 / (24 / 4) if self._interval == "4h" else 1.0
+            dt = (
+                1 / 24 if self._interval == "1h"
+                else 1.0 / (24 / 4) if self._interval == "4h"
+                else 1.0
+            )
             calibrator = LogitDiffusionCalibrator()
             params = calibrator.fit(probs, dt=dt)
 

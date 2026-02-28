@@ -56,8 +56,8 @@ from sibyl.config.schema import (
     SibylConfig,
     SmartRouterConfig,
     StatArbStrategyConfig,
-    StreamingConfig,
     StrategyConfigs,
+    StreamingConfig,
     TraderConfig,
 )
 
