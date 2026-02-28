@@ -12,7 +12,7 @@ Crypto · Economics · NFL · MLB · NHL · Weather
 
 ## Architecture
 
-Sibyl is a domain-agnostic prediction market trading system supporting multiple prediction domains via a plugin system and multiple exchanges (Kalshi, Polymarket) via an exchange abstraction layer.
+Sibyl is a domain-agnostic prediction market trading system supporting multiple prediction domains via a plugin system and multiple exchanges (Kalshi, Polymarket) via an exchange abstraction layer. An OCaml derivatives engine (Sibyl-DX) handles options pricing and vol-arb strategies via file-based IPC.
 
 ### System Overview
 
@@ -54,18 +54,18 @@ Six domains route through a shared plugin architecture. Each domain implements `
         ▼        ▼       ▼       ▼        ▼          ▼
      XGBoost  XGB+BS   Rule   XGB      XGB     GFS+Bias
      5-seed   +Diri   based   3-way    3-way   Corrected
-     ensem.   Stack   17 ft   w/s/t    w/p/t   NormCDF
-     418 ft   36 ft   FRED    ~80 ft   ~80 ft  per-city
+     ensem.   Stack   17 ft   w/s/t    w/p/t   31-member
+     418 ft   31 ft   FRED    ~80 ft   ~80 ft  42 ft
 ```
 
 | Domain | Parser Patterns | Model | Data Source |
 |--------|----------------|-------|------------|
 | NFL | `KXNFL-*`, `KXSB-*` + 8 more | XGBoost 5-seed ensemble (418 features) | nflfastR → PostgreSQL |
-| Crypto | `KXBTC*`, `KXETH*` + Polymarket tokens | XGBoost + Black-Scholes + DirichletStacker (129→36 features) | Binance/Deribit/FRED → Parquet |
+| Crypto | `KXBTC*`, `KXETH*` + Polymarket tokens | XGBoost + Black-Scholes + DirichletStacker (164→31 features) | Binance/Deribit/FRED/CoinMetrics → Parquet |
 | Economics | `KXCPI*`, `KXGDP*`, `KXRATE*`, `KXPAY*` | Rule-based (17 FRED features) | FRED API |
 | MLB | `KXMLB-*` | XGBoost win/spread/total (~80 features) | MLB Stats API → PostgreSQL |
 | NHL | `KXNHLGAME-*`, `KXNHL-*` | XGBoost win/puck_line/total (~80 features) | NHL Stats API → PostgreSQL |
-| Weather | `KXHIGH-*`, `KXLOW-*`, `KXSNOW-*` | Bias-corrected GFS (normal CDF) | Open-Meteo + NWS APIs |
+| Weather | `KXHIGH-*`, `KXLOW-*`, `KXSNOW-*` | Bias-corrected GFS ensemble (42 features, 31-member) | Open-Meteo + NWS + GFS Ensemble |
 
 ### Exchange Abstraction
 
@@ -87,6 +87,9 @@ Six domains route through a shared plugin architecture. Each domain implements `
      DualExchangeExecutor
        routes by metadata["target_exchange"]
        asyncio.gather() concurrent dispatch
+
+     SmartOrderRouter
+       price-comparison cross-exchange routing
 ```
 
 ### Strategy Layer
@@ -107,11 +110,17 @@ Six domains route through a shared plugin architecture. Each domain implements `
         ▼        ▼        ▼          ▼          ▼
     Directional Hybrid  Market   Longshot   MeanRev
     Strategy    Strat   Maker    Fader      Strategy
-                        Arbitrage · CrossExch · StatArb
+                        Arb · CrossExch · StatArb · MicroArb
 
      ── SignalEnsembleStrategy ───────────────
      multi-strategy voting wrapper
      confidence-weighted majority
+
+     ── RegimeExecutionTactics ──────────────
+     regime-conditional min_edge / Kelly caps
+
+     ── VolatilityTracker ───────────────────
+     EWMA vol scaling for Kelly fractions
 ```
 
 ### Risk Hierarchy (6 Layers)
@@ -196,6 +205,23 @@ Every trade signal passes through 6 sequential risk layers. Layers 1-5 fail-clos
                Kalshi       Polymarket
 ```
 
+### Execution Alpha
+
+```
+                  EXECUTION ALPHA
+     ═══════════════════════════════════════════
+
+     FillProbability ····· logistic (7 features)
+     HawkesEstimator ····· self-exciting intensity
+     ExecutionML ·········· XGBoost order type
+     ExecutionTiming ······ liquidity profiling
+     MakerTakerOptimizer · limit vs market decision
+     QueuePosition ········ book depth estimation
+     AlgoExecution ········ TWAP / VWAP scheduling
+     AlmgrenChriss ········ optimal execution schedule
+     SmartOrderRouter ····· cross-exchange routing
+```
+
 ### Online Learning Loop
 
 ```
@@ -211,7 +237,9 @@ Every trade signal passes through 6 sequential risk layers. Layers 1-5 fail-clos
        ├──▶ PerModelTracker ······· Brier · accuracy · P&L
        ├──▶ CalibDriftDetector ···· ADWIN error tracking
        ├──▶ ThompsonSelector ······ bandit arm update
-       └──▶ AdaptiveConformal ····· online α coverage
+       ├──▶ AdaptiveConformal ····· online α coverage
+       ├──▶ LaSCalRecalibrator ···· post-hoc recalibration
+       └──▶ VennAbers ············· [p_lower, p_upper] bounds
                   │
                   ▼
             DriftGate (Layer 6)
@@ -232,14 +260,16 @@ Every trade signal passes through 6 sequential risk layers. Layers 1-5 fail-clos
      NHL Stats API       ──▶    6 MLB · 5 NHL
 
      Binance / Deribit   ──▶  Parquet
-                                OHLCV · derivs · IV
+     CoinMetrics / CQ    ──▶    OHLCV · derivs · IV
+                                on-chain · exchange flow
 
      FRED API            ──▶  In-memory
      DeFi Llama          ──▶    9 macro · TVL · yields
      Blockchain.com      ──▶    on-chain · sentiment
+     News / Social       ──▶    LLM signals · narrative
 
      Open-Meteo / NWS    ──▶  File cache
-                                per city-date
+     GFS Ensemble (31)   ──▶    per city-date
 ```
 
 ### Kelly Sizing Pipeline
@@ -272,7 +302,16 @@ Every trade signal passes through 6 sequential risk layers. Layers 1-5 fail-clos
      BlackLitterman Allocator · cross-domain weights
        │                        Marchenko-Pastur denoised
        ▼
+     HRP Allocator ············ Lopez de Prado 2016
+       │                        hierarchical risk parity
+       ▼
+     EntropyPooling ··········· Meucci 2008 KL-divergence
+       │                        view-consistent portfolios
+       ▼
      EWMA Correl. Scaling ····· BTC↔ETH, λ=0.94
+       │
+       ▼
+     RegimeExecutionTactics ··· regime-conditional caps
        │
        ▼
      Final Position Size (cents)
@@ -298,14 +337,16 @@ Every trade signal passes through 6 sequential risk layers. Layers 1-5 fail-clos
        PatchTST ······· channel-independent ~200K params
        Mamba ·········· selective SSM ~300K params
        iTransformer ··· inverted attention ~100K params
+       KAN ············ B-spline basis ~150K params
+       BayesianExpert · R/Stan posterior integration
                          │
               responsibility-weighted
                          │
-          ┌──────────────┴──────────────┐
-          ▼                             ▼
-     CatBoostMetaStacker       RegimeMOEStacker
-       8 meta-features           3 regime specialists
-       non-linear combine        + global fallback
+          ┌──────────┬───┴───────────────┐
+          ▼          ▼                   ▼
+     CatBoost   RegimeMOE         NeuralStacker
+     MetaStack  Stacker           MLP ensemble
+     8 meta-ft  3 regime experts  numpy backprop
           └──────────────┬──────────────┘
                          ▼
                    BetaCalibrator
@@ -331,20 +372,23 @@ Every trade signal passes through 6 sequential risk layers. Layers 1-5 fail-clos
        F&G ········ index        Sentiment · social
                          │
                          ▼
-     CryptoFeatureExtractor (159 features, 22+ groups)
+     CryptoFeatureExtractor (164 features, 25+ groups)
        momentum(8) · volatility(6) · volume(4)
        regime(3) · contract(4) · calendar(3) · micro(3)
        derivs(7) · macro(9) · VRP(3) · events(6)
-       cross(2) · S/R(2) · entropy(3) · SVI(5)
-       CUSUM(5) · options(4) · HMM(3)
-       liquidation(2) · contrarian(2) · F&G(2) · IV(4)
+       cross(2) · S/R(2) · entropy(3) · SVI(5) · eSSVI(3)
+       CUSUM(5) · options(4) · HMM(3) · logitDiff(4)
+       LLM(12) · liquidation(2) · contrarian(2) · F&G(2) · IV(4)
+       networkHealth(5) · exchangeFlow(5) · seasonality(6)
+       realizedMeasures(5) · FOMC(2) · newsSentiment(2)
                          │
                          ▼
      Selection Pipeline
        Boruta-SHAP ──▶ Target Permute ──▶ Pruning
                          │
                          ▼
-                   36-50 features survive
+                   31-60 features survive
+                   (v11=31 prod · v13=60 exp)
 ```
 
 ### Regime Detection
@@ -363,6 +407,10 @@ Every trade signal passes through 6 sequential risk layers. Layers 1-5 fail-clos
       BULL       NEUTRAL      BEAR
      +μ, low    ~0μ, med    -μ, high
        vol        vol          vol
+
+     ── Alternative Detectors ────────────────
+     NeuralRegimeDetector ··· LSTM sequence
+     CorrelationRegime ······ 3-state HMM on |ρ|
 
      ── Regime-Dependent Outputs ─────────────
                   bull    neutral    bear
@@ -400,12 +448,119 @@ Every trade signal passes through 6 sequential risk layers. Layers 1-5 fail-clos
                          ╰──────▶ (loop)
 ```
 
+### OCaml Derivatives Engine (Sibyl-DX)
+
+The OCaml engine runs alongside Python via file-based IPC (`/tmp/sibyl-dx/`). Python handles ML signals and domain logic; OCaml handles derivatives pricing and execution.
+
+```
+              OCaml DERIVATIVES ENGINE
+     ═══════════════════════════════════════════
+
+     Python Signal ──▶ IPC Bridge ──▶ OCaml
+                                        │
+           ┌────────────────────────────┤
+           ▼                            ▼
+        Pricing                     Trading
+        BS · SVI · SABR          Delta Hedge
+        Heston · Greeks          Vol Arb (3 models)
+                                 Market Maker (A-S)
+                                        │
+                                        ▼
+                                   Risk (8 gates)
+                                   KillSwitch → VPIN
+                                   → Liquidity → Data
+                                   → CVaR → Greeks
+                                   → Position → Margin
+                                        │
+                                        ▼
+                                   Exchange
+                                   Deribit · Paper
+                                   Backtest
+```
+
+| Metric | Value |
+|--------|-------|
+| Source files | 67 lib + 64 test |
+| LOC | ~11K lib + ~13K test |
+| Tests | 846 across 64 suites |
+| Pricing models | BS, SVI, SABR, Heston |
+| Risk gates | 8 (vs Python's 6) |
+| Strategies | delta hedge, vol arb, market maker |
+| Exchange | Deribit (REST+WS+HMAC), paper, backtest |
+| IPC | File-based `/tmp/sibyl-dx/` |
+
+### Monitoring & Observability
+
+```
+              MONITORING MODULES
+     ═══════════════════════════════════════════
+
+     FlashCrashDetector ···· CUSUM + VPIN + spread
+     SignalCorrelation ····· rolling pred-vs-outcome
+     AdverseSelection ······ DuckDB multi-horizon
+     AlphaDecayAnalyzer ···· signal decay tracking
+     FeaturePSI / SHAP ···· distribution shift
+     DataQualityMonitor ···· completeness + freshness
+     ImplShortfall ········· benchmark slippage
+     TCA ·················· 4-way cost decomposition
+     AnomalyExplainer ····· template + LLM narratives
+     PnLAttributor ········ factor-level attribution
+     ExecutionQuality ······ edge capture ratio signal
+```
+
+### Configuration
+
+TOML configs drive paper and live trading. See `configs/README.md` for schema details.
+
+```
+configs/
+  paper_crypto_v11.toml    # Production crypto (31 features)
+  paper_nfl.toml           # NFL directional
+  paper_mlb.toml           # MLB win/spread/total
+  paper_multi.toml         # Multi-domain portfolio
+  paper_weather_v1.toml    # Weather bias-corrected
+  live_crypto.toml         # Live trading
+```
+
+### Deployment
+
+14 systemd service + timer units manage ingestion, monitoring, paper trading, and live trading.
+
+```
+deploy/systemd/
+  Ingestion ···· bulk · news · odds · MLB timers
+  Monitoring ··· health check timer (30 min)
+  Paper ········ crypto v7/v9/v11 · MLB services
+  Live ········· trader service + Debian variant
+  Training ····· scheduled retrain timer
+```
+
+See `deploy/README.md` for unit descriptions and bootstrap scripts.
+
+### Stats
+
+| Metric | Value |
+|--------|-------|
+| Python source | 339 files, ~98K LOC |
+| R scripts | 26 files |
+| OCaml source | 67 files, ~11K LOC |
+| Unit tests | 7570 Python + 846 OCaml |
+| Integration tests | 83 |
+| Domains | 6 (NFL, Crypto, Economics, MLB, NHL, Weather) |
+| Research items | 172 (144 implemented, 27 proposed) |
+| Trained models | NFL v3, Crypto v11 (production) |
+| Systemd units | 14 |
+
 See [CLAUDE.md](CLAUDE.md) for the complete module map, key classes, and implementation details.
 
 ## Install
 
 ```bash
+# Python
 uv pip install -e ".[dev]"
+
+# OCaml derivatives engine (optional)
+cd ocaml && eval $(opam env) && dune build
 ```
 
 ## Quick Start
@@ -416,6 +571,9 @@ sibyl compare --asset BTC --min-diff 3
 sibyl train crypto --data-dir data/crypto --val-season 2025
 sibyl backtest crypto --start-year 2022 --end-year 2025
 sibyl model list
+
+# OCaml derivatives engine
+cd ocaml && dune exec sibyl_dx -- paper --strategy vol_arb --surface-model heston
 ```
 
 ## CLI Reference
@@ -451,6 +609,9 @@ sibyl train crypto --tune --mlflow --experiment my-exp
 sibyl train crypto --regime-moe --regime-conformal
 sibyl train crypto --boruta --denoise --pbo --target-perm
 sibyl train crypto --frac-diff --sample-uniqueness
+sibyl train crypto --kan --pretrain --itransformer
+sibyl train crypto --patch-tst --mamba
+sibyl train crypto --rfe-stability
 sibyl train mlb --seasons 2022,2023,2024 --val-season 2025
 sibyl train nhl --seasons 2022,2023,2024 --val-season 2025
 sibyl backtest crypto --start-year 2022 --end-year 2025
@@ -462,6 +623,8 @@ sibyl backtest nfl --train-start 2022 --start-year 2024
 ```bash
 sibyl markets scan --domain nfl
 sibyl markets scan --domain crypto
+sibyl markets scan --domain mlb
+sibyl markets scan --domain nhl
 sibyl markets event --event KXSB-26
 ```
 
@@ -493,6 +656,8 @@ sibyl flow crypto-train --val-year 2025
 sibyl flow crypto-daily
 sibyl report --checkpoint data/paper_state.json
 sibyl soak --config configs/paper_crypto.toml --duration-hours 24
+sibyl execution-report --config configs/paper_crypto_v11.toml
+sibyl pnl-dashboard --state-file data/paper_state.json
 ```
 
 ### Logs & Observability
@@ -515,6 +680,14 @@ sibyl monitor history --state-file data/paper_state.json
 sibyl prices --contract KXBTC-26FEB21 --polls 5
 ```
 
+### OCaml Derivatives Engine
+
+```bash
+cd ocaml && dune exec sibyl_dx -- price --spot 100 --strike 105 --tte 0.25
+cd ocaml && dune exec sibyl_dx -- paper --strategy vol_arb --surface-model svi
+cd ocaml && dune exec sibyl_dx -- backtest --data data/options.csv
+```
+
 ### System
 
 ```bash
@@ -526,8 +699,11 @@ sibyl version
 ## Development
 
 ```bash
-uv run pytest tests/ -q                         # Unit tests
-uv run pytest tests/ -o "addopts=" -q            # Unit + integration
+uv run pytest tests/ -q                         # Unit tests (7570)
+uv run pytest tests/ -o "addopts=" -q            # Unit + integration (7570 + 83)
 uv run ruff check src/ tests/                    # Lint
 uv run mypy src/sibyl/ --ignore-missing-imports  # Type check
+cd ocaml && eval $(opam env) && dune test        # OCaml tests (846)
 ```
+
+See [CLAUDE.md](CLAUDE.md) for the complete module map and [docs/KEY_CLASSES.md](docs/KEY_CLASSES.md) for the full class catalog.
