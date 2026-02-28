@@ -248,6 +248,7 @@ let backtest_command =
              in
              let surface_model = match va_config.surface_model with
                | "sabr" -> Sibyl_trading.Vol_arb.SABR
+               | "heston" -> Sibyl_trading.Vol_arb.Heston
                | _ -> Sibyl_trading.Vol_arb.SVI
              in
              let va_strat_config : Sibyl_trading.Vol_arb.config =
@@ -421,6 +422,7 @@ let build_trading_context
       in
       let surface_model = match va_config.surface_model with
         | "sabr" -> Sibyl_trading.Vol_arb.SABR
+        | "heston" -> Sibyl_trading.Vol_arb.Heston
         | _ -> Sibyl_trading.Vol_arb.SVI
       in
       let va_strat_config : Sibyl_trading.Vol_arb.config =

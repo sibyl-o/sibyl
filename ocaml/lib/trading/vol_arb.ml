@@ -14,7 +14,7 @@ open! Core
 open Sibyl_contract.Instrument
 
 (** Which volatility surface model to use. *)
-type surface_model = SVI | SABR
+type surface_model = SVI | SABR | Heston
 
 (** Strategy configuration. *)
 type config =
@@ -37,6 +37,7 @@ type vol_position =
 type state =
   { surface : Sibyl_pricing.Vol_surface.params option
   ; sabr_surface : Sibyl_pricing.Sabr.params option
+  ; heston_surface : Sibyl_pricing.Heston.params option
   ; positions : vol_position list
   ; ticks_since_fit : int
   ; spot_price : float
@@ -47,6 +48,7 @@ type state =
 let create (config : config) ~(spot_price : float) : state =
   { surface = None
   ; sabr_surface = None
+  ; heston_surface = None
   ; positions = []
   ; ticks_since_fit = 0
   ; spot_price
@@ -117,6 +119,22 @@ let score_option_sabr
     if Float.(fair_iv <= 1e-12) then None
     else Some ((market_iv -. fair_iv) /. fair_iv)
 
+let score_option_heston
+  (params : Sibyl_pricing.Heston.params)
+  ~(spot : float)
+  ~(strike : float)
+  ~(tte : float)
+  ~(rate : float)
+  ~(market_iv : float)
+  : float option
+  =
+  let fwd = spot *. Float.exp (rate *. tte) in
+  match Sibyl_pricing.Heston.implied_vol params ~f:fwd ~k:strike ~tte ~rate with
+  | None -> None
+  | Some fair_iv ->
+    if Float.(fair_iv <= 1e-12) then None
+    else Some ((market_iv -. fair_iv) /. fair_iv)
+
 (** Unified score_option that dispatches on surface model. *)
 let score_option (state : state) ~spot ~strike ~tte ~market_iv : float option =
   match state.config.surface_model with
@@ -126,6 +144,9 @@ let score_option (state : state) ~spot ~strike ~tte ~market_iv : float option =
   | SABR ->
     Option.bind state.sabr_surface ~f:(fun p ->
       score_option_sabr p ~spot ~strike ~tte ~rate:state.config.rate ~market_iv)
+  | Heston ->
+    Option.bind state.heston_surface ~f:(fun p ->
+      score_option_heston p ~spot ~strike ~tte ~rate:state.config.rate ~market_iv)
 
 (** Compute Black-Scholes delta for an option. *)
 let option_delta
@@ -158,6 +179,7 @@ let generate_signals
   let has_surface = match state.config.surface_model with
     | SVI -> Option.is_some state.surface
     | SABR -> Option.is_some state.sabr_surface
+    | Heston -> Option.is_some state.heston_surface
   in
   if not has_surface then []
   else
@@ -308,7 +330,7 @@ let on_tick (state : state) (orderbooks : orderbook list) : Strategy_intf.signal
   in
   let ticks_since_fit = state.ticks_since_fit + 1 in
   (* Refit surface if enough ticks have elapsed *)
-  let surface, sabr_surface =
+  let surface, sabr_surface, heston_surface =
     if ticks_since_fit >= state.config.refit_ticks
     then
       let points =
@@ -320,19 +342,25 @@ let on_tick (state : state) (orderbooks : orderbook list) : Strategy_intf.signal
           | Some p -> Some p
           | None -> state.surface
         in
-        svi, state.sabr_surface
+        svi, state.sabr_surface, state.heston_surface
       | SABR ->
         let sabr = match Sibyl_pricing.Sabr.calibrate points ~spot:spot_price ~rate:state.config.rate with
           | Some p -> Some p
           | None -> state.sabr_surface
         in
-        state.surface, sabr
-    else state.surface, state.sabr_surface
+        state.surface, sabr, state.heston_surface
+      | Heston ->
+        let heston = match Sibyl_pricing.Heston.calibrate points ~spot:spot_price ~rate:state.config.rate with
+          | Some p -> Some p
+          | None -> state.heston_surface
+        in
+        state.surface, state.sabr_surface, heston
+    else state.surface, state.sabr_surface, state.heston_surface
   in
   let ticks_since_fit =
     if ticks_since_fit >= state.config.refit_ticks then 0 else ticks_since_fit
   in
-  let state = { state with surface; sabr_surface; ticks_since_fit; spot_price } in
+  let state = { state with surface; sabr_surface; heston_surface; ticks_since_fit; spot_price } in
   let signals = generate_signals state orderbooks in
   (signals, state)
 
@@ -364,6 +392,7 @@ let compute_vol_arb_summary (state : state) (orderbooks : orderbook list)
   let has_surface = match state.config.surface_model with
     | SVI -> Option.is_some state.surface
     | SABR -> Option.is_some state.sabr_surface
+    | Heston -> Option.is_some state.heston_surface
   in
   if not has_surface then None
   else

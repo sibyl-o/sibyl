@@ -913,7 +913,7 @@
   "stoch-vol-calibration": {
     "title": "Stochastic Volatility Model Calibration (Heston/SABR/rBergomi)",
     "category": "feature_engineering",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 5,
     "effort": "high",
     "ev_impact": "significant",
@@ -970,9 +970,10 @@
     "notes_file": "research/papers/stoch-vol-calibration.md",
     "proposed_at": "2026-02-27T00:00:00+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
-    "benchmark": null
+    "implemented_at": "2026-02-28",
+    "implemented_in_session": "DX18",
+    "benchmark": null,
+    "session": "DX18 (Heston stochastic volatility model in OCaml derivatives engine)"
   },
   "vol-surface-dynamics": {
     "title": "Volatility Surface Dynamics (SSVI/eSSVI)",
