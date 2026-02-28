@@ -117,6 +117,7 @@ class CryptoModelTrainer:
         use_mamba: bool = False,
         use_kan: bool = False,
         use_neural_stacker: bool = False,
+        use_pretrain: bool = False,
     ) -> dict[str, Any]:
         """Train a model on historical crypto data.
 
@@ -1149,10 +1150,9 @@ class CryptoModelTrainer:
                 dirichlet_stacker = retrained_stacker
 
         # Phase 6b (optional): Train NeuralStacker as alternative to Dirichlet
-        neural_stacker_obj = None
         if use_neural_stacker and dirichlet_stacker is not None:
             with log_timing(logger, "neural_stacker_train"):
-                neural_stacker_obj = self._train_neural_stacker(
+                self._train_neural_stacker(
                     dirichlet_stacker=dirichlet_stacker,
                     val_cal_calibrate_df=val_cal_calibrate_df,
                     y_val_cal=y_val_cal,

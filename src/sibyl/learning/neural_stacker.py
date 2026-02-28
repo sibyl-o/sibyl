@@ -162,7 +162,6 @@ class NeuralStacker:
         # Reinitialize weights
         self._build_layers()
 
-        rng = np.random.default_rng(42)
         best_loss = float("inf")
         best_layers = [(w.copy(), b.copy()) for w, b in self._layers]
         epochs_no_improve = 0
