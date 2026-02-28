@@ -19,7 +19,7 @@ import json
 import logging
 import os
 import tempfile
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from sibyl.ipc.message import (
@@ -32,7 +32,6 @@ from sibyl.ipc.message import (
     VolArbIPC,
     VolRegimeIPC,
     halt_state_from_json,
-    heartbeat_from_json,
     position_ledger_from_json,
     regime_ipc_from_json,
     to_json,
@@ -47,7 +46,7 @@ DEFAULT_BASE_DIR = "/tmp/sibyl-dx"
 
 def _now_iso() -> str:
     """ISO 8601 UTC timestamp matching OCaml's Time_float.to_string_iso8601_basic."""
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
 def _parse_iso(ts: str) -> datetime:
@@ -55,7 +54,7 @@ def _parse_iso(ts: str) -> datetime:
     # Handle OCaml's basic format (no separators) and standard format
     for fmt in ("%Y-%m-%dT%H:%M:%S.%fZ", "%Y%m%dT%H%M%S.%fZ", "%Y-%m-%dT%H:%M:%SZ"):
         try:
-            return datetime.strptime(fmt, fmt).replace(tzinfo=timezone.utc)
+            return datetime.strptime(fmt, fmt).replace(tzinfo=UTC)
         except ValueError:
             pass
     # Fallback: fromisoformat handles most ISO 8601 variants
@@ -180,7 +179,7 @@ class DXBridge:
             return False
         try:
             seen = _parse_iso(dx_ts)
-            age = (datetime.now(timezone.utc) - seen).total_seconds()
+            age = (datetime.now(UTC) - seen).total_seconds()
             return age < max_age_s
         except (ValueError, TypeError):
             return False

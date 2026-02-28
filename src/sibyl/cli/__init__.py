@@ -2203,7 +2203,10 @@ def markets(
                     )
                     raise typer.Exit(1)
             else:
-                console.print(f"[red]Unknown domain: {domain}. Valid: nfl, crypto, weather, mlb, nhl[/]")
+                console.print(
+                    f"[red]Unknown domain: {domain}."
+                    " Valid: nfl, crypto, weather, mlb, nhl[/]",
+                )
                 raise typer.Exit(1)
         finally:
             await client.close()
