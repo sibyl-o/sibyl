@@ -1,6 +1,6 @@
 # Model Registry
 
-Local model registry for Sibyl's prediction models. 14 trained models across 2 domains, backed by a JSON catalog (`registry.json`) with full metrics, features, and lineage tracking.
+Local model registry for Sibyl's prediction models. 17 trained models across 3 domains (crypto, NFL, weather), backed by a JSON catalog (`registry.json`) with full metrics, features, and lineage tracking.
 
 ## Status at a Glance
 
@@ -9,7 +9,7 @@ Local model registry for Sibyl's prediction models. 14 trained models across 2 d
   7 Experimental  █████████████░░░░░░░░░░░░░░░░░░░░░░░░░░  50%
   5 Deprecated    █████████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  36%
   ─────────────────────────────────────────────────────────
-  14 Total Models  2 domains (crypto, NFL), 3 status levels
+  17 Total Models  3 domains (crypto, NFL, weather), 3 status levels
 ```
 
 ## Production Models

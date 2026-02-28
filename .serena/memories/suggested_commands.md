@@ -57,6 +57,8 @@ uv run sibyl validate --signal <json>
 uv run sibyl config --show
 uv run sibyl markets scan --demo          # Scan Kalshi for NFL markets
 uv run sibyl markets event KXSB-26 --demo # Inspect single event
+uv run sibyl markets scan --domain mlb    # Scan Kalshi for MLB markets
+uv run sibyl markets scan --domain nhl    # Scan Kalshi for NHL markets
 uv run sibyl fetch-data --assets BTC,ETH  # Fetch OHLCV + derivatives + IV + macro + F&G
 uv run sibyl train crypto                 # Train crypto model (v6: 36 features after pruning)
 uv run sibyl train crypto --tune          # Train with hyperparameter grid search

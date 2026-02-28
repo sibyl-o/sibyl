@@ -15,6 +15,9 @@
 - `LongshotFaderConfig` — threshold_cents, skip_zone, category_multipliers, half-Kelly config
 - `BlackLittermanAllocator` — cross-domain capital allocation: 6×6 domain covariance, equilibrium from PerModelTracker or equal-weighted, views from signal edges, weights constrained [0.05, 0.60]
 - `PortfolioConfig` — BL allocator config: risk_aversion=2.5, tau=0.05, min_weight=0.05, max_weight=0.60, equilibrium_method="equal"
+- `HRPAllocator` — Hierarchical Risk Parity (Lopez de Prado 2016): correlation distance → hierarchical clustering → quasi-diag covariance → recursive inverse-variance bisection → clip weights [0.05, 0.60]
+- `HRPConfig` — HRP allocator config: domains, min_weight=0.05, max_weight=0.60, linkage_method="single", min_history_days=30
+- `HRPResult` — frozen dataclass: weights dict, dendrogram_order, cluster_variances
 - `MeanReversionStrategy` — Bollinger-band Z-score mean-reversion: per-contract deque ring buffer (lookback=50), Z-score entry/exit (|z|>2.0 entry, |z|<0.5 exit), velocity deceleration filter, time decay, cold-start protection (min_observations=20)
 - `MeanReversionConfig` — lookback_periods, z_entry_threshold, z_exit_threshold, min_observations, use_velocity_filter, use_time_decay
 - `IntraMarketMicroArbStrategy` — detects YES+NO < $1 mispricing within single contracts, emits paired buy signals
@@ -73,6 +76,8 @@
 - `Glicko2Rating` — dataclass: mu (rating), phi (deviation), sigma (volatility), elo/rd properties
 - `SeasonSimulator` — Monte Carlo season simulation (playoffs, win totals, SB probabilities)
 - `NFLMarketScanner` — discovers live NFL markets on Kalshi across 7 series tickers
+- `MLBMarketScanner` — discovers live MLB markets on Kalshi (KXMLB series), classifies game vs futures
+- `NHLMarketScanner` — discovers live NHL markets on Kalshi (KXNHLGAME + KXNHL series), classifies game vs futures
 - `NFLBacktester` — walk-forward train/predict/evaluate with Kelly ROI and calibration
 - `CryptoPriceService` — rolling OHLCV cache for crypto spot data (parquet-backed)
 

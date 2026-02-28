@@ -107,3 +107,4 @@ API: `api-web.nhle.com` (no authentication required). Ingestion: delete-season-t
 | `features/market.py` | Lines, movement, implied probs |
 | `data/fetcher.py` | `NHLFetcher` -- NHL Stats API client (32 teams mapped) |
 | `data/ingestion.py` | Ingestion pipeline (delete-season-then-insert) |
+| `market_scanner.py` | `NHLMarketScanner` -- discovers KXNHLGAME/KXNHL contracts on Kalshi |

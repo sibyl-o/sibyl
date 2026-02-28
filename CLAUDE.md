@@ -36,7 +36,7 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | Module | Purpose |
 |--------|---------|
 | `src/sibyl/markets/` | MarketClient ABC, Order, Position, OrderBook, paper client |
-| `src/sibyl/trading/` | Strategies (directional, market maker, hybrid, arb, stat arb, cross-exchange arb, longshot fader, microarb, mean reversion), SignalEnsemble, Thompson/Contextual strategy selectors, BlackLitterman allocator, Marchenko-Pastur covariance denoising, PPOStrategyTuner (RL parameter tuning), AvellanedaStoikov (optimal market making), RegimeExecutionTactics (regime-conditional min_edge/Kelly), VolatilityTracker (EWMA vol Kelly scaling) |
+| `src/sibyl/trading/` | Strategies (directional, market maker, hybrid, arb, stat arb, cross-exchange arb, longshot fader, microarb, mean reversion), SignalEnsemble, Thompson/Contextual strategy selectors, BlackLitterman allocator, HRPAllocator (Hierarchical Risk Parity, Lopez de Prado 2016), Marchenko-Pastur covariance denoising, PPOStrategyTuner (RL parameter tuning), AvellanedaStoikov (optimal market making), RegimeExecutionTactics (regime-conditional min_edge/Kelly), VolatilityTracker (EWMA vol Kelly scaling) |
 | `src/sibyl/risk/` | 6-layer risk hierarchy: KillSwitch → PositionLimits → (VPIN) → LiquidityGate → FeatureHealth → CVaRGate → DriftGate, ExpiryGammaScaler, DrawdownPredictor |
 | `src/sibyl/execution/` | TradeExecutor (CostModel/DynamicCostModel/PropagatorCostModel, maker positioning, stale sweep), LiveTrader, StreamingTrader (WS+REST dual-mode), DualExchangeExecutor, SmartOrderRouter (price-comparison cross-exchange routing), ArbOrchestrator, PropagatorModel, KyleLambda, AlmgrenChrissScheduler, LatencyTracker, AdaptiveAggression, AlgoExecution (TWAP/VWAP), PINModel (Easley-O'Hara), PriceDiscovery (Hasbrouck), SpreadDecomposition (Huang-Stoll), TradeClassifier (Lee-Ready), FillProbabilityModel (logistic fill prediction), QueuePositionModel (book depth queue estimation), reconciliation, price feed, microprice |
 | `src/sibyl/monitoring/` | PnL tracker, trade logger, alert manager, calibration audit, performance report, LogQueryEngine (DuckDB), PaperMonitorEngine, ConfigAdjuster, FeaturePSIMonitor, SHAPMonitor, AdverseSelectionAnalyzer (DuckDB multi-horizon), AlphaDecayAnalyzer, CUSUMDetector, ImplementationShortfallTracker, DataQualityMonitor, PnLAttributor, TransactionCostAnalyzer, TCA (4-way cost decomposition), AnomalyExplainer (template+LLM anomaly explanations), FlashCrashDetector (composite CUSUM+VPIN+spread), SignalCorrelationMonitor (rolling pred-vs-outcome correlation alerting) |
@@ -45,8 +45,8 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | `src/sibyl/domains/crypto/` | Crypto plugin, BS+ML models, 129-feature extractor (+4 liquidity, +5 CUSUM, +5 network health, +5 exchange flow, +6 seasonality, +5 realized measures, +2 FOMC, +2 news sentiment, +7 LLM signals), ChronosLite/TFT/PatchTST/Mamba/iTransformer/KAN/BayesianExpert ensemble members (up to 11 DirichletStacker experts, all with trainers), trainer, backtest, cross-exchange matching, Polymarket scanner/parser, options-implied calculator, SVI vol surface, contract lifecycle, settlement risk model, variance ratio test, LOB features, EmbeddingSimilarity (TF-IDF+transformer contract matching), LLM signals (ClaudeNewsAnalyzer, NarrativeRegimeDetector, LLMSignalCache) |
 | `src/sibyl/domains/crypto/data/` | OHLCV, derivatives/IV/macro/fear-greed/on-chain/DeFi/sentiment/CoinMetrics/CryptoQuant/news-sentiment fetchers, dollar/volume/tick-imbalance bar aggregators, parquet store, price service |
 | `src/sibyl/domains/economics/` | Economics plugin, rule-based model, 17-feature extractor, FRED data, BayesianExpert (regime-switching Stan model) |
-| `src/sibyl/domains/mlb/` | MLB plugin, XGBoost (win/spread/total), 6 sub-extractors (~80 features), 6 DB tables, API/Statcast |
-| `src/sibyl/domains/nhl/` | NHL plugin, XGBoost (win/puck_line/total), 7 sub-extractors (~80+ features), 5 DB tables, NHL API |
+| `src/sibyl/domains/mlb/` | MLB plugin, XGBoost (win/spread/total), 6 sub-extractors (~80 features), 6 DB tables, API/Statcast, market scanner |
+| `src/sibyl/domains/nhl/` | NHL plugin, XGBoost (win/puck_line/total), 7 sub-extractors (~80+ features), 5 DB tables, NHL API, market scanner |
 | `src/sibyl/domains/weather/` | Weather plugin, bias-corrected GFS model (normal CDF), Open-Meteo + NWS fetchers, per-city bias correction, BayesianExpert (conjugate normal-normal updating) |
 | `src/sibyl/domains/shared/` | FOMC/CPI calendar, FOMCMinutesAnalyzer (keyword hawkish/dovish scoring), Glicko-2 ratings, Becker loader, CPCVSplitter, target permutation test, TailGAN (WGAN-GP stress scenarios) |
 | `src/sibyl/models/` | Local model registry (JSON-backed catalog, lifecycle, CLI) |
@@ -154,12 +154,12 @@ Dev: pytest, ruff, mypy
 
 ## Stats
 
-- 340 source files (317 Python + 19 R + 3 SQL + 1 Stan) + 26 deploy files, ~90K LOC src, ~104K LOC tests
-- 6969 unit tests + 78 integration tests (all passing)
+- 347 source files (324 Python + 19 R + 3 SQL + 1 Stan) + 28 deploy files, ~92K LOC src, ~106K LOC tests
+- 7119 unit tests + 78 integration tests (all passing)
 - 6 domains: NFL, Crypto, Economics, MLB, NHL, Weather
-- Trained models: NFL v3 (418 features, 61.8% acc, 0.661 AUC), Crypto v11 (31 features from 129, 87.45% acc, 0.963 AUC, PBO 0.838, +ChronosLite +NeuralRegime +HMM passthrough +liquidity features) — production; Crypto v6-v10 experimental/deprecated, Crypto v12 (32 features from 129, 76.21% acc, 0.879 AUC, PBO 0.810, all 6 DL expert artifacts: TFT+ChronosLite+NeuralRegime+iTransformer+PatchTST+Mamba) — experimental
+- Trained models: NFL v3 (418 features, 61.8% acc, 0.661 AUC), Crypto v11 (31 features from 129, 87.45% acc, 0.963 AUC, PBO 0.838, +ChronosLite +NeuralRegime +HMM passthrough +liquidity features) — production; Crypto v6-v10 experimental/deprecated, Crypto v12 (32 features from 129, 76.21% acc, 0.879 AUC, PBO 0.810, all 6 DL expert artifacts) — experimental, Crypto v13 (60 features from 129, 76.4% acc, 0.883 AUC) — experimental, Weather v1 (bias-corrected GFS)
 - Production infra: 14 systemd units, deploy hook, 3 bootstraps
-- Research registry: 170 items across 16 categories (118 implemented, 51 proposed, 1 superseded)
+- Research registry: 170 items across 16 categories (123 implemented, 46 proposed, 1 superseded)
 
 > Full session-by-session changelog: `docs/SESSION_LOG.md`
 

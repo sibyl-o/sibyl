@@ -105,3 +105,4 @@ Ingestion pattern: delete-season-then-insert (idempotent).
 | `data/fetcher.py` | `MLBFetcher` -- MLB Stats API client (30 teams mapped) |
 | `data/ingestion.py` | Ingestion pipeline (delete-season-then-insert) |
 | `data/statcast.py` | pybaseball Statcast wrapper |
+| `market_scanner.py` | `MLBMarketScanner` -- discovers KXMLB contracts on Kalshi |

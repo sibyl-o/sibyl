@@ -2,20 +2,20 @@
 
 > Extracted from CLAUDE.md. Full implementation history by session.
 
-## Summary Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D9 + E1-E5 + F1-F4 + G1-G10 + H1-H8 + I1-I4 + J1-J2 + K1 + L1-L3 + M1 + N1-N2 + Phase 8 DL + Pre-v11 Bugfixes + O1-O2 + P1 + v11 Retrain + Q1 + DX11 + R1 + DX12 + S2 + Integration Testing + DX14 + DX13/15 + Live Hardening + Logging P2 + R Audit)
+## Summary Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D9 + E1-E5 + F1-F4 + G1-G10 + H1-H8 + I1-I4 + J1-J2 + K1 + L1-L3 + M1 + N1-N2 + Phase 8 DL + Pre-v11 Bugfixes + O1-O2 + P1 + v11 Retrain + Q1 + DX11 + R1 + DX12 + S2 + Integration Testing + DX14 + DX13/15 + Live Hardening + Logging P2 + R Audit + Q2 + T1)
 
-- 340 source files (317 Python + 19 R + 3 SQL + 1 Stan) + 26 deploy files, ~90K LOC src, ~104K LOC tests
-- 6969 unit tests + 78 integration tests (all passing, 78 deselected)
+- 347 source files (324 Python + 19 R + 3 SQL + 1 Stan) + 28 deploy files, ~92K LOC src, ~106K LOC tests
+- 7119 unit tests + 78 integration tests (all passing, 78 deselected)
 - Integration tests excluded by default (`addopts`), opt-in via `uv run pytest -m integration`
 - ruff src/ tests/: 0 errors
 - 6 domains: NFL (19 DB tables + 1 view, XGBoost + 5-seed ensemble), Crypto (BS baseline + XGBoost + diverse ensemble (XGB+LGB+CB) + beta calibration + DirichletStacker + MetaLabeler + options-implied 3rd expert, parquet store, EWMA correlation tracker), Economics (rule-based, FRED), MLB (6 DB tables, XGBoost win/spread/total + beta calibration, ~80 features), NHL (5 DB tables, XGBoost win/puck_line/total + beta calibration, ~80+ features, 7 sub-extractors), Weather (bias-corrected GFS, normal CDF, Open-Meteo + NWS APIs)
-- Trained models: NFL v3 (418 features, 61.8% win acc, 0.661 AUC), Crypto v11 (31 features from 129, 87.45% acc, 0.963 AUC, PBO 0.838) — production; Crypto v6-v10 experimental/deprecated, Crypto v12 (32 features from 129, 76.21% acc, 0.879 AUC, PBO 0.810, all 6 DL expert artifacts) — experimental
+- Trained models: NFL v3 (418 features, 61.8% win acc, 0.661 AUC), Crypto v11 (31 features from 129, 87.45% acc, 0.963 AUC, PBO 0.838) — production; Crypto v6-v10 experimental/deprecated, Crypto v12 (32/129, 0.879 AUC) — experimental, Crypto v13 (60/129, 0.883 AUC, 7-expert stacker) — experimental, Weather v1 (bias-corrected GFS)
 - Production infra: 14 systemd units, deploy hook, 3 bootstrap scripts (full + crypto-only + Debian), PG tuning
 - Strategy layer: domain-agnostic via DomainRegistry routing + domain context injection
 - Observability: signal metadata (JSONL), settlement-outcome pairing, calibration analysis (ECE), per-asset/daily P&L
 - Online learning wired: SettlementBus → PerModelTracker + refit triggers + CalibrationDriftDetector → DriftGate in RiskManager; PCA drift in FeatureHealthChecker; Venn-ABERS prediction intervals in all 4 XGBoost domain models; DirichletStacker for crypto ML+BS combination
 - Integrations: MLflow experiment tracking, DuckDB query engine, Prefect workflow orchestration (all optional)
-- Research registry: 144 ML enhancement items tracked (118 implemented, 25 proposed, 1 superseded) across 16 categories, `sibyl research` CLI
+- Research registry: 170 ML enhancement items tracked (123 implemented, 46 proposed, 1 superseded) across 16 categories, `sibyl research` CLI
 
 ## Per-Session Changelog
 
@@ -293,3 +293,20 @@ Comprehensive audit of 19 R scripts + Python artifact boundary:
 - **Schema validation**: `BayesianExpert.load()` now validates required keys, types, intercept presence; warns on Rhat > 1.05 or ESS ratio < 0.1.
 - **R dependency management**: `renv.lock` pinning 12 packages (including cmdstanr from stan-r-packages r-universe), `.Rprofile` (conditional renv activation), `.gitignore` entries for renv library/staging.
 - +10 validation tests for `BayesianExpert.load()`. Stats: 6969 unit tests + 78 integration.
+
+### Q2: DirichletStacker DL Expert Fix + v13
+- Fixed Phase 6 stacker retrain gap: stacker fitted with ml+bs BEFORE DL training, silently ignoring DL predictions.
+- Added stacker retrain step after DL experts complete.
+- Crypto v13 trained (60/129 features, 0.883 AUC, 7-expert stacker: ml+bs+tft+itransformer+patch_tst+mamba+chronos_lite).
+- +21 tests. Stats: 7044 unit tests.
+
+### T1: Multi-Domain Infrastructure
+MLB/NHL market scanners, HRP allocator, 5-bucket price-edge refinement:
+- **MLB Market Scanner** (`domains/mlb/market_scanner.py`): `MLBMarketScanner` discovers KXMLB contracts on Kalshi. `MLBScanResult`/`MLBScanSummary` dataclasses, `_classify_group()` (game vs futures), async scan/scan_event.
+- **NHL Market Scanner** (`domains/nhl/market_scanner.py`): `NHLMarketScanner` discovers KXNHLGAME/KXNHL contracts. Same pattern, 2 series tickers.
+- **HRP Allocator** (`trading/hrp_allocator.py`): `HRPAllocator` — Hierarchical Risk Parity (Lopez de Prado 2016). Correlation distance → hierarchical clustering → quasi-diag covariance → recursive inverse-variance bisection → clip [0.05, 0.60]. Second portfolio allocator alongside BlackLitterman.
+- **5-Bucket Price Edge** (`trading/directional.py`): Replace 2-threshold FLB system with 5-bucket lookup per Burgi et al. 2025 (Fed Reserve): 0-10¢ (3.0x), 10-25¢ (1.6x), 25-75¢ (1.0x), 75-90¢ (0.6x), 90-100¢ (1.2x). Legacy 2-threshold fallback when `price_bucket_edges` empty.
+- **CLI Wiring**: `sibyl markets scan --domain mlb/nhl` with Rich table display, JSON output support. Updated valid domains error message.
+- **Dependencies**: Added `scipy>=1.11` to `[nfl]` extras in pyproject.toml.
+- New files: 3 source + 3 test. Modified: 6 existing files.
+- +56 tests (19 MLB scanner + 19 NHL scanner + 12 HRP + 6 price bucket). Stats: 7119 unit tests + 78 integration.

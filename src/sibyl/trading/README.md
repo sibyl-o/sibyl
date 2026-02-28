@@ -189,6 +189,7 @@ Cost is deducted from edge before sizing: `effective_edge = edge - cost_model.pe
 | `thompson_selector.py` | `ThompsonStrategySelector`: Beta posterior bandit for strategy switching |
 | `contextual_selector.py` | `ContextualStrategySelector`: LinUCB bandit with 7-dim market context |
 | `portfolio_allocator.py` | `BlackLittermanAllocator`: cross-domain capital allocation (6x6 covariance) |
+| `hrp_allocator.py` | `HRPAllocator`: Hierarchical Risk Parity (Lopez de Prado 2016), correlation-distance clustering |
 | `wasserstein_kelly.py` | `wasserstein_kelly()`, `estimate_radius()`: DRO Kelly sizing |
 | `mean_reversion.py` | `MeanReversionStrategy`: Bollinger Z-score, velocity filter, time decay, cold-start |
 | `microarb.py` | `IntraMarketMicroArbStrategy`: YES+NO < $1 mispricing detection |

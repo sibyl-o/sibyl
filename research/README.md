@@ -1365,7 +1365,7 @@ Large language model integration for sentiment analysis, event extraction, and a
 
 ## Registry Status
 
-Of 170 total items: 118 implemented (69%), 51 proposed (30%), 1 superseded (stacking-ensemble, replaced by CatBoostMetaStacker + RegimeMOEStacker + DirichletStacker).
+Of 170 total items: 123 implemented (72%), 46 proposed (27%), 1 superseded (stacking-ensemble, replaced by CatBoostMetaStacker + RegimeMOEStacker + DirichletStacker).
 
 Per-section counts verified against `research/categories/*.json` as of Q1 session sync, 2026-02-27.
 
