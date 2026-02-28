@@ -22,6 +22,9 @@ class TestCanHandle:
     def test_snowfall(self, parser: WeatherContractParser) -> None:
         assert parser.can_handle("KXSNOW-26JAN15-CHI-S6")
 
+    def test_precipitation(self, parser: WeatherContractParser) -> None:
+        assert parser.can_handle("KXRAIN-26JAN15-NYC-R0.5")
+
     def test_non_weather(self, parser: WeatherContractParser) -> None:
         assert not parser.can_handle("KXNFL-26-AFC-KC")
         assert not parser.can_handle("KXBTC-26JAN15-B60000")
@@ -85,6 +88,26 @@ class TestParseSnowfall:
         meta = parser.parse("KXSNOW-26FEB01-BOS-S2.5")
         assert meta is not None
         assert meta.extra["threshold"] == 2.5
+
+
+class TestParsePrecipitation:
+    def test_basic(self, parser: WeatherContractParser) -> None:
+        meta = parser.parse("KXRAIN-26JAN15-NYC-R1")
+        assert meta is not None
+        assert meta.domain == "weather"
+        assert meta.contract_type == "precipitation"
+        assert meta.extra["city"] == "NYC"
+        assert meta.extra["threshold"] == 1.0
+
+    def test_fractional(self, parser: WeatherContractParser) -> None:
+        meta = parser.parse("KXRAIN-26FEB01-CHI-R0.25")
+        assert meta is not None
+        assert meta.extra["threshold"] == 0.25
+
+    def test_game_key(self, parser: WeatherContractParser) -> None:
+        meta = parser.parse("KXRAIN-26MAR10-DEN-R0.5")
+        assert meta is not None
+        assert meta.extra["game_key"] == "2026-03-10-DEN-precipitation-R0.5"
 
 
 class TestParseInvalid:

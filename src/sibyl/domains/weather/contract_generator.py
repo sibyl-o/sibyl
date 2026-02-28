@@ -1,14 +1,14 @@
 """
-Generate paper trading contract IDs for weather temperature contracts.
+Generate paper trading contract IDs for weather contracts.
 
-In paper mode, generates Kalshi-format KXHIGH/KXLOW contract IDs for
-upcoming dates across all tracked cities.
+In paper mode, generates Kalshi-format KXHIGH/KXLOW/KXSNOW/KXRAIN contract
+IDs for upcoming dates across all tracked cities.
 
 Usage:
     from sibyl.domains.weather.contract_generator import generate_paper_contracts
 
     contracts = generate_paper_contracts(horizon_days=7)
-    # ['KXHIGH-26JAN15-CHI-T35', 'KXLOW-26JAN15-CHI-T20', ...]
+    # ['KXHIGH-26JAN15-CHI-T35', 'KXLOW-26JAN15-CHI-T20', 'KXSNOW-...', ...]
 """
 
 from __future__ import annotations
@@ -36,6 +36,12 @@ _WINTER_LOW_THRESHOLDS = [10, 15, 20, 25, 30, 35]
 _SUMMER_HIGH_THRESHOLDS = [70, 75, 80, 85, 90, 95, 100]
 _SUMMER_LOW_THRESHOLDS = [50, 55, 60, 65, 70, 75]
 
+# Snowfall thresholds (inches) — winter only, cities with cold forecasts
+_SNOW_THRESHOLDS = [0.5, 1, 2, 4, 6, 8]
+
+# Precipitation thresholds (inches) — all seasons
+_RAIN_THRESHOLDS = [0.1, 0.25, 0.5, 1.0]
+
 
 def _is_summer(month: int) -> bool:
     return 4 <= month <= 9
@@ -49,8 +55,20 @@ def _format_date(dt: datetime) -> str:
 
 
 def _make_contract_id(prefix: str, date_str: str, city: str, threshold: int) -> str:
-    """Build a contract ID string."""
+    """Build a temperature contract ID string."""
     return f"{prefix}-{date_str}-{city}-T{threshold}"
+
+
+def _make_snow_contract_id(date_str: str, city: str, threshold: float) -> str:
+    """Build a snowfall contract ID string."""
+    t = f"{threshold:g}"  # Drop trailing zeros
+    return f"KXSNOW-{date_str}-{city}-S{t}"
+
+
+def _make_rain_contract_id(date_str: str, city: str, threshold: float) -> str:
+    """Build a precipitation contract ID string."""
+    t = f"{threshold:g}"
+    return f"KXRAIN-{date_str}-{city}-R{t}"
 
 
 def generate_paper_contracts(
@@ -68,7 +86,7 @@ def generate_paper_contracts(
         cities: Cities to include. None = all active cities.
 
     Returns:
-        List of contract ID strings (KXHIGH-*, KXLOW-*).
+        List of contract ID strings (KXHIGH-*, KXLOW-*, KXSNOW-*, KXRAIN-*).
     """
     if as_of is None:
         as_of = datetime.now(UTC)
@@ -109,5 +127,18 @@ def generate_paper_contracts(
                 contracts.append(_make_contract_id("KXHIGH", date_str, city, t))
             for t in low_thresholds:
                 contracts.append(_make_contract_id("KXLOW", date_str, city, t))
+
+            # Snowfall: winter only, forecast high < 40°F (or fallback winter)
+            forecast_high = (
+                fc.forecast_high_f if fc is not None and fc.forecast_high_f is not None
+                else None
+            )
+            if not summer and (forecast_high is None or forecast_high < 40.0):
+                for t in _SNOW_THRESHOLDS:
+                    contracts.append(_make_snow_contract_id(date_str, city, t))
+
+            # Precipitation: all seasons
+            for t in _RAIN_THRESHOLDS:
+                contracts.append(_make_rain_contract_id(date_str, city, t))
 
     return contracts

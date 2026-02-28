@@ -122,9 +122,10 @@ class TestGeneratePaperContracts:
         assert "SFO" not in _ACTIVE_CITIES
 
     def test_contract_count_no_forecast(self, winter_date):
-        """Verify expected count: 14 cities x (7 high + 6 low) = 182 per day."""
+        """Winter: 14 cities × (7 high + 6 low + 6 snow + 4 rain) = 322 per day."""
         contracts = generate_paper_contracts(as_of=winter_date, horizon_days=1)
-        assert len(contracts) == 14 * (7 + 6)
+        # Winter, no forecast → forecast_high is None, so snow included
+        assert len(contracts) == 14 * (7 + 6 + 6 + 4)
 
     def test_date_format(self, winter_date):
         """Contract dates should match YYMMMDD format."""
@@ -178,7 +179,6 @@ class TestGeneratePaperContracts:
         fc = ForecastData(
             city="DEN", target_date="2026-01-15",
             forecast_high_f=45.0, forecast_low_f=None,
-            forecast_date="2026-01-14",
         )
         mock_service = MagicMock()
         mock_service.get_forecast.return_value = fc
@@ -193,14 +193,76 @@ class TestGeneratePaperContracts:
         high_thresholds = set()
         low_thresholds = set()
         for cid in contracts:
-            if "-DEN-" in cid:
+            if "-DEN-" in cid and cid.startswith("KXHIGH"):
                 t = int(cid.split("-T")[1])
-                if cid.startswith("KXHIGH"):
-                    high_thresholds.add(t)
-                elif cid.startswith("KXLOW"):
-                    low_thresholds.add(t)
+                high_thresholds.add(t)
+            elif "-DEN-" in cid and cid.startswith("KXLOW"):
+                t = int(cid.split("-T")[1])
+                low_thresholds.add(t)
 
         # High: forecast-relative (45 +/- 5)
         assert high_thresholds == {40, 45, 50}
         # Low: winter fallback
         assert low_thresholds == {10, 15, 20, 25, 30, 35}
+
+    def test_snow_contracts_winter(self, winter_date):
+        """Winter generates snowfall contracts."""
+        contracts = generate_paper_contracts(
+            as_of=winter_date, horizon_days=1, cities=["CHI"],
+        )
+        snow = [c for c in contracts if c.startswith("KXSNOW")]
+        assert len(snow) == 6  # 6 thresholds
+        assert any("S0.5" in c for c in snow)
+        assert any("S8" in c for c in snow)
+
+    def test_no_snow_summer(self, summer_date):
+        """Summer does NOT generate snowfall contracts."""
+        contracts = generate_paper_contracts(
+            as_of=summer_date, horizon_days=1, cities=["CHI"],
+        )
+        snow = [c for c in contracts if c.startswith("KXSNOW")]
+        assert len(snow) == 0
+
+    def test_rain_contracts_all_seasons(self, winter_date, summer_date):
+        """Rain contracts generated in both winter and summer."""
+        winter_contracts = generate_paper_contracts(
+            as_of=winter_date, horizon_days=1, cities=["CHI"],
+        )
+        summer_contracts = generate_paper_contracts(
+            as_of=summer_date, horizon_days=1, cities=["CHI"],
+        )
+        winter_rain = [c for c in winter_contracts if c.startswith("KXRAIN")]
+        summer_rain = [c for c in summer_contracts if c.startswith("KXRAIN")]
+        assert len(winter_rain) == 4  # 4 thresholds
+        assert len(summer_rain) == 4
+
+    def test_snow_rain_parseable(self, parser, winter_date):
+        """All snow/rain contracts should round-trip through parser."""
+        contracts = generate_paper_contracts(
+            as_of=winter_date, horizon_days=1, cities=["CHI"],
+        )
+        for cid in contracts:
+            if cid.startswith("KXSNOW") or cid.startswith("KXRAIN"):
+                assert parser.can_handle(cid), f"Parser can't handle: {cid}"
+                meta = parser.parse(cid)
+                assert meta is not None, f"Parser returned None for: {cid}"
+
+    def test_warm_forecast_no_snow(self, winter_date):
+        """When forecast_high >= 40°F, skip snowfall contracts."""
+        from sibyl.domains.weather.data.openmeteo_fetcher import ForecastData
+
+        fc = ForecastData(
+            city="MIA", target_date="2026-01-15",
+            forecast_high_f=75.0, forecast_low_f=60.0,
+        )
+        mock_service = MagicMock()
+        mock_service.get_forecast.return_value = fc
+
+        contracts = generate_paper_contracts(
+            forecast_service=mock_service,
+            as_of=winter_date,
+            horizon_days=1,
+            cities=["MIA"],
+        )
+        snow = [c for c in contracts if c.startswith("KXSNOW")]
+        assert len(snow) == 0

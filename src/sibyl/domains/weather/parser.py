@@ -2,9 +2,10 @@
 
 Parses Kalshi weather contract IDs into structured metadata:
 
-Daily High: KXHIGH-{YY}{MON}{DD}-{CITY}-T{TEMP}
-Daily Low:  KXLOW-{YY}{MON}{DD}-{CITY}-T{TEMP}
-Snowfall:   KXSNOW-{YY}{MON}{DD}-{CITY}-S{INCHES}
+Daily High:    KXHIGH-{YY}{MON}{DD}-{CITY}-T{TEMP}
+Daily Low:     KXLOW-{YY}{MON}{DD}-{CITY}-T{TEMP}
+Snowfall:      KXSNOW-{YY}{MON}{DD}-{CITY}-S{INCHES}
+Precipitation: KXRAIN-{YY}{MON}{DD}-{CITY}-R{INCHES}
 
 Usage:
     from sibyl.domains.weather.parser import WeatherContractParser
@@ -33,6 +34,7 @@ _MONTH_MAP: dict[str, int] = {
 _HIGH_PREFIX = "KXHIGH"
 _LOW_PREFIX = "KXLOW"
 _SNOW_PREFIX = "KXSNOW"
+_RAIN_PREFIX = "KXRAIN"
 
 # Patterns
 # KXHIGH-26JAN15-CHI-T35
@@ -53,6 +55,12 @@ _SNOW_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
+# KXRAIN-26JAN15-CHI-R1
+_RAIN_PATTERN = re.compile(
+    r"KXRAIN-(\d{2})([A-Z]{3})(\d{2})-([A-Z]{2,5})-R([\d.]+)$",
+    re.IGNORECASE,
+)
+
 
 class WeatherContractParser(ContractParser):
     """Parses Kalshi weather contract IDs into structured metadata.
@@ -68,6 +76,7 @@ class WeatherContractParser(ContractParser):
             uid.startswith(_HIGH_PREFIX)
             or uid.startswith(_LOW_PREFIX)
             or uid.startswith(_SNOW_PREFIX)
+            or uid.startswith(_RAIN_PREFIX)
         )
 
     def parse(self, contract_id: str) -> ContractMetadata | None:
@@ -83,6 +92,10 @@ class WeatherContractParser(ContractParser):
         m = _SNOW_PATTERN.match(contract_id)
         if m:
             return self._parse_snow(m, contract_id)
+
+        m = _RAIN_PATTERN.match(contract_id)
+        if m:
+            return self._parse_rain(m, contract_id)
 
         return None
 
@@ -134,5 +147,27 @@ class WeatherContractParser(ContractParser):
                 "threshold": threshold,
                 "year": year,
                 "game_key": f"{target_date}-{city}-snowfall-S{threshold}",
+            },
+        )
+
+    def _parse_rain(
+        self, m: re.Match[str], raw_id: str,
+    ) -> ContractMetadata:
+        year, target_date = self._parse_date(
+            m.group(1), m.group(2), m.group(3),
+        )
+        city = m.group(4).upper()
+        threshold = float(m.group(5))
+
+        return ContractMetadata(
+            domain="weather",
+            contract_type="precipitation",
+            raw_id=raw_id,
+            extra={
+                "city": city,
+                "target_date": target_date,
+                "threshold": threshold,
+                "year": year,
+                "game_key": f"{target_date}-{city}-precipitation-R{threshold}",
             },
         )

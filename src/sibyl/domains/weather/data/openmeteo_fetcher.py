@@ -52,13 +52,38 @@ CITY_COORDS: dict[str, tuple[float, float]] = {
 
 @dataclass
 class ForecastData:
-    """Forecast result for a city and date."""
+    """Forecast result for a city and date.
+
+    Core fields (always populated for valid forecasts):
+        forecast_high_f, forecast_low_f, forecast_date
+
+    Extended fields (populated when available from Open-Meteo):
+        wind, precipitation, apparent temp, sunshine, radiation
+    """
 
     city: str
     target_date: str
-    forecast_high_f: float | None  # GFS predicted daily high (Fahrenheit)
-    forecast_low_f: float | None   # GFS predicted daily low (Fahrenheit)
-    forecast_date: str             # Date the forecast was issued
+    forecast_high_f: float | None = None    # GFS predicted daily high (Fahrenheit)
+    forecast_low_f: float | None = None     # GFS predicted daily low (Fahrenheit)
+    forecast_date: str = ""                 # Date the forecast was issued
+
+    # Wind
+    wind_speed_max_mph: float | None = None
+    wind_gusts_max_mph: float | None = None
+    wind_direction_dominant_deg: float | None = None
+
+    # Precipitation
+    precip_probability_max: float | None = None  # 0-100%
+    precip_sum_in: float | None = None           # inches
+    snowfall_sum_in: float | None = None         # inches
+
+    # Comfort / apparent temperature
+    apparent_temp_max_f: float | None = None
+    apparent_temp_min_f: float | None = None
+
+    # Sunshine / radiation
+    sunshine_duration_s: float | None = None
+    shortwave_radiation_sum_mj: float | None = None
 
 
 class OpenMeteoFetcher:
@@ -106,20 +131,28 @@ class OpenMeteoFetcher:
         coords = CITY_COORDS.get(city.upper())
         if coords is None:
             logger.warning("Unknown city code: %s", city)
-            return ForecastData(
-                city=city, target_date=target_date,
-                forecast_high_f=None, forecast_low_f=None,
-                forecast_date="",
-            )
+            return ForecastData(city=city, target_date=target_date)
 
         lat, lon = coords
+
+        daily_vars = ",".join([
+            "temperature_2m_max", "temperature_2m_min",
+            "wind_speed_10m_max", "wind_gusts_10m_max",
+            "wind_direction_10m_dominant",
+            "precipitation_probability_max",
+            "precipitation_sum", "snowfall_sum",
+            "apparent_temperature_max", "apparent_temperature_min",
+            "sunshine_duration", "shortwave_radiation_sum",
+        ])
 
         try:
             resp = await self._client.get(GFS_BASE, params={
                 "latitude": lat,
                 "longitude": lon,
-                "daily": "temperature_2m_max,temperature_2m_min",
+                "daily": daily_vars,
                 "temperature_unit": "fahrenheit",
+                "wind_speed_unit": "mph",
+                "precipitation_unit": "inch",
                 "start_date": target_date,
                 "end_date": target_date,
                 "timezone": "America/New_York",
@@ -128,22 +161,30 @@ class OpenMeteoFetcher:
             data = resp.json()
         except (httpx.HTTPStatusError, httpx.ConnectError, httpx.TimeoutException) as exc:
             logger.warning("Open-Meteo fetch failed for %s/%s: %s", city, target_date, exc)
-            return ForecastData(
-                city=city, target_date=target_date,
-                forecast_high_f=None, forecast_low_f=None,
-                forecast_date="",
-            )
+            return ForecastData(city=city, target_date=target_date)
 
         daily = data.get("daily", {})
-        highs = daily.get("temperature_2m_max", [])
-        lows = daily.get("temperature_2m_min", [])
+
+        def _first(key: str) -> float | None:
+            vals = daily.get(key, [])
+            return vals[0] if vals else None
 
         result = ForecastData(
             city=city,
             target_date=target_date,
-            forecast_high_f=highs[0] if highs else None,
-            forecast_low_f=lows[0] if lows else None,
+            forecast_high_f=_first("temperature_2m_max"),
+            forecast_low_f=_first("temperature_2m_min"),
             forecast_date=datetime.now().strftime("%Y-%m-%d"),
+            wind_speed_max_mph=_first("wind_speed_10m_max"),
+            wind_gusts_max_mph=_first("wind_gusts_10m_max"),
+            wind_direction_dominant_deg=_first("wind_direction_10m_dominant"),
+            precip_probability_max=_first("precipitation_probability_max"),
+            precip_sum_in=_first("precipitation_sum"),
+            snowfall_sum_in=_first("snowfall_sum"),
+            apparent_temp_max_f=_first("apparent_temperature_max"),
+            apparent_temp_min_f=_first("apparent_temperature_min"),
+            sunshine_duration_s=_first("sunshine_duration"),
+            shortwave_radiation_sum_mj=_first("shortwave_radiation_sum"),
         )
 
         self._save_cache(result)
@@ -161,11 +202,7 @@ class OpenMeteoFetcher:
         """
         coords = CITY_COORDS.get(city.upper())
         if coords is None:
-            return ForecastData(
-                city=city, target_date=target_date,
-                forecast_high_f=None, forecast_low_f=None,
-                forecast_date="",
-            )
+            return ForecastData(city=city, target_date=target_date)
 
         lat, lon = coords
 
@@ -183,11 +220,7 @@ class OpenMeteoFetcher:
             data = resp.json()
         except (httpx.HTTPStatusError, httpx.ConnectError, httpx.TimeoutException) as exc:
             logger.warning("Open-Meteo historical fetch failed: %s", exc)
-            return ForecastData(
-                city=city, target_date=target_date,
-                forecast_high_f=None, forecast_low_f=None,
-                forecast_date="",
-            )
+            return ForecastData(city=city, target_date=target_date)
 
         daily = data.get("daily", {})
         highs = daily.get("temperature_2m_max", [])
@@ -224,10 +257,6 @@ class OpenMeteoFetcher:
         path = self._cache_key(data.city, data.target_date)
         if path is None:
             return
-        path.write_text(json.dumps({
-            "city": data.city,
-            "target_date": data.target_date,
-            "forecast_high_f": data.forecast_high_f,
-            "forecast_low_f": data.forecast_low_f,
-            "forecast_date": data.forecast_date,
-        }))
+        from dataclasses import asdict
+
+        path.write_text(json.dumps(asdict(data)))

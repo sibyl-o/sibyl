@@ -14,6 +14,7 @@ from sibyl.domains.weather.data.nws_fetcher import (
 )
 from sibyl.domains.weather.data.openmeteo_fetcher import (
     CITY_COORDS,
+    ForecastData,
     OpenMeteoFetcher,
 )
 
@@ -63,6 +64,76 @@ class TestOpenMeteoFetcher:
             result = await fetcher.fetch_forecast("CHI", "2026-01-15")
             assert result.forecast_high_f == 35.0
             assert result.forecast_low_f == 20.0
+            await fetcher.close()
+
+
+# -------------------------------------------------------------------
+# TestForecastData
+# -------------------------------------------------------------------
+
+
+class TestForecastData:
+    def test_defaults_are_none(self) -> None:
+        """New fields default to None for backward compat."""
+        fd = ForecastData(city="CHI", target_date="2026-01-15")
+        assert fd.wind_speed_max_mph is None
+        assert fd.precip_sum_in is None
+        assert fd.snowfall_sum_in is None
+        assert fd.precip_probability_max is None
+        assert fd.apparent_temp_max_f is None
+
+    def test_all_fields_settable(self) -> None:
+        fd = ForecastData(
+            city="CHI", target_date="2026-01-15",
+            forecast_high_f=35.0, forecast_low_f=20.0,
+            wind_speed_max_mph=25.0, wind_gusts_max_mph=40.0,
+            wind_direction_dominant_deg=270.0,
+            precip_probability_max=80.0,
+            precip_sum_in=0.5, snowfall_sum_in=3.0,
+            apparent_temp_max_f=30.0, apparent_temp_min_f=15.0,
+            sunshine_duration_s=18000.0,
+            shortwave_radiation_sum_mj=8.5,
+        )
+        assert fd.wind_speed_max_mph == 25.0
+        assert fd.snowfall_sum_in == 3.0
+        assert fd.sunshine_duration_s == 18000.0
+
+    def test_old_cache_backward_compat(self) -> None:
+        """Old cache entries (only city/date/high/low/forecast_date) still load."""
+        old_cache = {
+            "city": "CHI",
+            "target_date": "2026-01-15",
+            "forecast_high_f": 35.0,
+            "forecast_low_f": 20.0,
+            "forecast_date": "2026-01-14",
+        }
+        fd = ForecastData(**old_cache)
+        assert fd.forecast_high_f == 35.0
+        assert fd.wind_speed_max_mph is None  # Missing → None default
+
+    @pytest.mark.asyncio
+    async def test_cache_roundtrip_extended(self) -> None:
+        """Extended fields survive JSON cache serialization."""
+        from dataclasses import asdict
+
+        with tempfile.TemporaryDirectory() as td:
+            fetcher = OpenMeteoFetcher(cache_dir=td)
+
+            full_data = ForecastData(
+                city="NYC", target_date="2026-02-01",
+                forecast_high_f=40.0, forecast_low_f=28.0,
+                forecast_date="2026-01-31",
+                wind_speed_max_mph=15.0,
+                precip_sum_in=0.3,
+                snowfall_sum_in=1.5,
+            )
+            cache_path = Path(td) / "NYC_2026-02-01.json"
+            cache_path.write_text(json.dumps(asdict(full_data)))
+
+            result = await fetcher.fetch_forecast("NYC", "2026-02-01")
+            assert result.wind_speed_max_mph == 15.0
+            assert result.precip_sum_in == 0.3
+            assert result.snowfall_sum_in == 1.5
             await fetcher.close()
 
 

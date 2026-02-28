@@ -21,8 +21,8 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# Kalshi weather series tickers (temperature only — snowfall deferred)
-WEATHER_SERIES = ["KXHIGH", "KXLOW"]
+# Kalshi weather series tickers
+WEATHER_SERIES = ["KXHIGH", "KXLOW", "KXSNOW", "KXRAIN"]
 
 
 @dataclass

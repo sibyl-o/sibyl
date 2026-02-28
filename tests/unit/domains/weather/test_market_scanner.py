@@ -149,3 +149,38 @@ class TestWeatherMarketScanner:
         assert result.contract_type == "daily_high"
         assert result.yes_bid == 40
         assert result.yes_ask == 45
+
+    def test_weather_series_includes_snow_rain(self):
+        """WEATHER_SERIES should include all 4 contract types."""
+        assert "KXHIGH" in WEATHER_SERIES
+        assert "KXLOW" in WEATHER_SERIES
+        assert "KXSNOW" in WEATHER_SERIES
+        assert "KXRAIN" in WEATHER_SERIES
+
+    @pytest.mark.asyncio
+    async def test_scan_finds_snow_contracts(self, scanner, mock_client):
+        mock_client.get_events = AsyncMock(return_value=[
+            {"event_ticker": "KXSNOW-26JAN15"},
+        ])
+        mock_client.get_markets = AsyncMock(return_value=[
+            _make_market("KXSNOW-26JAN15-CHI-S6"),
+        ])
+
+        summary = await scanner.scan(series=["KXSNOW"])
+        assert summary.markets_found == 1
+        assert summary.markets[0].contract_type == "snowfall"
+        assert summary.markets[0].threshold == 6.0
+
+    @pytest.mark.asyncio
+    async def test_scan_finds_rain_contracts(self, scanner, mock_client):
+        mock_client.get_events = AsyncMock(return_value=[
+            {"event_ticker": "KXRAIN-26JAN15"},
+        ])
+        mock_client.get_markets = AsyncMock(return_value=[
+            _make_market("KXRAIN-26JAN15-NYC-R0.5"),
+        ])
+
+        summary = await scanner.scan(series=["KXRAIN"])
+        assert summary.markets_found == 1
+        assert summary.markets[0].contract_type == "precipitation"
+        assert summary.markets[0].threshold == 0.5

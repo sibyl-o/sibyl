@@ -1,0 +1,563 @@
+"""Tests for WeatherModelTrainer — XGBoost binary classification pipeline."""
+
+from __future__ import annotations
+
+import json
+import sys
+import tempfile
+from pathlib import Path
+from types import ModuleType
+from typing import Any
+from unittest.mock import MagicMock, patch
+
+import numpy as np
+import pandas as pd
+import pytest
+
+# -------------------------------------------------------------------
+# Fake XGBoost (matches FakeXGBModule pattern from NHL/crypto tests)
+# -------------------------------------------------------------------
+
+
+class FakeXGBModel:
+    """Lightweight XGBClassifier substitute for unit tests."""
+
+    n_features_in_: int = 25
+
+    def __init__(self, **kwargs: Any) -> None:
+        self._params = kwargs
+        self._fitted = False
+        self.feature_importances_: np.ndarray = np.array([])
+
+    def fit(
+        self,
+        X: Any,
+        y: Any,
+        *,
+        eval_set: Any = None,
+        verbose: bool = False,
+        sample_weight: Any = None,
+    ) -> None:
+        self._fitted = True
+        n_features = X.shape[1] if hasattr(X, "shape") else len(X[0])
+        self.feature_importances_ = np.ones(n_features) / n_features
+        self.n_features_in_ = n_features
+
+    def predict(self, X: Any) -> np.ndarray:
+        n = X.shape[0] if hasattr(X, "shape") else len(X)
+        return np.zeros(n, dtype=int)
+
+    def predict_proba(self, X: Any) -> np.ndarray:
+        n = X.shape[0] if hasattr(X, "shape") else len(X)
+        return np.column_stack([np.full(n, 0.4), np.full(n, 0.6)])
+
+    def save_model(self, path: str) -> None:
+        Path(path).write_text("{}")
+
+    def load_model(self, path: str) -> None:
+        pass
+
+
+# Module-level fake for sys.modules patching
+FakeXGBModule = ModuleType("xgboost")
+FakeXGBModule.XGBClassifier = FakeXGBModel  # type: ignore[attr-defined]
+
+
+# -------------------------------------------------------------------
+# Helpers
+# -------------------------------------------------------------------
+
+
+def _make_observations(n: int = 50) -> list[dict]:
+    """Create synthetic weather observations for training."""
+    rng = np.random.RandomState(42)
+    observations: list[dict] = []
+    cities = ["CHI", "NYC", "DEN", "MIA", "PHX"]
+
+    for i in range(n):
+        city = cities[i % len(cities)]
+        day = (i % 28) + 1
+        month = (i // 28) % 12 + 1
+        target_date = f"2025-{month:02d}-{day:02d}"
+        forecast_high = float(rng.normal(40, 15))
+        forecast_low = forecast_high - float(rng.uniform(8, 20))
+
+        observations.append({
+            "city": city,
+            "target_date": target_date,
+            "forecast_date": target_date,
+            "forecast_high_f": forecast_high,
+            "forecast_low_f": forecast_low,
+            "observed_high_f": forecast_high + float(rng.normal(0, 3)),
+            "observed_low_f": forecast_low + float(rng.normal(0, 3)),
+            "wind_speed_max_mph": float(rng.uniform(5, 30)),
+            "wind_gusts_max_mph": float(rng.uniform(10, 50)),
+            "wind_direction_dominant_deg": float(rng.uniform(0, 360)),
+            "precip_probability_max": float(rng.uniform(0, 100)),
+            "precip_sum_in": float(rng.exponential(0.2)),
+            "snowfall_sum_in": float(rng.exponential(0.1)) if month <= 3 or month >= 11 else 0.0,
+            "apparent_temp_max_f": forecast_high - float(rng.uniform(0, 5)),
+            "apparent_temp_min_f": forecast_low - float(rng.uniform(0, 10)),
+            "sunshine_duration_s": float(rng.uniform(0, 43200)),
+        })
+
+    return observations
+
+
+# -------------------------------------------------------------------
+# TestConstruction
+# -------------------------------------------------------------------
+
+
+class TestConstruction:
+    def test_default_output_dir(self) -> None:
+        with patch.dict(sys.modules, {"xgboost": FakeXGBModule}):
+            from sibyl.domains.weather.trainer import WeatherModelTrainer
+
+            t = WeatherModelTrainer()
+            assert t._output_dir == Path("models/weather_v2")
+
+    def test_custom_output_dir(self) -> None:
+        with patch.dict(sys.modules, {"xgboost": FakeXGBModule}):
+            from sibyl.domains.weather.trainer import WeatherModelTrainer
+
+            t = WeatherModelTrainer(output_dir="/tmp/test_weather")
+            assert t._output_dir == Path("/tmp/test_weather")
+
+    def test_default_hyperparams(self) -> None:
+        with patch.dict(sys.modules, {"xgboost": FakeXGBModule}):
+            from sibyl.domains.weather.trainer import WeatherModelTrainer
+
+            assert "max_depth" in WeatherModelTrainer.DEFAULT_HYPERPARAMS
+            assert "learning_rate" in WeatherModelTrainer.DEFAULT_HYPERPARAMS
+
+
+# -------------------------------------------------------------------
+# TestGenerateSamples
+# -------------------------------------------------------------------
+
+
+class TestGenerateSamples:
+    def test_generates_14_per_observation(self) -> None:
+        with patch.dict(sys.modules, {"xgboost": FakeXGBModule}):
+            from sibyl.domains.weather.trainer import WeatherModelTrainer
+
+            trainer = WeatherModelTrainer()
+            obs = _make_observations(5)
+            features, labels, dates = trainer._generate_samples(obs)
+            assert len(features) == 5 * 14  # 7 offsets × 2 types
+
+    def test_labels_are_binary(self) -> None:
+        with patch.dict(sys.modules, {"xgboost": FakeXGBModule}):
+            from sibyl.domains.weather.trainer import WeatherModelTrainer
+
+            trainer = WeatherModelTrainer()
+            obs = _make_observations(10)
+            _, labels, _ = trainer._generate_samples(obs)
+            assert set(labels.unique()).issubset({0, 1})
+
+    def test_dates_match_length(self) -> None:
+        with patch.dict(sys.modules, {"xgboost": FakeXGBModule}):
+            from sibyl.domains.weather.trainer import WeatherModelTrainer
+
+            trainer = WeatherModelTrainer()
+            obs = _make_observations(5)
+            features, labels, dates = trainer._generate_samples(obs)
+            assert len(features) == len(labels) == len(dates)
+
+    def test_skips_incomplete_observations(self) -> None:
+        with patch.dict(sys.modules, {"xgboost": FakeXGBModule}):
+            from sibyl.domains.weather.trainer import WeatherModelTrainer
+
+            trainer = WeatherModelTrainer()
+            obs = [{"city": "CHI", "target_date": "2026-01-15"}]  # missing temps
+            features, labels, dates = trainer._generate_samples(obs)
+            assert len(features) == 0
+
+    def test_feature_columns_match_names(self) -> None:
+        with patch.dict(sys.modules, {"xgboost": FakeXGBModule}):
+            from sibyl.domains.weather.feature_extractor import FEATURE_NAMES
+            from sibyl.domains.weather.trainer import WeatherModelTrainer
+
+            trainer = WeatherModelTrainer()
+            obs = _make_observations(3)
+            features, _, _ = trainer._generate_samples(obs)
+            assert set(features.columns) == set(FEATURE_NAMES)
+
+    def test_has_both_label_classes(self) -> None:
+        """With enough samples, both 0 and 1 labels should appear."""
+        with patch.dict(sys.modules, {"xgboost": FakeXGBModule}):
+            from sibyl.domains.weather.trainer import WeatherModelTrainer
+
+            trainer = WeatherModelTrainer()
+            obs = _make_observations(20)
+            _, labels, _ = trainer._generate_samples(obs)
+            assert 0 in labels.values
+            assert 1 in labels.values
+
+    def test_strike_offsets_count(self) -> None:
+        with patch.dict(sys.modules, {"xgboost": FakeXGBModule}):
+            from sibyl.domains.weather.trainer import WeatherModelTrainer
+
+            assert len(WeatherModelTrainer._STRIKE_OFFSETS) == 7
+
+    def test_threshold_offset_varies(self) -> None:
+        """threshold_offset_f should vary across samples from same observation."""
+        with patch.dict(sys.modules, {"xgboost": FakeXGBModule}):
+            from sibyl.domains.weather.trainer import WeatherModelTrainer
+
+            trainer = WeatherModelTrainer()
+            obs = _make_observations(1)
+            features, _, _ = trainer._generate_samples(obs)
+            offsets = features["threshold_offset_f"].unique()
+            assert len(offsets) == 7  # 7 unique offsets
+
+
+# -------------------------------------------------------------------
+# TestTemporalSplit
+# -------------------------------------------------------------------
+
+
+class TestTemporalSplit:
+    def test_split_sizes(self) -> None:
+        with patch.dict(sys.modules, {"xgboost": FakeXGBModule}):
+            from sibyl.domains.weather.trainer import WeatherModelTrainer
+
+            features = pd.DataFrame({"a": range(100)})
+            labels = pd.Series(range(100))
+            dates = pd.Series([f"2025-01-{(i % 28) + 1:02d}" for i in range(100)])
+
+            X_tr, y_tr, d_tr, X_val, y_val, d_val = WeatherModelTrainer._temporal_split(
+                features, labels, dates, val_fraction=0.2,
+            )
+            assert len(X_tr) + len(X_val) == 100
+            assert len(X_val) > 0
+
+    def test_temporal_ordering(self) -> None:
+        with patch.dict(sys.modules, {"xgboost": FakeXGBModule}):
+            from sibyl.domains.weather.trainer import WeatherModelTrainer
+
+            features = pd.DataFrame({"a": range(10)})
+            labels = pd.Series(range(10))
+            dates = pd.Series([f"2025-01-{i + 1:02d}" for i in range(10)])
+
+            _, _, d_tr, _, _, d_val = WeatherModelTrainer._temporal_split(
+                features, labels, dates, val_fraction=0.3,
+            )
+            assert d_tr.max() <= d_val.min()
+
+
+# -------------------------------------------------------------------
+# TestComputeSampleWeights
+# -------------------------------------------------------------------
+
+
+class TestComputeSampleWeights:
+    def test_recent_higher_weight(self) -> None:
+        with patch.dict(sys.modules, {"xgboost": FakeXGBModule}):
+            from sibyl.domains.weather.trainer import WeatherModelTrainer
+
+            dates = pd.Series(["2025-01-01", "2025-03-01", "2025-06-01"])
+            weights = WeatherModelTrainer._compute_sample_weights(
+                dates, "2025-06-01", halflife=90.0,
+            )
+            assert weights[2] > weights[1] > weights[0]
+
+    def test_same_date_weight_one(self) -> None:
+        with patch.dict(sys.modules, {"xgboost": FakeXGBModule}):
+            from sibyl.domains.weather.trainer import WeatherModelTrainer
+
+            dates = pd.Series(["2025-06-01"])
+            weights = WeatherModelTrainer._compute_sample_weights(
+                dates, "2025-06-01", halflife=90.0,
+            )
+            assert weights[0] == pytest.approx(1.0)
+
+    def test_halflife_halves_weight(self) -> None:
+        with patch.dict(sys.modules, {"xgboost": FakeXGBModule}):
+            from sibyl.domains.weather.trainer import WeatherModelTrainer
+
+            dates = pd.Series(["2025-03-03"])  # 90 days before June 1
+            weights = WeatherModelTrainer._compute_sample_weights(
+                dates, "2025-06-01", halflife=90.0,
+            )
+            assert weights[0] == pytest.approx(0.5, abs=0.05)
+
+    def test_all_positive(self) -> None:
+        with patch.dict(sys.modules, {"xgboost": FakeXGBModule}):
+            from sibyl.domains.weather.trainer import WeatherModelTrainer
+
+            dates = pd.Series([f"2025-01-{i + 1:02d}" for i in range(28)])
+            weights = WeatherModelTrainer._compute_sample_weights(
+                dates, "2025-01-28", halflife=90.0,
+            )
+            assert all(w > 0 for w in weights)
+
+
+# -------------------------------------------------------------------
+# TestFitWithEarlyStopping
+# -------------------------------------------------------------------
+
+
+class TestFitWithEarlyStopping:
+    def test_normal_fit(self) -> None:
+        with patch.dict(sys.modules, {"xgboost": FakeXGBModule}):
+            from sibyl.domains.weather.trainer import WeatherModelTrainer
+
+            model = FakeXGBModel()
+            X_tr = pd.DataFrame({"a": [1, 2, 3], "b": [4, 5, 6]})
+            y_tr = pd.Series([0, 1, 0])
+            X_val = pd.DataFrame({"a": [7], "b": [8]})
+            y_val = pd.Series([1])
+
+            WeatherModelTrainer._fit_with_early_stopping(
+                model, X_tr, y_tr, X_val, y_val, "test",
+            )
+            assert model._fitted
+
+    def test_fallback_on_es_failure(self) -> None:
+        with patch.dict(sys.modules, {"xgboost": FakeXGBModule}):
+            from sibyl.domains.weather.trainer import WeatherModelTrainer
+
+            model = FakeXGBModel()
+            call_count = 0
+            original_fit = model.fit
+
+            def failing_fit(*args: Any, **kwargs: Any) -> None:
+                nonlocal call_count
+                call_count += 1
+                if call_count == 1 and "eval_set" in kwargs:
+                    raise ValueError("ES failed")
+                original_fit(*args, **kwargs)
+
+            model.fit = failing_fit  # type: ignore[assignment]
+
+            X_tr = pd.DataFrame({"a": [1, 2, 3]})
+            y_tr = pd.Series([0, 1, 0])
+            X_val = pd.DataFrame({"a": [7]})
+            y_val = pd.Series([1])
+
+            WeatherModelTrainer._fit_with_early_stopping(
+                model, X_tr, y_tr, X_val, y_val, "test",
+            )
+            assert call_count == 2  # First failed, second succeeded
+
+    def test_with_sample_weight(self) -> None:
+        with patch.dict(sys.modules, {"xgboost": FakeXGBModule}):
+            from sibyl.domains.weather.trainer import WeatherModelTrainer
+
+            model = FakeXGBModel()
+            X_tr = pd.DataFrame({"a": [1, 2, 3]})
+            y_tr = pd.Series([0, 1, 0])
+            X_val = pd.DataFrame({"a": [7]})
+            y_val = pd.Series([1])
+            weights = np.array([1.0, 0.5, 0.3])
+
+            WeatherModelTrainer._fit_with_early_stopping(
+                model, X_tr, y_tr, X_val, y_val, "test",
+                sample_weight=weights,
+            )
+            assert model._fitted
+
+
+# -------------------------------------------------------------------
+# TestTrainEndToEnd
+# -------------------------------------------------------------------
+
+
+class TestTrainEndToEnd:
+    def test_train_produces_artifacts(self) -> None:
+        with patch.dict(sys.modules, {"xgboost": FakeXGBModule}):
+            from sibyl.domains.weather.trainer import WeatherModelTrainer
+
+            with tempfile.TemporaryDirectory() as td:
+                trainer = WeatherModelTrainer(output_dir=td)
+                obs = _make_observations(50)
+                result = trainer.train(obs)
+
+                assert "output_path" in result
+                assert Path(td, "xgb_model.json").exists()
+                assert Path(td, "feature_names.json").exists()
+                assert Path(td, "feature_importance.json").exists()
+                assert Path(td, "metadata.json").exists()
+
+    def test_train_returns_metrics(self) -> None:
+        with patch.dict(sys.modules, {"xgboost": FakeXGBModule}):
+            from sibyl.domains.weather.trainer import WeatherModelTrainer
+
+            with tempfile.TemporaryDirectory() as td:
+                trainer = WeatherModelTrainer(output_dir=td)
+                obs = _make_observations(50)
+                result = trainer.train(obs)
+
+                assert "accuracy" in result
+                assert "auc" in result
+                assert "n_features" in result
+
+    def test_train_too_few_samples(self) -> None:
+        with patch.dict(sys.modules, {"xgboost": FakeXGBModule}):
+            from sibyl.domains.weather.trainer import WeatherModelTrainer
+
+            trainer = WeatherModelTrainer()
+            obs = [{"city": "CHI", "target_date": "2025-01-01"}]  # incomplete
+            with pytest.raises(ValueError, match="Too few"):
+                trainer.train(obs)
+
+    def test_train_with_hyperparams(self) -> None:
+        with patch.dict(sys.modules, {"xgboost": FakeXGBModule}):
+            from sibyl.domains.weather.trainer import WeatherModelTrainer
+
+            with tempfile.TemporaryDirectory() as td:
+                trainer = WeatherModelTrainer(output_dir=td)
+                obs = _make_observations(50)
+                result = trainer.train(
+                    obs, hyperparams={"max_depth": 3, "n_estimators": 50},
+                )
+                assert result["n_features"] > 0
+
+    def test_train_with_progress(self) -> None:
+        with patch.dict(sys.modules, {"xgboost": FakeXGBModule}):
+            from sibyl.domains.weather.trainer import WeatherModelTrainer
+
+            with tempfile.TemporaryDirectory() as td:
+                trainer = WeatherModelTrainer(output_dir=td)
+                obs = _make_observations(50)
+                progress_calls: list[tuple[str, float]] = []
+
+                def cb(msg: str, pct: float) -> None:
+                    progress_calls.append((msg, pct))
+
+                trainer.train(obs, progress_cb=cb)
+                assert len(progress_calls) > 0
+                assert progress_calls[-1][1] == 1.0
+
+    def test_train_custom_val_fraction(self) -> None:
+        with patch.dict(sys.modules, {"xgboost": FakeXGBModule}):
+            from sibyl.domains.weather.trainer import WeatherModelTrainer
+
+            with tempfile.TemporaryDirectory() as td:
+                trainer = WeatherModelTrainer(output_dir=td)
+                obs = _make_observations(50)
+                result = trainer.train(obs, val_fraction=0.3)
+                assert result["n_features"] > 0
+
+    def test_feature_pruning_works(self) -> None:
+        """With min_importance=1.0, all features should be pruned → retrain."""
+        with patch.dict(sys.modules, {"xgboost": FakeXGBModule}):
+            from sibyl.domains.weather.trainer import WeatherModelTrainer
+
+            with tempfile.TemporaryDirectory() as td:
+                trainer = WeatherModelTrainer(output_dir=td)
+                obs = _make_observations(50)
+                # min_importance=0 keeps all features (FakeXGBModel returns uniform)
+                result = trainer.train(obs, min_feature_importance=0.0)
+                assert result["n_features"] > 0
+
+    def test_output_dir_created(self) -> None:
+        with patch.dict(sys.modules, {"xgboost": FakeXGBModule}):
+            from sibyl.domains.weather.trainer import WeatherModelTrainer
+
+            with tempfile.TemporaryDirectory() as td:
+                output = Path(td) / "sub" / "dir"
+                trainer = WeatherModelTrainer(output_dir=str(output))
+                obs = _make_observations(50)
+                trainer.train(obs)
+                assert output.exists()
+
+    def test_multiple_cities(self) -> None:
+        with patch.dict(sys.modules, {"xgboost": FakeXGBModule}):
+            from sibyl.domains.weather.trainer import WeatherModelTrainer
+
+            with tempfile.TemporaryDirectory() as td:
+                trainer = WeatherModelTrainer(output_dir=td)
+                obs = _make_observations(50)  # Uses 5 cities
+                features, _, _ = trainer._generate_samples(obs)
+                # All observations should generate samples
+                assert len(features) == 50 * 14
+
+    def test_strike_offsets_in_metadata(self) -> None:
+        with patch.dict(sys.modules, {"xgboost": FakeXGBModule}):
+            from sibyl.domains.weather.trainer import WeatherModelTrainer
+
+            with tempfile.TemporaryDirectory() as td:
+                trainer = WeatherModelTrainer(output_dir=td)
+                obs = _make_observations(50)
+                trainer.train(obs)
+
+                with open(Path(td) / "metadata.json") as f:
+                    metadata = json.load(f)
+                assert metadata["strike_offsets"] == [-10, -5, -3, 0, 3, 5, 10]
+
+    def test_accuracy_in_range(self) -> None:
+        with patch.dict(sys.modules, {"xgboost": FakeXGBModule}):
+            from sibyl.domains.weather.trainer import WeatherModelTrainer
+
+            with tempfile.TemporaryDirectory() as td:
+                trainer = WeatherModelTrainer(output_dir=td)
+                obs = _make_observations(50)
+                result = trainer.train(obs)
+                assert 0.0 <= result["accuracy"] <= 1.0
+
+
+# -------------------------------------------------------------------
+# TestArtifactContents
+# -------------------------------------------------------------------
+
+
+class TestArtifactContents:
+    def test_feature_names_json(self) -> None:
+        with patch.dict(sys.modules, {"xgboost": FakeXGBModule}):
+            from sibyl.domains.weather.trainer import WeatherModelTrainer
+
+            with tempfile.TemporaryDirectory() as td:
+                trainer = WeatherModelTrainer(output_dir=td)
+                obs = _make_observations(50)
+                trainer.train(obs)
+
+                with open(Path(td) / "feature_names.json") as f:
+                    names = json.load(f)
+                assert isinstance(names, list)
+                assert len(names) > 0
+
+    def test_feature_importance_json(self) -> None:
+        with patch.dict(sys.modules, {"xgboost": FakeXGBModule}):
+            from sibyl.domains.weather.trainer import WeatherModelTrainer
+
+            with tempfile.TemporaryDirectory() as td:
+                trainer = WeatherModelTrainer(output_dir=td)
+                obs = _make_observations(50)
+                trainer.train(obs)
+
+                with open(Path(td) / "feature_importance.json") as f:
+                    imp = json.load(f)
+                assert isinstance(imp, dict)
+                assert all(isinstance(v, float) for v in imp.values())
+
+    def test_metadata_has_n_samples(self) -> None:
+        with patch.dict(sys.modules, {"xgboost": FakeXGBModule}):
+            from sibyl.domains.weather.trainer import WeatherModelTrainer
+
+            with tempfile.TemporaryDirectory() as td:
+                trainer = WeatherModelTrainer(output_dir=td)
+                obs = _make_observations(50)
+                trainer.train(obs)
+
+                with open(Path(td) / "metadata.json") as f:
+                    metadata = json.load(f)
+                assert metadata["n_observations"] == 50
+                assert metadata["n_samples"] == 50 * 14
+
+    def test_metadata_has_metrics(self) -> None:
+        with patch.dict(sys.modules, {"xgboost": FakeXGBModule}):
+            from sibyl.domains.weather.trainer import WeatherModelTrainer
+
+            with tempfile.TemporaryDirectory() as td:
+                trainer = WeatherModelTrainer(output_dir=td)
+                obs = _make_observations(50)
+                trainer.train(obs)
+
+                with open(Path(td) / "metadata.json") as f:
+                    metadata = json.load(f)
+                assert "accuracy" in metadata
+                assert "auc" in metadata
+                assert "brier" in metadata

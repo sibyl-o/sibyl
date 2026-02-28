@@ -1,7 +1,7 @@
 """Weather domain plugin for Sibyl prediction market trading.
 
 Registers the weather domain (parser + model) with the DomainRegistry.
-Supports KXHIGH-*, KXLOW-*, KXSNOW-* contracts.
+Supports KXHIGH-*, KXLOW-*, KXSNOW-*, KXRAIN-* contracts.
 
 Usage:
     from sibyl.domains.weather.plugin import WeatherDomainPlugin
@@ -73,6 +73,12 @@ class WeatherDomainPlugin(DomainPlugin):
                     ctx["forecast_high_f"] = forecast.forecast_high_f
                     ctx["forecast_low_f"] = forecast.forecast_low_f
                     ctx["forecast_date"] = forecast.forecast_date
+                    # Precipitation / snowfall fields
+                    ctx["snowfall_sum_in"] = forecast.snowfall_sum_in
+                    ctx["precip_sum_in"] = forecast.precip_sum_in
+                    ctx["precip_probability_max"] = forecast.precip_probability_max
+                    # Wind
+                    ctx["wind_speed_max_mph"] = forecast.wind_speed_max_mph
                     return ctx
 
         # Fallback: static config values (tests, manual usage)
@@ -102,5 +108,17 @@ class WeatherDomainPlugin(DomainPlugin):
                 "min_count": 1,
                 "critical": False,
                 "source": "per-city bias correction",
+            },
+            "wind": {
+                "prefixes": ["wind_speed", "wind_gusts", "wind_direction"],
+                "min_count": 1,
+                "critical": False,
+                "source": "Open-Meteo GFS API",
+            },
+            "precipitation": {
+                "prefixes": ["precip_", "snowfall_", "rain_"],
+                "min_count": 1,
+                "critical": False,
+                "source": "Open-Meteo GFS API",
             },
         }

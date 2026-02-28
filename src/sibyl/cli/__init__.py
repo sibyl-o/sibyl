@@ -974,7 +974,7 @@ def db(
 
 @app.command()
 def train(
-    domain: str = typer.Argument("nfl", help="Domain to train (nfl, crypto, mlb, nhl)"),
+    domain: str = typer.Argument("nfl", help="Domain to train (nfl, crypto, mlb, nhl, weather)"),
     seasons: str = typer.Option("2022,2023,2024", help="Comma-separated training seasons (NFL)"),
     val_season: int = typer.Option(2025, help="Validation season/year (temporal holdout)"),
     output: str | None = typer.Option(None, help="Output directory for model artifacts"),
@@ -1104,7 +1104,7 @@ def train(
         return
 
     if domain == "weather":
-        _train_weather(output=output)
+        _train_weather(output=output, xgboost=tune, tune=tune)
         return
 
     if domain != "nfl":
@@ -1552,40 +1552,80 @@ def _train_nhl(
 def _train_weather(
     output: str | None = None,
     n_days: int = 90,
+    xgboost: bool = False,
+    tune: bool = False,
 ) -> None:
-    """Train weather bias corrections from historical data."""
+    """Train weather models from historical data.
+
+    Two modes:
+      - Default (bias-only): Trains per-city bias corrections. Fast, no ML.
+      - --xgboost: Full XGBoost pipeline + bias corrections.
+    """
     import asyncio
 
-    from sibyl.domains.weather.bias_trainer import train_bias
+    if xgboost:
+        from sibyl.domains.weather.trainer import WeatherModelTrainer
 
-    output_dir = output or "models/weather_v1"
+        output_dir = output or "models/weather_v2"
+        n_days = max(n_days, 180)  # XGBoost needs more data
 
-    console.print("[bold green]Sibyl Train[/] -- Weather domain (bias correction)")
-    console.print(f"  Lookback:   [cyan]{n_days} days[/]")
-    console.print(f"  Output:     [cyan]{output_dir}[/]")
-    console.print()
+        console.print("[bold green]Sibyl Train[/] -- Weather domain (XGBoost + bias)")
+        console.print(f"  Lookback:   [cyan]{n_days} days[/]")
+        console.print(f"  Output:     [cyan]{output_dir}[/]")
+        console.print(f"  Tune:       [cyan]{tune}[/]")
+        console.print()
 
-    try:
-        result = asyncio.run(train_bias(
-            n_days=n_days, output_dir=output_dir,
-        ))
-    except Exception as e:
-        console.print(f"[red]Bias training failed: {e}[/]")
-        raise typer.Exit(1) from e
+        trainer = WeatherModelTrainer(output_dir=output_dir)
+        try:
+            result = asyncio.run(trainer.train(n_days=n_days))
+        except Exception as e:
+            console.print(f"[red]XGBoost training failed: {e}[/]")
+            raise typer.Exit(1) from e
 
-    console.print()
-    table = Table(title="Weather Bias Training Results")
-    table.add_column("Metric", style="cyan")
-    table.add_column("Value", justify="right")
+        console.print()
+        table = Table(title="Weather XGBoost Training Results")
+        table.add_column("Metric", style="cyan")
+        table.add_column("Value", justify="right")
+        for key, value in result.items():
+            if isinstance(value, float):
+                table.add_row(key, f"{value:.4f}")
+            else:
+                table.add_row(key, str(value))
 
-    for key, value in result.items():
-        if isinstance(value, float):
-            table.add_row(key, f"{value:.4f}")
-        else:
-            table.add_row(key, str(value))
+        console.print(table)
+        console.print(f"\n[green]Artifacts saved to {output_dir}[/]")
+        _auto_register_model(output_dir, "weather", result)
+    else:
+        from sibyl.domains.weather.bias_trainer import train_bias
 
-    console.print(table)
-    console.print(f"\n[green]Bias corrections saved to {result['output_path']}[/]")
+        output_dir = output or "models/weather_v1"
+
+        console.print("[bold green]Sibyl Train[/] -- Weather domain (bias correction)")
+        console.print(f"  Lookback:   [cyan]{n_days} days[/]")
+        console.print(f"  Output:     [cyan]{output_dir}[/]")
+        console.print()
+
+        try:
+            result = asyncio.run(train_bias(
+                n_days=n_days, output_dir=output_dir,
+            ))
+        except Exception as e:
+            console.print(f"[red]Bias training failed: {e}[/]")
+            raise typer.Exit(1) from e
+
+        console.print()
+        table = Table(title="Weather Bias Training Results")
+        table.add_column("Metric", style="cyan")
+        table.add_column("Value", justify="right")
+
+        for key, value in result.items():
+            if isinstance(value, float):
+                table.add_row(key, f"{value:.4f}")
+            else:
+                table.add_row(key, str(value))
+
+        console.print(table)
+        console.print(f"\n[green]Bias corrections saved to {result['output_path']}[/]")
 
 
 @app.command()

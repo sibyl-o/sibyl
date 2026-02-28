@@ -1,21 +1,25 @@
-"""Weather prediction model — calibrated ensemble forecast.
+"""Weather prediction model — CDF + XGBoost ensemble forecast.
 
-No ML model needed. This is fundamentally a statistical forecast problem:
-    1. Fetch GFS forecast via Open-Meteo for (city, date)
-    2. Apply per-city bias correction (historical residuals)
-    3. Model temperature as N(μ_corrected, σ_city)
-    4. Compute P(temp > threshold) or P(temp < threshold) using math.erfc
+Two-layer model:
+    1. CDF baseline: bias-corrected GFS normal-CDF (always available)
+    2. XGBoost ensemble: trained classifier for P(actual > threshold)
+       Loaded from model_dir/xgb_model.json if present, graceful fallback.
 
-The key edge comes from bias correction: GFS has systematic per-city,
-per-season biases that the raw market doesn't account for.
+Blending: probability = xgb_weight × xgb_prob + cdf_weight × cdf_prob
+Default weights: 60% XGBoost, 40% CDF (when XGBoost available).
+Optional Bayesian expert further blends if loaded.
+
+The key edge comes from bias correction + learned nonlinear patterns
+(wind chill, diurnal range, city-specific forecast skill).
 
 Usage:
-    model = WeatherPredictionModel()
+    model = WeatherPredictionModel(model_dir="models/weather_v2")
     prob = model.predict("KXHIGH-26JAN15-CHI-T35", metadata)
 """
 
 from __future__ import annotations
 
+import json
 import logging
 import math
 from pathlib import Path
@@ -39,6 +43,53 @@ def _normal_cdf(x: float) -> float:
     return 0.5 * math.erfc(-x / math.sqrt(2))
 
 
+def _lognormal_exceedance(threshold: float, mu_ln: float, sigma_ln: float) -> float:
+    """P(X > threshold) where X ~ LogNormal(mu_ln, sigma_ln).
+
+    Uses _normal_cdf internally: log-normal CDF is just normal CDF of log(x).
+    """
+    if threshold <= 0:
+        return 1.0
+    z = (math.log(threshold) - mu_ln) / sigma_ln
+    return 1.0 - _normal_cdf(z)
+
+
+def _precip_probability(
+    threshold: float,
+    forecast_amount: float,
+    p_zero: float,
+    sigma_ln: float = 0.8,
+) -> float:
+    """P(precip > threshold) using zero-inflated log-normal.
+
+    Model: mixture of point mass at 0 and log-normal for non-zero amounts.
+    P(X > t) = (1 - p_zero) × P(Y > t | Y > 0)
+
+    Args:
+        threshold: Precipitation threshold in inches.
+        forecast_amount: GFS forecast amount in inches.
+        p_zero: Probability of zero precip (0-1).
+        sigma_ln: Log-normal shape parameter.
+
+    Returns:
+        Probability of exceeding threshold, clamped to [0.01, 0.99].
+    """
+    p_zero = max(0.0, min(1.0, p_zero))
+
+    if forecast_amount <= 0:
+        # No precipitation forecast → essentially zero
+        return max(0.01, min(0.99, 1.0 - p_zero)) if threshold <= 0 else 0.01
+
+    # Log-normal parameters: mu chosen so median = forecast_amount
+    mu_ln = math.log(max(forecast_amount, 0.001))
+    prob_exceed = (1.0 - p_zero) * _lognormal_exceedance(threshold, mu_ln, sigma_ln)
+    return max(0.01, min(0.99, prob_exceed))
+
+
+# Snow temperature gate: above this threshold, p_zero is forced high
+_SNOW_TEMP_GATE_F = 38.0
+
+
 class WeatherPredictionModel(PredictionModel):
     """Probability model for weather binary contracts.
 
@@ -56,6 +107,8 @@ class WeatherPredictionModel(PredictionModel):
         max_forecast_disagreement_f: float = 5.0,
         unreliable_cities: set[str] | None = None,
         min_model_confidence: float = 0.15,
+        xgb_weight: float = 0.6,
+        cdf_weight: float = 0.4,
     ) -> None:
         self._bias = bias_corrector or BiasCorrector()
         self._model_dir = model_dir
@@ -65,11 +118,81 @@ class WeatherPredictionModel(PredictionModel):
         self._min_confidence = min_model_confidence
         self._bayesian_expert: Any = None
 
+        # XGBoost ensemble (loaded from model_dir if present)
+        self._xgb_model: Any = None
+        self._xgb_features: list[str] | None = None
+        self._feature_extractor: Any = None
+        self._venn_abers: Any = None
+        self._beta_cal: Any = None
+        self._xgb_weight = xgb_weight
+        self._cdf_weight = cdf_weight
+
         # Try to load saved bias corrections
         if model_dir:
             bias_path = Path(model_dir) / "bias_corrections.json"
             self._bias.load(bias_path)
+            self._load_xgb_model()
             self._load_bayesian_expert()
+
+    def _load_xgb_model(self) -> None:
+        """Load XGBoost model artifacts from model_dir if available.
+
+        Loads xgb_model.json, feature_names.json, and optional calibrators
+        (venn_abers.json, beta_cal.json). No-op if artifacts don't exist,
+        so v1 model directories (bias-only) keep working.
+        """
+        if not self._model_dir:
+            return
+
+        model_path = Path(self._model_dir)
+        xgb_path = model_path / "xgb_model.json"
+        if not xgb_path.exists():
+            return
+
+        try:
+            import xgboost as xgb
+        except ImportError:
+            logger.warning("xgboost not installed — XGBoost ensemble disabled")
+            return
+
+        try:
+            self._xgb_model = xgb.XGBClassifier()
+            self._xgb_model.load_model(str(xgb_path))
+
+            with open(model_path / "feature_names.json") as f:
+                self._xgb_features = json.load(f)
+
+            from sibyl.domains.weather.feature_extractor import (
+                WeatherFeatureExtractor,
+            )
+
+            self._feature_extractor = WeatherFeatureExtractor(
+                bias_corrector=self._bias,
+            )
+
+            # Load Venn-ABERS calibrator if available
+            venn_path = model_path / "venn_abers.json"
+            if venn_path.exists():
+                from sibyl.learning.venn_abers import VennAbersCalibrator
+
+                self._venn_abers = VennAbersCalibrator.load(venn_path)
+
+            # Load beta calibrator if available
+            beta_path = model_path / "beta_cal.json"
+            if beta_path.exists():
+                from sibyl.learning.beta_calibration import BetaCalibrator
+
+                self._beta_cal = BetaCalibrator.load(beta_path)
+
+            logger.info(
+                "Loaded weather XGBoost from %s (%d features)",
+                xgb_path,
+                len(self._xgb_features or []),
+            )
+        except Exception:
+            logger.warning("Failed to load weather XGBoost model", exc_info=True)
+            self._xgb_model = None
+            self._xgb_features = None
 
     def _load_bayesian_expert(self) -> None:
         """Load Bayesian expert from model_dir/bayesian/ if available."""
@@ -131,17 +254,23 @@ class WeatherPredictionModel(PredictionModel):
         if city.upper() in self._unreliable:
             return self._no_prediction("unreliable_city")
 
+        # Route to precipitation/snowfall sub-models
+        if contract_type == "snowfall":
+            return self._predict_snowfall(
+                city, target_date, float(threshold), context,
+            )
+        if contract_type == "precipitation":
+            return self._predict_precipitation(
+                city, target_date, float(threshold), context,
+            )
+
         # Get forecast temperature
-        if contract_type in ("daily_high", "snowfall"):
+        if contract_type == "daily_high":
             forecast_temp = context.get("forecast_high_f")
         elif contract_type == "daily_low":
             forecast_temp = context.get("forecast_low_f")
         else:
             return self._no_prediction("unknown_contract_type")
-
-        # For snowfall, we'd need a separate model — return low confidence
-        if contract_type == "snowfall":
-            return self._no_prediction("snowfall_not_supported")
 
         if forecast_temp is None:
             return self._no_prediction("no_forecast_data")
@@ -168,9 +297,30 @@ class WeatherPredictionModel(PredictionModel):
         else:
             return self._no_prediction("unsupported_type")
 
+        # Blend with XGBoost if available
+        xgb_prob = None
+        model_type = "weather_gfs_bias_corrected"
+        if self._xgb_model is not None and self._feature_extractor is not None:
+            try:
+                xgb_prob = self._predict_xgb(
+                    city=city,
+                    target_date=target_date,
+                    threshold=float(threshold),
+                    forecast_temp=float(forecast_temp),
+                    contract_type=contract_type,
+                    context=context,
+                )
+                if xgb_prob is not None:
+                    probability = (
+                        self._xgb_weight * xgb_prob
+                        + self._cdf_weight * probability
+                    )
+                    model_type = "weather_gfs+xgboost"
+            except Exception:
+                logger.warning("Weather XGBoost prediction failed", exc_info=True)
+
         # Blend with Bayesian expert if available
         bayesian_prob = None
-        model_type = "weather_gfs_bias_corrected"
         if self._bayesian_expert is not None and self._bayesian_expert.is_fitted:
             try:
                 bay_features = {
@@ -188,7 +338,10 @@ class WeatherPredictionModel(PredictionModel):
                     bay_features, self._bayesian_expert.feature_names,
                 )
                 probability = 0.5 * probability + 0.5 * bayesian_prob
-                model_type = "weather_gfs+bayesian"
+                if "xgboost" in model_type:
+                    model_type = "weather_gfs+xgboost+bayesian"
+                else:
+                    model_type = "weather_gfs+bayesian"
             except Exception:
                 logger.warning("Weather Bayesian prediction failed", exc_info=True)
 
@@ -219,9 +372,160 @@ class WeatherPredictionModel(PredictionModel):
             "bias_n_observations": n_obs,
             "model_type": model_type,
         }
+        if xgb_prob is not None:
+            result["xgb_prob"] = xgb_prob
         if bayesian_prob is not None:
             result["bayesian_prob"] = bayesian_prob
         return result
+
+    def _predict_xgb(
+        self,
+        *,
+        city: str,
+        target_date: str,
+        threshold: float,
+        forecast_temp: float,
+        contract_type: str,
+        context: dict[str, Any],
+    ) -> float | None:
+        """Get XGBoost probability, calibrated if calibrators are loaded.
+
+        Returns None if prediction fails or features can't be extracted.
+        """
+        from sibyl.domains.weather.data.openmeteo_fetcher import ForecastData
+
+        is_low = contract_type == "daily_low"
+        offset = threshold - forecast_temp
+
+        forecast = ForecastData(
+            city=city,
+            target_date=target_date,
+            forecast_high_f=context.get("forecast_high_f"),
+            forecast_low_f=context.get("forecast_low_f"),
+            forecast_date=context.get("forecast_date", ""),
+            wind_speed_max_mph=context.get("wind_speed_max_mph"),
+            wind_gusts_max_mph=context.get("wind_gusts_max_mph"),
+            wind_direction_dominant_deg=context.get("wind_direction_dominant_deg"),
+            precip_probability_max=context.get("precip_probability_max"),
+            precip_sum_in=context.get("precip_sum_in"),
+            snowfall_sum_in=context.get("snowfall_sum_in"),
+            apparent_temp_max_f=context.get("apparent_temp_max_f"),
+            apparent_temp_min_f=context.get("apparent_temp_min_f"),
+            sunshine_duration_s=context.get("sunshine_duration_s"),
+            shortwave_radiation_sum_mj=context.get("shortwave_radiation_sum_mj"),
+        )
+
+        features = self._feature_extractor.extract(
+            forecast,
+            target_date=target_date,
+            forecast_date=context.get("forecast_date", ""),
+            is_low_contract=is_low,
+            threshold_offset=offset,
+        )
+
+        import numpy as np
+
+        feature_names = self._xgb_features or list(features.keys())
+        X = np.array([[features.get(f, float("nan")) for f in feature_names]])
+
+        prob = float(self._xgb_model.predict_proba(X)[0, 1])
+
+        # Apply Venn-ABERS calibration if available
+        if self._venn_abers is not None:
+            try:
+                _, prob_upper = self._venn_abers.predict_interval(prob)
+                prob = prob_upper
+            except Exception:
+                pass
+
+        # Apply beta calibration if available
+        if self._beta_cal is not None:
+            try:
+                prob = self._beta_cal.calibrate(prob)
+            except Exception:
+                pass
+
+        # For daily_low, XGBoost predicts P(actual > threshold).
+        # Contract asks P(actual < threshold), so flip.
+        if is_low:
+            prob = 1.0 - prob
+
+        return prob
+
+    def _predict_snowfall(
+        self,
+        city: str,
+        target_date: str,
+        threshold: float,
+        context: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Predict P(snowfall > threshold) using zero-inflated log-normal."""
+        snowfall_in = context.get("snowfall_sum_in")
+        forecast_high = context.get("forecast_high_f")
+
+        if snowfall_in is None:
+            return self._no_prediction("no_snowfall_forecast")
+
+        # Temperature gate: warm temps → very unlikely to snow
+        if forecast_high is not None and forecast_high > _SNOW_TEMP_GATE_F:
+            p_zero = 0.95
+        else:
+            # Use precip probability if available, else derive from forecast
+            precip_prob = context.get("precip_probability_max")
+            if precip_prob is not None:
+                p_zero = 1.0 - precip_prob / 100.0
+            else:
+                p_zero = 0.3 if snowfall_in > 0 else 0.8
+
+        probability = _precip_probability(
+            threshold, snowfall_in, p_zero, sigma_ln=0.9,
+        )
+
+        return {
+            "probability": probability,
+            "confidence": 0.4,  # Lower confidence for precip models
+            "forecast_snowfall_in": snowfall_in,
+            "threshold": threshold,
+            "city": city,
+            "contract_type": "snowfall",
+            "p_zero": p_zero,
+            "model_type": "weather_snow_lognormal",
+        }
+
+    def _predict_precipitation(
+        self,
+        city: str,
+        target_date: str,
+        threshold: float,
+        context: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Predict P(precipitation > threshold) using zero-inflated log-normal."""
+        precip_in = context.get("precip_sum_in")
+        precip_prob = context.get("precip_probability_max")
+
+        if precip_in is None:
+            return self._no_prediction("no_precip_forecast")
+
+        # p_zero from Open-Meteo's precipitation_probability_max
+        if precip_prob is not None:
+            p_zero = 1.0 - precip_prob / 100.0
+        else:
+            p_zero = 0.3 if precip_in > 0 else 0.8
+
+        probability = _precip_probability(
+            threshold, precip_in, p_zero, sigma_ln=0.8,
+        )
+
+        return {
+            "probability": probability,
+            "confidence": 0.4,
+            "forecast_precip_in": precip_in,
+            "threshold": threshold,
+            "city": city,
+            "contract_type": "precipitation",
+            "p_zero": p_zero,
+            "model_type": "weather_precip_lognormal",
+        }
 
     @staticmethod
     def _compute_confidence(
