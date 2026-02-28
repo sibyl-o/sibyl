@@ -27,7 +27,7 @@ log_dir = ""
 
 [domains.mlb]
 enabled = true
-model_dir = "models/mlb_v1"
+model_dir = "models/mlb_v2"
 
 [trader]
 mode = "paper"

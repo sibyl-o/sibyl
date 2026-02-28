@@ -1,16 +1,19 @@
 """MLB feature extractor orchestrator.
 
-Calls all 6 sub-extractors and merges results into a single feature dict.
+Calls all 8 sub-extractors and merges results into a single feature dict.
 Exceptions in individual sub-extractors are caught and logged so a failure
 in one group never prevents the remaining groups from running.
 
-Feature groups (~80 features):
+Feature groups (~101 features):
     - Pitching (20): starter ERA/WHIP/K9/BB9/FIP/IP, bullpen ERA, diffs, statcast
-    - Batting (20):  team OPS/SLG/OBP/AVG/HR/BB/SO rates, ISO, diffs, xwOBA
+    - Batting (28):  team OPS/SLG/OBP/AVG/HR/BB/SO rates, ISO, diffs, xwOBA,
+                     barrel%, hard-hit%, exit velo, xwOBA diff
     - Situational (15): home field, day/night, DH, interleague, win%, schedule
     - Momentum (12): win streaks, run diffs, Pythagorean win%, scoring trend
     - Injuries (5):  IL counts, starter health, IL diff
     - Market (8):    opening/current line, line movement, totals, implied prob
+    - Rest (8):      days rest, back-to-back, games last 7d, fatigue flag
+    - Park (5):      park factor runs/HR/hits, handedness L/R, altitude
 
 Usage:
     extractor = MLBFeatureExtractor()
@@ -28,14 +31,16 @@ from sibyl.domains.mlb.features.batting import BattingFeatureExtractor
 from sibyl.domains.mlb.features.injuries import InjuryFeatureExtractor
 from sibyl.domains.mlb.features.market import MarketFeatureExtractor
 from sibyl.domains.mlb.features.momentum import MomentumFeatureExtractor
+from sibyl.domains.mlb.features.park import ParkExtractor
 from sibyl.domains.mlb.features.pitching import PitchingFeatureExtractor
+from sibyl.domains.mlb.features.rest import RestExtractor
 from sibyl.domains.mlb.features.situational import SituationalFeatureExtractor
 
 logger = logging.getLogger(__name__)
 
 
 class MLBFeatureExtractor:
-    """Orchestrates all 6 MLB sub-extractors.
+    """Orchestrates all 8 MLB sub-extractors.
 
     Sub-extractor failures are caught and logged — the remaining groups
     still run and their features are included.  XGBoost handles NaN
@@ -55,6 +60,8 @@ class MLBFeatureExtractor:
         self._momentum = MomentumFeatureExtractor()
         self._injuries = InjuryFeatureExtractor()
         self._market = MarketFeatureExtractor()
+        self._rest = RestExtractor()
+        self._park = ParkExtractor()
 
     def extract(
         self,
@@ -129,6 +136,20 @@ class MLBFeatureExtractor:
                 game, odds_df,
             )
         )
+        features.update(
+            self._safe_merge(
+                "rest",
+                self._rest.extract,
+                game, games_df,
+            )
+        )
+        features.update(
+            self._safe_merge(
+                "park",
+                self._park.extract,
+                game,
+            )
+        )
 
         return features
 
@@ -139,9 +160,9 @@ class MLBFeatureExtractor:
     def core_feature_names(self) -> list[str]:
         """Return feature names that should be non-NaN for a complete game row.
 
-        Supplementary features (market, statcast xwoba, statcast whiff)
-        require external data sources that may be unavailable.  Core features
-        are derived from the game record + standard season stats.
+        Supplementary features (market, statcast, standings) require external
+        data sources that may be unavailable.  Core features are derived from
+        the game record + standard season stats.
         """
         supplementary = {
             # Market features (require odds API)
@@ -150,6 +171,10 @@ class MLBFeatureExtractor:
             # Statcast (optional)
             "home_starter_whiff_pct", "away_starter_whiff_pct",
             "home_team_xwoba", "away_team_xwoba",
+            "home_barrel_pct", "away_barrel_pct",
+            "home_hard_hit_pct", "away_hard_hit_pct",
+            "home_avg_exit_velo", "away_avg_exit_velo",
+            "home_xwoba_diff", "away_xwoba_diff",
             # Standings (optional)
             "home_games_back", "away_games_back",
         }
@@ -183,4 +208,6 @@ class MLBFeatureExtractor:
         all_names.extend(self._momentum._feature_names())
         all_names.extend(self._injuries._feature_names())
         all_names.extend(self._market._feature_names())
+        all_names.extend(self._rest._feature_names())
+        all_names.extend(self._park._feature_names())
         return {n: None for n in all_names}

@@ -17,6 +17,7 @@ suppressPackageStartupMessages({
   library(dplyr)
   library(DBI)
   library(RPostgres)
+  library(jsonlite)
 })
 
 # Load .env if DB_PASSWORD not already set
@@ -130,6 +131,67 @@ for (yr in seasons) {
     ) |>
     filter(!is.na(home_team), !is.na(away_team)) |>
     as.data.frame()
+
+  # Back-fill starter IDs from MLB Stats API (probablePitcher hydration).
+  # The mlb_pitching_stats table is season-level (no game_date), so we
+  # query the API per-month to get actual starters for each game_pk.
+  cat(sprintf("  Fetching starter IDs from MLB API for %d...\n", yr))
+  game_pks <- games_df$game_id
+  starter_map <- data.frame(
+    game_id = integer(0),
+    home_starter_id = integer(0),
+    away_starter_id = integer(0)
+  )
+
+  month_ranges <- list(
+    c("03-20", "03-31"), c("04-01", "04-30"), c("05-01", "05-31"),
+    c("06-01", "06-30"), c("07-01", "07-31"), c("08-01", "08-31"),
+    c("09-01", "09-30"), c("10-01", "10-31"), c("11-01", "11-15")
+  )
+  game_types <- c("R", "F", "D", "L", "W")
+
+  for (mr in month_ranges) {
+    start_date <- sprintf("%d-%s", yr, mr[1])
+    end_date <- sprintf("%d-%s", yr, mr[2])
+    for (gt in game_types) {
+      api_url <- sprintf(
+        "https://statsapi.mlb.com/api/v1/schedule?sportId=1&season=%d&gameType=%s&hydrate=probablePitcher&startDate=%s&endDate=%s",
+        yr, gt, start_date, end_date
+      )
+      resp <- tryCatch(jsonlite::fromJSON(api_url, simplifyVector = FALSE), error = function(e) NULL)
+      if (is.null(resp)) next
+      for (d in resp$dates) {
+        for (g in d$games) {
+          gpk <- g$gamePk
+          h_id <- g$teams$home$probablePitcher$id
+          a_id <- g$teams$away$probablePitcher$id
+          if (!is.null(h_id) || !is.null(a_id)) {
+            starter_map <- rbind(starter_map, data.frame(
+              game_id = as.integer(gpk),
+              home_starter_id = ifelse(is.null(h_id), NA_integer_, as.integer(h_id)),
+              away_starter_id = ifelse(is.null(a_id), NA_integer_, as.integer(a_id))
+            ))
+          }
+        }
+      }
+    }
+  }
+
+  # Merge starter IDs into games_df
+  if (nrow(starter_map) > 0) {
+    games_df <- merge(
+      games_df[, !names(games_df) %in% c("home_starter_id", "away_starter_id")],
+      starter_map, by = "game_id", all.x = TRUE
+    )
+    # Ensure columns exist even if merge found nothing
+    if (!"home_starter_id" %in% names(games_df))
+      games_df$home_starter_id <- NA_integer_
+    if (!"away_starter_id" %in% names(games_df))
+      games_df$away_starter_id <- NA_integer_
+    n_filled <- sum(!is.na(games_df$home_starter_id))
+    cat(sprintf("  Starter IDs: %d/%d games matched (%.1f%%)\n",
+                n_filled, nrow(games_df), n_filled / nrow(games_df) * 100))
+  }
 
   dbBegin(con)
   tryCatch({

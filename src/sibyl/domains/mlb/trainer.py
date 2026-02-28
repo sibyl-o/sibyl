@@ -125,6 +125,7 @@ class MLBModelTrainer:
             "batting_df": "SELECT * FROM mlb_batting_stats WHERE season = ANY(%s)",
             "rosters_df": "SELECT * FROM mlb_rosters WHERE season = ANY(%s)",
             "standings_df": "SELECT * FROM mlb_standings WHERE season = ANY(%s)",
+            "statcast_df": "SELECT * FROM mlb_statcast WHERE season = ANY(%s)",
         }
 
         for key, sql in queries.items():
@@ -176,6 +177,7 @@ class MLBModelTrainer:
                     games_df=games_df,
                     pitching_df=supporting.get("pitching_df"),
                     batting_df=supporting.get("batting_df"),
+                    statcast_df=supporting.get("statcast_df"),
                     rosters_df=supporting.get("rosters_df"),
                     standings_df=supporting.get("standings_df"),
                 )

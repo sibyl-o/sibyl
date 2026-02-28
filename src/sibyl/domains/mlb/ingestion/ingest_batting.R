@@ -15,6 +15,22 @@ suppressPackageStartupMessages({
   library(RPostgres)
 })
 
+# --- Chadwick crosswalk: FanGraphs → MLBAM IDs ---
+# Ensures player_id uses the same MLBAM ID system as mlb_games
+# and mlb_rosters (MLB Stats API IDs).
+cat("Loading Chadwick player crosswalk...\n")
+xwalk <- tryCatch(
+  chadwick_player_lu() |>
+    select(key_fangraphs, key_mlbam) |>
+    filter(!is.na(key_fangraphs), !is.na(key_mlbam)) |>
+    distinct(key_fangraphs, .keep_all = TRUE),
+  error = function(e) {
+    cat(sprintf("  WARNING: Chadwick crosswalk failed: %s\n", e$message))
+    data.frame(key_fangraphs = integer(0), key_mlbam = integer(0))
+  }
+)
+cat(sprintf("  Crosswalk loaded: %d entries\n", nrow(xwalk)))
+
 # Load .env if DB_PASSWORD not already set
 local({
   for (d in c(".", "..", "../..", "../../..", "../../../..", "../../../../..")) {
@@ -81,7 +97,7 @@ for (yr in seasons) {
   batting_df <- batting_raw |>
     transmute(
       season    = as.integer(yr),
-      player_id = as.integer(playerid),
+      fg_id     = as.integer(playerid),
       team      = as.character(team_name_abb),
       games     = as.integer(G),
       pa        = as.integer(PA),
@@ -99,9 +115,15 @@ for (yr in seasons) {
       slg       = as.numeric(SLG),
       ops       = as.numeric(OPS)
     ) |>
-    filter(!is.na(player_id)) |>
+    filter(!is.na(fg_id)) |>
     mutate(team = ifelse(nchar(team) > 3, substr(team, 1, 3), team)) |>
+    left_join(xwalk, by = c("fg_id" = "key_fangraphs")) |>
+    mutate(player_id = ifelse(!is.na(key_mlbam), as.integer(key_mlbam), fg_id)) |>
+    select(-fg_id, -key_mlbam) |>
     as.data.frame()
+
+  cat(sprintf("  %d batters loaded, %d with MLBAM IDs\n",
+              nrow(batting_df), sum(!is.na(batting_df$player_id))))
 
   dbBegin(con)
   tryCatch({

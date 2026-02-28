@@ -93,6 +93,8 @@ class TestMLBFeatureExtractor:
         assert "home_win_streak" in features         # momentum
         assert "home_il_count" in features           # injuries
         assert "opening_line" in features            # market
+        assert "home_days_rest" in features          # rest
+        assert "park_factor_runs" in features        # park
 
     def test_feature_names_sorted(self):
         ext = MLBFeatureExtractor()
@@ -100,10 +102,10 @@ class TestMLBFeatureExtractor:
         assert names == sorted(names)
 
     def test_feature_names_count(self):
-        """Should have ~80 features across all groups."""
+        """Should have ~101 features across all 8 groups."""
         ext = MLBFeatureExtractor()
         names = ext.feature_names()
-        assert len(names) >= 70, f"Expected >=70 features, got {len(names)}"
+        assert len(names) >= 90, f"Expected >=90 features, got {len(names)}"
 
     def test_core_feature_names_excludes_supplementary(self):
         ext = MLBFeatureExtractor()
@@ -113,6 +115,10 @@ class TestMLBFeatureExtractor:
             "opening_total", "current_total", "total_movement", "implied_home_prob",
             "home_starter_whiff_pct", "away_starter_whiff_pct",
             "home_team_xwoba", "away_team_xwoba",
+            "home_barrel_pct", "away_barrel_pct",
+            "home_hard_hit_pct", "away_hard_hit_pct",
+            "home_avg_exit_velo", "away_avg_exit_velo",
+            "home_xwoba_diff", "away_xwoba_diff",
             "home_games_back", "away_games_back",
         }
         assert core.isdisjoint(supplementary)
@@ -142,12 +148,16 @@ class TestMLBFeatureExtractor:
         Constant situational flags (home_field, day_night, is_doubleheader,
         game_number, games_into_series, is_september, days_to_deadline) are
         derived from the game dict itself, not from any external DataFrame,
-        so they are always populated.
+        so they are always populated.  Park factors are derived from
+        the game's home_team, so they are always populated for known teams.
         """
         _ALWAYS_POPULATED = {
             "home_field", "day_night", "is_doubleheader", "game_number",
             "games_into_series", "is_september", "days_to_deadline",
             "is_interleague",
+            # Park factors from static JSON, keyed by home_team
+            "park_factor_runs", "park_factor_hr", "park_factor_hits",
+            "park_handedness_lr", "park_altitude",
         }
         ext = MLBFeatureExtractor()
         features = ext.extract(sample_game)

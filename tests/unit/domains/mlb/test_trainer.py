@@ -68,6 +68,7 @@ def _make_supporting_data() -> dict[str, pd.DataFrame]:
         "batting_df": pd.DataFrame(),
         "rosters_df": pd.DataFrame(),
         "standings_df": pd.DataFrame(),
+        "statcast_df": pd.DataFrame(),
     }
 
 
@@ -170,6 +171,7 @@ class TestQuerySupportingData:
         assert "batting_df" in supporting
         assert "rosters_df" in supporting
         assert "standings_df" in supporting
+        assert "statcast_df" in supporting
 
     def test_handles_query_failure(self):
         from sibyl.domains.mlb.trainer import MLBModelTrainer

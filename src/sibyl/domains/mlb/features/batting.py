@@ -176,6 +176,48 @@ class BattingFeatureExtractor:
         features["home_team_xwoba"] = _team_xwoba(home_team)
         features["away_team_xwoba"] = _team_xwoba(away_team)
 
+        # --- Team-level Statcast quality-of-contact (optional) ---
+        def _team_statcast_col(team: str | None, col: str) -> float | None:
+            """Mean of a statcast column for batters on a team."""
+            if team is None or statcast_df is None or statcast_df.empty:
+                return nan
+            s_season = (
+                statcast_df[statcast_df["season"] == season]
+                if season is not None
+                else statcast_df
+            )
+            team_players = season_df[season_df["team"] == team]["player_id"].unique()
+            sc = s_season[s_season["player_id"].isin(team_players)]
+            sc = sc.dropna(subset=[col])
+            if sc.empty:
+                return nan
+            return float(sc[col].mean())
+
+        features["home_barrel_pct"] = _team_statcast_col(home_team, "barrel_pct")
+        features["away_barrel_pct"] = _team_statcast_col(away_team, "barrel_pct")
+        features["home_hard_hit_pct"] = _team_statcast_col(home_team, "hard_hit_pct")
+        features["away_hard_hit_pct"] = _team_statcast_col(away_team, "hard_hit_pct")
+        features["home_avg_exit_velo"] = _team_statcast_col(home_team, "exit_velocity_avg")
+        features["away_avg_exit_velo"] = _team_statcast_col(away_team, "exit_velocity_avg")
+
+        # xwOBA diff = xwOBA - actual wOBA/OPS proxy (over/underperformance)
+        h_xwoba = features["home_team_xwoba"]
+        h_obp = features["home_team_obp"]
+        features["home_xwoba_diff"] = (
+            (h_xwoba - h_obp)
+            if (h_xwoba is not None and h_obp is not None
+                and not pd.isna(h_xwoba) and not pd.isna(h_obp))
+            else nan
+        )
+        a_xwoba = features["away_team_xwoba"]
+        a_obp = features["away_team_obp"]
+        features["away_xwoba_diff"] = (
+            (a_xwoba - a_obp)
+            if (a_xwoba is not None and a_obp is not None
+                and not pd.isna(a_xwoba) and not pd.isna(a_obp))
+            else nan
+        )
+
         return features
 
     def _feature_names(self) -> list[str]:
@@ -200,4 +242,12 @@ class BattingFeatureExtractor:
             "iso_diff",
             "home_team_xwoba",
             "away_team_xwoba",
+            "home_barrel_pct",
+            "away_barrel_pct",
+            "home_hard_hit_pct",
+            "away_hard_hit_pct",
+            "home_avg_exit_velo",
+            "away_avg_exit_velo",
+            "home_xwoba_diff",
+            "away_xwoba_diff",
         ]
