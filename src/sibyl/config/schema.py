@@ -126,6 +126,15 @@ class DirectionalStrategyConfig:
     favorite_threshold_cents: int = 85
     favorite_edge_multiplier: float = 0.6
 
+    # 5-bucket price regime edge multipliers (Burgi et al. 2025)
+    price_bucket_edges: dict[str, float] = field(default_factory=lambda: {
+        "0-10": 3.0,
+        "10-25": 1.6,
+        "25-75": 1.0,
+        "75-90": 0.6,
+        "90-100": 1.2,
+    })
+
     # YES/NO asymmetry correction
     yes_lowprice_threshold_cents: int = 10
     yes_lowprice_edge_multiplier: float = 2.5

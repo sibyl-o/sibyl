@@ -68,7 +68,7 @@ packages = ["src/sibyl"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"
-addopts = "-m 'not integration' -n auto --dist worksteal"
+addopts = "-m 'not integration' -n 4 --dist worksteal"
 timeout = 30
 markers = [
     "integration: requires devdb01 PostgreSQL (deselect with '-m not integration')",
