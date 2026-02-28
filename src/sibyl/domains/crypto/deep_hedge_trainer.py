@@ -42,7 +42,8 @@ class HedgePolicy(nn.Module):
         )
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return self.net(x)
+        result: torch.Tensor = self.net(x)
+        return result
 
 
 class DeepHedgeTrainer:
@@ -243,7 +244,7 @@ class DeepHedgeTrainer:
         )
         total_costs = initial_cost + subsequent_costs
 
-        pnl = -option_payoff + hedge_gains - total_costs
+        pnl: np.ndarray = -option_payoff + hedge_gains - total_costs
         return pnl
 
     @staticmethod
@@ -433,7 +434,7 @@ class DeepHedgeTrainer:
         }
 
         pending_linear = None
-        for module in model.net:
+        for module in model.net:  # type: ignore[union-attr]
             if isinstance(module, nn.Linear):
                 pending_linear = module
             elif type(module).__name__ in activation_map:
