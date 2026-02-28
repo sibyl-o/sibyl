@@ -110,7 +110,7 @@
   "hawkes-arrival": {
     "title": "Hawkes Process Order Arrival Clustering",
     "category": "microstructure",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 5,
     "effort": "medium-high",
     "ev_impact": "moderate",
@@ -125,24 +125,22 @@
     "code_targets": [
       {
         "file": "src/sibyl/execution/hawkes_process.py",
-        "symbol": "HawkesArrival",
+        "symbol": "HawkesEstimator",
         "action": "new",
-        "notes": "Hawkes process for order arrival clustering and self-exciting intensity estimation"
+        "notes": "O(1) recursive Hawkes intensity tracker + MLE fitter. Integrated as 7th feature in FillProbabilityModel."
       }
     ],
     "depends_on": [],
     "blocks": [],
-    "new_deps": [
-      "tick"
-    ],
+    "new_deps": [],
     "domains": [
       "crypto"
     ],
     "notes_file": null,
     "proposed_at": "2026-02-25T00:00:00+00:00",
-    "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "evaluated_at": "2026-02-28T00:00:00+00:00",
+    "implemented_at": "2026-02-28",
+    "implemented_in_session": "U1",
     "benchmark": null
   },
   "trade-informativeness": {

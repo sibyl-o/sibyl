@@ -4,20 +4,22 @@ Estimates the probability that a limit order will be filled given current
 market microstructure conditions. Uses a lightweight logistic regression
 trained via gradient descent on observed fill/no-fill outcomes.
 
-Features (6):
-    1. spread_bps       — bid-ask spread in basis points
-    2. depth_ratio      — order-book depth at best bid/ask relative to order size
-    3. mid_volatility   — recent mid-price volatility (e.g. rolling std)
-    4. order_size_pct   — order size as fraction of average daily volume
-    5. time_horizon_s   — seconds until order expiry or cancel
+Features (7):
+    1. spread_bps        — bid-ask spread in basis points
+    2. depth_ratio       — order-book depth at best bid/ask relative to order size
+    3. mid_volatility    — recent mid-price volatility (e.g. rolling std)
+    4. order_size_pct    — order size as fraction of average daily volume
+    5. time_horizon_s    — seconds until order expiry or cancel
     6. queue_depth_ratio — queue depth ahead / order size (from QueuePositionModel)
+    7. hawkes_intensity  — current Hawkes process intensity (order flow clustering)
 
 The model learns that fills are more likely when spreads are tight, depth
 is high, order size is small relative to the book, and the time horizon
-is long.
+is long. Higher Hawkes intensity indicates clustered order flow, which
+increases fill probability for limit orders.
 
-Backwards compatibility: models saved with 5 features (before
-``queue_depth_ratio`` was added) are automatically zero-padded on load.
+Backwards compatibility: models saved with 5 or 6 features are
+automatically zero-padded on load.
 
 Usage::
 
@@ -43,10 +45,11 @@ import numpy as np
 
 logger = logging.getLogger(__name__)
 
-N_FEATURES = 6
+N_FEATURES = 7
 
-# Old models saved with 5 features are auto-padded on load.
-_LEGACY_N_FEATURES = 5
+# Old models saved with 5 or 6 features are auto-padded on load.
+_LEGACY_N_FEATURES_V1 = 5
+_LEGACY_N_FEATURES_V2 = 6
 
 
 # ---------------------------------------------------------------------------
@@ -68,6 +71,9 @@ class FillRecord:
         queue_depth_ratio: Queue depth ahead / order size (from
             :class:`QueuePositionModel`). Defaults to 0.0 for backwards
             compatibility with records created before this feature.
+        hawkes_intensity: Current Hawkes process intensity (from
+            :class:`HawkesEstimator`). Higher values indicate clustered
+            order flow. Defaults to 0.0 for backwards compatibility.
     """
 
     spread_bps: float
@@ -77,6 +83,7 @@ class FillRecord:
     time_horizon_s: float
     filled: bool
     queue_depth_ratio: float = 0.0
+    hawkes_intensity: float = 0.0
 
 
 # ---------------------------------------------------------------------------
@@ -161,6 +168,7 @@ class FillProbabilityModel:
             X[i, 3] = r.order_size_pct
             X[i, 4] = r.time_horizon_s
             X[i, 5] = r.queue_depth_ratio
+            X[i, 6] = r.hawkes_intensity
             y[i] = 1.0 if r.filled else 0.0
 
         # Z-score normalisation (clamp std to avoid division by zero).
@@ -195,6 +203,7 @@ class FillProbabilityModel:
         size_pct: float,
         horizon_s: float,
         queue_depth_ratio: float = 0.0,
+        hawkes_intensity: float = 0.0,
     ) -> float:
         """Predict fill probability for a single order.
 
@@ -206,6 +215,9 @@ class FillProbabilityModel:
             horizon_s: Seconds until order expiry or cancel.
             queue_depth_ratio: Queue depth ahead / order size (from
                 :class:`QueuePositionModel`). Default 0.0 for backwards
+                compatibility.
+            hawkes_intensity: Current Hawkes process intensity (from
+                :class:`HawkesEstimator`). Default 0.0 for backwards
                 compatibility.
 
         Returns:
@@ -219,7 +231,7 @@ class FillProbabilityModel:
 
         x = np.array(
             [spread_bps, depth_ratio, mid_vol, size_pct, horizon_s,
-             queue_depth_ratio],
+             queue_depth_ratio, hawkes_intensity],
             dtype=np.float64,
         )
         x_norm = (x - self._mean) / self._std  # type: ignore[operator]
@@ -252,10 +264,9 @@ class FillProbabilityModel:
     def load(cls, path: str | Path) -> FillProbabilityModel:
         """Load a fitted model from JSON.
 
-        Supports backwards-compatible loading of legacy 5-feature models.
-        When a 5-feature model is loaded, the weight, mean, and std
-        arrays are zero-padded to 6 features (the new
-        ``queue_depth_ratio`` feature contributes zero to predictions).
+        Supports backwards-compatible loading of legacy 5- and 6-feature
+        models. Missing feature slots are zero-padded so they contribute
+        zero to predictions.
 
         Args:
             path: Path to a JSON file written by :meth:`save`.
@@ -271,16 +282,18 @@ class FillProbabilityModel:
         mean = np.array(raw["mean"], dtype=np.float64)
         std = np.array(raw["std"], dtype=np.float64)
 
-        # Backwards-compat: zero-pad legacy 5-feature models to 6 features.
-        if len(weights) == _LEGACY_N_FEATURES:
+        # Backwards-compat: zero-pad legacy models to current N_FEATURES.
+        n_loaded = len(weights)
+        if n_loaded < N_FEATURES:
+            pad = N_FEATURES - n_loaded
             logger.info(
                 "Loading legacy %d-feature model, zero-padding to %d features",
-                _LEGACY_N_FEATURES,
+                n_loaded,
                 N_FEATURES,
             )
-            weights = np.append(weights, 0.0)
-            mean = np.append(mean, 0.0)
-            std = np.append(std, 1.0)  # std=1.0 so normalisation is no-op
+            weights = np.append(weights, [0.0] * pad)
+            mean = np.append(mean, [0.0] * pad)
+            std = np.append(std, [1.0] * pad)  # std=1.0 so normalisation is no-op
 
         model._weights = weights
         model._bias = float(raw["bias"])
