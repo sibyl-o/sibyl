@@ -1,4 +1,4 @@
-"""Tests for WeatherFeatureExtractor — 42-feature extraction from ForecastData."""
+"""Tests for WeatherFeatureExtractor — 55-feature extraction from ForecastData."""
 
 from __future__ import annotations
 
@@ -80,7 +80,7 @@ def minimal_forecast() -> ForecastData:
 
 class TestFeatureNames:
     def test_count(self) -> None:
-        assert len(FEATURE_NAMES) == 42
+        assert len(FEATURE_NAMES) == 55
 
     def test_no_duplicates(self) -> None:
         assert len(FEATURE_NAMES) == len(set(FEATURE_NAMES))
@@ -456,3 +456,178 @@ class TestEnsembleFeatures:
             full_forecast, target_date="2026-01-15", ensemble=ensemble,
         )
         assert f["ensemble_agreement"] == 0.0
+
+
+# -------------------------------------------------------------------
+# TestECMWFFeatures
+# -------------------------------------------------------------------
+
+
+class TestECMWFFeatures:
+    """Tests for ECMWF + NWP consensus features."""
+
+    def test_no_ecmwf_all_nan(
+        self, extractor: WeatherFeatureExtractor, full_forecast: ForecastData,
+    ) -> None:
+        """Without ECMWF data, all ECMWF features should be NaN."""
+        f = extractor.extract(full_forecast, target_date="2026-01-15")
+        assert math.isnan(f["ecmwf_high_f"])
+        assert math.isnan(f["ecmwf_low_f"])
+        assert math.isnan(f["ecmwf_precip_sum_in"])
+        assert math.isnan(f["ecmwf_wind_speed_max_mph"])
+        assert math.isnan(f["ecmwf_gfs_high_diff"])
+        assert math.isnan(f["ecmwf_gfs_low_diff"])
+        assert math.isnan(f["nwp_consensus_high_f"])
+        assert math.isnan(f["nwp_disagreement_f"])
+        assert math.isnan(f["nwp_ensemble_vs_deterministic"])
+
+    def test_ecmwf_features_populated(
+        self, extractor: WeatherFeatureExtractor, full_forecast: ForecastData,
+    ) -> None:
+        """With ECMWF data, features should be extracted."""
+        ecmwf = ForecastData(
+            city="CHI", target_date="2026-01-15",
+            forecast_high_f=37.0, forecast_low_f=22.0,
+            precip_sum_in=0.2, wind_speed_max_mph=18.0,
+        )
+        f = extractor.extract(
+            full_forecast, target_date="2026-01-15", ecmwf=ecmwf,
+        )
+        assert f["ecmwf_high_f"] == 37.0
+        assert f["ecmwf_low_f"] == 22.0
+        assert f["ecmwf_precip_sum_in"] == 0.2
+        assert f["ecmwf_wind_speed_max_mph"] == 18.0
+
+    def test_model_disagreement(
+        self, extractor: WeatherFeatureExtractor, full_forecast: ForecastData,
+    ) -> None:
+        """GFS=35, ECMWF=37 → diff=2, disagreement=2."""
+        ecmwf = ForecastData(
+            city="CHI", target_date="2026-01-15",
+            forecast_high_f=37.0, forecast_low_f=22.0,
+        )
+        f = extractor.extract(
+            full_forecast, target_date="2026-01-15", ecmwf=ecmwf,
+        )
+        assert f["ecmwf_gfs_high_diff"] == pytest.approx(2.0)
+        assert f["ecmwf_gfs_low_diff"] == pytest.approx(2.0)
+        assert f["nwp_disagreement_f"] == pytest.approx(2.0)
+
+    def test_nwp_consensus(
+        self, extractor: WeatherFeatureExtractor, full_forecast: ForecastData,
+    ) -> None:
+        """Consensus = mean(GFS=35, ECMWF=37) = 36."""
+        ecmwf = ForecastData(
+            city="CHI", target_date="2026-01-15",
+            forecast_high_f=37.0, forecast_low_f=22.0,
+        )
+        f = extractor.extract(
+            full_forecast, target_date="2026-01-15", ecmwf=ecmwf,
+        )
+        assert f["nwp_consensus_high_f"] == pytest.approx(36.0)
+
+    def test_ensemble_vs_deterministic(
+        self, extractor: WeatherFeatureExtractor, full_forecast: ForecastData,
+    ) -> None:
+        """abs(ensemble_mean - GFS_high) feature."""
+        from sibyl.domains.weather.data.ensemble_fetcher import EnsembleForecast
+
+        ecmwf = ForecastData(
+            city="CHI", target_date="2026-01-15",
+            forecast_high_f=37.0, forecast_low_f=22.0,
+        )
+        ensemble = EnsembleForecast(
+            city="CHI", target_date="2026-01-15", n_members=31,
+            temp_high_mean=33.0, temp_high_std=2.0,
+        )
+        f = extractor.extract(
+            full_forecast, target_date="2026-01-15",
+            ecmwf=ecmwf, ensemble=ensemble,
+        )
+        # abs(33.0 - 35.0) = 2.0
+        assert f["nwp_ensemble_vs_deterministic"] == pytest.approx(2.0)
+
+    def test_ecmwf_null_high_still_nan(
+        self, extractor: WeatherFeatureExtractor, full_forecast: ForecastData,
+    ) -> None:
+        """ECMWF with None forecast_high_f → NaN for all ECMWF features."""
+        ecmwf = ForecastData(
+            city="CHI", target_date="2026-01-15",
+            forecast_high_f=None, forecast_low_f=None,
+        )
+        f = extractor.extract(
+            full_forecast, target_date="2026-01-15", ecmwf=ecmwf,
+        )
+        assert math.isnan(f["ecmwf_high_f"])
+        assert math.isnan(f["nwp_disagreement_f"])
+
+
+# -------------------------------------------------------------------
+# TestHRRRFeatures
+# -------------------------------------------------------------------
+
+
+class TestHRRRFeatures:
+    """HRRR 3km short-range feature extraction."""
+
+    def test_hrrr_features_present(
+        self, extractor: WeatherFeatureExtractor, full_forecast: ForecastData,
+    ) -> None:
+        """HRRR features are always in output (NaN if no HRRR data)."""
+        f = extractor.extract(full_forecast, target_date="2026-01-15")
+        assert "hrrr_high_f" in f
+        assert "hrrr_low_f" in f
+        assert "hrrr_gfs_diff" in f
+        assert "hrrr_wind_speed_max_mph" in f
+
+    def test_hrrr_nan_when_absent(
+        self, extractor: WeatherFeatureExtractor, full_forecast: ForecastData,
+    ) -> None:
+        """No HRRR data → all HRRR features are NaN."""
+        f = extractor.extract(full_forecast, target_date="2026-01-15")
+        assert math.isnan(f["hrrr_high_f"])
+        assert math.isnan(f["hrrr_gfs_diff"])
+
+    def test_hrrr_values_populated(
+        self, extractor: WeatherFeatureExtractor, full_forecast: ForecastData,
+    ) -> None:
+        """HRRR data populates all 4 features."""
+        hrrr = ForecastData(
+            city="CHI", target_date="2026-01-15",
+            forecast_high_f=36.0, forecast_low_f=21.0,
+            wind_speed_max_mph=18.0,
+        )
+        f = extractor.extract(
+            full_forecast, target_date="2026-01-15", hrrr=hrrr,
+        )
+        assert f["hrrr_high_f"] == pytest.approx(36.0)
+        assert f["hrrr_low_f"] == pytest.approx(21.0)
+        assert f["hrrr_wind_speed_max_mph"] == pytest.approx(18.0)
+
+    def test_hrrr_gfs_diff(
+        self, extractor: WeatherFeatureExtractor, full_forecast: ForecastData,
+    ) -> None:
+        """HRRR-GFS diff = hrrr_high - gfs_high."""
+        hrrr = ForecastData(
+            city="CHI", target_date="2026-01-15",
+            forecast_high_f=38.0,
+        )
+        f = extractor.extract(
+            full_forecast, target_date="2026-01-15", hrrr=hrrr,
+        )
+        # full_forecast.forecast_high_f = 35.0, hrrr_high = 38.0
+        assert f["hrrr_gfs_diff"] == pytest.approx(3.0)
+
+    def test_hrrr_null_high_still_nan(
+        self, extractor: WeatherFeatureExtractor, full_forecast: ForecastData,
+    ) -> None:
+        """HRRR with None forecast_high_f → NaN for all HRRR features."""
+        hrrr = ForecastData(
+            city="CHI", target_date="2026-01-15",
+            forecast_high_f=None,
+        )
+        f = extractor.extract(
+            full_forecast, target_date="2026-01-15", hrrr=hrrr,
+        )
+        assert math.isnan(f["hrrr_high_f"])
+        assert math.isnan(f["hrrr_gfs_diff"])

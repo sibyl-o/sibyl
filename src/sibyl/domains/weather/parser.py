@@ -35,6 +35,7 @@ _HIGH_PREFIX = "KXHIGH"
 _LOW_PREFIX = "KXLOW"
 _SNOW_PREFIX = "KXSNOW"
 _RAIN_PREFIX = "KXRAIN"
+_WIND_PREFIX = "KXWIND"
 
 # Patterns
 # KXHIGH-26JAN15-CHI-T35
@@ -61,6 +62,12 @@ _RAIN_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
+# KXWIND-26JAN15-CHI-W25 (wind speed > 25 mph)
+_WIND_PATTERN = re.compile(
+    r"KXWIND-(\d{2})([A-Z]{3})(\d{2})-([A-Z]{2,5})-W([\d]+)$",
+    re.IGNORECASE,
+)
+
 
 class WeatherContractParser(ContractParser):
     """Parses Kalshi weather contract IDs into structured metadata.
@@ -77,6 +84,7 @@ class WeatherContractParser(ContractParser):
             or uid.startswith(_LOW_PREFIX)
             or uid.startswith(_SNOW_PREFIX)
             or uid.startswith(_RAIN_PREFIX)
+            or uid.startswith(_WIND_PREFIX)
         )
 
     def parse(self, contract_id: str) -> ContractMetadata | None:
@@ -96,6 +104,10 @@ class WeatherContractParser(ContractParser):
         m = _RAIN_PATTERN.match(contract_id)
         if m:
             return self._parse_rain(m, contract_id)
+
+        m = _WIND_PATTERN.match(contract_id)
+        if m:
+            return self._parse_wind(m, contract_id)
 
         return None
 
@@ -169,5 +181,27 @@ class WeatherContractParser(ContractParser):
                 "threshold": threshold,
                 "year": year,
                 "game_key": f"{target_date}-{city}-precipitation-R{threshold}",
+            },
+        )
+
+    def _parse_wind(
+        self, m: re.Match[str], raw_id: str,
+    ) -> ContractMetadata:
+        year, target_date = self._parse_date(
+            m.group(1), m.group(2), m.group(3),
+        )
+        city = m.group(4).upper()
+        threshold = int(m.group(5))
+
+        return ContractMetadata(
+            domain="weather",
+            contract_type="wind_speed",
+            raw_id=raw_id,
+            extra={
+                "city": city,
+                "target_date": target_date,
+                "threshold": threshold,
+                "year": year,
+                "game_key": f"{target_date}-{city}-wind_speed-W{threshold}",
             },
         )

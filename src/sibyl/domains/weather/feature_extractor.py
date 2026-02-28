@@ -1,4 +1,4 @@
-"""Weather feature extractor — 36 features for XGBoost binary classification.
+"""Weather feature extractor — 55 features for XGBoost binary classification.
 
 Transforms a ForecastData instance into a flat feature dict for the
 weather XGBoost ensemble model. Features cover:
@@ -17,6 +17,14 @@ weather XGBoost ensemble model. Features cover:
     Bias (2):      bias_mean_f, bias_std_f
     Meta (3):      days_until_target, forecast_lead_hours, is_low_contract
     Precip dur (1): precip_hours
+    Ensemble (6):  ensemble_temp_std, ensemble_temp_iqr, ensemble_agreement,
+                   ensemble_skew, ensemble_precip_prob_any, ensemble_spread_ratio
+    ECMWF (9):     ecmwf_high_f, ecmwf_low_f, ecmwf_precip_sum_in,
+                   ecmwf_wind_speed_max_mph, ecmwf_gfs_high_diff,
+                   ecmwf_gfs_low_diff, nwp_consensus_high_f,
+                   nwp_disagreement_f, nwp_ensemble_vs_deterministic
+    HRRR (4):      hrrr_high_f, hrrr_low_f, hrrr_gfs_diff,
+                   hrrr_wind_speed_max_mph
 
 All features are numeric. NaN for missing values (XGBoost handles natively).
 """
@@ -76,6 +84,21 @@ FEATURE_NAMES: list[str] = [
     "ensemble_skew",
     "ensemble_precip_prob_any",
     "ensemble_spread_ratio",
+    # ECMWF + NWP consensus features (NaN when ECMWF data unavailable)
+    "ecmwf_high_f",
+    "ecmwf_low_f",
+    "ecmwf_precip_sum_in",
+    "ecmwf_wind_speed_max_mph",
+    "ecmwf_gfs_high_diff",
+    "ecmwf_gfs_low_diff",
+    "nwp_consensus_high_f",
+    "nwp_disagreement_f",
+    "nwp_ensemble_vs_deterministic",
+    # HRRR 3km short-range features (NaN when HRRR data unavailable or non-US)
+    "hrrr_high_f",
+    "hrrr_low_f",
+    "hrrr_gfs_diff",
+    "hrrr_wind_speed_max_mph",
 ]
 
 
@@ -158,6 +181,8 @@ class WeatherFeatureExtractor:
         is_low_contract: bool = False,
         threshold_offset: float = 0.0,
         ensemble: Any | None = None,
+        ecmwf: Any | None = None,
+        hrrr: Any | None = None,
     ) -> dict[str, Any]:
         """Extract feature dict from a ForecastData instance.
 
@@ -334,6 +359,83 @@ class WeatherFeatureExtractor:
             features["ensemble_skew"] = nan
             features["ensemble_precip_prob_any"] = nan
             features["ensemble_spread_ratio"] = nan
+
+        # --- ECMWF + NWP consensus features ---
+        if ecmwf is not None and getattr(ecmwf, "forecast_high_f", None) is not None:
+            ec_high = ecmwf.forecast_high_f
+            ec_low = getattr(ecmwf, "forecast_low_f", None)
+            features["ecmwf_high_f"] = _or_nan(ec_high)
+            features["ecmwf_low_f"] = _or_nan(ec_low)
+            features["ecmwf_precip_sum_in"] = _or_nan(
+                getattr(ecmwf, "precip_sum_in", None),
+            )
+            features["ecmwf_wind_speed_max_mph"] = _or_nan(
+                getattr(ecmwf, "wind_speed_max_mph", None),
+            )
+            # Model disagreement — strongest predictor of uncertainty
+            gfs_high = features.get("forecast_high_f", nan)
+            gfs_low = features.get("forecast_low_f", nan)
+            features["ecmwf_gfs_high_diff"] = (
+                (ec_high - gfs_high) if ec_high is not None
+                and not math.isnan(gfs_high) else nan
+            )
+            features["ecmwf_gfs_low_diff"] = (
+                (ec_low - gfs_low) if ec_low is not None
+                and not math.isnan(gfs_low) else nan
+            )
+            # NWP consensus: mean of GFS and ECMWF
+            features["nwp_consensus_high_f"] = (
+                (gfs_high + ec_high) / 2.0 if ec_high is not None
+                and not math.isnan(gfs_high) else nan
+            )
+            # Absolute disagreement
+            features["nwp_disagreement_f"] = (
+                abs(ec_high - gfs_high) if ec_high is not None
+                and not math.isnan(gfs_high) else nan
+            )
+            # Ensemble vs deterministic: abs(ensemble_mean - deterministic)
+            ens_mean = features.get("ensemble_temp_std", nan)
+            if ensemble is not None:
+                ens_mean_val = getattr(ensemble, "temp_high_mean", None)
+                if ens_mean_val is not None and not math.isnan(gfs_high):
+                    features["nwp_ensemble_vs_deterministic"] = abs(
+                        ens_mean_val - gfs_high,
+                    )
+                else:
+                    features["nwp_ensemble_vs_deterministic"] = nan
+            else:
+                features["nwp_ensemble_vs_deterministic"] = nan
+        else:
+            features["ecmwf_high_f"] = nan
+            features["ecmwf_low_f"] = nan
+            features["ecmwf_precip_sum_in"] = nan
+            features["ecmwf_wind_speed_max_mph"] = nan
+            features["ecmwf_gfs_high_diff"] = nan
+            features["ecmwf_gfs_low_diff"] = nan
+            features["nwp_consensus_high_f"] = nan
+            features["nwp_disagreement_f"] = nan
+            features["nwp_ensemble_vs_deterministic"] = nan
+
+        # --- HRRR 3km short-range features ---
+        if hrrr is not None and getattr(hrrr, "forecast_high_f", None) is not None:
+            hrrr_high = hrrr.forecast_high_f
+            hrrr_low = getattr(hrrr, "forecast_low_f", None)
+            features["hrrr_high_f"] = _or_nan(hrrr_high)
+            features["hrrr_low_f"] = _or_nan(hrrr_low)
+            # HRRR-GFS disagreement at different spatial resolutions
+            gfs_high = features.get("forecast_high_f", nan)
+            features["hrrr_gfs_diff"] = (
+                (hrrr_high - gfs_high) if hrrr_high is not None
+                and not math.isnan(gfs_high) else nan
+            )
+            features["hrrr_wind_speed_max_mph"] = _or_nan(
+                getattr(hrrr, "wind_speed_max_mph", None),
+            )
+        else:
+            features["hrrr_high_f"] = nan
+            features["hrrr_low_f"] = nan
+            features["hrrr_gfs_diff"] = nan
+            features["hrrr_wind_speed_max_mph"] = nan
 
         return features
 

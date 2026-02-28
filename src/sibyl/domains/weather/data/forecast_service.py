@@ -19,7 +19,9 @@ import logging
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from sibyl.domains.weather.data.ecmwf_fetcher import ECMWFFetcher
 from sibyl.domains.weather.data.ensemble_fetcher import EnsembleFetcher, EnsembleForecast
+from sibyl.domains.weather.data.hrrr_fetcher import HRRRFetcher
 from sibyl.domains.weather.data.openmeteo_fetcher import (
     CITY_COORDS,
     ForecastData,
@@ -54,8 +56,12 @@ class WeatherForecastService:
         self._rate_limit_delay = rate_limit_delay
         self._forecasts: dict[str, ForecastData] = {}  # key: "CITY_YYYY-MM-DD"
         self._ensembles: dict[str, EnsembleForecast] = {}
+        self._ecmwf: dict[str, ForecastData] = {}  # ECMWF forecasts
+        self._hrrr: dict[str, ForecastData] = {}  # HRRR 3km forecasts
         self._fetcher: OpenMeteoFetcher | None = None
         self._ensemble_fetcher: EnsembleFetcher | None = None
+        self._ecmwf_fetcher: ECMWFFetcher | None = None
+        self._hrrr_fetcher: HRRRFetcher | None = None
         self._fetch_ensemble = ensemble
         self._last_refresh: datetime | None = None
 
@@ -76,6 +82,12 @@ class WeatherForecastService:
         if self._fetch_ensemble and self._ensemble_fetcher is None:
             ens_cache = self._cache_dir / "ensemble"
             self._ensemble_fetcher = EnsembleFetcher(cache_dir=ens_cache)
+        if self._ecmwf_fetcher is None:
+            ecmwf_cache = self._cache_dir / "ecmwf"
+            self._ecmwf_fetcher = ECMWFFetcher(cache_dir=ecmwf_cache)
+        if self._hrrr_fetcher is None:
+            hrrr_cache = self._cache_dir / "hrrr"
+            self._hrrr_fetcher = HRRRFetcher(cache_dir=hrrr_cache)
 
         target_cities = cities or [
             c for c in CITY_COORDS if c not in _SKIP_CITIES
@@ -104,6 +116,34 @@ class WeatherForecastService:
                                 self._ensembles[key] = ens
                         except Exception:
                             pass
+                    # Fetch ECMWF alongside GFS
+                    if self._ecmwf_fetcher is not None:
+                        try:
+                            ecmwf = await self._ecmwf_fetcher.fetch_forecast(
+                                city, target_date,
+                            )
+                            if ecmwf.forecast_high_f is not None:
+                                self._ecmwf[key] = ecmwf
+                        except Exception:
+                            pass
+                    # Fetch HRRR for short-range (<=2 day lead)
+                    if self._hrrr_fetcher is not None:
+                        from datetime import date as _date
+
+                        try:
+                            td = _date.fromisoformat(target_date)
+                            lead_days = (td - today).days
+                        except (ValueError, TypeError):
+                            lead_days = 99
+                        if lead_days <= 1 and self._hrrr_fetcher.is_supported(city):
+                            try:
+                                hrrr = await self._hrrr_fetcher.fetch_forecast(
+                                    city, target_date,
+                                )
+                                if hrrr.forecast_high_f is not None:
+                                    self._hrrr[key] = hrrr
+                            except Exception:
+                                pass
                 except Exception:
                     logger.warning(
                         "Failed to fetch forecast for %s/%s", city, target_date,
@@ -138,6 +178,16 @@ class WeatherForecastService:
         key = self._cache_key(city, target_date)
         return self._ensembles.get(key)
 
+    def get_ecmwf(self, city: str, target_date: str) -> ForecastData | None:
+        """Sync lookup of cached ECMWF forecast."""
+        key = self._cache_key(city, target_date)
+        return self._ecmwf.get(key)
+
+    def get_hrrr(self, city: str, target_date: str) -> ForecastData | None:
+        """Sync lookup of cached HRRR 3km forecast."""
+        key = self._cache_key(city, target_date)
+        return self._hrrr.get(key)
+
     @property
     def last_refresh(self) -> datetime | None:
         """When the last refresh completed."""
@@ -156,3 +206,9 @@ class WeatherForecastService:
         if self._ensemble_fetcher is not None:
             await self._ensemble_fetcher.close()
             self._ensemble_fetcher = None
+        if self._ecmwf_fetcher is not None:
+            await self._ecmwf_fetcher.close()
+            self._ecmwf_fetcher = None
+        if self._hrrr_fetcher is not None:
+            await self._hrrr_fetcher.close()
+            self._hrrr_fetcher = None

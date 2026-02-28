@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from sibyl.domains.weather.data.staleness import (
+    forecast_cycle_advantage,
     hours_since_fetch,
     is_stale,
     latest_available_run,
@@ -111,3 +112,110 @@ class TestHoursSinceFetch:
     def test_zero_hours(self) -> None:
         now = datetime(2026, 1, 15, 12, 0, tzinfo=UTC)
         assert hours_since_fetch(now, reference_time=now) == pytest.approx(0.0)
+
+
+# -------------------------------------------------------------------
+# TestForecastCycleAdvantage
+# -------------------------------------------------------------------
+
+
+class TestForecastCycleAdvantage:
+    """Tests for GFS cycle exploitation (Phase 2C)."""
+
+    def test_no_advantage_when_fresh_and_no_shift(self) -> None:
+        """No edge when forecast is fresh and no temp shift."""
+        now = datetime(2026, 1, 15, 12, 0, tzinfo=UTC)
+        result = forecast_cycle_advantage(
+            forecast_fetched_at=now - timedelta(hours=1),
+            current_forecast_high_f=35.0,
+            previous_forecast_high_f=35.0,
+            reference_time=now,
+        )
+        assert result["edge_bonus_cents"] == 0.0
+
+    def test_advantage_with_large_shift(self) -> None:
+        """Edge bonus when we're a cycle ahead and temp shifted."""
+        # Fetch at 11:00 UTC (06Z run available), market still on 00Z
+        fetched = datetime(2026, 1, 15, 11, 0, tzinfo=UTC)
+        now = datetime(2026, 1, 15, 11, 30, tzinfo=UTC)
+        result = forecast_cycle_advantage(
+            forecast_fetched_at=fetched,
+            current_forecast_high_f=40.0,
+            previous_forecast_high_f=35.0,  # 5F shift
+            reference_time=now,
+        )
+        assert result["temp_shift_f"] == pytest.approx(5.0)
+        assert result["edge_bonus_cents"] > 0
+
+    def test_no_prior_forecast_no_shift(self) -> None:
+        """No prior forecast → temp_shift_f is 0, no edge bonus."""
+        now = datetime(2026, 1, 15, 12, 0, tzinfo=UTC)
+        result = forecast_cycle_advantage(
+            forecast_fetched_at=now,
+            current_forecast_high_f=35.0,
+            previous_forecast_high_f=None,
+            reference_time=now,
+        )
+        assert result["temp_shift_f"] == 0.0
+        assert result["edge_bonus_cents"] == 0.0
+
+    def test_small_shift_below_threshold(self) -> None:
+        """Shift of 1F below min_temp_shift_f=2 → no edge bonus."""
+        fetched = datetime(2026, 1, 15, 11, 0, tzinfo=UTC)
+        now = datetime(2026, 1, 15, 11, 30, tzinfo=UTC)
+        result = forecast_cycle_advantage(
+            forecast_fetched_at=fetched,
+            current_forecast_high_f=36.0,
+            previous_forecast_high_f=35.0,
+            reference_time=now,
+        )
+        assert result["temp_shift_f"] == pytest.approx(1.0)
+        assert result["edge_bonus_cents"] == 0.0
+
+    def test_edge_bonus_capped_at_3(self) -> None:
+        """Edge bonus never exceeds 3 cents."""
+        fetched = datetime(2026, 1, 15, 11, 0, tzinfo=UTC)
+        now = datetime(2026, 1, 15, 11, 30, tzinfo=UTC)
+        result = forecast_cycle_advantage(
+            forecast_fetched_at=fetched,
+            current_forecast_high_f=50.0,
+            previous_forecast_high_f=35.0,  # Massive 15F shift
+            reference_time=now,
+        )
+        assert result["edge_bonus_cents"] <= 3.0
+
+    def test_cycles_ahead_non_negative(self) -> None:
+        """Cycles ahead is always >= 0 even for stale fetches."""
+        stale = datetime(2026, 1, 14, 0, 0, tzinfo=UTC)
+        now = datetime(2026, 1, 15, 12, 0, tzinfo=UTC)
+        result = forecast_cycle_advantage(
+            forecast_fetched_at=stale,
+            current_forecast_high_f=35.0,
+            reference_time=now,
+        )
+        assert result["cycles_ahead"] >= 0.0
+
+    def test_custom_min_temp_shift(self) -> None:
+        """Custom min_temp_shift_f threshold respected."""
+        fetched = datetime(2026, 1, 15, 11, 0, tzinfo=UTC)
+        now = datetime(2026, 1, 15, 11, 30, tzinfo=UTC)
+        result = forecast_cycle_advantage(
+            forecast_fetched_at=fetched,
+            current_forecast_high_f=37.0,
+            previous_forecast_high_f=35.0,
+            reference_time=now,
+            min_temp_shift_f=3.0,  # 2F shift < 3F threshold
+        )
+        assert result["edge_bonus_cents"] == 0.0
+
+    def test_naive_datetime_handled(self) -> None:
+        """Naive datetimes treated as UTC (no crash)."""
+        now = datetime(2026, 1, 15, 12, 0)  # No tzinfo
+        fetched = datetime(2026, 1, 15, 11, 0)
+        result = forecast_cycle_advantage(
+            forecast_fetched_at=fetched,
+            current_forecast_high_f=35.0,
+            reference_time=now,
+        )
+        assert "cycles_ahead" in result
+        assert "edge_bonus_cents" in result

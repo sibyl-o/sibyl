@@ -1,0 +1,43 @@
+# Sibyl -- Weather Paper Trading: v2 (XGBoost + bias-corrected GFS + ECMWF consensus)
+# Usage: uv run sibyl run --paper --config configs/paper_weather_v2.toml --domain weather
+
+paper_mode = true
+
+[risk]
+bankroll_cents = 100_000             # $1,000 paper bankroll
+max_daily_loss_pct = 0.10
+max_drawdown_pct = 0.15
+max_consecutive_errors = 10
+max_total_exposure_pct = 0.30
+max_position_pct = 0.05
+enforce_feature_health = false
+enforce_kill_switch = true
+enforce_position_limits = true
+enforce_vpin_gate = false
+
+[strategy.directional]
+enabled = true
+min_edge_cents = 5
+max_contracts_per_signal = 50
+kelly_fraction_cap = 0.08
+use_meta_labeling = false
+prediction_cache_seconds = 300
+cooldown_seconds = 120
+cross_group_correlation = 0.40
+
+[monitoring]
+log_trades = true
+log_dir = "logs/trading_weather_v2"
+
+[domains.weather]
+enabled = true
+model_dir = "models/weather_v2"
+cache_dir = "data/weather/forecast_cache"
+
+[trader]
+mode = "paper"
+poll_interval_seconds = 300.0        # 5 min — weather markets are slow
+auto_generate_contracts = true
+contract_refresh_interval_seconds = 3600.0
+checkpoint_path = "data/paper_state_weather_v2.json"
+empty_cycle_warn_threshold = 10

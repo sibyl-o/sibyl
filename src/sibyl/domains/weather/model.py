@@ -201,6 +201,16 @@ class WeatherPredictionModel(PredictionModel):
         # Learned precipitation parameters (sigma_ln per season/type)
         self._precip_params: dict[str, float] = {}
 
+        # Seasonal XGBoost/CDF blend weights: override defaults per season.
+        # Winter: XGBoost more dominant (temperature inversion patterns).
+        # Summer: CDF competitive (simpler high-pressure forecast skill).
+        self._seasonal_weights: dict[str, tuple[float, float]] = {
+            "winter": (0.70, 0.30),
+            "spring": (0.60, 0.40),
+            "summer": (0.55, 0.45),
+            "fall":   (0.60, 0.40),
+        }
+
         # Try to load saved bias corrections
         if model_dir:
             bias_path = Path(model_dir) / "bias_corrections.json"
@@ -299,6 +309,22 @@ class WeatherPredictionModel(PredictionModel):
         except Exception:
             logger.warning("Failed to load weather Bayesian expert", exc_info=True)
 
+    def _get_seasonal_blend(self, target_date: str) -> tuple[float, float]:
+        """Return (xgb_weight, cdf_weight) for the given date's season.
+
+        Winter favors XGBoost (temperature inversions, storm patterns),
+        summer favors CDF (high-pressure-dominated, simpler forecast skill).
+        """
+        try:
+            from sibyl.domains.weather.data.bias_correction import _get_season
+
+            season = _get_season(target_date)
+            if season in self._seasonal_weights:
+                return self._seasonal_weights[season]
+        except Exception:
+            pass
+        return (self._xgb_weight, self._cdf_weight)
+
     def predict(
         self,
         contract_id: str,
@@ -349,6 +375,10 @@ class WeatherPredictionModel(PredictionModel):
             )
         if contract_type == "precipitation":
             return self._predict_precipitation(
+                city, target_date, float(threshold), context,
+            )
+        if contract_type == "wind_speed":
+            return self._predict_wind(
                 city, target_date, float(threshold), context,
             )
 
@@ -408,10 +438,9 @@ class WeatherPredictionModel(PredictionModel):
                     context=context,
                 )
                 if xgb_prob is not None:
-                    probability = (
-                        self._xgb_weight * xgb_prob
-                        + self._cdf_weight * probability
-                    )
+                    # Seasonal blend weights: winter favors XGBoost, summer favors CDF
+                    xw, cw = self._get_seasonal_blend(target_date)
+                    probability = xw * xgb_prob + cw * probability
                     model_type = "weather_gfs+xgboost"
             except Exception:
                 logger.warning("Weather XGBoost prediction failed", exc_info=True)
@@ -535,6 +564,9 @@ class WeatherPredictionModel(PredictionModel):
             forecast_date=context.get("forecast_date", ""),
             is_low_contract=is_low,
             threshold_offset=offset,
+            ensemble=context.get("ensemble"),
+            ecmwf=context.get("ecmwf"),
+            hrrr=context.get("hrrr"),
         )
 
         import numpy as np
@@ -645,6 +677,51 @@ class WeatherPredictionModel(PredictionModel):
             "contract_type": "precipitation",
             "p_zero": p_zero,
             "model_type": "weather_precip_lognormal",
+        }
+
+    def _predict_wind(
+        self,
+        city: str,
+        target_date: str,
+        threshold: float,
+        context: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Predict P(wind_speed > threshold) using Weibull CDF.
+
+        The Weibull distribution is the standard model for wind speed.
+        Shape k≈2 (Rayleigh) is typical for mid-latitude surface winds.
+        Scale λ derived from GFS max wind speed forecast.
+
+        P(X > threshold) = exp(-(threshold/λ)^k)
+        """
+        wind_max = context.get("wind_speed_max_mph")
+        if wind_max is None:
+            return self._no_prediction("no_wind_forecast")
+
+        # Weibull parameters from GFS forecast
+        # k=2 (Rayleigh) is standard for surface wind
+        k = 2.0
+        # Scale: mode of Weibull = λ × ((k-1)/k)^(1/k); for k=2, mode = λ/√2
+        # So λ = mode × √2. Using forecast max as ~mode approximation.
+        lam = max(float(wind_max), 1.0) * math.sqrt(2)
+
+        if threshold <= 0:
+            probability = 0.99
+        else:
+            probability = math.exp(-(threshold / lam) ** k)
+
+        probability = max(0.01, min(0.99, probability))
+
+        return {
+            "probability": probability,
+            "confidence": 0.35,  # Wind forecasts have higher uncertainty
+            "forecast_wind_max_mph": wind_max,
+            "threshold": threshold,
+            "city": city,
+            "contract_type": "wind_speed",
+            "weibull_k": k,
+            "weibull_lambda": round(lam, 2),
+            "model_type": "weather_wind_weibull",
         }
 
     @staticmethod

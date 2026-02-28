@@ -95,6 +95,14 @@ class WeatherDomainPlugin(DomainPlugin):
                     ensemble = self._forecast_service.get_ensemble(city, target_date)
                     if ensemble is not None:
                         ctx["ensemble"] = ensemble
+                    # ECMWF data for consensus features
+                    ecmwf = self._forecast_service.get_ecmwf(city, target_date)
+                    if ecmwf is not None:
+                        ctx["ecmwf"] = ecmwf
+                    # HRRR 3km data for short-range contracts
+                    hrrr = self._forecast_service.get_hrrr(city, target_date)
+                    if hrrr is not None:
+                        ctx["hrrr"] = hrrr
                     return ctx
 
         # Fallback: static config values (tests, manual usage)

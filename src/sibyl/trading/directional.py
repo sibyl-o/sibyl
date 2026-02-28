@@ -246,6 +246,16 @@ class DirectionalConfig(StrategyConfig):
     use_logit_diffusion: bool = False
     logit_jump_scale: float = 0.5
 
+    # Weather NWP consensus Kelly scaling (Phase 2B): boost/reduce position
+    # size based on GFS-ECMWF forecast agreement.  When NWP models agree
+    # (disagreement < consensus_threshold), boost Kelly by consensus_scale.
+    # When they disagree (> disagreement_threshold), reduce by disagreement_scale.
+    use_weather_consensus: bool = False
+    weather_consensus_scale: float = 1.5   # Multiplier when GFS/ECMWF agree
+    weather_disagreement_scale: float = 0.5  # Multiplier when they disagree
+    weather_consensus_threshold_f: float = 2.0  # Max disagreement for consensus boost
+    weather_disagreement_threshold_f: float = 5.0  # Min disagreement for reduction
+
 
 @dataclass
 class CachedPrediction:
@@ -1773,6 +1783,15 @@ class DirectionalStrategy(TradingStrategy):
         # VolatilityTracker: reduce Kelly when realized settlement vol is elevated
         if self._vol_tracker is not None:
             kelly_capped *= self._vol_tracker.kelly_scale()
+
+        # Weather NWP consensus scaling: boost when GFS/ECMWF agree, reduce when they disagree
+        if self._config.use_weather_consensus and full_output is not None:
+            nwp_disagree = full_output.get("nwp_disagreement_f")
+            if nwp_disagree is not None and isinstance(nwp_disagree, (int, float)):
+                if nwp_disagree <= self._config.weather_consensus_threshold_f:
+                    kelly_capped *= self._config.weather_consensus_scale
+                elif nwp_disagree >= self._config.weather_disagreement_threshold_f:
+                    kelly_capped *= self._config.weather_disagreement_scale
 
         # Scale bankroll by domain weight from BL allocator
         effective_bankroll_cents = self._live_bankroll_cents

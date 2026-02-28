@@ -699,3 +699,62 @@ class TestEnsembleSigma:
             })(),
         )
         assert result["sigma"] == 1.5
+
+
+# -------------------------------------------------------------------
+# TestSeasonalBlendWeights (Phase 2D)
+# -------------------------------------------------------------------
+
+
+class TestSeasonalBlendWeights:
+    """Seasonal XGBoost/CDF blend weights: winter favors XGB, summer favors CDF."""
+
+    def _make_model_with_xgb(self) -> WeatherPredictionModel:
+        """Create model with fake XGBoost for blend testing."""
+        bias = BiasCorrector()
+        bias._biases["CHI"]["winter"] = CityBias(
+            city="CHI", season="winter",
+            bias_mean=2.0, bias_std=3.0, n_observations=50,
+        )
+        bias._biases["CHI"]["summer"] = CityBias(
+            city="CHI", season="summer",
+            bias_mean=1.0, bias_std=3.0, n_observations=50,
+        )
+        model = WeatherPredictionModel(bias_corrector=bias)
+        model._xgb_model = _FakeBooster()
+        model._xgb_features = ["forecast_high_f"]
+        from sibyl.domains.weather.feature_extractor import WeatherFeatureExtractor
+        model._feature_extractor = WeatherFeatureExtractor(bias_corrector=bias)
+        return model
+
+    def test_winter_weights(self) -> None:
+        """Winter blend should be 0.70 XGB / 0.30 CDF."""
+        model = self._make_model_with_xgb()
+        xw, cw = model._get_seasonal_blend("2026-01-15")  # January = winter
+        assert xw == pytest.approx(0.70)
+        assert cw == pytest.approx(0.30)
+
+    def test_summer_weights(self) -> None:
+        """Summer blend should be 0.55 XGB / 0.45 CDF."""
+        model = self._make_model_with_xgb()
+        xw, cw = model._get_seasonal_blend("2026-07-15")  # July = summer
+        assert xw == pytest.approx(0.55)
+        assert cw == pytest.approx(0.45)
+
+    def test_spring_fall_weights(self) -> None:
+        """Spring/fall use standard 0.60 / 0.40."""
+        model = self._make_model_with_xgb()
+        xw_spring, cw_spring = model._get_seasonal_blend("2026-04-15")
+        xw_fall, cw_fall = model._get_seasonal_blend("2026-10-15")
+        assert xw_spring == pytest.approx(0.60)
+        assert cw_spring == pytest.approx(0.40)
+        assert xw_fall == pytest.approx(0.60)
+        assert cw_fall == pytest.approx(0.40)
+
+    def test_fallback_on_bad_date(self) -> None:
+        """Invalid date string falls back to default weights."""
+        model = self._make_model_with_xgb()
+        xw, cw = model._get_seasonal_blend("not-a-date")
+        # Should return defaults (0.6, 0.4)
+        assert xw == pytest.approx(0.6)
+        assert cw == pytest.approx(0.4)

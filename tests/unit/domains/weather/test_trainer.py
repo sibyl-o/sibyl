@@ -655,6 +655,265 @@ class TestPrecipSigma:
 # -------------------------------------------------------------------
 
 
+class TestTrainFromApi:
+    """Tests for async train_from_api() — the CLI entry point."""
+
+    def test_train_from_api_merges_data(self) -> None:
+        """train_from_api fetches GFS + NWS and merges into observations."""
+        import asyncio
+        from dataclasses import dataclass
+
+        with patch.dict(sys.modules, {"xgboost": FakeXGBModule}):
+            from sibyl.domains.weather.trainer import WeatherModelTrainer
+
+            @dataclass
+            class FakeForecast:
+                city: str = "CHI"
+                target_date: str = "2025-06-01"
+                forecast_high_f: float | None = 85.0
+                forecast_low_f: float | None = 65.0
+                forecast_date: str = "2025-06-01"
+                wind_speed_max_mph: float | None = 15.0
+                wind_gusts_max_mph: float | None = 25.0
+                wind_direction_dominant_deg: float | None = 180.0
+                precip_probability_max: float | None = 20.0
+                precip_probability_mean: float | None = 10.0
+                precip_sum_in: float | None = 0.1
+                snowfall_sum_in: float | None = 0.0
+                precip_hours: float | None = 2.0
+                apparent_temp_max_f: float | None = 87.0
+                apparent_temp_min_f: float | None = 62.0
+                sunshine_duration_s: float | None = 36000.0
+                daylight_duration_s: float | None = 50000.0
+                shortwave_radiation_sum_mj: float | None = 20.0
+                et0_evapotranspiration_mm: float | None = 5.0
+
+            @dataclass
+            class FakeObs:
+                city: str = "CHI"
+                target_date: str = "2025-06-01"
+                observed_high_f: float | None = 87.0
+                observed_low_f: float | None = 63.0
+                precipitation_in: float | None = 0.05
+                snowfall_in: float | None = 0.0
+
+            async def fake_fetch_hist(city: str, date: str) -> FakeForecast:
+                return FakeForecast(city=city, target_date=date)
+
+            async def fake_fetch_obs(city: str, date: str) -> FakeObs:
+                return FakeObs(city=city, target_date=date)
+
+            async def fake_close() -> None:
+                pass
+
+            with tempfile.TemporaryDirectory() as td:
+                trainer = WeatherModelTrainer(output_dir=td)
+
+                with (
+                    patch(
+                        "sibyl.domains.weather.trainer.OpenMeteoFetcher",
+                    ) as MockGFS,
+                    patch(
+                        "sibyl.domains.weather.trainer.NWSFetcher",
+                    ) as MockNWS,
+                ):
+                    mock_gfs = MagicMock()
+                    mock_gfs.fetch_historical_forecast = fake_fetch_hist
+                    mock_gfs.close = fake_close
+                    MockGFS.return_value = mock_gfs
+
+                    mock_nws = MagicMock()
+                    mock_nws.fetch_observation = fake_fetch_obs
+                    mock_nws.close = fake_close
+                    MockNWS.return_value = mock_nws
+
+                    result = asyncio.run(
+                        trainer.train_from_api(n_days=5, cities=["CHI", "NYC"]),
+                    )
+
+                assert "accuracy" in result
+                assert "output_path" in result
+                assert Path(td, "bias_corrections.json").exists()
+
+    def test_train_from_api_too_few_observations(self) -> None:
+        """Raises ValueError when APIs return no valid data."""
+        import asyncio
+        from dataclasses import dataclass
+
+        with patch.dict(sys.modules, {"xgboost": FakeXGBModule}):
+            from sibyl.domains.weather.trainer import WeatherModelTrainer
+
+            @dataclass
+            class EmptyForecast:
+                city: str = "CHI"
+                target_date: str = ""
+                forecast_high_f: float | None = None
+                forecast_low_f: float | None = None
+                forecast_date: str = ""
+                wind_speed_max_mph: float | None = None
+                wind_gusts_max_mph: float | None = None
+                wind_direction_dominant_deg: float | None = None
+                precip_probability_max: float | None = None
+                precip_probability_mean: float | None = None
+                precip_sum_in: float | None = None
+                snowfall_sum_in: float | None = None
+                precip_hours: float | None = None
+                apparent_temp_max_f: float | None = None
+                apparent_temp_min_f: float | None = None
+                sunshine_duration_s: float | None = None
+                daylight_duration_s: float | None = None
+                shortwave_radiation_sum_mj: float | None = None
+                et0_evapotranspiration_mm: float | None = None
+
+            @dataclass
+            class EmptyObs:
+                city: str = "CHI"
+                target_date: str = ""
+                observed_high_f: float | None = None
+                observed_low_f: float | None = None
+                precipitation_in: float | None = None
+                snowfall_in: float | None = None
+
+            async def empty_hist(city: str, date: str) -> EmptyForecast:
+                return EmptyForecast()
+
+            async def empty_obs(city: str, date: str) -> EmptyObs:
+                return EmptyObs()
+
+            async def fake_close() -> None:
+                pass
+
+            trainer = WeatherModelTrainer()
+
+            with (
+                patch(
+                    "sibyl.domains.weather.trainer.OpenMeteoFetcher",
+                ) as MockGFS,
+                patch(
+                    "sibyl.domains.weather.trainer.NWSFetcher",
+                ) as MockNWS,
+            ):
+                mock_gfs = MagicMock()
+                mock_gfs.fetch_historical_forecast = empty_hist
+                mock_gfs.close = fake_close
+                MockGFS.return_value = mock_gfs
+
+                mock_nws = MagicMock()
+                mock_nws.fetch_observation = empty_obs
+                mock_nws.close = fake_close
+                MockNWS.return_value = mock_nws
+
+                with pytest.raises(ValueError, match="valid observations"):
+                    asyncio.run(
+                        trainer.train_from_api(n_days=5, cities=["CHI"]),
+                    )
+
+    def test_train_bias_from_observations(self) -> None:
+        """_train_bias_from_observations groups by city/season and saves."""
+        with patch.dict(sys.modules, {"xgboost": FakeXGBModule}):
+            from sibyl.domains.weather.trainer import WeatherModelTrainer
+
+            with tempfile.TemporaryDirectory() as td:
+                trainer = WeatherModelTrainer(output_dir=td)
+                obs = _make_observations(50)
+                trainer._train_bias_from_observations(obs)
+
+                bias_path = Path(td) / "bias_corrections.json"
+                assert bias_path.exists()
+
+                data = json.loads(bias_path.read_text())
+                # Should have entries for cities used
+                assert len(data) > 0
+                for city_data in data.values():
+                    for season_data in city_data.values():
+                        assert "bias_mean" in season_data
+                        assert "bias_std" in season_data
+
+    def test_train_from_api_with_progress(self) -> None:
+        """Progress callback is called during API-driven training."""
+        import asyncio
+        from dataclasses import dataclass
+
+        with patch.dict(sys.modules, {"xgboost": FakeXGBModule}):
+            from sibyl.domains.weather.trainer import WeatherModelTrainer
+
+            @dataclass
+            class FakeForecast:
+                city: str = "CHI"
+                target_date: str = ""
+                forecast_high_f: float | None = 85.0
+                forecast_low_f: float | None = 65.0
+                forecast_date: str = "2025-06-01"
+                wind_speed_max_mph: float | None = 15.0
+                wind_gusts_max_mph: float | None = 25.0
+                wind_direction_dominant_deg: float | None = 180.0
+                precip_probability_max: float | None = 20.0
+                precip_probability_mean: float | None = 10.0
+                precip_sum_in: float | None = 0.1
+                snowfall_sum_in: float | None = 0.0
+                precip_hours: float | None = 2.0
+                apparent_temp_max_f: float | None = 87.0
+                apparent_temp_min_f: float | None = 62.0
+                sunshine_duration_s: float | None = 36000.0
+                daylight_duration_s: float | None = 50000.0
+                shortwave_radiation_sum_mj: float | None = 20.0
+                et0_evapotranspiration_mm: float | None = 5.0
+
+            @dataclass
+            class FakeObs:
+                city: str = "CHI"
+                target_date: str = ""
+                observed_high_f: float | None = 87.0
+                observed_low_f: float | None = 63.0
+                precipitation_in: float | None = 0.05
+                snowfall_in: float | None = 0.0
+
+            async def fake_hist(city: str, date: str) -> FakeForecast:
+                return FakeForecast(city=city, target_date=date)
+
+            async def fake_obs(city: str, date: str) -> FakeObs:
+                return FakeObs(city=city, target_date=date)
+
+            async def fake_close() -> None:
+                pass
+
+            progress_calls: list[tuple[str, float]] = []
+
+            def cb(msg: str, pct: float) -> None:
+                progress_calls.append((msg, pct))
+
+            with tempfile.TemporaryDirectory() as td:
+                trainer = WeatherModelTrainer(output_dir=td)
+                with (
+                    patch(
+                        "sibyl.domains.weather.trainer.OpenMeteoFetcher",
+                    ) as MockGFS,
+                    patch(
+                        "sibyl.domains.weather.trainer.NWSFetcher",
+                    ) as MockNWS,
+                ):
+                    mock_gfs = MagicMock()
+                    mock_gfs.fetch_historical_forecast = fake_hist
+                    mock_gfs.close = fake_close
+                    MockGFS.return_value = mock_gfs
+
+                    mock_nws = MagicMock()
+                    mock_nws.fetch_observation = fake_obs
+                    mock_nws.close = fake_close
+                    MockNWS.return_value = mock_nws
+
+                    asyncio.run(
+                        trainer.train_from_api(
+                            n_days=5, cities=["CHI"], progress_cb=cb,
+                        ),
+                    )
+
+                assert len(progress_calls) > 0
+                # Should have fetching + bias + xgboost phases
+                msgs = [m for m, _ in progress_calls]
+                assert any("Fetching" in m or "bias" in m.lower() for m in msgs)
+
+
 class TestTuneHyperparams:
     def test_tune_without_optuna(self) -> None:
         """Without optuna installed, should return base_params unchanged."""

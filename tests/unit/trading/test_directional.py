@@ -3024,3 +3024,158 @@ class TestPriceBucketEdge:
         assert strat._compute_effective_min_edge(10) == 10
         # Favorite fallback: 5 * 0.6 = 3
         assert strat._compute_effective_min_edge(90) == 3
+
+
+# ==============================================================
+# Weather NWP consensus Kelly scaling (Phase 2B)
+# ==============================================================
+
+
+class TestWeatherConsensusScaling:
+    """Tests for weather NWP consensus Kelly scaling in _compute_quantity."""
+
+    def _make_strategy(self, **overrides):
+        from sibyl.domains.base import ContractMetadata
+
+        registry = MagicMock()
+        registry.parse_contract.return_value = ContractMetadata(
+            domain="weather",
+            contract_type="daily_high",
+            raw_id="KXHIGH-26JAN15-CHI-T35",
+            extra={"city": "CHI", "target_date": "2026-01-15", "threshold": 35},
+        )
+        model = MagicMock()
+        model.predict_full.return_value = {
+            "probability": 0.70,
+            "confidence": 0.8,
+            "nwp_disagreement_f": overrides.pop("nwp_disagreement_f", None),
+        }
+        registry.get_model_for_contract.return_value = model
+        registry.get_plugin.return_value = None
+
+        defaults = dict(
+            min_edge_cents=5,
+            bankroll_cents=100_000,
+            use_meta_labeling=False,
+            kelly_fraction_cap=0.25,
+            use_weather_consensus=True,
+            weather_consensus_scale=1.5,
+            weather_disagreement_scale=0.5,
+            weather_consensus_threshold_f=2.0,
+            weather_disagreement_threshold_f=5.0,
+            maker_enabled=False,
+        )
+        defaults.update(overrides)
+        config = DirectionalConfig(**defaults)
+        strategy = DirectionalStrategy(config=config, registry=registry)
+        return strategy, registry, model
+
+    def _md_and_ob(self, market_price: int = 50):
+        md = MarketData(
+            contract_id="KXHIGH-26JAN15-CHI-T35",
+            last_price_cents=market_price,
+            yes_bid_cents=market_price - 1,
+            yes_ask_cents=market_price + 1,
+            volume_24h=100,
+            open_interest=0,
+        )
+        ob = OrderBook(
+            contract_id="KXHIGH-26JAN15-CHI-T35",
+            yes_bids=[OrderBookLevel(price_cents=market_price - 1, quantity=50)],
+            yes_asks=[OrderBookLevel(price_cents=market_price + 1, quantity=50)],
+        )
+        return md, ob
+
+    async def test_consensus_boosts_quantity(self):
+        """When NWP models agree (<2F), Kelly is boosted by 1.5x."""
+        strategy, _, model = self._make_strategy(nwp_disagreement_f=1.0)
+        md, ob = self._md_and_ob(market_price=50)
+
+        signals = await strategy.on_market_data("KXHIGH-26JAN15-CHI-T35", md, ob)
+        assert len(signals) == 1
+        boosted_qty = signals[0].quantity
+
+        # Baseline without consensus
+        strategy_base, _, model_base = self._make_strategy(
+            use_weather_consensus=False, nwp_disagreement_f=1.0,
+        )
+        base_signals = await strategy_base.on_market_data(
+            "KXHIGH-26JAN15-CHI-T35", md, ob,
+        )
+        assert len(base_signals) == 1
+        base_qty = base_signals[0].quantity
+
+        # Boosted quantity should be larger (1.5x Kelly -> larger position)
+        assert boosted_qty >= base_qty
+
+    async def test_disagreement_reduces_quantity(self):
+        """When NWP models disagree (>5F), Kelly is reduced by 0.5x."""
+        strategy, _, model = self._make_strategy(nwp_disagreement_f=6.0)
+        md, ob = self._md_and_ob(market_price=50)
+
+        signals = await strategy.on_market_data("KXHIGH-26JAN15-CHI-T35", md, ob)
+        assert len(signals) == 1
+        reduced_qty = signals[0].quantity
+
+        # Baseline without consensus
+        strategy_base, _, _ = self._make_strategy(
+            use_weather_consensus=False, nwp_disagreement_f=6.0,
+        )
+        base_signals = await strategy_base.on_market_data(
+            "KXHIGH-26JAN15-CHI-T35", md, ob,
+        )
+        assert len(base_signals) == 1
+        base_qty = base_signals[0].quantity
+
+        # Reduced quantity should be smaller (0.5x Kelly -> smaller position)
+        assert reduced_qty <= base_qty
+
+    async def test_moderate_disagreement_no_scaling(self):
+        """Disagreement between thresholds (2-5F) → no scaling."""
+        strategy, _, _ = self._make_strategy(nwp_disagreement_f=3.5)
+        md, ob = self._md_and_ob(market_price=50)
+
+        signals = await strategy.on_market_data("KXHIGH-26JAN15-CHI-T35", md, ob)
+        assert len(signals) == 1
+        mid_qty = signals[0].quantity
+
+        strategy_base, _, _ = self._make_strategy(
+            use_weather_consensus=False, nwp_disagreement_f=3.5,
+        )
+        base_signals = await strategy_base.on_market_data(
+            "KXHIGH-26JAN15-CHI-T35", md, ob,
+        )
+        assert len(base_signals) == 1
+        base_qty = base_signals[0].quantity
+
+        # Same quantity since 3.5F is in the neutral zone
+        assert mid_qty == base_qty
+
+    async def test_no_disagreement_data_no_scaling(self):
+        """When nwp_disagreement_f is None, no scaling applied."""
+        strategy, _, _ = self._make_strategy(nwp_disagreement_f=None)
+        md, ob = self._md_and_ob(market_price=50)
+
+        signals = await strategy.on_market_data("KXHIGH-26JAN15-CHI-T35", md, ob)
+        assert len(signals) == 1
+
+        strategy_base, _, _ = self._make_strategy(
+            use_weather_consensus=False, nwp_disagreement_f=None,
+        )
+        base_signals = await strategy_base.on_market_data(
+            "KXHIGH-26JAN15-CHI-T35", md, ob,
+        )
+        assert len(base_signals) == 1
+        assert signals[0].quantity == base_signals[0].quantity
+
+    async def test_disabled_flag_no_effect(self):
+        """When use_weather_consensus=False, consensus data is ignored."""
+        strategy, _, _ = self._make_strategy(
+            use_weather_consensus=False, nwp_disagreement_f=1.0,
+        )
+        md, ob = self._md_and_ob(market_price=50)
+
+        signals = await strategy.on_market_data("KXHIGH-26JAN15-CHI-T35", md, ob)
+        assert len(signals) == 1
+        # No consensus scaling metadata should appear
+        # (We just verify the strategy ran without error)
