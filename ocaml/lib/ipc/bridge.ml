@@ -154,6 +154,7 @@ type ipc_file_status =
   ; vol_regime_present : bool
   ; vol_arb_present : bool
   ; metrics_present : bool
+  ; hedge_weights_present : bool
   }
 
 let check_files t =
@@ -164,6 +165,7 @@ let check_files t =
   ; vol_regime_present = Sys_unix.file_exists_exn (path_of t "vol_regime.json")
   ; vol_arb_present = Sys_unix.file_exists_exn (path_of t "vol_arb_status.json")
   ; metrics_present = Sys_unix.file_exists_exn (path_of t "metrics.json")
+  ; hedge_weights_present = Sys_unix.file_exists_exn (path_of t "hedge_weights.json")
   }
 
 let is_regime_stale t ~max_age_s =
@@ -211,3 +213,15 @@ let read_metrics t =
   read_json
     ~path:(path_of t "metrics.json")
     ~of_yojson:Message.metrics_ipc_of_yojson
+
+(* ── Hedge weights (Python writes, OCaml reads) ── *)
+
+let write_hedge_weights t (msg : Message.hedge_weights_ipc) =
+  let json = Message.yojson_of_hedge_weights_ipc msg in
+  let content = Yojson.Safe.pretty_to_string json ^ "\n" in
+  atomic_write ~path:(path_of t "hedge_weights.json") ~content
+
+let read_hedge_weights t =
+  read_json
+    ~path:(path_of t "hedge_weights.json")
+    ~of_yojson:Message.hedge_weights_ipc_of_yojson

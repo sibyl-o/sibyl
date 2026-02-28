@@ -316,6 +316,55 @@ let load (path : string) : Schema.t =
                    ; adverse_threshold_bps; adverse_eval_delay_s; adverse_spread_mult }
     else None
   in
+  (* Deep hedger config *)
+  let dh2_default = Schema.default_deep_hedger in
+  let deep_hedger =
+    if String.equal strategy_name "deep_hedger"
+    then
+      let hedge_instrument =
+        match find ~section:"deep_hedger" ~key:"hedge_instrument" with
+        | Some s -> s
+        | None -> dh2_default.hedge_instrument
+      in
+      let max_hedge_lots =
+        match find ~section:"deep_hedger" ~key:"max_hedge_lots" with
+        | Some s -> (try Int.of_string s with _ -> dh2_default.max_hedge_lots)
+        | None -> dh2_default.max_hedge_lots
+      in
+      let weights_path =
+        match find ~section:"deep_hedger" ~key:"weights_path" with
+        | Some s -> s
+        | None -> dh2_default.weights_path
+      in
+      let normalizer_path =
+        match find ~section:"deep_hedger" ~key:"normalizer_path" with
+        | Some s -> s
+        | None -> dh2_default.normalizer_path
+      in
+      let window_size =
+        match find ~section:"deep_hedger" ~key:"window_size" with
+        | Some s -> (try Int.of_string s with _ -> dh2_default.window_size)
+        | None -> dh2_default.window_size
+      in
+      let cost_bps =
+        match find ~section:"deep_hedger" ~key:"cost_bps" with
+        | Some s -> (try Float.of_string s with _ -> dh2_default.cost_bps)
+        | None -> dh2_default.cost_bps
+      in
+      let fallback_tolerance =
+        match find ~section:"deep_hedger" ~key:"fallback_tolerance" with
+        | Some s -> (try Float.of_string s with _ -> dh2_default.fallback_tolerance)
+        | None -> dh2_default.fallback_tolerance
+      in
+      let rebalance_interval_s =
+        match find ~section:"deep_hedger" ~key:"rebalance_interval_s" with
+        | Some s -> (try Float.of_string s with _ -> dh2_default.rebalance_interval_s)
+        | None -> dh2_default.rebalance_interval_s
+      in
+      Some Schema.{ hedge_instrument; max_hedge_lots; weights_path; normalizer_path
+                   ; window_size; cost_bps; fallback_tolerance; rebalance_interval_s }
+    else None
+  in
   (* PIN model config — only Some if [pin_model] section has at least one key *)
   let pin_default = Schema.default_pin_model in
   let pin_model =
@@ -849,6 +898,7 @@ let load (path : string) : Schema.t =
       ; delta_hedge
       ; vol_arb
       ; market_maker
+      ; deep_hedger
       }
   ; instruments
   ; checkpoint_path

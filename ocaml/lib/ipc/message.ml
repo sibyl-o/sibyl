@@ -88,6 +88,15 @@ type vol_arb_ipc =
   }
 [@@deriving yojson]
 
+(** Hedge weights notification — Python writes after training, OCaml reads on demand. *)
+type hedge_weights_ipc =
+  { weights_path : string       (** Path to NN weights JSON *)
+  ; normalizer_path : string    (** Path to feature normalizer JSON *)
+  ; version : string            (** Model version string *)
+  ; updated_at : string         (** ISO 8601 UTC *)
+  }
+[@@deriving yojson]
+
 (** Engine metrics snapshot — raw JSON from Metrics.snapshot, passed through.
     We manually derive yojson since Yojson.Safe.t doesn't have ppx converters. *)
 type metrics_ipc =

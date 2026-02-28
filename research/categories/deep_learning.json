@@ -626,7 +626,7 @@
   "deep-hedging": {
     "title": "Deep Hedging Under Market Frictions",
     "category": "deep_learning",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 4,
     "effort": "high",
     "ev_impact": "significant",
@@ -646,33 +646,33 @@
     ],
     "code_targets": [
       {
-        "file": "ocaml/lib/trading/deep_hedge.ml",
-        "symbol": "DeepHedge",
+        "file": "ocaml/lib/nn/nn_inference.ml",
+        "symbol": "Nn_inference",
         "action": "new",
-        "notes": "Neural hedging policy inference via ocaml-torch. Handles transaction costs, discrete rebalancing, illiquidity"
+        "notes": "Pure OCaml MLP inference engine — JSON weight loading, forward pass, z-score normalization. No external ML deps."
+      },
+      {
+        "file": "ocaml/lib/trading/deep_hedger.ml",
+        "symbol": "Deep_hedger",
+        "action": "new",
+        "notes": "Neural hedge policy: 8-feature sliding window, NN forward pass, tanh→lots scaling. Analytical fallback when weights unavailable."
       },
       {
         "file": "src/sibyl/domains/crypto/deep_hedge_trainer.py",
         "symbol": "DeepHedgeTrainer",
         "action": "new",
-        "notes": "PyTorch training loop: recurrent policy network, CVaR loss, trained on historical option chains"
-      },
-      {
-        "file": "ocaml/lib/trading/delta_hedge.ml",
-        "symbol": "DeltaHedge",
-        "action": "extend",
-        "notes": "Add neural hedge as alternative to analytical Greeks-based hedging, switchable via config"
+        "notes": "PyTorch training: Heston path simulation, CVaR loss (Rockafellar-Uryasev), JSON weight export for OCaml inference."
       }
     ],
     "depends_on": ["stoch-vol-calibration"],
     "blocks": [],
-    "new_deps": ["ocaml-torch"],
+    "new_deps": [],
     "domains": ["crypto"],
     "notes_file": "research/papers/deep-hedging.md",
     "proposed_at": "2026-02-27T00:00:00+00:00",
-    "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "evaluated_at": "2026-02-28T00:00:00+00:00",
+    "implemented_at": "2026-02-28T00:00:00+00:00",
+    "implemented_in_session": "DX20",
     "benchmark": null
   }
 }

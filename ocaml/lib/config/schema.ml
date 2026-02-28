@@ -91,6 +91,18 @@ type feed_metrics_config =
   }
 [@@deriving sexp]
 
+type deep_hedger_config =
+  { hedge_instrument : string       (** Instrument to hedge with (e.g. "BTC-PERPETUAL") *)
+  ; max_hedge_lots : int            (** Max contracts per hedge order *)
+  ; weights_path : string           (** Path to NN weights JSON *)
+  ; normalizer_path : string        (** Path to feature normalizer JSON *)
+  ; window_size : int               (** Number of ticks in sliding window *)
+  ; cost_bps : float                (** Transaction cost in basis points (for feature) *)
+  ; fallback_tolerance : float      (** Delta tolerance when in fallback mode *)
+  ; rebalance_interval_s : float    (** Min seconds between hedge signals *)
+  }
+[@@deriving sexp]
+
 type market_maker_config =
   { gamma : float
   ; sigma : float
@@ -190,6 +202,7 @@ type strategy_config =
   ; delta_hedge : delta_hedge_config option
   ; vol_arb : vol_arb_config option
   ; market_maker : market_maker_config option
+  ; deep_hedger : deep_hedger_config option
   }
 [@@deriving sexp]
 
@@ -272,6 +285,17 @@ let default_propagator =
 let default_feed_metrics =
   { window = 100; report_interval = 50 }
 
+let default_deep_hedger =
+  { hedge_instrument = "BTC-PERPETUAL"
+  ; max_hedge_lots = 10
+  ; weights_path = "models/deep_hedge/hedge_weights.json"
+  ; normalizer_path = "models/deep_hedge/hedge_normalizer.json"
+  ; window_size = 10
+  ; cost_bps = 5.0
+  ; fallback_tolerance = 0.5
+  ; rebalance_interval_s = 10.0
+  }
+
 let default_market_maker =
   { gamma = 0.001; sigma = 0.50; k = 0.10; horizon_s = 3600.0
   ; max_position = 10; min_spread_cents = 1; skew_factor = 0.50
@@ -349,6 +373,7 @@ let default =
       ; delta_hedge = Some default_delta_hedge
       ; vol_arb = None
       ; market_maker = None
+      ; deep_hedger = None
       }
   ; instruments = [ "BTC-PERPETUAL" ]
   ; checkpoint_path = "data/dx_paper_checkpoint.json"
