@@ -1134,5 +1134,274 @@
     "implemented_in_session": "G10",
     "benchmark": null,
     "session": "G10 (WebSocket streaming: StreamingTrader wrapper, dual-mode REST/WS, exponential backoff reconnect, poll interval management)"
+  },
+  "american-option-pricing": {
+    "title": "American Option Pricing (BAW/Crank-Nicolson/Longstaff-Schwartz)",
+    "category": "execution",
+    "status": "proposed",
+    "priority": 5,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "The American Put Option Valued Analytically",
+        "authors": "Barone-Adesi, G. & Whaley, R.E.",
+        "year": "1987",
+        "url": "https://doi.org/10.1111/j.1540-6261.1987.tb02569.x"
+      },
+      {
+        "title": "Valuing American Options by Simulation: A Simple Least-Squares Approach",
+        "authors": "Longstaff, F.A. & Schwartz, E.S.",
+        "year": "2001",
+        "url": "https://doi.org/10.1093/rfs/14.1.113"
+      },
+      {
+        "title": "Pricing Financial Instruments: The Finite Difference Method",
+        "authors": "Tavella, D. & Randall, C.",
+        "year": "2000",
+        "url": "https://www.wiley.com/en-us/9780471197607"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "ocaml/lib/pricing/american.ml",
+        "symbol": "American",
+        "action": "new",
+        "notes": "BAW analytical approximation (fast, ~30 lines) + Crank-Nicolson PDE (accurate, O(N*M) grid)"
+      },
+      {
+        "file": "ocaml/lib/pricing/longstaff_schwartz.ml",
+        "symbol": "LongstaffSchwartz",
+        "action": "new",
+        "notes": "Monte Carlo + regression for American exercise boundary, parallelizable with parany"
+      },
+      {
+        "file": "ocaml/lib/pricing/black_scholes.ml",
+        "symbol": "BlackScholes",
+        "action": "extend",
+        "notes": "Add exercise_type variant: European | American, dispatch to appropriate pricer"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [
+      "exotic-option-framework"
+    ],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": "research/papers/american-option-pricing.md",
+    "proposed_at": "2026-02-27T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "exotic-option-framework": {
+    "title": "Exotic Option Framework (Contract Combinators DSL)",
+    "category": "execution",
+    "status": "proposed",
+    "priority": 4,
+    "effort": "high",
+    "ev_impact": "moderate",
+    "papers": [
+      {
+        "title": "Composing Contracts: An Adventure in Financial Engineering",
+        "authors": "Peyton Jones, S. & Eber, J.-M.",
+        "year": "2000",
+        "url": "https://www.microsoft.com/en-us/research/publication/composing-contracts-an-adventure-in-financial-engineering/"
+      },
+      {
+        "title": "How to Write a Financial Contract",
+        "authors": "Peyton Jones, S. & Eber, J.-M.",
+        "year": "2003",
+        "url": "https://citeseerx.ist.psu.edu/document?doi=62cc5a55a9f8d11"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "ocaml/lib/contract/combinator.ml",
+        "symbol": "ContractDSL",
+        "action": "new",
+        "notes": "Algebraic contract combinators: zero, one, give, and_, or_, cond, scale, when, anytime. Type-safe exotic payoff construction"
+      },
+      {
+        "file": "ocaml/lib/pricing/exotic.ml",
+        "symbol": "ExoticPricer",
+        "action": "new",
+        "notes": "Monte Carlo pricer that evaluates combinator contracts: barriers (up-and-out, down-and-in), Asians, lookbacks, autocallables"
+      },
+      {
+        "file": "ocaml/lib/contract/greeks.ml",
+        "symbol": "Greeks",
+        "action": "extend",
+        "notes": "Finite-difference Greeks for arbitrary combinator contracts via bump-and-reprice"
+      }
+    ],
+    "depends_on": [
+      "american-option-pricing"
+    ],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": "research/papers/exotic-option-framework.md",
+    "proposed_at": "2026-02-27T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "hawkes-market-maker": {
+    "title": "Hawkes Process Market Making (Self-Exciting Order Arrivals)",
+    "category": "execution",
+    "status": "proposed",
+    "priority": 5,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "High Frequency Market Making with Inventory Constraints and Directional Bets",
+        "authors": "Fodra, P. & Labadie, M.",
+        "year": "2012",
+        "url": "https://arxiv.org/abs/1206.4218"
+      },
+      {
+        "title": "Dealing with the Inventory Risk: A Solution to the Market Making Problem",
+        "authors": "Gu\u00e9ant, O., Lehalle, C.-A. & Fernandez-Tapia, J.",
+        "year": "2013",
+        "url": "https://doi.org/10.1287/moor.2013.0619"
+      },
+      {
+        "title": "Hawkes Processes in Finance",
+        "authors": "Bacry, E., Mastromatteo, I. & Muzy, J.-F.",
+        "year": "2015",
+        "url": "https://doi.org/10.1142/S2382626615500057"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "ocaml/lib/trading/hawkes.ml",
+        "symbol": "HawkesIntensity",
+        "action": "new",
+        "notes": "Self-exciting point process: \u03bb(t) = \u03bc + \u03a3 \u03b1\u00b7exp(-\u03b2\u00b7(t-t\u1d62)). Fold over event stream, exponential kernel"
+      },
+      {
+        "file": "ocaml/lib/trading/market_maker.ml",
+        "symbol": "MarketMaker",
+        "action": "extend",
+        "notes": "Replace Poisson arrival assumption with Hawkes intensity for optimal spread calculation"
+      },
+      {
+        "file": "ocaml/lib/execution/fill_probability.ml",
+        "symbol": "FillProbability",
+        "action": "new",
+        "notes": "Hawkes-informed fill probability: higher intensity \u2192 higher fill rate \u2192 tighter quotes"
+      }
+    ],
+    "depends_on": [
+      "market-making-v2"
+    ],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": "research/papers/hawkes-market-maker.md",
+    "proposed_at": "2026-02-27T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "logit-jump-diffusion-predmarket": {
+    "title": "Logit Jump-Diffusion Kernel for Prediction Markets",
+    "category": "execution",
+    "status": "proposed",
+    "priority": 5,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Toward Black-Scholes for Prediction Markets: A Unified Kernel and Market Maker's Handbook",
+        "authors": "arXiv:2510.15205",
+        "year": "2025",
+        "url": "https://arxiv.org/abs/2510.15205"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/crypto/logit_diffusion.py",
+        "symbol": "LogitDiffusionPricer",
+        "action": "new",
+        "notes": "Log-odds jump-diffusion model for event contracts. Belief-volatility surface, EM calibration separating diffusion from jumps. Enables implied vol, hedging, relative value for Kalshi/Polymarket"
+      },
+      {
+        "file": "ocaml/lib/pricing/logit_diffusion.ml",
+        "symbol": "LogitDiffusion",
+        "action": "new",
+        "notes": "OCaml implementation: logit-space BS analogue, variance/corridor instruments, first-passage probabilities"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "nfl",
+      "economics"
+    ],
+    "notes_file": "research/papers/logit-jump-diffusion.md",
+    "proposed_at": "2026-02-27T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "rl-adaptive-execution": {
+    "title": "RL Adaptive Execution (Dual-Level PPO)",
+    "category": "execution",
+    "status": "proposed",
+    "priority": 4,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "papers": [
+      {
+        "title": "An Adaptive Dual-Level Reinforcement Learning Approach for Optimal Trade Execution",
+        "authors": "Expert Systems with Applications",
+        "year": "2024",
+        "url": "https://www.sciencedirect.com/science/article/abs/pii/S0957417424011291"
+      },
+      {
+        "title": "Optimal Execution with Reinforcement Learning in a Multi-Agent Market Simulator",
+        "authors": "arXiv:2411.06389",
+        "year": "2024",
+        "url": "https://arxiv.org/abs/2411.06389"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/execution/rl_execution.py",
+        "symbol": "RLExecutionAgent",
+        "action": "new",
+        "notes": "Dual-level PPO: macro allocator (intraday volume pattern) + micro optimizer (IOC vs limit vs maker). Sibyl already has PPOStrategyTuner \u2014 reuse PPO infrastructure"
+      }
+    ],
+    "depends_on": [
+      "almgren-chriss",
+      "ppo-strategy-tuning"
+    ],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-27T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
   }
 }

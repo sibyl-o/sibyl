@@ -1,23 +1,24 @@
 # Session Handoff
 
-## Last Completed (Integration Testing Strengthening)
-- Added 4 new integration test files (28 tests): test_settlement_loop, test_config_wiring, test_risk_cascade, test_execution_monitoring
-- Shared factories in conftest.py: make_ohlcv, make_settlement_event, make_paper_client, make_signal
-- Python: 7046 unit tests + 78 integration (all passing)
-- Tests cover: SettlementBus feedback loop, TOML→LiveTrader wiring, 6-layer risk cascade, executor→TCA→PnL pipeline
+## Last Completed (Logging Audit P2 + /sync)
+- 46 log_timing wrappers across 11 crypto training files (trainer.py + 6 DL trainers + 4 data fetchers)
+- Complete timing profile for 1-hour crypto training pipeline
+- Prior: DX Phase 13/15 (signal consumer, reconciliation, live command), Live trading hardening (7 execution gaps)
+- Python: 7044 unit tests + 78 integration (all passing)
+- OCaml: 62 lib files (10,318 LOC), 54 test files (12,181 LOC), 712 tests across 54 suites
 
 ## Uncommitted Work
-- Bayesian expert files, DX Phase 12 OCaml changes, configs/paper_crypto_v13.toml
-- CoinMetrics parquet files, updated crypto data
+- Doc sync updates (CLAUDE.md, SESSION_LOG, MEMORY.md, Serena memories)
+- Uncommitted test files: tests/unit/ipc/, tests/unit/domains/crypto/test_stacker_retrain.py
+- IPC bridge module: src/sibyl/ipc/
+- Bayesian expert R script updates, configs/paper_crypto_v13.toml, crypto v13 model artifacts
 
 ## What's Next
-- Commit bayesian expert work + DX12 regime changes
 - Paper trade v11/v12/v13 to validate live performance
 - Consider promoting v11 to production if paper results hold
-- Brainstorm DX Phase 13 (monitoring, live hardening)
+- OCaml DX Phase 16+ (monitoring, metrics, alerting)
 
 ## Branch State
-- On `main`
-- Large uncommitted working tree (bayesian experts + DX12 + crypto v13)
-- Python: 340 source files (317 Py + 19 R + 3 SQL + 1 Stan), 7046 unit + 78 integration tests
-- OCaml: 59 lib + 47 test files, 645 tests across 45 suites
+- On `main`, pushed through 368e557
+- Python: 340 source files (317 Py + 19 R + 3 SQL + 1 Stan), 7044 unit + 78 integration tests
+- OCaml: 62 lib + 54 test files, 712 tests across 54 suites

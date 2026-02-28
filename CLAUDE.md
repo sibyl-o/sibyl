@@ -51,7 +51,7 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | `src/sibyl/domains/shared/` | FOMC/CPI calendar, FOMCMinutesAnalyzer (keyword hawkish/dovish scoring), Glicko-2 ratings, Becker loader, CPCVSplitter, target permutation test, TailGAN (WGAN-GP stress scenarios) |
 | `src/sibyl/models/` | Local model registry (JSON-backed catalog, lifecycle, CLI) |
 | `src/sibyl/cli/` | Typer CLI: `sibyl markets/model/research/compare/arb/calibrate/logs/monitor/execution-report` |
-| `src/sibyl/research/` | Research registry (144 items, 16 per-category files, CLI with --phase filter) |
+| `src/sibyl/research/` | Research registry (170 items, 16 per-category files, CLI with --phase filter) |
 | `src/sibyl/config/` | TOML config loader, schema (TraderConfig, MonitorConfig, PPOTunerConfig) |
 | `src/sibyl/agents/` | Trading validator, portfolio monitor, execution auditor |
 | `src/sibyl/integrations/` | Optional: MLflow, DuckDB analytics, Prefect workflows |
@@ -154,12 +154,12 @@ Dev: pytest, ruff, mypy
 
 ## Stats
 
-- 340 source files (317 Python + 19 R + 3 SQL + 1 Stan) + 26 deploy files, ~95K LOC src, ~104K LOC tests
-- 6814 unit tests + 78 integration tests (all passing)
+- 340 source files (317 Python + 19 R + 3 SQL + 1 Stan) + 26 deploy files, ~90K LOC src, ~104K LOC tests
+- 6969 unit tests + 78 integration tests (all passing)
 - 6 domains: NFL, Crypto, Economics, MLB, NHL, Weather
 - Trained models: NFL v3 (418 features, 61.8% acc, 0.661 AUC), Crypto v11 (31 features from 129, 87.45% acc, 0.963 AUC, PBO 0.838, +ChronosLite +NeuralRegime +HMM passthrough +liquidity features) — production; Crypto v6-v10 experimental/deprecated, Crypto v12 (32 features from 129, 76.21% acc, 0.879 AUC, PBO 0.810, all 6 DL expert artifacts: TFT+ChronosLite+NeuralRegime+iTransformer+PatchTST+Mamba) — experimental
 - Production infra: 14 systemd units, deploy hook, 3 bootstraps
-- Research registry: 144 items across 16 categories (118 implemented, 25 proposed, 1 superseded)
+- Research registry: 170 items across 16 categories (118 implemented, 51 proposed, 1 superseded)
 
 > Full session-by-session changelog: `docs/SESSION_LOG.md`
 
@@ -169,7 +169,7 @@ Located in `ocaml/` — runs alongside Python via file-based IPC (`/tmp/sibyl-dx
 
 - **OCaml handles**: Black-Scholes pricing, Greeks, delta hedge, vol arb, market maker (Avellaneda-Stoikov), execution (Almgren-Chriss/TWAP/VWAP)
 - **Python handles**: ML signals, domain logic, model training
-- **Stats**: 60 lib files (10,085 LOC), 53 test files (12,012 LOC), 694 tests across 51 suites
+- **Stats**: 65 lib files (10,752 LOC), 58 test files (13,005 LOC), 765 tests across 58 suites
 - **Risk hierarchy**: Kill Switch → VPIN → LiquidityGate → Greeks Risk → Position Limits → DataQualityGate → CVaRGate → MarginGate → Execute
 - **Production readiness**: Graceful shutdown (cancel orders → flatten → checkpoint → halt IPC → log), preflight connectivity checks, margin utilization gate, partial fill handling
 - **Strategies**: delta hedge, vol arb (SVI fitter), market maker (Avellaneda-Stoikov)
@@ -238,6 +238,7 @@ This is the proven pattern from the Bayesian expert implementation (S2 session).
 ## Documentation Sync
 
 When making code changes, keep these in sync:
+- `MEMORY.md` "Active Context" section — update EVERY session end (what was done, commit, next steps)
 - This `CLAUDE.md` — module map, key ABCs, exchange auth, dependencies, stats
 - `docs/KEY_CLASSES.md` — full class catalog with descriptions
 - `docs/SESSION_LOG.md` — implementation history and per-session changelog

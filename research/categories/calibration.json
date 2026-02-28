@@ -455,5 +455,49 @@
     "implemented_at": "2026-02-20",
     "implemented_in_session": "B3",
     "benchmark": null
+  },
+  "causal-discovery-features": {
+    "title": "Causal Discovery for Feature Engineering (DYNOTEARS/CausalStock)",
+    "category": "calibration",
+    "status": "proposed",
+    "priority": 4,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "CausalStock: Deep End-to-end Causal Discovery for News-driven Multi-stock Movement Prediction",
+        "authors": "Li et al.",
+        "year": "2024",
+        "url": "https://arxiv.org/abs/2411.06391"
+      },
+      {
+        "title": "Causal Discovery in Financial Markets: A Framework for Nonstationary Time-Series Data",
+        "authors": "arXiv:2312.17375",
+        "year": "2024",
+        "url": "https://arxiv.org/abs/2312.17375"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/learning/causal_discovery.py",
+        "symbol": "CausalFeatureGraph",
+        "action": "new",
+        "notes": "DYNOTEARS causal DAG discovery for crypto cross-asset relationships. Replaces correlational inter-asset signals with directional causal links. Prunes spurious features via do-calculus"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [
+      "causalnex"
+    ],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-27T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
   }
 }

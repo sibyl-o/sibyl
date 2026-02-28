@@ -622,5 +622,57 @@
     "implemented_at": null,
     "implemented_in_session": null,
     "benchmark": null
+  },
+  "deep-hedging": {
+    "title": "Deep Hedging Under Market Frictions",
+    "category": "deep_learning",
+    "status": "proposed",
+    "priority": 4,
+    "effort": "high",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Deep Hedging",
+        "authors": "Bühler, H., Gonon, L., Teichmann, J. & Wood, B.",
+        "year": "2019",
+        "url": "https://doi.org/10.1080/14697688.2019.1571683"
+      },
+      {
+        "title": "Deep Hedging: Hedging Derivatives Under Generic Market Frictions Using Reinforcement Learning",
+        "authors": "Buehler, H., Gonon, L., Teichmann, J., Wood, B., Mohan, B. & Kochems, J.",
+        "year": "2022",
+        "url": "https://ssrn.com/abstract=3355706"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "ocaml/lib/trading/deep_hedge.ml",
+        "symbol": "DeepHedge",
+        "action": "new",
+        "notes": "Neural hedging policy inference via ocaml-torch. Handles transaction costs, discrete rebalancing, illiquidity"
+      },
+      {
+        "file": "src/sibyl/domains/crypto/deep_hedge_trainer.py",
+        "symbol": "DeepHedgeTrainer",
+        "action": "new",
+        "notes": "PyTorch training loop: recurrent policy network, CVaR loss, trained on historical option chains"
+      },
+      {
+        "file": "ocaml/lib/trading/delta_hedge.ml",
+        "symbol": "DeltaHedge",
+        "action": "extend",
+        "notes": "Add neural hedge as alternative to analytical Greeks-based hedging, switchable via config"
+      }
+    ],
+    "depends_on": ["stoch-vol-calibration"],
+    "blocks": [],
+    "new_deps": ["ocaml-torch"],
+    "domains": ["crypto"],
+    "notes_file": "research/papers/deep-hedging.md",
+    "proposed_at": "2026-02-27T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
   }
 }

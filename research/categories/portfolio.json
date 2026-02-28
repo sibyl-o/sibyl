@@ -9,7 +9,7 @@
     "papers": [
       {
         "title": "Modelling Extremal Events for Insurance and Finance",
-        "authors": "Embrechts, P., Klüppelberg, C., & Mikosch, T.",
+        "authors": "Embrechts, P., Kl\u00fcppelberg, C., & Mikosch, T.",
         "year": "1997",
         "url": "https://doi.org/10.1007/978-3-642-33483-2"
       }
@@ -148,5 +148,101 @@
     "implemented_in_session": "L6",
     "benchmark": null,
     "module": "src/sibyl/trading/rebalancing_engine.py"
+  },
+  "hierarchical-risk-parity": {
+    "title": "Hierarchical Risk Parity (HRP) for Multi-Domain Portfolio",
+    "category": "portfolio",
+    "status": "proposed",
+    "priority": 5,
+    "effort": "low",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Building Diversified Portfolios that Outperform Out-of-Sample",
+        "authors": "Lopez de Prado, M.",
+        "year": "2016",
+        "url": "https://doi.org/10.3905/jpm.2016.42.4.059"
+      },
+      {
+        "title": "Hierarchical Risk Parity for Portfolio Allocation",
+        "authors": "Ramirez-Carrillo et al.",
+        "year": "2025",
+        "url": "https://arxiv.org/abs/2509.03712"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/trading/hrp_allocator.py",
+        "symbol": "HRPAllocator",
+        "action": "new",
+        "notes": "Hierarchical clustering + recursive bisection. No covariance inversion needed. More robust than Black-Litterman for 6-domain portfolio with noisy correlations. ~300 LOC with scipy.cluster.hierarchy"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "nfl",
+      "mlb",
+      "nhl",
+      "economics",
+      "weather"
+    ],
+    "notes_file": "research/papers/hierarchical-risk-parity.md",
+    "proposed_at": "2026-02-27T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "entropy-pooling": {
+    "title": "Meucci Entropy Pooling for View Blending",
+    "category": "portfolio",
+    "status": "proposed",
+    "priority": 4,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Fully Flexible Views: Theory and Practice",
+        "authors": "Meucci, A.",
+        "year": "2008",
+        "url": "https://ssrn.com/abstract=1213325"
+      },
+      {
+        "title": "Deep Multi-view Factor Entropy Pooling",
+        "authors": "Springer",
+        "year": "2025",
+        "url": "https://link.springer.com/chapter/10.1007/978-981-96-9914-8_30"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/trading/entropy_pooling.py",
+        "symbol": "EntropyPoolingAllocator",
+        "action": "new",
+        "notes": "Strictly more general than Black-Litterman. Non-parametric, handles arbitrary view types (ML forecasts + regime + factor views). KL divergence minimization via convex optimization"
+      }
+    ],
+    "depends_on": [
+      "black-litterman"
+    ],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "nfl",
+      "mlb",
+      "nhl",
+      "economics",
+      "weather"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-27T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
   }
 }

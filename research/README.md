@@ -1,6 +1,6 @@
 # Research Registry Summary
 
-High-level overview of Sibyl's ML research registry: 144 tracked enhancement items across 16 categories, backed by academic papers and mapped to specific code targets.
+High-level overview of Sibyl's ML research registry: 170 tracked enhancement items across 16 categories, backed by academic papers and mapped to specific code targets.
 
 ## File Architecture
 
@@ -37,7 +37,7 @@ research/
    27 Proposed    ████████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  19%
     1 Superseded  ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   1%
   ─────────────────────────────────────────────────────────
-  144 Total Items   across 16 categories, 5 priority phases
+  170 Total Items   across 16 categories, 5 priority phases
 ```
 
 ## How It All Fits Together
@@ -280,7 +280,7 @@ Items with explicit `depends_on` / `blocks` relationships. Arrows point from dep
 
 ### Full Research Item Graph
 
-All 144 items grouped by category, with dependency edges and status coloring. Green = implemented, orange = proposed.
+All 170 items grouped by category, with dependency edges and status coloring. Green = implemented, orange = proposed.
 
 ```mermaid
 graph TB
@@ -1365,7 +1365,7 @@ Large language model integration for sentiment analysis, event extraction, and a
 
 ## Registry Status
 
-Of 144 total items: 118 implemented (82%), 25 proposed (17%), 1 superseded (stacking-ensemble, replaced by CatBoostMetaStacker + RegimeMOEStacker + DirichletStacker).
+Of 170 total items: 118 implemented (69%), 51 proposed (30%), 1 superseded (stacking-ensemble, replaced by CatBoostMetaStacker + RegimeMOEStacker + DirichletStacker).
 
 Per-section counts verified against `research/categories/*.json` as of Q1 session sync, 2026-02-27.
 

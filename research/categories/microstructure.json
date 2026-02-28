@@ -508,5 +508,77 @@
     "implemented_at": "2026-02-26T23:08:07.769895+00:00",
     "implemented_in_session": "O1",
     "benchmark": null
+  },
+  "ocaml-ipc-vol-regime-export": {
+    "title": "OCaml Vol Regime \u2192 Python IPC Export (High-Freq Vol Percentile)",
+    "category": "microstructure",
+    "status": "proposed",
+    "priority": 5,
+    "effort": "low",
+    "ev_impact": "significant",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "ocaml/lib/ipc/regime_writer.ml",
+        "symbol": "RegimeWriter",
+        "action": "new",
+        "notes": "Write vol_regime.json from OCaml: {vol_regime: 0|1|2, vol_percentile: float, obs_count: int}. OCaml computes from 2-min Deribit tick mid-prices \u2014 higher resolution than Python's 1h bar vol"
+      },
+      {
+        "file": "src/sibyl/domains/crypto/features/extractor.py",
+        "symbol": "CryptoFeatureExtractor",
+        "action": "extend",
+        "notes": "Read /tmp/sibyl-dx/vol_regime.json as ocaml_vol_regime and ocaml_vol_percentile features"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-27T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "ocaml-vol-arb-zscore-export": {
+    "title": "OCaml Vol Arb z-Scores \u2192 Python IPC Export",
+    "category": "microstructure",
+    "status": "proposed",
+    "priority": 4,
+    "effort": "low",
+    "ev_impact": "moderate",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "ocaml/lib/ipc/vol_arb_writer.ml",
+        "symbol": "VolArbWriter",
+        "action": "new",
+        "notes": "Write vol_arb_status.json: {mean_abs_zscore: float, net_skew: float, n_options: int}. High z-score = surface dislocation = regime uncertainty"
+      },
+      {
+        "file": "src/sibyl/domains/crypto/features/extractor.py",
+        "symbol": "CryptoFeatureExtractor",
+        "action": "extend",
+        "notes": "Read as vol_arb_mean_zscore and vol_arb_net_skew features"
+      }
+    ],
+    "depends_on": [
+      "vol-surface-fitting"
+    ],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-27T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
   }
 }

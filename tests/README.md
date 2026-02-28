@@ -1,14 +1,14 @@
 # Tests
 
-Test suite for Sibyl. 287 unit test files + 12 integration test files, covering 7046 unit tests and 78 integration tests.
+Test suite for Sibyl. 318 unit test files + 14 integration test files, covering 6969 unit tests and 78 integration tests.
 
 ## Stats
 
 ```
-  7046 Unit Tests       ████████████████████████████████████████  99%
+  6969 Unit Tests       ████████████████████████████████████████  99%
     78 Integration      █░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   1%
   ─────────────────────────────────────────────────────────────────
-  7124 Total Tests       287 unit files, 12 integration files
+  7047 Total Tests       318 unit files, 14 integration files
                          All passing, 0 ruff errors
 ```
 
@@ -36,7 +36,7 @@ Test suite for Sibyl. 287 unit test files + 12 integration test files, covering 
       ├── cli/                        Factory, CLI commands, soak tests
       ├── config/                     TOML config loader
       ├── domains/                    All 6 domain plugins
-      │   ├── crypto/                 31 files (model, parser, features, data, cross-exchange)
+      │   ├── crypto/                 59 files (model, parser, features, data, cross-exchange)
       │   │   └── data/               Fetcher tests (derivatives, IV, macro, fear & greed)
       │   ├── economics/              5 files (model, parser, features, plugin, bayesian)
       │   ├── mlb/                    17 files (model, trainer, 6 sub-extractors, DB, API)
@@ -51,15 +51,15 @@ Test suite for Sibyl. 287 unit test files + 12 integration test files, covering 
       ├── exchanges/                  Kalshi + Polymarket client tests
       │   ├── kalshi/
       │   └── polymarket/
-      ├── execution/                  Live trader, trade executor, arb, microprice
+      ├── execution/                  27 files (live trader, executor, arb, microprice, robustness)
       ├── integrations/               MLflow, DuckDB, Prefect
-      ├── learning/                   16 files (calibration, drift, stacking, ensemble, bayesian)
+      ├── learning/                   28 files (calibration, drift, stacking, ensemble, bayesian)
       ├── markets/                    ABC, paper client, market router
       ├── models/                     Model registry
       ├── monitoring/                 PnL, alerts, calibration, trade logger, SHAP
       ├── research/                   Research registry
       ├── risk/                       11 files (6-layer risk hierarchy)
-      ├── trading/                    18 files (strategies, Kelly, ensemble, selectors)
+      ├── trading/                    30 files (strategies, Kelly, ensemble, selectors)
       ├── test_cache.py               TTLCache utility
       ├── test_domain_plugin_audit.py DomainRegistry routing hardening
       ├── test_log_config.py          structlog configuration

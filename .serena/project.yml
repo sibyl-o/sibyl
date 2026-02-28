@@ -123,7 +123,7 @@ initial_prompt: "Sibyl: prediction market trading system (Kalshi/Polymarket). 6 
   PostgreSQL), Weather (bias-corrected GFS, Open-Meteo + NWS). Production models:
   NFL v3 (418 features, 61.8% acc, 0.661 AUC), Crypto v11 (31 features from 129,
   87.45% acc, 0.963 AUC). Python 3.13, src layout, 340 source files,
-  7046 unit tests + 78 integration. Entry: src/sibyl/cli/, Factory: src/sibyl/cli/factory.py."
+  7044 unit tests + 78 integration. Entry: src/sibyl/cli/, Factory: src/sibyl/cli/factory.py."
 
 # override of the corresponding setting in serena_config.yml, see the documentation there.
 # Time budget (seconds) for symbol info requests. Global default is 10s.

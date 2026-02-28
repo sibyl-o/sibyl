@@ -18,9 +18,9 @@
     "strategy": "strategy.json"
   },
   "stats": {
-    "total": 151,
-    "implemented": 125,
-    "proposed": 25,
+    "total": 170,
+    "implemented": 118,
+    "proposed": 51,
     "superseded": 1
   }
 }

@@ -76,6 +76,8 @@ uv run sibyl train crypto --mamba                         # Mamba selective SSM 
 uv run sibyl train crypto --llm-signals                   # Claude-powered LLM signal features (7 features)
 uv run sibyl train crypto --sample-uniqueness             # De Prado AFML Ch.4 uniqueness weights
 uv run sibyl train crypto --frac-diff                     # Fractional differencing (training-time)
+uv run sibyl train crypto --kan                           # KAN (Kolmogorov-Arnold Network) expert
+uv run sibyl train crypto --rfe-stability                 # Bootstrap RFE stability selection
 uv run sibyl backtest crypto              # Walk-forward backtest (includes Dirichlet combined)
 uv run sibyl backtest nfl --train-start 2022 --start-year 2024  # NFL walk-forward backtest
 uv run sibyl compare                      # Cross-exchange price comparison (Kalshi vs Polymarket)
@@ -148,13 +150,16 @@ git diff
 ```bash
 # Build + test (must be in ocaml/ dir with opam env)
 cd ocaml && eval $(opam env) && dune build
-dune test                                    # 645 tests across 45 suites
+dune test                                    # 712 tests across 54 suites
 dune test --force                            # Force re-run (no cache)
 
 # Paper trading
 dune exec bin/main.exe -- paper --config configs/paper_delta_hedge.toml
 dune exec bin/main.exe -- paper --config configs/paper_vol_arb.toml
 dune exec bin/main.exe -- paper --config configs/paper_market_maker.toml
+
+# Live trading (Deribit testnet/production)
+dune exec bin/main.exe -- live --config configs/live_delta_hedge.toml
 
 # Backtesting
 dune exec bin/main.exe -- backtest -config configs/backtest_delta_hedge.toml

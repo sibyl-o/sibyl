@@ -484,5 +484,79 @@
     "implemented_at": null,
     "implemented_in_session": null,
     "benchmark": null
+  },
+  "finsrag-rag-time-series": {
+    "title": "FinSrag: RAG for Financial Time Series Forecasting",
+    "category": "ensemble",
+    "status": "proposed",
+    "priority": 4,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Retrieval-augmented Large Language Models for Financial Time Series Forecasting",
+        "authors": "Xiao et al.",
+        "year": "2025",
+        "url": "https://arxiv.org/abs/2502.05878"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/crypto/rag_retriever.py",
+        "symbol": "FinancialPatternRetriever",
+        "action": "new",
+        "notes": "Embedding index of historical price patterns. Retrieves analogous sequences for LLM context. +8% accuracy over standard retrieval (ICLR 2025 FinAI). Integration with existing ClaudeNewsAnalyzer pipeline"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-27T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "fincast-foundation-model": {
+    "title": "FinCast Financial Foundation Model (1B-param MoE)",
+    "category": "ensemble",
+    "status": "proposed",
+    "priority": 4,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "FinCast: A Foundation Model for Financial Time-Series Forecasting",
+        "authors": "Zhu et al.",
+        "year": "2025",
+        "url": "https://arxiv.org/abs/2508.19609"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/crypto/fincast_expert.py",
+        "symbol": "FinCastExpert",
+        "action": "new",
+        "notes": "1B-param decoder-only transformer with sparse MoE. 20% MSE reduction over TimesFM in zero-shot. Integration as DirichletStacker expert #12"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [
+      "torch"
+    ],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-27T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
   }
 }

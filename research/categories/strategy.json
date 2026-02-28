@@ -118,5 +118,52 @@
     "implemented_in_session": "N1",
     "benchmark": null,
     "session": "N1"
+  },
+  "favorite-longshot-bias": {
+    "title": "Favorite-Longshot Bias Exploitation on Kalshi",
+    "category": "strategy",
+    "status": "proposed",
+    "priority": 5,
+    "effort": "low",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "The Economics of the Kalshi Prediction Market",
+        "authors": "Burgi et al.",
+        "year": "2025",
+        "url": "https://www.ucd.ie/economics/t4media/WP2025_19.pdf"
+      },
+      {
+        "title": "Price Discovery and Trading in Modern Prediction Markets",
+        "authors": "Ng et al.",
+        "year": "2025",
+        "url": "https://papers.ssrn.com/sol3/papers.cfm?abstract_id=5331995"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/trading/directional.py",
+        "symbol": "DirectionalStrategy",
+        "action": "extend",
+        "notes": "Price-bucket edge adjustment: contracts <10c have persistent negative expectation (longshots lose >60%). Adjust min_edge by price bucket. Polymarket leads Kalshi in price discovery \u2014 cross-venue lag is documented arb window"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "nfl",
+      "economics",
+      "mlb",
+      "nhl",
+      "weather"
+    ],
+    "notes_file": "research/papers/favorite-longshot-bias.md",
+    "proposed_at": "2026-02-27T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
   }
 }

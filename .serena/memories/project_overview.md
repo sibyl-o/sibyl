@@ -30,13 +30,13 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 - **TOML config**: Cascade: `/etc/sibyl/config.toml` → `~/.config/sibyl/` → `./sibyl.toml` → explicit path → `SIBYL_CONFIG` env var
 - **systemd ready**: LiveTrader has sd_notify watchdog, SIGTERM/SIGUSR1 signal handlers
 
-## Stats (as of S2 session, 2026-02-27)
+## Stats (as of R Audit session, 2026-02-27)
 - 340 source files (317 Python + 19 R + 3 SQL + 1 Stan) + 26 deploy files
-- 7046 unit tests + 78 integration tests (all passing)
+- 6969 unit tests + 78 integration tests (all passing)
 - 6 domains: NFL, Crypto, Economics, MLB, NHL, Weather
-- Research registry: 144 items (118 implemented, 25 proposed, 1 superseded) across 16 categories
-- Crypto features: 129 (with 7 LLM signal features), DirichletStacker: up to 10 experts (all with trainers)
-- Production models: NFL v3 (418 features, 61.8% acc, 0.661 AUC), Crypto v9 (51 features, 77.47% acc, 0.879 AUC)
+- Research registry: 170 items (118 implemented, 51 proposed, 1 superseded) across 16 categories
+- Crypto features: 129 (with 7 LLM signal features), DirichletStacker: up to 11 experts (ml, bs, options, tabpfn, tft, chronos_lite, patch_tst, mamba, itransformer, kan, bayesian)
+- Production models: NFL v3 (418 features, 61.8% acc, 0.661 AUC), Crypto v11 (31 features from 129, 87.45% acc, 0.963 AUC)
 - Experimental: Crypto v6-v8/v10, v11 (31/129, 0.963 AUC), v12 (32/129, 0.879 AUC, PBO 0.810, all 6 DL expert artifacts)
 - Deploy: 14 systemd units, post-receive hook, 3 bootstraps
 
@@ -44,9 +44,9 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 - Located in `ocaml/` — runs alongside Python via file-based IPC (`/tmp/sibyl-dx/`)
 - OCaml handles: Black-Scholes pricing, Greeks, delta hedge, vol arb, market maker (A-S), execution (A-C/TWAP/VWAP)
 - Python handles: ML signals, domain logic, model training
-- 59 lib files (9,638 LOC), 47 test files (10,937 LOC), 645 tests across 45 suites
-- Phase 12 complete: regime router (IPC primary + native vol fallback), regime adapter (3×3 multiplier), strategy on_tick regime_state interface, flash crash detector (composite CUSUM+VPIN+spread, 600s cooldown), trader loop regime wiring
-- OCaml risk hierarchy: Kill Switch → VPIN → LiquidityGate → Greeks Risk → Position Limits → DataQualityGate → CVaRGate → Execute
+- 65 lib files (10,752 LOC), 58 test files (13,005 LOC), 765 tests across 58 suites
+- Phase 15 complete: signal consumer, reconciliation, live command (Deribit testnet/prod), graceful shutdown wiring, preflight smoke test, margin gate, partial fills
+- OCaml risk hierarchy: Kill Switch → VPIN → LiquidityGate → Greeks Risk → Position Limits → DataQualityGate → CVaRGate → MarginGate → Execute
 - Strategies: delta hedge, vol arb (SVI fitter), market maker (Avellaneda-Stoikov)
 - Exchange: Deribit REST+WS+HMAC, Paper, Backtest (timeline-based)
 - Build: `cd ocaml && eval $(opam env) && dune build && dune test`

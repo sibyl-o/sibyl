@@ -126,5 +126,75 @@
     "implemented_at": "2026-02-25",
     "implemented_in_session": "L2",
     "benchmark": null
+  },
+  "execution-quality-retrain-trigger": {
+    "title": "Execution Quality \u2192 Retrain Trigger (Closed-Loop Feedback)",
+    "category": "monitoring",
+    "status": "proposed",
+    "priority": 5,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "src/sibyl/monitoring/execution_quality_trigger.py",
+        "symbol": "ExecutionQualityRetrainer",
+        "action": "new",
+        "notes": "SettlementBus subscriber. Rolling edge_captured_pct from PnLAttributor.TradeAttribution. When <0.3 for 50+ trades, trigger model retrain. Closes outer feedback loop: model \u2192 execution \u2192 model"
+      },
+      {
+        "file": "src/sibyl/learning/refit_triggers.py",
+        "symbol": "RefitTrigger",
+        "action": "extend",
+        "notes": "Add execution_quality as a new trigger source alongside drift and calibration degradation"
+      }
+    ],
+    "depends_on": [
+      "live-pnl-attribution",
+      "post-trade-tca"
+    ],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-27T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "adverse-selection-meta-feature": {
+    "title": "Adverse Selection as ML Meta-Feature (Feedback Loop)",
+    "category": "monitoring",
+    "status": "proposed",
+    "priority": 5,
+    "effort": "low",
+    "ev_impact": "significant",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "src/sibyl/learning/dirichlet_stacker.py",
+        "symbol": "DirichletStacker",
+        "action": "extend",
+        "notes": "Add rolling_adverse_selection_5m and rolling_brier from SignalCorrelationMonitor as meta-features alongside hmm_regime and vol. Enables the stacker to down-weight primary model when fill quality or calibration degrades"
+      }
+    ],
+    "depends_on": [
+      "adverse-selection-cost",
+      "alpha-decay-monitor"
+    ],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-27T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
   }
 }

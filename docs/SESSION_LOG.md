@@ -2,20 +2,20 @@
 
 > Extracted from CLAUDE.md. Full implementation history by session.
 
-## Summary Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D9 + E1-E5 + F1-F4 + G1-G10 + H1-H8 + I1-I4 + J1-J2 + K1 + L1-L3 + M1 + N1-N2 + Phase 8 DL + Pre-v11 Bugfixes + O1-O2 + P1 + v11 Retrain + Q1 + DX11 + R1 + DX12 + S2 + Integration Testing + DX14)
+## Summary Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D9 + E1-E5 + F1-F4 + G1-G10 + H1-H8 + I1-I4 + J1-J2 + K1 + L1-L3 + M1 + N1-N2 + Phase 8 DL + Pre-v11 Bugfixes + O1-O2 + P1 + v11 Retrain + Q1 + DX11 + R1 + DX12 + S2 + Integration Testing + DX14 + DX13/15 + Live Hardening + Logging P2 + R Audit)
 
-- 340 source files (317 Python + 19 R + 3 SQL + 1 Stan) + 26 deploy files, ~95K LOC src, ~104K LOC tests
-- 6814 unit tests + 78 integration tests (all passing, 78 deselected)
+- 340 source files (317 Python + 19 R + 3 SQL + 1 Stan) + 26 deploy files, ~90K LOC src, ~104K LOC tests
+- 6969 unit tests + 78 integration tests (all passing, 78 deselected)
 - Integration tests excluded by default (`addopts`), opt-in via `uv run pytest -m integration`
 - ruff src/ tests/: 0 errors
 - 6 domains: NFL (19 DB tables + 1 view, XGBoost + 5-seed ensemble), Crypto (BS baseline + XGBoost + diverse ensemble (XGB+LGB+CB) + beta calibration + DirichletStacker + MetaLabeler + options-implied 3rd expert, parquet store, EWMA correlation tracker), Economics (rule-based, FRED), MLB (6 DB tables, XGBoost win/spread/total + beta calibration, ~80 features), NHL (5 DB tables, XGBoost win/puck_line/total + beta calibration, ~80+ features, 7 sub-extractors), Weather (bias-corrected GFS, normal CDF, Open-Meteo + NWS APIs)
-- Trained models: NFL v3 (418 features, 61.8% win acc, 0.661 AUC), Crypto v6 (36 features, 80.78% acc, 0.893 AUC) — production; Crypto v7 (44 features, 76.7% acc, 0.890 AUC), Crypto v8 (50 features, 74.77% acc, 0.872 AUC, PBO 0.762), Crypto v9 (51 features, 77.47% acc, 0.879 AUC, PBO 0.800), Crypto v9_rmoe (51 features, 77.45% acc, 0.878 AUC, PBO 0.829), Crypto v10 (32 features from 118, 76.97% acc, 0.883 AUC, PBO 0.867), Crypto v11 (32 features from 118, 76.97% acc, 0.883 AUC, PBO 0.867, +ChronosLite +NeuralRegime +HMM passthrough) — experimental
+- Trained models: NFL v3 (418 features, 61.8% win acc, 0.661 AUC), Crypto v11 (31 features from 129, 87.45% acc, 0.963 AUC, PBO 0.838) — production; Crypto v6-v10 experimental/deprecated, Crypto v12 (32 features from 129, 76.21% acc, 0.879 AUC, PBO 0.810, all 6 DL expert artifacts) — experimental
 - Production infra: 14 systemd units, deploy hook, 3 bootstrap scripts (full + crypto-only + Debian), PG tuning
 - Strategy layer: domain-agnostic via DomainRegistry routing + domain context injection
 - Observability: signal metadata (JSONL), settlement-outcome pairing, calibration analysis (ECE), per-asset/daily P&L
 - Online learning wired: SettlementBus → PerModelTracker + refit triggers + CalibrationDriftDetector → DriftGate in RiskManager; PCA drift in FeatureHealthChecker; Venn-ABERS prediction intervals in all 4 XGBoost domain models; DirichletStacker for crypto ML+BS combination
 - Integrations: MLflow experiment tracking, DuckDB query engine, Prefect workflow orchestration (all optional)
-- Research registry: 144 ML enhancement items tracked (112 implemented, 31 proposed, 1 superseded) across 16 categories, `sibyl research` CLI
+- Research registry: 144 ML enhancement items tracked (118 implemented, 25 proposed, 1 superseded) across 16 categories, `sibyl research` CLI
 
 ## Per-Session Changelog
 
@@ -259,3 +259,37 @@ OCaml derivatives engine — 5 production gaps closed for Deribit testnet deploy
   - Wired into `run_with_strategy` via `?(preflight=false)` + `?(logger)` params. Failed preflight sets `state.running <- false`, skips trading loop.
   - 6 tests (all_pass, latency, names, multi_instruments, summary, blocks_start).
 - OCaml stats: 60 lib files (10,085 LOC), 53 test files (12,012 LOC), 694 tests across 51 suites (+34 new, +5 new files, +6 modified). 1,214 insertions.
+
+### DX Phase 13 + 15: Signal Consumer, Reconciliation, Live Command
+OCaml derivatives engine — Phase 13 housekeeping + Phase 15 CLI wiring:
+- **Signal Consumer** (`trading/signal_consumer.ml`, ~125 LOC): Subscribes to Python ML signals via IPC, validates/transforms into trading decisions. 202 LOC test file.
+- **Reconciliation** (`trading/reconciliation.ml`, ~74 LOC): Position reconciliation between local state and exchange. 122 LOC test file.
+- **Phase 15a-b**: Extract `build_trading_context` + `trading_context` record (shared paper/live). Wire margin_gate, signal_consumer, reconciliation, preflight, logger into paper_command's `run_with_strategy`. Replace `flatten_positions` with `graceful_shutdown` on paper exit. Add `-preflight` flag to paper command. Add `live_command` for Deribit testnet/production with full risk stack, orderbook/ticker subscriptions, graceful shutdown, env var validation. Signal consumer + reconciliation TOML config parsing.
+- OCaml stats: 62 lib files (10,318 LOC), 54 test files (12,181 LOC), 712 tests across 54 suites.
+
+### Live Trading Hardening: 7-Gap Execution Layer Robustness
+Python execution layer — 7 robustness gaps closed:
+- **Backpressure**: Rate limiting for trade executor to prevent overwhelming exchange APIs.
+- **Error Classification**: Categorize exchange errors (transient vs permanent) for smart retry logic.
+- **Order Timeout**: Detect and handle orders stuck in pending state.
+- **Reconciliation Escalation**: Escalate position mismatches through alert tiers.
+- **Tracker Persistence**: PnL tracker state checkpoint/restore across restarts.
+- **WebSocket Reboot**: Automatic reconnection with exponential backoff for WS feeds.
+- Modified: `live_trader.py` (signal handlers, watchdog), `pnl_tracker.py` (persistence), `base.py` (MarketClient extensions), `factory.py` + `schema.py` (config wiring).
+- Stats: +7 new test files (225+155+242+172+166+182 LOC), 7044 unit tests.
+
+### Logging Audit P2: Training Pipeline Timing
+46 `log_timing()` wrappers across 11 crypto training files:
+- **trainer.py** (30 new wrappers): Every stage from dollar bar merge through DL expert training — data prep (dollar_bar_merge, sample_uniqueness, tail_augmentation, fractional_differencing), feature selection (boruta_selection, target_permutation, rfe_stability), model fitting (hyperparameter_tuning, xgboost_refit), ensemble (5 seed/library variants), stackers (dirichlet, conformal, catboost, regime-MOE, tabpfn), DL experts (7: TFT through KAN), validation (cpcv_pbo, hmm_detector_fit).
+- **6 DL trainers** (12 wrappers): `sequence_build` + `{name}_train_loop` for TFT, ChronosLite, PatchTST, Mamba, iTransformer, KAN.
+- **4 data fetchers** (4 wrappers): coinmetrics_fetch, cryptoquant_fetch, news_sentiment_fetch, sentiment_fetch.
+- A single training run now produces a complete timing profile for bottleneck identification.
+
+### R System Full Audit
+Comprehensive audit of 19 R scripts + Python artifact boundary:
+- **Crash fix**: `"=" * 60` → `strrep("=", 60)` in `train_economics.R` (R has no `*` for string repetition).
+- **SQL injection fix**: Parameterized SQL (`$1,$2,$3` placeholders) in `ingest_coaching.R`, replacing `sprintf` + `gsub("'","''",...)` escaping.
+- **FRED pipeline**: `build_feature_matrix()` in `train_economics.R` — merges 5 FRED series, computes all 17 derived features matching Python's `EconomicsFeatureExtractor` (yield_curve, rate_momentum, vix_change_7d, vix_level, dxy_change_30d, rate_trend_90d, FOMC/CPI calendar, prior_value, surprise_direction). Binary outcome: rate increased at next FOMC.
+- **Schema validation**: `BayesianExpert.load()` now validates required keys, types, intercept presence; warns on Rhat > 1.05 or ESS ratio < 0.1.
+- **R dependency management**: `renv.lock` pinning 12 packages (including cmdstanr from stan-r-packages r-universe), `.Rprofile` (conditional renv activation), `.gitignore` entries for renv library/staging.
+- +10 validation tests for `BayesianExpert.load()`. Stats: 6969 unit tests + 78 integration.
