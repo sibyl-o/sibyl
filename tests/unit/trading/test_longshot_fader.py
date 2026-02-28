@@ -148,16 +148,16 @@ class TestCategoryFiltering:
         assert signals[0].metadata["category_multiplier"] == 1.0
 
     @pytest.mark.asyncio
-    async def test_finance_category_reduced(
+    async def test_crypto_category(
         self, strategy: LongshotFaderStrategy,
     ) -> None:
-        """Finance contracts have weaker bias → lower multiplier."""
+        """Crypto contracts use the crypto multiplier."""
         signals = await strategy.on_market_data(
             "KXBTC-26JAN15-B60000", _md(5), _ob(5),
         )
         assert len(signals) == 1
-        assert signals[0].metadata["category"] == "finance"
-        assert signals[0].metadata["category_multiplier"] == 0.3
+        assert signals[0].metadata["category"] == "crypto"
+        assert signals[0].metadata["category_multiplier"] == 0.7
 
     @pytest.mark.asyncio
     async def test_zero_multiplier_blocks(self) -> None:

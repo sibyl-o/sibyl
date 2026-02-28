@@ -33,6 +33,8 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from math import exp
 
 from sibyl.markets.base import MarketData, OrderBook, Position, Side
 from sibyl.trading.signal import Signal
@@ -41,15 +43,17 @@ from sibyl.trading.strategy import StrategyConfig, TradingStrategy
 logger = logging.getLogger(__name__)
 
 
-# Category bias multipliers from Becker (2025).
+# Category bias multipliers from Becker (2025) + Burgi et al. (2025).
 # Higher = stronger bias = more profitable to fade.
 DEFAULT_CATEGORY_MULTIPLIERS: dict[str, float] = {
+    "politics": 1.3,
     "sports": 1.0,
     "entertainment": 0.8,
+    "weather": 0.8,
+    "economics": 0.9,
+    "crypto": 0.7,
     "world_events": 0.6,
-    "politics": 0.6,
-    "weather": 0.7,
-    "finance": 0.3,
+    "finance": 0.5,  # generic financial (indices, etc.)
 }
 
 
@@ -77,6 +81,9 @@ class LongshotFaderConfig(StrategyConfig):
         default_factory=lambda: dict(DEFAULT_CATEGORY_MULTIPLIERS),
     )
     default_category_multiplier: float = 0.5  # Unknown categories
+
+    # TTE decay: FLB is strongest far from expiry, diminishes as TTE → 0
+    tte_decay_rate: float = 2.0       # Exponential decay rate for TTE adjustment
 
     # Cooldown
     cooldown_seconds: int = 120        # 2 min between signals on same contract
@@ -152,6 +159,19 @@ class LongshotFaderStrategy(TradingStrategy):
 
         if side is None:
             return []
+
+        # TTE decay: FLB strongest far from expiry, weaker near expiry
+        if market_data.expiration is not None:
+            now = datetime.now(UTC)
+            time_remaining = (market_data.expiration - now).total_seconds()
+            if time_remaining <= 0:
+                return []  # Expired
+            # Assume 7-day total duration as default reference
+            total_duration = max(time_remaining, 7 * 86400)
+            tte_frac = time_remaining / total_duration
+            structural_edge = int(
+                structural_edge * exp(-self._config.tte_decay_rate * (1 - tte_frac))
+            )
 
         if structural_edge < self._config.min_edge_cents:
             return []
@@ -248,11 +268,16 @@ class LongshotFaderStrategy(TradingStrategy):
         if any(uid.startswith(p) for p in ("KXHIGH", "KXLOW", "KXSNOW")):
             return "weather"
 
-        # Economics/finance
-        if any(uid.startswith(p) for p in (
-            "KXBTC", "KXETH", "KXCPI", "KXGDP", "KXRATE", "KXPAY",
-            "KXSP5", "KXNAS", "KXDOW",
-        )):
+        # Crypto
+        if any(uid.startswith(p) for p in ("KXBTC", "KXETH")):
+            return "crypto"
+
+        # Economics
+        if any(uid.startswith(p) for p in ("KXCPI", "KXGDP", "KXRATE", "KXPAY")):
+            return "economics"
+
+        # Finance (indices, etc.)
+        if any(uid.startswith(p) for p in ("KXSP5", "KXNAS", "KXDOW")):
             return "finance"
 
         # Politics
