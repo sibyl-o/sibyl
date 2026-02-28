@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import asyncio
-from datetime import UTC, datetime
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -27,11 +25,22 @@ def mock_forecast():
 @pytest.fixture
 def service(tmp_path):
     """Create a WeatherForecastService with tmp cache dir."""
-    return WeatherForecastService(
+    svc = WeatherForecastService(
         cache_dir=tmp_path / "forecast_cache",
         horizon_days=2,
         rate_limit_delay=0,  # No delay in tests
+        ensemble=False,
     )
+    # Pre-set to prevent real HTTP fetcher creation during refresh()
+    mock_ecmwf = MagicMock()
+    mock_ecmwf.fetch_forecast = AsyncMock(side_effect=Exception("mock"))
+    mock_ecmwf.close = AsyncMock()
+    svc._ecmwf_fetcher = mock_ecmwf
+    mock_hrrr = MagicMock()
+    mock_hrrr.is_supported = MagicMock(return_value=False)
+    mock_hrrr.close = AsyncMock()
+    svc._hrrr_fetcher = mock_hrrr
+    return svc
 
 
 class TestWeatherForecastService:

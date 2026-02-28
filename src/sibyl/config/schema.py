@@ -238,6 +238,13 @@ class DirectionalStrategyConfig:
     vol_tracker_target_vol: float = 0.10
     vol_tracker_min_kelly_scale: float = 0.3
 
+    # Weather consensus: boost/reduce Kelly when GFS/ECMWF models agree/disagree
+    use_weather_consensus: bool = False
+    weather_consensus_scale: float = 1.5
+    weather_disagreement_scale: float = 0.5
+    weather_consensus_threshold_f: float = 2.0
+    weather_disagreement_threshold_f: float = 5.0
+
 
 @dataclass
 class ArbitrageStrategyConfig:
