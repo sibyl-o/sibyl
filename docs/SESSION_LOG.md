@@ -2,10 +2,10 @@
 
 > Extracted from CLAUDE.md. Full implementation history by session.
 
-## Summary Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D9 + E1-E5 + F1-F4 + G1-G10 + H1-H8 + I1-I4 + J1-J2 + K1 + L1-L3 + M1 + N1-N2 + Phase 8 DL + Pre-v11 Bugfixes + O1-O2 + P1 + v11 Retrain + Q1 + DX11 + R1 + DX12 + S2 + Integration Testing + DX14 + DX13/15 + Live Hardening + Logging P2 + R Audit + Q2 + T1)
+## Summary Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D9 + E1-E5 + F1-F4 + G1-G10 + H1-H8 + I1-I4 + J1-J2 + K1 + L1-L3 + M1 + N1-N2 + Phase 8 DL + Pre-v11 Bugfixes + O1-O2 + P1 + v11 Retrain + Q1 + DX11 + R1 + DX12 + S2 + Integration Testing + DX14 + DX13/15 + Live Hardening + Logging P2 + R Audit + Q2 + T1 + U1)
 
-- 347 source files (324 Python + 19 R + 3 SQL + 1 Stan) + 28 deploy files, ~92K LOC src, ~106K LOC tests
-- 7119 unit tests + 78 integration tests (all passing, 78 deselected)
+- 353 source files (330 Python + 19 R + 3 SQL + 1 Stan) + 26 deploy files, ~94K LOC src, ~107K LOC tests
+- 7139 unit tests + 78 integration tests (all passing, 78 deselected)
 - Integration tests excluded by default (`addopts`), opt-in via `uv run pytest -m integration`
 - ruff src/ tests/: 0 errors
 - 6 domains: NFL (19 DB tables + 1 view, XGBoost + 5-seed ensemble), Crypto (BS baseline + XGBoost + diverse ensemble (XGB+LGB+CB) + beta calibration + DirichletStacker + MetaLabeler + options-implied 3rd expert, parquet store, EWMA correlation tracker), Economics (rule-based, FRED), MLB (6 DB tables, XGBoost win/spread/total + beta calibration, ~80 features), NHL (5 DB tables, XGBoost win/puck_line/total + beta calibration, ~80+ features, 7 sub-extractors), Weather (bias-corrected GFS, normal CDF, Open-Meteo + NWS APIs)
@@ -15,7 +15,7 @@
 - Observability: signal metadata (JSONL), settlement-outcome pairing, calibration analysis (ECE), per-asset/daily P&L
 - Online learning wired: SettlementBus → PerModelTracker + refit triggers + CalibrationDriftDetector → DriftGate in RiskManager; PCA drift in FeatureHealthChecker; Venn-ABERS prediction intervals in all 4 XGBoost domain models; DirichletStacker for crypto ML+BS combination
 - Integrations: MLflow experiment tracking, DuckDB query engine, Prefect workflow orchestration (all optional)
-- Research registry: 170 ML enhancement items tracked (123 implemented, 46 proposed, 1 superseded) across 16 categories, `sibyl research` CLI
+- Research registry: 172 ML enhancement items tracked (136 implemented, 35 proposed, 1 superseded) across 16 categories, `sibyl research` CLI
 
 ## Per-Session Changelog
 
@@ -310,3 +310,16 @@ MLB/NHL market scanners, HRP allocator, 5-bucket price-edge refinement:
 - **Dependencies**: Added `scipy>=1.11` to `[nfl]` extras in pyproject.toml.
 - New files: 3 source + 3 test. Modified: 6 existing files.
 - +56 tests (19 MLB scanner + 19 NHL scanner + 12 HRP + 6 price bucket). Stats: 7119 unit tests + 78 integration.
+
+### U1: Phase 3 — Execution Alpha
+7-task execution pipeline upgrade (6 new modules, 6 new test files, 111 new tests):
+- **Registry Cleanup**: 7 Phase 1 items marked implemented (feature_engineering ×5, regime ×1, strategy ×1). Removed duplicate JSON keys.
+- **Logit Jump-Diffusion** (`domains/shared/logit_diffusion.py`): `LogitDiffusionCalibrator` (EM jump/diffusion separation), `implied_belief_vol()` (Newton-Raphson on logit-space BS), `first_passage_prob()` (reflection principle), `is_post_jump()` (3σ√dt threshold). Cross-domain pricing signals for all binary contracts. (+14 tests)
+- **Hawkes Process** (`execution/hawkes_process.py`): `HawkesEstimator` — O(1) recursive intensity tracker + MLE fitter (L-BFGS-B on log-likelihood). `HawkesParams` (branching ratio, stationarity, steady-state intensity). Models clustered order flow in crypto. (+5 tests)
+- **Fill Probability v2** (`execution/fill_probability.py`): Added `hawkes_intensity` as 7th feature. `N_FEATURES` 6→7, legacy 6-feature backward-compat zero-padding on load.
+- **Execution Timing** (`execution/execution_timing.py`): `ExecutionTimingAnalyzer` — hourly liquidity profiling per contract type, `optimal_delay_hours()` deferral recommendation, JSON persistence. `LiquidityProfile` (normalized volume, fill rate, spread). (+5 tests)
+- **Maker/Taker Optimizer** (`execution/maker_taker.py`): `MakerTakerOptimizer` — E[P&L] comparison (taker: certain fill − spread; maker: fill_prob × edge × decay − opportunity cost). `MakerTakerDecision` dataclass. (+5 tests)
+- **Execution ML** (`execution/execution_ml.py`): `ExecutionMLSelector` — XGBoost multiclass classifier (10 features → ioc/limit_best/passive). `ExecutionMLTrainer` for offline training from execution records. Falls back to "ioc" when unfitted. (+4 tests)
+- **Execution Quality Trigger** (`monitoring/execution_quality_trigger.py`): `ExecutionQualityTrigger` — rolling edge capture ratio (sum(captured)/sum(predicted)), retrain signal when ratio < 0.3 over 50+ trades. `ExecutionQualityRefitTrigger` adapter in `refit_trigger.py`. (+11 tests)
+- Registry: 7 Phase 1 items + logit-jump-diffusion + hawkes-arrival + execution-quality-retrain-trigger + execution-timing-analytics + maker-taker-optimizer + execution-ml-selector → implemented. 2 new items added (timing + maker/taker). Registry 123→136 implemented, 46→35 proposed, 170→172 total.
+- Stats: 353 source files (330 Python + 19 R + 3 SQL + 1 Stan), 7139 unit tests + 78 integration.

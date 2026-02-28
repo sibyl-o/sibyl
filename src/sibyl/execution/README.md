@@ -194,7 +194,7 @@ Designed as a daily scheduled task (cron 6am ET). Supports alert dispatch and co
 | `price_history.py` | `PriceHistoryTracker`: shared per-contract ring buffer (PriceObservation, PriceStats) |
 | `smart_router.py` | `SmartOrderRouter`: price-comparison cross-exchange routing via DualExchangeExecutor, TTL-cached orderbooks, PriceDiscoveryShare tiebreak |
 | `queue_position.py` | `QueuePositionModel`: book-depth queue estimation, integrated into TradeExecutor stale sweep for smart requoting |
-| `fill_probability.py` | `FillProbabilityModel`: pure-numpy logistic regression (6 features), JSON persistence, z-score normalization |
+| `fill_probability.py` | `FillProbabilityModel`: pure-numpy logistic regression (7 features incl. hawkes_intensity), JSON persistence, z-score normalization, legacy 5/6-feature backward-compat |
 | `kyle_lambda.py` | `KyleLambda`: rolling OLS price impact estimator |
 | `almgren_chriss.py` | `AlmgrenChrissScheduler`: optimal execution scheduling (sinh trajectory) |
 | `latency_tracker.py` | `LatencyTracker`: per-exchange rolling latency stats + cost estimation |
@@ -204,3 +204,7 @@ Designed as a daily scheduled task (cron 6am ET). Supports alert dispatch and co
 | `price_discovery.py` | `PriceDiscovery`: Hasbrouck information share |
 | `adaptive_aggression.py` | `AdaptiveAggression`: edge-dependent execution aggression scaling |
 | `algo_execution.py` | `TWAPScheduler`, `VWAPScheduler`: time/volume-weighted execution algorithms |
+| `hawkes_process.py` | `HawkesEstimator`: O(1) recursive intensity tracker + MLE fitter, `HawkesParams` (branching ratio, stationarity) |
+| `execution_timing.py` | `ExecutionTimingAnalyzer`: hourly liquidity profiling, `optimal_delay_hours()` deferral, `LiquidityProfile` |
+| `maker_taker.py` | `MakerTakerOptimizer`: limit-vs-market E[P&L] comparison, `MakerTakerDecision` dataclass |
+| `execution_ml.py` | `ExecutionMLSelector`: XGBoost multiclass (10 features → ioc/limit_best/passive), `ExecutionMLTrainer` |

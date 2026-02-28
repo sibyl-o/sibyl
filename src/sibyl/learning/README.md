@@ -111,6 +111,7 @@ funding_rate, tte_days, market_price_cents, spot_strike_ratio
 | `BayesianRefitTrigger` | Any | 0.52 accuracy | Beta posterior on model accuracy, recommends refit when degraded |
 | `EloRefitTrigger` | NFL/NHL/MLB | NFL 0.55, NHL 0.53, MLB 0.52 | Sport-specific accuracy bars (subclass of Bayesian) |
 | `EconomicsRefitTrigger` | Economics | 0.48 per indicator | Per-indicator (CPI/GDP/PAYROLLS/RATE_CUTS) Beta posteriors |
+| `ExecutionQualityRefitTrigger` | Any | 0.30 edge capture | Edge capture ratio monitoring, wraps ExecutionQualityTrigger |
 
 All triggers implement the `RefitTrigger` protocol: `on_settlement()`, `should_refit()`, `get_recommendation()`, `reset()`.
 
@@ -180,3 +181,4 @@ States sorted by mean return for consistency across refits. Requires `hmmlearn` 
 | `rfe_stability.py` | `RFEStabilitySelector`: bootstrap-aggregated RFE, keeps features selected in >70% of runs, complements BorutaSHAP |
 | `neural_regime.py` | `NeuralRegimeDetector`: LSTM soft regime assignment (~13K params), HMM distillation |
 | `bayesian_expert.py` | `BayesianExpert`: ABC for R/Stan posterior → Python prior integration. Domain subclasses in `domains/*/bayesian_expert.py` |
+| `refit_trigger.py` | Also contains `ExecutionQualityRefitTrigger`: wraps `ExecutionQualityTrigger` for edge capture ratio monitoring |

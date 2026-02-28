@@ -117,4 +117,5 @@ Simpler and faster than BorutaSHAPSelector. No SHAP dependency. Wired into crypt
 | `feature_testing.py` | `target_permutation_test()` -- p-value per feature via null distribution |
 | `tail_gan.py` | `TailGAN` -- WGAN-GP for synthetic tail-risk training samples (extreme-quantile augmentation) |
 | `fomc_analysis.py` | `FOMCMinutesAnalyzer` -- keyword hawkish/dovish scoring of local FOMC text files (2 features) |
+| `logit_diffusion.py` | `LogitDiffusionCalibrator` (EM jump/diffusion separation), `implied_belief_vol()`, `first_passage_prob()`, `is_post_jump()` -- logit jump-diffusion pricing for prediction markets |
 | `__init__.py` | Package init |

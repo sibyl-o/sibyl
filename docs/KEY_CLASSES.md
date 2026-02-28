@@ -240,3 +240,21 @@
 - `CryptoBayesianExpert` — Crypto-specific bayesian expert with R training pipeline
 - `MLBBayesianExpert` — MLB-specific bayesian expert with R training pipeline
 - `NHLBayesianExpert` — NHL-specific bayesian expert with R training pipeline
+
+## U1: Execution Alpha
+
+- `LogitDiffusionParams` — parameters for logit jump-diffusion process: sigma, jump_intensity, jump_mean_logit, jump_std_logit, total_vol()
+- `LogitDiffusionCalibrator` — EM algorithm separating jumps from diffusion in probability price history: threshold_z × σ√dt classification, iterative parameter estimation
+- `implied_belief_vol()` — implied belief-volatility from market prices via Newton-Raphson on logit-space BS formula (analogous to options IV)
+- `first_passage_prob()` — probability of event probability reaching target before expiry, reflection principle in logit space
+- `is_post_jump()` — detects if most recent price change was a jump (|Δlogit| > threshold)
+- `HawkesParams` — exponential-kernel Hawkes process parameters: mu (baseline), alpha (excitation), beta (decay), branching_ratio, is_stationary, steady_state_intensity
+- `HawkesEstimator` — O(1) recursive Hawkes intensity tracker + MLE fitter (L-BFGS-B on log-likelihood). Online update() + current_intensity(), offline fit_mle()
+- `ExecutionTimingAnalyzer` — per-contract-type hourly liquidity profiling: record_fill(), get_profile(), optimal_delay_hours() deferral recommendation, JSON persistence
+- `LiquidityProfile` — hourly volume/fill_rate/spread arrays (24 slots), normalized(), best_hour()
+- `MakerTakerOptimizer` — limit-vs-market decision via E[P&L] comparison: taker (certain fill − spread cost) vs maker (fill_prob × edge × decay − opportunity cost)
+- `MakerTakerDecision` — frozen dataclass: style (maker/taker), expected_improvement_cents, maker_ev, taker_ev
+- `ExecutionMLSelector` — XGBoost multiclass classifier for execution style prediction (10 features → ioc/limit_best/passive), falls back to "ioc" when unfitted, JSON save/load
+- `ExecutionMLTrainer` — offline trainer for ExecutionMLSelector: fit(records) → fitted selector, XGBClassifier with multi:softmax objective
+- `ExecutionQualityTrigger` — rolling edge capture ratio monitoring: record_trade(predicted_edge, captured_edge), should_retrain() when ratio < threshold over min_trades
+- `ExecutionQualityRefitTrigger` — RefitTrigger protocol adapter wrapping ExecutionQualityTrigger: on_settlement() extracts edge metadata, emits RefitRecommendation

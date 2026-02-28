@@ -269,3 +269,4 @@ sibyl report --checkpoint data/paper_state.json
 | `transaction_cost.py` | `TransactionCostAnalyzer`: 3-way Perold/Bacidore slippage (spread+timing+impact BPS) |
 | `flash_crash.py` | `FlashCrashDetector`: composite CUSUM+VPIN+spread 3-signal detector, OK/WARNING/CRITICAL levels, KillSwitch trigger |
 | `signal_correlation.py` | `SignalCorrelationMonitor`: rolling Pearson/rank correlation between predictions and outcomes, AlertManager degradation alerting |
+| `execution_quality_trigger.py` | `ExecutionQualityTrigger`: rolling edge capture ratio (sum(captured)/sum(predicted)), retrain signal when ratio < threshold |

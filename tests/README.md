@@ -1,14 +1,14 @@
 # Tests
 
-Test suite for Sibyl. 326 unit test files + 14 integration test files, covering 7119 unit tests and 78 integration tests.
+Test suite for Sibyl. 332 unit test files + 14 integration test files, covering 7139 unit tests and 78 integration tests.
 
 ## Stats
 
 ```
-  7119 Unit Tests       ████████████████████████████████████████  99%
+  7139 Unit Tests       ████████████████████████████████████████  99%
     78 Integration      █░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   1%
   ─────────────────────────────────────────────────────────────────
-  7197 Total Tests       326 unit files, 14 integration files
+  7217 Total Tests       332 unit files, 14 integration files
                          All passing, 0 ruff errors
 ```
 
