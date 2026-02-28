@@ -152,7 +152,7 @@
   "hierarchical-risk-parity": {
     "title": "Hierarchical Risk Parity (HRP) for Multi-Domain Portfolio",
     "category": "portfolio",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 5,
     "effort": "low",
     "ev_impact": "significant",
@@ -191,9 +191,9 @@
     ],
     "notes_file": "research/papers/hierarchical-risk-parity.md",
     "proposed_at": "2026-02-27T00:00:00+00:00",
-    "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "evaluated_at": "2026-02-27T00:00:00+00:00",
+    "implemented_at": "2026-02-27T00:00:00+00:00",
+    "implemented_in_session": "phase2-alpha",
     "benchmark": null
   },
   "entropy-pooling": {
