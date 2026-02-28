@@ -1498,6 +1498,60 @@ def create_live_trader(
         except Exception:
             logger.warning("Failed to create PPO tuner", exc_info=True)
 
+    # Execution quality retrain trigger (subscribes to settlement bus)
+    if config.execution_quality.enabled:
+        try:
+            from sibyl.learning.refit_trigger import ExecutionQualityRefitTrigger
+
+            eq_trigger = ExecutionQualityRefitTrigger(
+                domain=domain_names[0],
+                model_name="execution_quality",
+                min_trades=config.execution_quality.min_trades,
+                edge_capture_threshold=config.execution_quality.edge_capture_threshold,
+            )
+            settlement_bus.subscribe(eq_trigger)
+            logger.info(
+                "Execution quality trigger subscribed (min_trades=%d, threshold=%.2f)",
+                config.execution_quality.min_trades,
+                config.execution_quality.edge_capture_threshold,
+            )
+        except Exception:
+            logger.warning("Failed to create execution quality trigger", exc_info=True)
+
+    # Hawkes self-exciting point process (opt-in — order flow intensity)
+    if config.hawkes.enabled:
+        try:
+            from sibyl.execution.hawkes_process import HawkesEstimator, HawkesParams
+
+            trader._hawkes_estimator = HawkesEstimator(HawkesParams(
+                mu=config.hawkes.mu,
+                alpha=config.hawkes.alpha,
+                beta=config.hawkes.beta,
+            ))
+            logger.info(
+                "Hawkes estimator enabled (mu=%.2f, alpha=%.2f, beta=%.2f)",
+                config.hawkes.mu, config.hawkes.alpha, config.hawkes.beta,
+            )
+        except Exception:
+            logger.warning("Failed to create Hawkes estimator", exc_info=True)
+
+    # DXBridge IPC (opt-in — OCaml derivatives engine)
+    if config.dx_bridge.enabled:
+        try:
+            from sibyl.ipc.bridge import DXBridge
+
+            dx_bridge = DXBridge(base_dir=config.dx_bridge.base_dir)
+            trader._dx_bridge = dx_bridge
+            trader._dx_signal_instruments = config.dx_bridge.signal_instruments
+            trader._dx_position_stale_s = config.dx_bridge.position_stale_s
+            logger.info(
+                "DXBridge enabled (base_dir=%s, instruments=%s)",
+                config.dx_bridge.base_dir,
+                config.dx_bridge.signal_instruments,
+            )
+        except Exception:
+            logger.warning("Failed to create DXBridge", exc_info=True)
+
     # Wire contract settler for auto-settling expired paper contracts
     if paper and "crypto" in domain_names and crypto_price_service is not None:
         settler = _make_crypto_settler(crypto_price_service)

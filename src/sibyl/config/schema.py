@@ -472,6 +472,51 @@ class DXBridgeConfig:
 
 
 @dataclass
+class ExecutionQualityConfig:
+    """Execution quality monitoring and retrain trigger."""
+
+    enabled: bool = False
+    min_trades: int = 50
+    edge_capture_threshold: float = 0.3
+
+
+@dataclass
+class HawkesConfig:
+    """Hawkes self-exciting point process for order flow."""
+
+    enabled: bool = False
+    mu: float = 1.0
+    alpha: float = 0.3
+    beta: float = 1.0
+
+
+@dataclass
+class ExecutionTimingConfig:
+    """Execution timing analyzer — defer to liquid windows."""
+
+    enabled: bool = False
+    max_deferral_hours: int = 6
+    liquidity_threshold: float = 0.3
+
+
+@dataclass
+class MakerTakerConfig:
+    """Maker/taker optimizer — limit vs market order selection."""
+
+    enabled: bool = False
+    fee_cents: float = 1.0
+    expected_queue_hours: float = 0.5
+
+
+@dataclass
+class ExecutionMLConfig:
+    """XGBoost execution ML selector — learned order type."""
+
+    enabled: bool = False
+    model_path: str = ""
+
+
+@dataclass
 class TraderConfig:
     """Live trader runtime configuration (maps to [trader] in TOML)."""
 
@@ -512,4 +557,10 @@ class SibylConfig:
     streaming: StreamingConfig = field(default_factory=StreamingConfig)
     ppo_tuner: PPOTunerConfig = field(default_factory=PPOTunerConfig)
     smart_router: SmartRouterConfig = field(default_factory=SmartRouterConfig)
+    dx_bridge: DXBridgeConfig = field(default_factory=DXBridgeConfig)
+    execution_quality: ExecutionQualityConfig = field(default_factory=ExecutionQualityConfig)
+    hawkes: HawkesConfig = field(default_factory=HawkesConfig)
+    execution_timing: ExecutionTimingConfig = field(default_factory=ExecutionTimingConfig)
+    maker_taker: MakerTakerConfig = field(default_factory=MakerTakerConfig)
+    execution_ml: ExecutionMLConfig = field(default_factory=ExecutionMLConfig)
     paper_mode: bool = True  # Default to paper trading (safe)

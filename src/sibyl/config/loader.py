@@ -36,9 +36,15 @@ from sibyl.config.schema import (
     CrossExchangeArbStrategyConfig,
     DirectionalStrategyConfig,
     DomainConfig,
+    DXBridgeConfig,
     EnsembleStrategyConfig,
+    ExecutionMLConfig,
+    ExecutionQualityConfig,
+    ExecutionTimingConfig,
+    HawkesConfig,
     KalshiExchangeConfig,
     LoggingConfig,
+    MakerTakerConfig,
     MarketMakerStrategyConfig,
     MeanReversionStrategyConfig,
     MonitorConfig,
@@ -50,6 +56,7 @@ from sibyl.config.schema import (
     SibylConfig,
     SmartRouterConfig,
     StatArbStrategyConfig,
+    StreamingConfig,
     StrategyConfigs,
     TraderConfig,
 )
@@ -213,6 +220,13 @@ def _build_config(raw: dict[str, Any]) -> SibylConfig:
     monitor = _build_dataclass(MonitorConfig, raw.get("monitor", {}))
     ppo_tuner = _build_dataclass(PPOTunerConfig, raw.get("ppo_tuner", {}))
     smart_router = _build_dataclass(SmartRouterConfig, raw.get("smart_router", {}))
+    streaming = _build_dataclass(StreamingConfig, raw.get("streaming", {}))
+    dx_bridge = _build_dataclass(DXBridgeConfig, raw.get("dx_bridge", {}))
+    execution_quality = _build_dataclass(ExecutionQualityConfig, raw.get("execution_quality", {}))
+    hawkes = _build_dataclass(HawkesConfig, raw.get("hawkes", {}))
+    execution_timing = _build_dataclass(ExecutionTimingConfig, raw.get("execution_timing", {}))
+    maker_taker = _build_dataclass(MakerTakerConfig, raw.get("maker_taker", {}))
+    execution_ml = _build_dataclass(ExecutionMLConfig, raw.get("execution_ml", {}))
 
     # Strategies
     strat_raw = raw.get("strategy", {})
@@ -253,6 +267,13 @@ def _build_config(raw: dict[str, Any]) -> SibylConfig:
         monitor=monitor,
         ppo_tuner=ppo_tuner,
         smart_router=smart_router,
+        streaming=streaming,
+        dx_bridge=dx_bridge,
+        execution_quality=execution_quality,
+        hawkes=hawkes,
+        execution_timing=execution_timing,
+        maker_taker=maker_taker,
+        execution_ml=execution_ml,
         paper_mode=raw.get("paper_mode", True),
     )
 

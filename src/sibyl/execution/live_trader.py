@@ -122,6 +122,17 @@ class LiveTrader:
         self._vpin_estimator = vpin_estimator
         self._flash_crash_detector: Any = None  # Optional FlashCrashDetector
 
+        # DXBridge IPC (OCaml derivatives engine)
+        self._dx_bridge: Any = None
+        self._dx_signal_instruments: list[str] = []
+        self._dx_position_stale_s: float = 300.0
+
+        # Execution alpha modules (all opt-in, set via factory)
+        self._hawkes_estimator: Any = None
+        self._timing_analyzer: Any = None
+        self._maker_taker_optimizer: Any = None
+        self._execution_ml: Any = None
+
         # Signal registry: maps contract_id → prediction data for settlement pairing
         self._signal_registry: dict[str, dict] = signal_registry or {}
 
@@ -552,6 +563,15 @@ class LiveTrader:
                 price_change=price_change,
             )
 
+        # Feed Hawkes estimator with fill timestamp
+        if self._hawkes_estimator is not None:
+            try:
+                import time as _time
+
+                self._hawkes_estimator.update(t=_time.monotonic())
+            except Exception:
+                logger.debug("Hawkes estimator update error", exc_info=True)
+
         # Update kill switch equity and position limit bankroll
         equity = self._pnl_tracker.total_equity_cents
         ks_event = self._risk_manager.update_equity(equity)
@@ -610,6 +630,18 @@ class LiveTrader:
                     ks_event.reason, ks_event.equity_at_trigger_cents
                 )
             self._running = False
+
+    @property
+    def hawkes_intensity(self) -> float:
+        """Current Hawkes process intensity (0.0 if estimator not configured)."""
+        if self._hawkes_estimator is None:
+            return 0.0
+        try:
+            import time as _time
+
+            return self._hawkes_estimator.current_intensity(t=_time.monotonic())
+        except Exception:
+            return 0.0
 
     @staticmethod
     def _on_fill_task_done(task: asyncio.Task) -> None:  # type: ignore[type-arg]
