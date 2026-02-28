@@ -103,7 +103,7 @@ class DXBridge:
             data = path.read_text()
         except FileNotFoundError:
             return None
-        return json.loads(data)
+        return json.loads(data)  # type: ignore[no-any-return]
 
     # ── Signals (Python writes, OCaml reads) ──────────────
 

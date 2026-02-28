@@ -274,7 +274,7 @@ def _essvi_phi(theta: float, eta: float, gamma: float) -> float:
     """
     if theta <= 0:
         return 0.0
-    return eta / (theta**gamma * (1.0 + theta) ** (1.0 - gamma))
+    return eta / (theta**gamma * (1.0 + theta) ** (1.0 - gamma))  # type: ignore[no-any-return]
 
 
 def _essvi_total_variance(

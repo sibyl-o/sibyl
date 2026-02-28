@@ -185,7 +185,7 @@ class HRPAllocator:
 
             cluster_items = next_round
 
-        return weights.to_dict()
+        return dict(weights)
 
     @staticmethod
     def _cluster_var(cov: pd.DataFrame, items: list[str]) -> float:

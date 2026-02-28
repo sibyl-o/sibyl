@@ -147,7 +147,7 @@ class _KANLinear(_BaseModule):  # type: ignore[valid-type, misc]
 
             bases = left + right
 
-        return bases  # (..., in_features, n_bases)
+        return bases  # type: ignore[no-any-return]  # (..., in_features, n_bases)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """Forward pass: (..., in_features) -> (..., out_features).

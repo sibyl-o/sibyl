@@ -128,7 +128,7 @@ class HawkesEstimator:
                 ll -= (alpha / beta) * (
                     1 - math.exp(-beta * (T - events_arr[i]))
                 )
-            return -ll
+            return -ll  # type: ignore[no-any-return]
 
         x0 = np.array([n / T, 0.3, 1.0])
         bounds = [(1e-4, None), (0, None), (1e-4, None)]

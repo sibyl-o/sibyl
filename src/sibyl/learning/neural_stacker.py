@@ -87,12 +87,12 @@ class NeuralStacker:
 
     @staticmethod
     def _relu(x: np.ndarray) -> np.ndarray:
-        return np.maximum(0, x)
+        return np.maximum(0, x)  # type: ignore[no-any-return]
 
     @staticmethod
     def _sigmoid(x: np.ndarray) -> np.ndarray:
         # Numerically stable sigmoid
-        return np.where(
+        return np.where(  # type: ignore[no-any-return]
             x >= 0,
             1.0 / (1.0 + np.exp(-x)),
             np.exp(x) / (1.0 + np.exp(x)),
@@ -283,7 +283,7 @@ class NeuralStacker:
         for i, (w, b) in enumerate(self._layers):
             arrays[f"w_{i}"] = w
             arrays[f"b_{i}"] = b
-        np.savez_compressed(weight_path, **arrays)
+        np.savez_compressed(weight_path, **arrays)  # type: ignore[arg-type]
 
         logger.info("NeuralStacker saved to %s", path)
 

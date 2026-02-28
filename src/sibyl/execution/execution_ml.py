@@ -20,8 +20,12 @@ from __future__ import annotations
 import json
 import logging
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
+
+if TYPE_CHECKING:
+    from xgboost import XGBClassifier
 
 logger = logging.getLogger(__name__)
 
@@ -50,7 +54,7 @@ class ExecutionMLSelector:
     """
 
     def __init__(self) -> None:
-        self._model = None
+        self._model: XGBClassifier | None = None
         self._fitted = False
 
     @property
