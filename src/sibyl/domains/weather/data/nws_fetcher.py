@@ -146,11 +146,36 @@ class NWSFetcher:
         high_c = max(temps_c)
         low_c = min(temps_c)
 
+        # Parse precipitation from hourly observations
+        precip_mm_total = 0.0
+        snow_mm_total = 0.0
+        has_precip = False
+        has_snow = False
+        for feat in features:
+            props = feat.get("properties", {})
+            # precipitationLastHour: {unitCode: "wmoUnit:mm", value: float}
+            precip_val = props.get("precipitationLastHour", {})
+            if isinstance(precip_val, dict):
+                val = precip_val.get("value")
+                if val is not None:
+                    precip_mm_total += max(float(val), 0.0)
+                    has_precip = True
+            # snowfallLastHour: same structure
+            snow_val = props.get("snowfallLastHour", {})
+            if isinstance(snow_val, dict):
+                val = snow_val.get("value")
+                if val is not None:
+                    snow_mm_total += max(float(val), 0.0)
+                    has_snow = True
+
+        precip_in = round(precip_mm_total / 25.4, 2) if has_precip else None
+        snow_in = round(snow_mm_total / 25.4, 1) if has_snow else None
+
         return ObservationData(
             city=city,
             target_date=target_date,
             observed_high_f=round(high_c * 9 / 5 + 32, 1),
             observed_low_f=round(low_c * 9 / 5 + 32, 1),
-            precipitation_in=None,  # TODO: parse from observations
-            snowfall_in=None,
+            precipitation_in=precip_in,
+            snowfall_in=snow_in,
         )
