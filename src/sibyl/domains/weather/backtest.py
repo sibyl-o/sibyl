@@ -11,7 +11,6 @@ Usage:
 from __future__ import annotations
 
 import logging
-import math
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -200,19 +199,19 @@ class WeatherBacktester:
                 })
 
         if "precipitation" in self._contract_types and observed_precip is not None:
-            for t in self._PRECIP_THRESHOLDS_IN:
+            for pt in self._PRECIP_THRESHOLDS_IN:
                 contracts.append({
                     "contract_type": "precipitation",
-                    "threshold": t,
-                    "actual_outcome": 1 if observed_precip > t else 0,
+                    "threshold": pt,
+                    "actual_outcome": 1 if observed_precip > pt else 0,
                 })
 
         if "snowfall" in self._contract_types and observed_snow is not None:
-            for t in self._SNOW_THRESHOLDS_IN:
+            for st in self._SNOW_THRESHOLDS_IN:
                 contracts.append({
                     "contract_type": "snowfall",
-                    "threshold": t,
-                    "actual_outcome": 1 if observed_snow > t else 0,
+                    "threshold": st,
+                    "actual_outcome": 1 if observed_snow > st else 0,
                 })
 
         return contracts
@@ -251,7 +250,8 @@ class WeatherBacktester:
         context = {k: obs.get(k) for k in context_keys if obs.get(k) is not None}
 
         try:
-            return self._model.predict_full(raw_id, meta, **context)
+            result: dict | None = self._model.predict_full(raw_id, meta, **context)
+            return result
         except Exception as exc:
             logger.debug("Backtest prediction failed: %s", exc)
             return None

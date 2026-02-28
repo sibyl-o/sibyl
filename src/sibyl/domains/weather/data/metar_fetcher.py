@@ -121,7 +121,7 @@ class METARFetcher:
             c = val.get("value")
             if c is None:
                 return None
-            return round(c * 9.0 / 5.0 + 32.0, 1)
+            return float(round(c * 9.0 / 5.0 + 32.0, 1))
 
         def _extract_value(val: dict | None) -> float | None:
             if val is None:
