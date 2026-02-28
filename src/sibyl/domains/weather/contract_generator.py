@@ -134,11 +134,11 @@ def generate_paper_contracts(
                 else None
             )
             if not summer and (forecast_high is None or forecast_high < 40.0):
-                for t in _SNOW_THRESHOLDS:
-                    contracts.append(_make_snow_contract_id(date_str, city, t))
+                for st in _SNOW_THRESHOLDS:
+                    contracts.append(_make_snow_contract_id(date_str, city, st))
 
             # Precipitation: all seasons
-            for t in _RAIN_THRESHOLDS:
-                contracts.append(_make_rain_contract_id(date_str, city, t))
+            for rt in _RAIN_THRESHOLDS:
+                contracts.append(_make_rain_contract_id(date_str, city, rt))
 
     return contracts

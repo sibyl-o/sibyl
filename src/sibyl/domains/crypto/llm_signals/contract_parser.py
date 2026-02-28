@@ -174,7 +174,8 @@ class ClaudeContractParser:
             temperature=self._config.temperature,
             messages=[{"role": "user", "content": prompt}],
         )
-        text = response.content[0].text.strip()
+        block = response.content[0]
+        text = getattr(block, "text", "").strip()
         if text.startswith("```"):
             text = text.split("\n", 1)[-1].rsplit("```", 1)[0].strip()
         data = json.loads(text)

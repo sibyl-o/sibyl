@@ -18,6 +18,9 @@ Training pipeline:
 Usage:
     trainer = WeatherModelTrainer(output_dir="models/weather_v2")
     result = trainer.train(observations)
+
+    # Or fetch from APIs directly:
+    result = await trainer.train_from_api(n_days=180)
 """
 
 from __future__ import annotations
@@ -25,6 +28,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -63,6 +67,191 @@ class WeatherModelTrainer:
     ) -> None:
         self._output_dir = Path(output_dir)
         self._bias_corrector = bias_corrector
+
+    # ------------------------------------------------------------------
+    # API-driven training (called from CLI)
+    # ------------------------------------------------------------------
+
+    async def train_from_api(
+        self,
+        n_days: int = 180,
+        *,
+        tune: bool = False,
+        cities: list[str] | None = None,
+        progress_cb: Any | None = None,
+    ) -> dict[str, Any]:
+        """Fetch historical data from APIs and train the model.
+
+        This is the entry point for CLI training. Fetches historical GFS
+        forecasts (what the model predicted at the time) and NWS observations
+        (what actually happened), merges them into observation dicts, trains
+        bias corrections, then trains the XGBoost model.
+
+        Args:
+            n_days: Number of days of historical data to fetch.
+            tune: Run Optuna hyperparameter search.
+            cities: City codes to fetch. None = all 14 cities.
+            progress_cb: Optional callback(msg, pct).
+
+        Returns:
+            Dict with training metrics and output_path.
+        """
+        from sibyl.domains.weather.data.nws_fetcher import NWSFetcher
+        from sibyl.domains.weather.data.openmeteo_fetcher import (
+            CITY_COORDS,
+            OpenMeteoFetcher,
+        )
+
+        target_cities = cities or [c for c in CITY_COORDS if c != "SFO"]
+        today = datetime.now(UTC).date()
+
+        # Generate date range (skip most recent 2 days — NWS obs may be incomplete)
+        dates = [
+            (today - timedelta(days=d)).isoformat()
+            for d in range(3, n_days + 3)
+        ]
+
+        if progress_cb:
+            progress_cb("Fetching historical data", 0.0)
+
+        gfs_fetcher = OpenMeteoFetcher()
+        nws_fetcher = NWSFetcher()
+
+        observations: list[dict] = []
+        total = len(target_cities) * len(dates)
+        fetched = 0
+
+        try:
+            for city in target_cities:
+                for target_date in dates:
+                    try:
+                        forecast = await gfs_fetcher.fetch_historical_forecast(
+                            city, target_date,
+                        )
+                        obs = await nws_fetcher.fetch_observation(
+                            city, target_date,
+                        )
+                    except Exception:
+                        logger.debug(
+                            "Skipping %s/%s — fetch error", city, target_date,
+                        )
+                        fetched += 1
+                        continue
+
+                    if (
+                        forecast.forecast_high_f is not None
+                        and obs.observed_high_f is not None
+                        and forecast.forecast_low_f is not None
+                        and obs.observed_low_f is not None
+                    ):
+                        observations.append({
+                            "city": city,
+                            "target_date": target_date,
+                            "forecast_date": forecast.forecast_date or target_date,
+                            "forecast_high_f": forecast.forecast_high_f,
+                            "forecast_low_f": forecast.forecast_low_f,
+                            "observed_high_f": obs.observed_high_f,
+                            "observed_low_f": obs.observed_low_f,
+                            "observed_precip_in": obs.precipitation_in,
+                            "observed_snowfall_in": obs.snowfall_in,
+                            "wind_speed_max_mph": forecast.wind_speed_max_mph,
+                            "wind_gusts_max_mph": forecast.wind_gusts_max_mph,
+                            "wind_direction_dominant_deg": forecast.wind_direction_dominant_deg,
+                            "precip_probability_max": forecast.precip_probability_max,
+                            "precip_probability_mean": forecast.precip_probability_mean,
+                            "precip_sum_in": forecast.precip_sum_in,
+                            "snowfall_sum_in": forecast.snowfall_sum_in,
+                            "precip_hours": forecast.precip_hours,
+                            "apparent_temp_max_f": forecast.apparent_temp_max_f,
+                            "apparent_temp_min_f": forecast.apparent_temp_min_f,
+                            "sunshine_duration_s": forecast.sunshine_duration_s,
+                            "daylight_duration_s": forecast.daylight_duration_s,
+                            "shortwave_radiation_sum_mj": forecast.shortwave_radiation_sum_mj,
+                            "et0_evapotranspiration_mm": forecast.et0_evapotranspiration_mm,
+                        })
+
+                    fetched += 1
+                    if progress_cb and fetched % 50 == 0:
+                        progress_cb(
+                            f"Fetched {fetched}/{total}",
+                            0.05 + 0.45 * (fetched / total),
+                        )
+        finally:
+            await gfs_fetcher.close()
+            await nws_fetcher.close()
+
+        logger.info(
+            "Fetched %d valid observations from %d city-date pairs",
+            len(observations), total,
+        )
+
+        if len(observations) < 20:
+            raise ValueError(
+                f"Only {len(observations)} valid observations fetched "
+                f"(need ≥20). Check API connectivity."
+            )
+
+        if progress_cb:
+            progress_cb("Training bias corrections", 0.5)
+
+        # Train bias corrections from the same data
+        self._train_bias_from_observations(observations)
+
+        if progress_cb:
+            progress_cb("Training XGBoost model", 0.55)
+
+        # Train XGBoost
+        return self.train(
+            observations,
+            tune=tune,
+            progress_cb=progress_cb,
+        )
+
+    def _train_bias_from_observations(
+        self,
+        observations: list[dict],
+    ) -> None:
+        """Train per-city per-season bias corrections from observations.
+
+        Groups observations by (city, season) and trains the BiasCorrector.
+        Saves bias_corrections.json to the output directory.
+        """
+        from sibyl.domains.weather.data.bias_correction import (
+            BiasCorrector,
+            _get_season,
+        )
+
+        bias = self._bias_corrector or BiasCorrector()
+
+        # Group observations by (city, season)
+        groups: dict[tuple[str, str], tuple[list[float], list[float]]] = {}
+        for obs in observations:
+            city = obs.get("city", "")
+            target_date = obs.get("target_date", "")
+            forecast_high = obs.get("forecast_high_f")
+            observed_high = obs.get("observed_high_f")
+            if not city or forecast_high is None or observed_high is None:
+                continue
+
+            season = _get_season(target_date)
+            key = (city.upper(), season)
+            if key not in groups:
+                groups[key] = ([], [])
+            groups[key][0].append(forecast_high)
+            groups[key][1].append(observed_high)
+
+        for (city, season), (forecasts, observed) in groups.items():
+            bias.train(city, forecasts, observed, season)
+
+        # Save
+        self._output_dir.mkdir(parents=True, exist_ok=True)
+        bias.save(self._output_dir / "bias_corrections.json")
+        self._bias_corrector = bias
+
+        logger.info(
+            "Trained bias corrections for %d city-season groups",
+            len(groups),
+        )
 
     # ------------------------------------------------------------------
     # Sample generation
@@ -591,8 +780,8 @@ class WeatherModelTrainer:
             from sibyl.learning.venn_abers import VennAbersCalibrator
 
             cal = VennAbersCalibrator()
-            cal.fit(y_pred_proba, y_val.values)
-            return cal.to_dict()
+            cal.fit(y_pred_proba.tolist(), y_val.values.tolist())
+            return {"scores": cal._scores, "labels": cal._labels, "fitted": cal._fitted}
         except Exception:
             logger.warning("Venn-ABERS fitting failed", exc_info=True)
             return None
@@ -669,8 +858,8 @@ class WeatherModelTrainer:
             from sibyl.learning.beta_calibration import BetaCalibrator
 
             cal = BetaCalibrator()
-            cal.fit(y_pred_proba, y_val.values)
-            return cal.to_dict()
+            cal.fit(y_pred_proba.tolist(), y_val.values.tolist())
+            return {"a": cal.a, "b": cal.b, "c": cal.c}
         except Exception:
             logger.warning("Beta calibration fitting failed", exc_info=True)
             return None

@@ -1577,7 +1577,7 @@ def _train_weather(
 
         trainer = WeatherModelTrainer(output_dir=output_dir)
         try:
-            result = asyncio.run(trainer.train(n_days=n_days))
+            result = asyncio.run(trainer.train_from_api(n_days=n_days, tune=tune))
         except Exception as e:
             console.print(f"[red]XGBoost training failed: {e}[/]")
             raise typer.Exit(1) from e

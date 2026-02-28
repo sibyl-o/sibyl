@@ -713,7 +713,7 @@ class LiveTrader:
         try:
             import time as _time
 
-            return self._hawkes_estimator.current_intensity(t=_time.monotonic())
+            return float(self._hawkes_estimator.current_intensity(t=_time.monotonic()))
         except Exception:
             return 0.0
 
