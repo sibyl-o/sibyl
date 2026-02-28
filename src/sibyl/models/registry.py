@@ -307,9 +307,16 @@ def _scan_nfl_model(path: Path, model_id: str) -> ModelEntry:
     if "training_time_seconds" in metadata:
         raw_metrics["training_time_seconds"] = metadata["training_time_seconds"]
 
+    # Infer domain from model_id prefix (e.g. "mlb_v1" → "mlb", "crypto_v11" → "crypto")
+    domain = "nfl"
+    for prefix in ("crypto", "mlb", "nhl", "weather", "economics"):
+        if model_id.startswith(prefix):
+            domain = prefix
+            break
+
     return ModelEntry(
         model_id=model_id,
-        domain="nfl",
+        domain=domain,
         version=version,
         path=str(path),
         status="deprecated",

@@ -1,0 +1,114 @@
+#!/usr/bin/env Rscript
+# Ingest MLB season pitching stats from baseballr into PostgreSQL.
+#
+# Usage:
+#   Rscript ingest_pitching.R --season 2025
+#   Rscript ingest_pitching.R --seasons 2023,2024,2025
+#
+# Uses FanGraphs pitching leaders via baseballr::fg_pitcher_leaders().
+
+suppressPackageStartupMessages({
+  library(baseballr)
+  library(dplyr)
+  library(DBI)
+  library(RPostgres)
+})
+
+# Load .env if DB_PASSWORD not already set
+local({
+  for (d in c(".", "..", "../..", "../../..", "../../../..", "../../../../..")) {
+    f <- file.path(d, ".env")
+    if (file.exists(f)) {
+      for (ln in readLines(f, warn = FALSE)) {
+        if (grepl("^[A-Z_]+=", ln)) {
+          kv <- regmatches(ln, regexec("^([A-Z_]+)=(.*)", ln))[[1]]
+          if (length(kv) == 3 && Sys.getenv(kv[2], "") == "")
+            do.call(Sys.setenv, setNames(list(kv[3]), kv[2]))
+        }
+      }
+      break
+    }
+  }
+})
+
+# --- Parse arguments ---
+args <- commandArgs(trailingOnly = TRUE)
+seasons <- NULL
+
+for (i in seq_along(args)) {
+  if (args[i] == "--season" && i < length(args)) {
+    seasons <- as.integer(args[i + 1])
+  }
+  if (args[i] == "--seasons" && i < length(args)) {
+    seasons <- as.integer(strsplit(args[i + 1], ",")[[1]])
+  }
+}
+
+if (is.null(seasons)) {
+  seasons <- as.integer(format(Sys.Date(), "%Y"))
+}
+
+cat("Ingesting MLB pitching stats for seasons:", paste(seasons, collapse = ", "), "\n")
+
+# --- Database connection ---
+con <- dbConnect(
+  RPostgres::Postgres(),
+  host     = Sys.getenv("DB_HOST", "localhost"),
+  port     = as.integer(Sys.getenv("DB_PORT", "5544")),
+  dbname   = Sys.getenv("DB_NAME", "devdb01"),
+  user     = Sys.getenv("DB_USER", "dro"),
+  password = {
+    p <- Sys.getenv("DB_PASSWORD", "")
+    if (nchar(p) == 0) stop("DB_PASSWORD environment variable is required")
+    p
+  }
+)
+on.exit(dbDisconnect(con))
+
+for (yr in seasons) {
+  cat(sprintf("Loading %d pitching leaders...\n", yr))
+
+  pitching_raw <- tryCatch(
+    fg_pitcher_leaders(startseason = yr, endseason = yr, qual = 1, ind = 1),
+    error = function(e) {
+      cat(sprintf("  WARNING: Could not load %d pitching: %s\n", yr, e$message))
+      return(NULL)
+    }
+  )
+  if (is.null(pitching_raw) || nrow(pitching_raw) == 0) next
+
+  pitching_df <- pitching_raw |>
+    transmute(
+      season    = as.integer(yr),
+      player_id = as.integer(playerid),
+      team      = as.character(team_name_abb),
+      games     = as.integer(G),
+      gs        = as.integer(GS),
+      ip        = as.numeric(IP),
+      wins      = as.integer(W),
+      losses    = as.integer(L),
+      era       = as.numeric(ERA),
+      whip      = as.numeric(WHIP),
+      k9        = as.numeric(K_9),
+      bb9       = as.numeric(BB_9),
+      hr9       = as.numeric(HR_9),
+      fip       = as.numeric(FIP)
+    ) |>
+    filter(!is.na(player_id)) |>
+    mutate(team = ifelse(nchar(team) > 3, substr(team, 1, 3), team)) |>
+    as.data.frame()
+
+  dbBegin(con)
+  tryCatch({
+    dbExecute(con, sprintf("DELETE FROM mlb_pitching_stats WHERE season = %d", yr))
+    dbWriteTable(con, "mlb_pitching_stats", pitching_df, append = TRUE, row.names = FALSE)
+    dbCommit(con)
+    cat(sprintf("  Committed season %d: %s pitchers inserted\n", yr, format(nrow(pitching_df), big.mark = ",")))
+  }, error = function(e) {
+    dbRollback(con)
+    cat(sprintf("  ERROR: Rolled back season %d: %s\n", yr, e$message))
+  })
+}
+
+total <- as.integer(dbGetQuery(con, "SELECT COUNT(*) FROM mlb_pitching_stats")[[1]])
+cat(sprintf("\nDone. Total pitching rows in database: %s\n", format(total, big.mark = ",")))

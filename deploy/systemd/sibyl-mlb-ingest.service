@@ -1,0 +1,24 @@
+[Unit]
+Description=Sibyl MLB daily data ingestion
+After=postgresql.service network-online.target
+Wants=network-online.target
+Requires=postgresql.service
+
+[Service]
+Type=oneshot
+User=sibyl
+Group=sibyl
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/opt/sibyl/current
+ExecStart=/opt/sibyl/current/scripts/daily_mlb_update.sh
+TimeoutStartSec=600
+MemoryMax=1G
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/opt/sibyl/shared/logs
+ReadOnlyPaths=/etc/sibyl /opt/sibyl/current
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-mlb-ingest

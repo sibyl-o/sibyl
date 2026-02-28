@@ -38,7 +38,7 @@ CREATE TABLE IF NOT EXISTS mlb_rosters (
     position    VARCHAR(3),
     bats        VARCHAR(1),
     throws      VARCHAR(1),
-    status      VARCHAR(20),
+    status      VARCHAR(30),
     PRIMARY KEY (season, team, player_id)
 );
 
