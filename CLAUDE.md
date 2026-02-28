@@ -128,6 +128,7 @@ Simple commit messages. NEVER add Co-Authored-By or AI attribution headers.
 
 Core: httpx, websockets, cryptography, typer, rich, tomli, river, structlog, typing-extensions
 ML/Data: xgboost, pandas, numpy, scikit-learn, pyarrow
+Deep Learning: torch (ROCm 6.4 — `pyproject.toml` uses `pytorch-rocm` index). 7 DL modules auto-detect GPU via `_get_device()`. XGBoost GPU does NOT work on AMD/ROCm — silently falls back to CPU.
 Optional: anthropic, prefect, duckdb, mlflow (install separately, conflicts w/ pyarrow>=23), pybaseball
 Dev: pytest, ruff, mypy
 
