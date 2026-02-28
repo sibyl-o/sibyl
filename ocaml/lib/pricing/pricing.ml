@@ -3,3 +3,4 @@
 module Math_utils = Math_utils
 module Black_scholes = Black_scholes
 module Vol_surface = Vol_surface
+module Sabr = Sabr

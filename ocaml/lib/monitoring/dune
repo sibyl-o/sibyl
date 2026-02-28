@@ -1,0 +1,5 @@
+(library
+ (name sibyl_monitoring)
+ (public_name sibyl_dx.monitoring)
+ (libraries core yojson)
+ (preprocess (pps ppx_jane ppx_yojson_conv)))

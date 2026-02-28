@@ -274,6 +274,7 @@ let test_vol_arb_no_crash () =
     ; refit_ticks = 1
     ; instrument = btc_perp
     ; rate = 0.05
+    ; surface_model = SVI
     }
   in
   let strat = Sibyl_trading.Vol_arb.create_strategy ~config ~spot_price:50000.0 in
@@ -293,6 +294,7 @@ let test_vol_arb_none_unchanged () =
     ; refit_ticks = 1
     ; instrument = btc_perp
     ; rate = 0.05
+    ; surface_model = SVI
     }
   in
   let strat1 = Sibyl_trading.Vol_arb.create_strategy ~config ~spot_price:50000.0 in
@@ -315,6 +317,7 @@ let test_vol_arb_bear_entry_z () =
     ; refit_ticks = 100
     ; instrument = btc_perp
     ; rate = 0.05
+    ; surface_model = SVI
     }
   in
   let strat = Sibyl_trading.Vol_arb.create_strategy ~config ~spot_price:50000.0 in
@@ -341,7 +344,7 @@ let test_all_regimes_no_crash () =
     Sibyl_trading.Market_maker.default_config_for_instrument btc_perp in
   let va_config : Sibyl_trading.Vol_arb.config =
     { entry_z = 1.0; exit_z = 0.3; max_lots = 5; refit_ticks = 1
-    ; instrument = btc_perp; rate = 0.05 }
+    ; instrument = btc_perp; rate = 0.05; surface_model = SVI }
   in
   let ob = { instrument = btc_perp
            ; bids = [ { price_cents = 9499000; quantity = 100 } ]

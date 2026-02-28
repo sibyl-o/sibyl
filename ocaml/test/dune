@@ -56,7 +56,13 @@
   test_rate_limiter
   test_cycle_timeout
   test_exchange_error
-  test_ipc_vol_export)
+  test_ipc_vol_export
+  test_greeks_risk
+  test_greeks_validator
+  test_math_utils
+  test_slippage
+  test_sabr
+  test_metrics)
  (libraries
   alcotest
   core
@@ -72,6 +78,7 @@
   sibyl_trading
   sibyl_config
   sibyl_ipc
-  sibyl_backtesting)
+  sibyl_backtesting
+  sibyl_monitoring)
  (preprocess
   (pps ppx_jane ppx_yojson_conv)))

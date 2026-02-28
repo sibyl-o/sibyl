@@ -166,6 +166,7 @@ let test_vol_arb_strategy_no_surface () =
                           ; multiplier = 1; tick_size_cents = 1
                           ; exchange = Deribit }
     ; rate = 0.05
+    ; surface_model = SVI
     }
   in
   let strategy = Sibyl_trading.Vol_arb.create_strategy ~config ~spot_price:95000.0 in
@@ -176,6 +177,40 @@ let test_vol_arb_strategy_no_surface () =
     match get_status () with
     | None -> ()
     | Some _ -> Alcotest.fail "expected None when no surface fitted"
+
+(* ── Test 11: write/read metrics_ipc roundtrip ── *)
+
+let test_write_read_metrics () =
+  let bridge = make_bridge () in
+  let msg : Sibyl_ipc.Message.metrics_ipc =
+    { metrics_json = {|{"total_cycles":42,"uptime_s":100.5}|}
+    ; updated_at = now_iso ()
+    }
+  in
+  (match Sibyl_ipc.Bridge.write_metrics bridge msg with
+   | Ok () -> ()
+   | Error e -> Alcotest.fail e);
+  match Sibyl_ipc.Bridge.read_metrics bridge with
+  | Ok (Some loaded) ->
+    Alcotest.(check string) "metrics_json"
+      {|{"total_cycles":42,"uptime_s":100.5}|} loaded.metrics_json
+  | Ok None -> Alcotest.fail "expected Some"
+  | Error e -> Alcotest.fail e
+
+(* ── Test 12: check_files shows metrics ────────── *)
+
+let test_check_files_metrics_present () =
+  let bridge = make_bridge () in
+  let status_before = Sibyl_ipc.Bridge.check_files bridge in
+  Alcotest.(check bool) "metrics absent" false status_before.metrics_present;
+  let msg : Sibyl_ipc.Message.metrics_ipc =
+    { metrics_json = {|{}|}; updated_at = now_iso () }
+  in
+  (match Sibyl_ipc.Bridge.write_metrics bridge msg with
+   | Ok () -> ()
+   | Error e -> Alcotest.fail e);
+  let status_after = Sibyl_ipc.Bridge.check_files bridge in
+  Alcotest.(check bool) "metrics present" true status_after.metrics_present
 
 (* ── Runner ─────────────────────────────────── *)
 
@@ -196,6 +231,10 @@ let () =
         ] )
     ; ( "check_files"
       , [ Alcotest.test_case "vol_present" `Quick test_check_files_vol_present ] )
+    ; ( "metrics"
+      , [ Alcotest.test_case "write_read" `Quick test_write_read_metrics
+        ; Alcotest.test_case "check_files" `Quick test_check_files_metrics_present
+        ] )
     ; ( "strategy"
       , [ Alcotest.test_case "no_surface" `Quick test_vol_arb_strategy_no_surface ] )
     ]

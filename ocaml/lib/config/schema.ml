@@ -45,6 +45,7 @@ type vol_arb_config =
   ; max_lots : int               (** max signals per tick, default 5 *)
   ; refit_ticks : int            (** refit SVI every N ticks, default 10 *)
   ; hedge_instrument : string    (** perp for delta hedge, default "BTC-PERPETUAL" *)
+  ; surface_model : string       (** "svi" or "sabr", default "svi" *)
   }
 [@@deriving sexp]
 
@@ -240,6 +241,7 @@ let default_vol_arb =
   ; max_lots = 5
   ; refit_ticks = 10
   ; hedge_instrument = "BTC-PERPETUAL"
+  ; surface_model = "svi"
   }
 
 let default_vpin =

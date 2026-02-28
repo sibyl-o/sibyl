@@ -238,7 +238,12 @@ let load (path : string) : Schema.t =
         | Some s -> s
         | None -> va_default.hedge_instrument
       in
-      Some Schema.{ entry_z; exit_z; max_lots; refit_ticks; hedge_instrument }
+      let surface_model =
+        match find ~section:"vol_arb" ~key:"surface_model" with
+        | Some s -> String.lowercase s
+        | None -> va_default.surface_model
+      in
+      Some Schema.{ entry_z; exit_z; max_lots; refit_ticks; hedge_instrument; surface_model }
     else None
   in
   (* Market maker config — only if strategy is "market_maker" or section present *)

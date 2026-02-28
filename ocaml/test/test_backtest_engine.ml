@@ -385,6 +385,7 @@ let test_vol_arb_backtest () =
                 ; refit_ticks = 10
                 ; instrument = btc_perp
                 ; rate = 0.05
+                ; surface_model = SVI
                 }
         ~spot_price:50000.0)
   } in
