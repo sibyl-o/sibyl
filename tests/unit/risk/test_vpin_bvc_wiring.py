@@ -197,6 +197,7 @@ class TestLiveTraderVPINFeed:
         trader._alert_manager = None
         trader._strategy = MagicMock()
         trader._running = True
+        trader._hawkes_estimator = None
 
         # Call fill callback
         trader._on_fill_callback(mock_order, mock_signal)
@@ -238,6 +239,7 @@ class TestLiveTraderVPINFeed:
         trader._alert_manager = None
         trader._strategy = MagicMock()
         trader._running = True
+        trader._hawkes_estimator = None
 
         trader._on_fill_callback(mock_order, mock_signal)
 
