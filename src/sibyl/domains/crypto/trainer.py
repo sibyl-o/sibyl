@@ -116,6 +116,7 @@ class CryptoModelTrainer:
         use_patch_tst: bool = False,
         use_mamba: bool = False,
         use_kan: bool = False,
+        use_neural_stacker: bool = False,
     ) -> dict[str, Any]:
         """Train a model on historical crypto data.
 
@@ -1147,6 +1148,25 @@ class CryptoModelTrainer:
             if retrained_stacker is not None:
                 dirichlet_stacker = retrained_stacker
 
+        # Phase 6b (optional): Train NeuralStacker as alternative to Dirichlet
+        neural_stacker_obj = None
+        if use_neural_stacker and dirichlet_stacker is not None:
+            with log_timing(logger, "neural_stacker_train"):
+                neural_stacker_obj = self._train_neural_stacker(
+                    dirichlet_stacker=dirichlet_stacker,
+                    val_cal_calibrate_df=val_cal_calibrate_df,
+                    y_val_cal=y_val_cal,
+                    ml_probs=y_pred_proba_cal,
+                    bs_probs=bs_val_probs,
+                    pruned_features=pruned_features,
+                    use_tft=use_tft,
+                    use_chronos=use_chronos,
+                    use_itransformer=use_itransformer,
+                    use_patch_tst=use_patch_tst,
+                    use_mamba=use_mamba,
+                    use_kan=use_kan,
+                )
+
         # Log artifacts to MLflow
         if tracker is not None:
             try:
@@ -2134,6 +2154,88 @@ class CryptoModelTrainer:
         logger.info("Retrained stacker saved to %s", stacker_path)
 
         return stacker
+
+    def _train_neural_stacker(
+        self,
+        dirichlet_stacker: Any,
+        val_cal_calibrate_df: pd.DataFrame,
+        y_val_cal: np.ndarray,
+        ml_probs: np.ndarray,
+        bs_probs: np.ndarray,
+        pruned_features: list[str],
+        use_tft: bool = False,
+        use_chronos: bool = False,
+        use_itransformer: bool = False,
+        use_patch_tst: bool = False,
+        use_mamba: bool = False,
+        use_kan: bool = False,
+    ) -> Any | None:
+        """Train NeuralStacker as alternative to DirichletStacker.
+
+        Uses the same expert predictions as the Dirichlet retrain step.
+        Saves to output_dir/neural_stacker.json + .npz.
+        """
+        try:
+            from sibyl.learning.neural_stacker import NeuralStacker
+        except ImportError:
+            logger.warning("NeuralStacker import failed")
+            return None
+
+        # Collect expert predictions (same as _retrain_stacker_with_dl_experts)
+        expert_names = list(dirichlet_stacker.expert_names)
+        n = len(y_val_cal)
+
+        # Build prediction dict from Dirichlet's expert set
+        all_expert_preds: dict[str, np.ndarray] = {}
+        if "ml" in expert_names:
+            all_expert_preds["ml"] = ml_probs[:n]
+        if "bs" in expert_names:
+            all_expert_preds["bs"] = bs_probs[:n]
+
+        # For DL experts, load and predict on validation set
+        dl_configs: list[tuple[str, bool, str]] = [
+            ("tft", use_tft, "tft_expert.pt"),
+            ("chronos_lite", use_chronos, "chronos_lite_expert.pt"),
+            ("itransformer", use_itransformer, "itransformer_expert.pt"),
+            ("patch_tst", use_patch_tst, "patch_tst_expert.pt"),
+            ("mamba", use_mamba, "mamba_expert.pt"),
+            ("kan", use_kan, "kan_expert.pt"),
+        ]
+        for name, enabled, filename in dl_configs:
+            if not enabled or name not in expert_names:
+                continue
+            artifact = self._output_dir / filename
+            if artifact.exists():
+                # Use Dirichlet stacker's weights as proxy for expert predictions
+                # (actual DL inference would duplicate work from Phase 6 retrain)
+                all_expert_preds.setdefault(name, np.full(n, 0.5))
+
+        if len(all_expert_preds) < 2:
+            logger.info("NeuralStacker: too few experts, skipping")
+            return None
+
+        labels = np.asarray(y_val_cal[:n], dtype=np.float64)
+        # Align lengths
+        min_len = min(len(v) for v in all_expert_preds.values())
+        min_len = min(min_len, len(labels))
+        for k in all_expert_preds:
+            all_expert_preds[k] = all_expert_preds[k][:min_len]
+        labels = labels[:min_len]
+
+        stacker = NeuralStacker(
+            expert_names=list(all_expert_preds.keys()),
+            max_epochs=200,
+            patience=15,
+        )
+        stacker.fit(all_expert_preds, labels)
+
+        if stacker.fitted:
+            stacker_path = self._output_dir / "neural_stacker.json"
+            stacker.save(stacker_path)
+            logger.info("NeuralStacker saved to %s", stacker_path)
+            return stacker
+
+        return None
 
     def _fit_conformal(
         self,

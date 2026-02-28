@@ -1052,6 +1052,10 @@ def train(
         False, "--kan",
         help="Train KAN ensemble expert (crypto, requires torch)",
     ),
+    use_neural_stacker: bool = typer.Option(
+        False, "--neural-stacker",
+        help="Use MLP neural stacker instead of Dirichlet (crypto)",
+    ),
 ) -> None:
     """Train prediction models for a domain."""
     if domain == "crypto":
@@ -1076,6 +1080,7 @@ def train(
             use_patch_tst=use_patch_tst,
             use_mamba=use_mamba,
             use_kan=use_kan,
+            use_neural_stacker=use_neural_stacker,
         )
         return
 
@@ -1219,6 +1224,7 @@ def _train_crypto(
     use_patch_tst: bool = False,
     use_mamba: bool = False,
     use_kan: bool = False,
+    use_neural_stacker: bool = False,
 ) -> None:
     """Train crypto XGBoost model."""
     from sibyl.domains.crypto.trainer import CryptoModelTrainer
@@ -1269,6 +1275,8 @@ def _train_crypto(
         console.print("  Mamba:      [cyan]enabled[/]")
     if use_kan:
         console.print("  KAN:        [cyan]enabled[/]")
+    if use_neural_stacker:
+        console.print("  NeuStacker: [cyan]enabled[/]")
     if mlflow:
         console.print(f"  MLflow:     [cyan]{experiment}[/]")
     console.print()
@@ -1321,6 +1329,7 @@ def _train_crypto(
                 use_patch_tst=use_patch_tst,
                 use_mamba=use_mamba,
                 use_kan=use_kan,
+                use_neural_stacker=use_neural_stacker,
             )
             if tracker_ctx is not None:
                 with tracker_ctx as tracker:
