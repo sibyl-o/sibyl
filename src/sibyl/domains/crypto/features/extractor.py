@@ -1,6 +1,6 @@
 """Crypto feature extractor for ML model training.
 
-Computes ~143 features from OHLCV + supplementary data for a given point in time.
+Computes ~152 features from OHLCV + supplementary data for a given point in time.
 
 Feature groups:
     - Momentum (8): returns at 1h, 4h, 1d, 3d, 7d, 14d, 30d, 90d
@@ -122,6 +122,10 @@ class CryptoFeatureExtractor:
         defi_data: dict[str, pd.DataFrame] | None = None,
         onchain_data: dict[str, pd.DataFrame] | None = None,
         social_sentiment: object | None = None,
+        adverse_selection_score: float | None = None,
+        dollar_bar_data: dict[str, float] | None = None,
+        ipc_vol_regime: dict | None = None,
+        ipc_vol_arb: dict | None = None,
     ) -> dict[str, float]:
         """Extract features at a point in time.
 
@@ -298,6 +302,43 @@ class CryptoFeatureExtractor:
         # --- Social sentiment features (3) ---
         features.update(self._social_sentiment_features(social_sentiment))
 
+        # --- Adverse selection feature (1) ---
+        features["adverse_selection_5m"] = (
+            adverse_selection_score if adverse_selection_score is not None
+            else float("nan")
+        )
+
+        # --- Dollar bar features (4) ---
+        _DB_KEYS = ("dollar_bar_duration_var", "dollar_bar_volume_clock",
+                     "dollar_bar_return_autocorr", "dollar_bar_buy_imbalance")
+        if dollar_bar_data is not None:
+            for key in _DB_KEYS:
+                features[key] = dollar_bar_data.get(key, float("nan"))
+        else:
+            for key in _DB_KEYS:
+                features[key] = float("nan")
+
+        # --- OCaml DX IPC features (4) ---
+        if ipc_vol_regime is not None:
+            _REGIME_ORD = {"low": 0.0, "medium": 1.0, "high": 2.0}
+            features["ocaml_vol_regime"] = _REGIME_ORD.get(
+                ipc_vol_regime.get("vol_regime", ""), float("nan"),
+            )
+            pct = ipc_vol_regime.get("vol_percentile")
+            features["ocaml_vol_percentile"] = float(pct) if pct is not None else float("nan")
+        else:
+            features["ocaml_vol_regime"] = float("nan")
+            features["ocaml_vol_percentile"] = float("nan")
+
+        if ipc_vol_arb is not None:
+            zs = ipc_vol_arb.get("mean_zscore")
+            features["vol_arb_mean_zscore"] = float(zs) if zs is not None else float("nan")
+            ns = ipc_vol_arb.get("net_skew")
+            features["vol_arb_net_skew"] = float(ns) if ns is not None else float("nan")
+        else:
+            features["vol_arb_mean_zscore"] = float("nan")
+            features["vol_arb_net_skew"] = float("nan")
+
         return features
 
     def feature_names(self) -> list[str]:
@@ -372,6 +413,14 @@ class CryptoFeatureExtractor:
             # Social sentiment requires CryptoCompare social API
             "reddit_engagement_ratio", "social_volume_change_pct",
             "social_sentiment_composite",
+            # Adverse selection requires trade fill analysis
+            "adverse_selection_5m",
+            # Dollar bar features require aggregated bar data
+            "dollar_bar_duration_var", "dollar_bar_volume_clock",
+            "dollar_bar_return_autocorr", "dollar_bar_buy_imbalance",
+            # OCaml DX IPC features require running DX engine
+            "ocaml_vol_regime", "ocaml_vol_percentile",
+            "vol_arb_mean_zscore", "vol_arb_net_skew",
         }
         return [n for n in self.feature_names() if n not in supplementary]
 
@@ -472,6 +521,19 @@ class CryptoFeatureExtractor:
             # Social sentiment (CryptoCompare social stats)
             "reddit_engagement_ratio", "social_volume_change_pct",
             "social_sentiment_composite",
+            # Adverse selection (rolling 5m fill quality)
+            "adverse_selection_5m",
+            # Dollar bar features (DollarBarAggregator — information arrival)
+            "dollar_bar_duration_var",
+            "dollar_bar_volume_clock",
+            "dollar_bar_return_autocorr",
+            "dollar_bar_buy_imbalance",
+            # OCaml DX IPC — vol regime (2-min Deribit tick classification)
+            "ocaml_vol_regime",
+            "ocaml_vol_percentile",
+            # OCaml DX IPC — vol arb (SVI fitter surface dislocation)
+            "vol_arb_mean_zscore",
+            "vol_arb_net_skew",
         ]
         return {n: float("nan") for n in names}
 

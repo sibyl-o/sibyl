@@ -66,7 +66,7 @@ class TestExtract:
         assert set(features.keys()) == set(expected_names)
 
     def test_feature_count(self, extractor):
-        assert len(extractor.feature_names()) == 143
+        assert len(extractor.feature_names()) == 152
 
     def test_insufficient_data_returns_nan(self, extractor):
         prices = _make_prices(1)
@@ -875,6 +875,14 @@ class TestBackwardCompat:
             # Phase 1: Social Sentiment
             "reddit_engagement_ratio", "social_volume_change_pct",
             "social_sentiment_composite",
+            # Phase 2: Adverse Selection
+            "adverse_selection_5m",
+            # Phase 2: Dollar Bar
+            "dollar_bar_duration_var", "dollar_bar_volume_clock",
+            "dollar_bar_return_autocorr", "dollar_bar_buy_imbalance",
+            # Phase 2: OCaml DX IPC
+            "ocaml_vol_regime", "ocaml_vol_percentile",
+            "vol_arb_mean_zscore", "vol_arb_net_skew",
         }
         assert supplementary == expected_supplementary
 
@@ -1347,3 +1355,111 @@ class TestSocialSentimentFeatures:
         features = extractor.extract(prices, meta, as_of, social_sentiment=sentiment)
         # Zero subscribers → NaN engagement ratio (division by zero guard)
         assert math.isnan(features["reddit_engagement_ratio"])
+
+
+class TestAdverseSelectionFeature:
+    """Adverse selection score as extractor feature."""
+
+    def test_adverse_score_from_value(self, extractor):
+        """Non-None adverse_selection_score populates feature."""
+        prices = _make_prices(200)
+        meta = _make_meta()
+        as_of = datetime(2024, 4, 1, tzinfo=UTC)
+        features = extractor.extract(
+            prices, meta, as_of, adverse_selection_score=0.35,
+        )
+        assert features["adverse_selection_5m"] == pytest.approx(0.35)
+
+    def test_adverse_score_nan_when_none(self, extractor):
+        """No adverse selection data → NaN."""
+        prices = _make_prices(200)
+        meta = _make_meta()
+        as_of = datetime(2024, 4, 1, tzinfo=UTC)
+        features = extractor.extract(prices, meta, as_of)
+        assert math.isnan(features["adverse_selection_5m"])
+
+
+class TestDollarBarFeatures:
+    """Dollar bar features wired through extractor for live inference."""
+
+    def test_dollar_bar_features_from_data(self, extractor):
+        """Pre-computed dollar bar features populate extractor output."""
+        prices = _make_prices(200)
+        meta = _make_meta()
+        as_of = datetime(2024, 4, 1, tzinfo=UTC)
+        dollar_bar_data = {
+            "dollar_bar_duration_var": 0.15,
+            "dollar_bar_volume_clock": 2.3,
+            "dollar_bar_return_autocorr": -0.12,
+            "dollar_bar_buy_imbalance": 0.55,
+        }
+        features = extractor.extract(
+            prices, meta, as_of, dollar_bar_data=dollar_bar_data,
+        )
+        assert features["dollar_bar_duration_var"] == pytest.approx(0.15)
+        assert features["dollar_bar_volume_clock"] == pytest.approx(2.3)
+        assert features["dollar_bar_return_autocorr"] == pytest.approx(-0.12)
+        assert features["dollar_bar_buy_imbalance"] == pytest.approx(0.55)
+
+    def test_dollar_bar_nan_when_none(self, extractor):
+        """No dollar bar data → all 4 features NaN."""
+        prices = _make_prices(200)
+        meta = _make_meta()
+        as_of = datetime(2024, 4, 1, tzinfo=UTC)
+        features = extractor.extract(prices, meta, as_of)
+        assert math.isnan(features["dollar_bar_duration_var"])
+        assert math.isnan(features["dollar_bar_volume_clock"])
+        assert math.isnan(features["dollar_bar_return_autocorr"])
+        assert math.isnan(features["dollar_bar_buy_imbalance"])
+
+    def test_partial_dollar_bar_data(self, extractor):
+        """Missing keys in dollar_bar_data → those features stay NaN."""
+        prices = _make_prices(200)
+        meta = _make_meta()
+        as_of = datetime(2024, 4, 1, tzinfo=UTC)
+        features = extractor.extract(
+            prices, meta, as_of,
+            dollar_bar_data={"dollar_bar_duration_var": 0.15},
+        )
+        assert features["dollar_bar_duration_var"] == pytest.approx(0.15)
+        assert math.isnan(features["dollar_bar_volume_clock"])
+
+
+class TestIPCFeatures:
+    """OCaml DX IPC features (vol regime + vol arb) in extractor."""
+
+    def test_vol_regime_features(self, extractor):
+        """Vol regime IPC data populates 2 features."""
+        prices = _make_prices(200)
+        meta = _make_meta()
+        as_of = datetime(2024, 4, 1, tzinfo=UTC)
+        ipc_vol_regime = {"vol_regime": "high", "vol_percentile": 0.85}
+        features = extractor.extract(
+            prices, meta, as_of, ipc_vol_regime=ipc_vol_regime,
+        )
+        # Regime encoded as ordinal: low=0, medium=1, high=2
+        assert features["ocaml_vol_regime"] == 2.0
+        assert features["ocaml_vol_percentile"] == pytest.approx(0.85)
+
+    def test_vol_arb_features(self, extractor):
+        """Vol arb IPC data populates 2 features."""
+        prices = _make_prices(200)
+        meta = _make_meta()
+        as_of = datetime(2024, 4, 1, tzinfo=UTC)
+        ipc_vol_arb = {"mean_zscore": 1.42, "net_skew": -0.35}
+        features = extractor.extract(
+            prices, meta, as_of, ipc_vol_arb=ipc_vol_arb,
+        )
+        assert features["vol_arb_mean_zscore"] == pytest.approx(1.42)
+        assert features["vol_arb_net_skew"] == pytest.approx(-0.35)
+
+    def test_ipc_features_nan_when_none(self, extractor):
+        """No IPC data → all 4 IPC features NaN."""
+        prices = _make_prices(200)
+        meta = _make_meta()
+        as_of = datetime(2024, 4, 1, tzinfo=UTC)
+        features = extractor.extract(prices, meta, as_of)
+        assert math.isnan(features["ocaml_vol_regime"])
+        assert math.isnan(features["ocaml_vol_percentile"])
+        assert math.isnan(features["vol_arb_mean_zscore"])
+        assert math.isnan(features["vol_arb_net_skew"])

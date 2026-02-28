@@ -1218,7 +1218,7 @@
   "dollar-bar-live-inference": {
     "title": "Dollar Bar Features \u2192 Live Inference (Currently Training-Only)",
     "category": "feature_engineering",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 5,
     "effort": "medium",
     "ev_impact": "significant",
@@ -1248,9 +1248,9 @@
     ],
     "notes_file": null,
     "proposed_at": "2026-02-27T00:00:00+00:00",
-    "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "evaluated_at": "2026-02-27T00:00:00+00:00",
+    "implemented_at": "2026-02-27T00:00:00+00:00",
+    "implemented_in_session": "phase2-alpha",
     "benchmark": null
   },
   "social-sentiment-wiring": {

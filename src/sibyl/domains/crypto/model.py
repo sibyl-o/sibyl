@@ -947,6 +947,10 @@ class CryptoPredictionModel(PredictionModel):
                 defi_data=context.get("defi_data"),
                 onchain_data=context.get("onchain_data"),
                 social_sentiment=context.get("social_sentiment"),
+                adverse_selection_score=context.get("adverse_selection_score"),
+                dollar_bar_data=context.get("dollar_bar_data"),
+                ipc_vol_regime=context.get("ipc_vol_regime"),
+                ipc_vol_arb=context.get("ipc_vol_arb"),
             )
 
         # NeuralRegime inference (inject into features dict, NOT into XGBoost)

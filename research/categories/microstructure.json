@@ -512,7 +512,7 @@
   "ocaml-ipc-vol-regime-export": {
     "title": "OCaml Vol Regime \u2192 Python IPC Export (High-Freq Vol Percentile)",
     "category": "microstructure",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 5,
     "effort": "low",
     "ev_impact": "significant",
@@ -539,15 +539,15 @@
     ],
     "notes_file": null,
     "proposed_at": "2026-02-27T00:00:00+00:00",
-    "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "evaluated_at": "2026-02-27T00:00:00+00:00",
+    "implemented_at": "2026-02-27T00:00:00+00:00",
+    "implemented_in_session": "phase2-alpha",
     "benchmark": null
   },
   "ocaml-vol-arb-zscore-export": {
     "title": "OCaml Vol Arb z-Scores \u2192 Python IPC Export",
     "category": "microstructure",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 4,
     "effort": "low",
     "ev_impact": "moderate",
@@ -576,9 +576,9 @@
     ],
     "notes_file": null,
     "proposed_at": "2026-02-27T00:00:00+00:00",
-    "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "evaluated_at": "2026-02-27T00:00:00+00:00",
+    "implemented_at": "2026-02-27T00:00:00+00:00",
+    "implemented_in_session": "phase2-alpha",
     "benchmark": null
   }
 }
