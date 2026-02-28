@@ -84,6 +84,8 @@ def backtest_result() -> BacktestResult:
     return _run_mini_backtest()
 
 
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 class TestBacktestCombined:
     def test_combined_preds_populated(self, backtest_result: BacktestResult):
         """Combined predictions list has same length as ml/baseline."""

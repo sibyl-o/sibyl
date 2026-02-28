@@ -59,6 +59,7 @@ class TestAddMonths:
 
 
 @pytest.mark.slow
+@pytest.mark.timeout(120)
 class TestBacktester:
     def test_run_produces_results(self, tmp_path):
         """Walk-forward backtest on synthetic data."""

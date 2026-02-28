@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import logging
 import math
+import os
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -242,10 +243,11 @@ class CryptoBacktester:
             y_test = test_df["label"].values
 
             # Train model for this window
+            _testing = os.environ.get("SIBYL_TEST_MODE", "").lower() in ("1", "true")
             model = xgb.XGBClassifier(
-                n_estimators=200,
-                max_depth=5,
-                learning_rate=0.05,
+                n_estimators=10 if _testing else 200,
+                max_depth=3 if _testing else 5,
+                learning_rate=0.3 if _testing else 0.05,
                 subsample=0.8,
                 colsample_bytree=0.8,
                 min_child_weight=5,

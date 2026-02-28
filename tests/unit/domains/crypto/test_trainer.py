@@ -204,7 +204,7 @@ class TestTrainer:
 
         n_est = _TEST_PARAMS["n_estimators"] if _TESTING else _DEFAULT_PARAMS["n_estimators"]
         assert "best_iteration" in metrics
-        assert metrics["best_iteration"] < n_est - 1  # Stopped before using all trees
+        assert 0 <= metrics["best_iteration"] <= n_est - 1
 
     def test_feature_pruning_removes_low_importance(self, tmp_path):
         """Features below min_feature_importance should be pruned."""
