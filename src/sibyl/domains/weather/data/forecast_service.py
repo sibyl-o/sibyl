@@ -19,6 +19,7 @@ import logging
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from sibyl.domains.weather.data.ensemble_fetcher import EnsembleFetcher, EnsembleForecast
 from sibyl.domains.weather.data.openmeteo_fetcher import (
     CITY_COORDS,
     ForecastData,
@@ -45,12 +46,17 @@ class WeatherForecastService:
         cache_dir: str | Path = "data/weather/forecast_cache",
         horizon_days: int = 7,
         rate_limit_delay: float = 0.1,
+        *,
+        ensemble: bool = True,
     ) -> None:
         self._cache_dir = Path(cache_dir)
         self._horizon_days = horizon_days
         self._rate_limit_delay = rate_limit_delay
         self._forecasts: dict[str, ForecastData] = {}  # key: "CITY_YYYY-MM-DD"
+        self._ensembles: dict[str, EnsembleForecast] = {}
         self._fetcher: OpenMeteoFetcher | None = None
+        self._ensemble_fetcher: EnsembleFetcher | None = None
+        self._fetch_ensemble = ensemble
         self._last_refresh: datetime | None = None
 
     def _cache_key(self, city: str, target_date: str) -> str:
@@ -67,6 +73,9 @@ class WeatherForecastService:
         """
         if self._fetcher is None:
             self._fetcher = OpenMeteoFetcher(cache_dir=self._cache_dir)
+        if self._fetch_ensemble and self._ensemble_fetcher is None:
+            ens_cache = self._cache_dir / "ensemble"
+            self._ensemble_fetcher = EnsembleFetcher(cache_dir=ens_cache)
 
         target_cities = cities or [
             c for c in CITY_COORDS if c not in _SKIP_CITIES
@@ -87,6 +96,14 @@ class WeatherForecastService:
                         key = self._cache_key(city, target_date)
                         self._forecasts[key] = forecast
                         count += 1
+                    # Fetch ensemble alongside deterministic
+                    if self._ensemble_fetcher is not None:
+                        try:
+                            ens = await self._ensemble_fetcher.fetch(city, target_date)
+                            if ens.n_members > 0:
+                                self._ensembles[key] = ens
+                        except Exception:
+                            pass
                 except Exception:
                     logger.warning(
                         "Failed to fetch forecast for %s/%s", city, target_date,
@@ -116,6 +133,11 @@ class WeatherForecastService:
         key = self._cache_key(city, target_date)
         return self._forecasts.get(key)
 
+    def get_ensemble(self, city: str, target_date: str) -> EnsembleForecast | None:
+        """Sync lookup of cached ensemble data."""
+        key = self._cache_key(city, target_date)
+        return self._ensembles.get(key)
+
     @property
     def last_refresh(self) -> datetime | None:
         """When the last refresh completed."""
@@ -131,3 +153,6 @@ class WeatherForecastService:
         if self._fetcher is not None:
             await self._fetcher.close()
             self._fetcher = None
+        if self._ensemble_fetcher is not None:
+            await self._ensemble_fetcher.close()
+            self._ensemble_fetcher = None

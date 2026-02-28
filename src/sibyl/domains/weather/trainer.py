@@ -71,14 +71,15 @@ class WeatherModelTrainer:
     def _generate_samples(
         self,
         observations: list[dict],
-    ) -> tuple[pd.DataFrame, pd.Series, pd.Series]:
+    ) -> tuple[pd.DataFrame, pd.Series, pd.Series, pd.Series]:
         """Generate training samples from historical observations.
 
         For each observation, creates 14 samples:
             7 offsets × 2 types (high_temp, low_temp).
 
         Returns:
-            (features_df, labels, dates) — aligned by index.
+            (features_df, labels, dates, groups) — aligned by index.
+            groups: Series of "city_date" identifiers for group-aware splitting.
         """
         from sibyl.domains.weather.data.bias_correction import BiasCorrector
         from sibyl.domains.weather.data.openmeteo_fetcher import ForecastData
@@ -90,6 +91,7 @@ class WeatherModelTrainer:
         rows: list[dict] = []
         labels_list: list[int] = []
         dates_list: list[str] = []
+        groups_list: list[str] = []
 
         for obs in observations:
             city = obs.get("city", "")
@@ -114,13 +116,19 @@ class WeatherModelTrainer:
                 wind_gusts_max_mph=obs.get("wind_gusts_max_mph"),
                 wind_direction_dominant_deg=obs.get("wind_direction_dominant_deg"),
                 precip_probability_max=obs.get("precip_probability_max"),
+                precip_probability_mean=obs.get("precip_probability_mean"),
                 precip_sum_in=obs.get("precip_sum_in"),
                 snowfall_sum_in=obs.get("snowfall_sum_in"),
+                precip_hours=obs.get("precip_hours"),
                 apparent_temp_max_f=obs.get("apparent_temp_max_f"),
                 apparent_temp_min_f=obs.get("apparent_temp_min_f"),
                 sunshine_duration_s=obs.get("sunshine_duration_s"),
+                daylight_duration_s=obs.get("daylight_duration_s"),
                 shortwave_radiation_sum_mj=obs.get("shortwave_radiation_sum_mj"),
+                et0_evapotranspiration_mm=obs.get("et0_evapotranspiration_mm"),
             )
+
+            group_id = f"{city}_{target_date}"
 
             for offset in self._STRIKE_OFFSETS:
                 # High contract: P(actual_high > threshold)
@@ -136,6 +144,7 @@ class WeatherModelTrainer:
                 rows.append(features_high)
                 labels_list.append(label_high)
                 dates_list.append(target_date)
+                groups_list.append(group_id)
 
                 # Low contract: P(actual_low > threshold)
                 threshold_low = forecast_low + offset
@@ -150,10 +159,12 @@ class WeatherModelTrainer:
                 rows.append(features_low)
                 labels_list.append(label_low)
                 dates_list.append(target_date)
+                groups_list.append(group_id)
 
         features_df = pd.DataFrame(rows)
         labels = pd.Series(labels_list, dtype=int)
         dates = pd.Series(dates_list)
+        groups = pd.Series(groups_list)
 
         logger.info(
             "Generated %d samples from %d observations (%d valid)",
@@ -161,7 +172,7 @@ class WeatherModelTrainer:
             len(observations),
             len(features_df) // 14 if len(features_df) > 0 else 0,
         )
-        return features_df, labels, dates
+        return features_df, labels, dates, groups
 
     # ------------------------------------------------------------------
     # Temporal split
@@ -173,11 +184,21 @@ class WeatherModelTrainer:
         labels: pd.Series,
         dates: pd.Series,
         val_fraction: float = 0.2,
+        *,
+        groups: pd.Series | None = None,
     ) -> tuple[
         pd.DataFrame, pd.Series, pd.Series,
         pd.DataFrame, pd.Series, pd.Series,
     ]:
-        """Split into train/val by date (no shuffling).
+        """Group-aware temporal split — prevents train/val leakage.
+
+        All samples from the same observation group (city+date) are assigned
+        to the same split. The cutoff is computed on unique observation dates,
+        then expanded to all synthetic samples.
+
+        Args:
+            groups: Optional series of group IDs (city_date). If None,
+                falls back to date-only splitting (backward compat).
 
         Returns:
             (X_train, y_train, dates_train, X_val, y_val, dates_val)
@@ -186,8 +207,17 @@ class WeatherModelTrainer:
         n_train = max(1, int(len(sorted_dates) * (1 - val_fraction)))
         cutoff_date = sorted_dates[n_train - 1]
 
-        train_mask = dates <= cutoff_date
-        val_mask = dates > cutoff_date
+        if groups is not None:
+            # Group-aware: assign all samples from same group to same split.
+            # A group belongs to train if its date <= cutoff_date.
+            group_dates = pd.DataFrame({"group": groups, "date": dates})
+            group_min_date = group_dates.groupby("group")["date"].min()
+            train_groups = set(group_min_date[group_min_date <= cutoff_date].index)
+            train_mask = groups.isin(train_groups)
+            val_mask = ~train_mask
+        else:
+            train_mask = dates <= cutoff_date
+            val_mask = dates > cutoff_date
 
         return (
             features_df[train_mask].reset_index(drop=True),
@@ -275,7 +305,7 @@ class WeatherModelTrainer:
         import xgboost as xgb
 
         # Step 1: Generate samples
-        features_df, labels, dates = self._generate_samples(observations)
+        features_df, labels, dates, groups = self._generate_samples(observations)
         if len(features_df) < 20:
             raise ValueError(
                 f"Too few samples ({len(features_df)}). Need ≥20."
@@ -284,9 +314,9 @@ class WeatherModelTrainer:
         if progress_cb:
             progress_cb("Generated samples", 0.1)
 
-        # Step 2: Temporal split
+        # Step 2: Group-aware temporal split (prevents leakage across offsets)
         X_train, y_train, d_train, X_val, y_val, d_val = self._temporal_split(
-            features_df, labels, dates, val_fraction,
+            features_df, labels, dates, val_fraction, groups=groups,
         )
 
         if len(X_val) < 10:
@@ -308,11 +338,18 @@ class WeatherModelTrainer:
         cutoff = d_train.max()
         sample_weight = self._compute_sample_weights(d_train, cutoff)
 
-        # Step 5: Train XGBClassifier
+        # Step 5: Train XGBClassifier (optionally with tuning)
         params = {**self.DEFAULT_HYPERPARAMS, **(hyperparams or {})}
         params.setdefault("eval_metric", "logloss")
         params.setdefault("tree_method", "hist")
         params.setdefault("random_state", 42)
+
+        if tune:
+            params = self._tune_hyperparams(
+                X_train, y_train, X_val_es, y_val_es,
+                base_params=params,
+                sample_weight=sample_weight,
+            )
 
         model = xgb.XGBClassifier(**params)
 
@@ -405,6 +442,12 @@ class WeatherModelTrainer:
         with open(self._output_dir / "metadata.json", "w") as f:
             json.dump(metadata, f, indent=2)
 
+        # Learned precip sigma
+        precip_params = self._fit_precip_sigma(observations)
+        if precip_params:
+            with open(self._output_dir / "precip_params.json", "w") as f:
+                json.dump(precip_params, f, indent=2)
+
         if progress_cb:
             progress_cb("Saved artifacts", 1.0)
 
@@ -424,6 +467,69 @@ class WeatherModelTrainer:
     # ------------------------------------------------------------------
     # Helpers
     # ------------------------------------------------------------------
+
+    @staticmethod
+    def _tune_hyperparams(
+        X_train: pd.DataFrame,
+        y_train: pd.Series,
+        X_val: pd.DataFrame,
+        y_val: pd.Series,
+        *,
+        base_params: dict[str, Any],
+        sample_weight: np.ndarray | None = None,
+        n_trials: int = 50,
+    ) -> dict[str, Any]:
+        """Optuna-based hyperparameter search optimizing Brier score.
+
+        Gracefully falls back to base_params if optuna is not installed.
+        """
+        try:
+            import optuna
+        except ImportError:
+            logger.warning("optuna not installed — skipping tuning, using defaults")
+            return base_params
+
+        import xgboost as xgb
+        from sklearn.metrics import brier_score_loss
+
+        optuna.logging.set_verbosity(optuna.logging.WARNING)
+
+        def objective(trial: optuna.Trial) -> float:
+            trial_params = {
+                **base_params,
+                "max_depth": trial.suggest_int("max_depth", 3, 8),
+                "learning_rate": trial.suggest_float("learning_rate", 0.01, 0.3, log=True),
+                "n_estimators": trial.suggest_int("n_estimators", 100, 1000, step=50),
+                "subsample": trial.suggest_float("subsample", 0.5, 1.0),
+                "colsample_bytree": trial.suggest_float("colsample_bytree", 0.5, 1.0),
+                "min_child_weight": trial.suggest_int("min_child_weight", 1, 10),
+            }
+            m = xgb.XGBClassifier(**trial_params)
+            try:
+                m.fit(
+                    X_train.values, y_train.values,
+                    eval_set=[(X_val.values, y_val.values)],
+                    verbose=False,
+                    sample_weight=sample_weight,
+                )
+            except Exception:
+                m.fit(
+                    X_train.values, y_train.values,
+                    verbose=False,
+                    sample_weight=sample_weight,
+                )
+            proba = m.predict_proba(X_val.values)[:, 1]
+            return float(brier_score_loss(y_val, proba))
+
+        study = optuna.create_study(direction="minimize")
+        study.optimize(objective, n_trials=n_trials, show_progress_bar=False)
+
+        best = {**base_params, **study.best_params}
+        logger.info(
+            "Tuning complete: best Brier=%.4f after %d trials",
+            study.best_value, n_trials,
+        )
+        return best
 
     @staticmethod
     def _fit_with_early_stopping(
@@ -490,6 +596,70 @@ class WeatherModelTrainer:
         except Exception:
             logger.warning("Venn-ABERS fitting failed", exc_info=True)
             return None
+
+    @staticmethod
+    def _fit_precip_sigma(
+        observations: list[dict],
+    ) -> dict[str, float]:
+        """Learn log-normal sigma from observed vs forecast precip pairs.
+
+        Fits sigma_ln = std(log(observed) - log(forecast)) separately for
+        rain and snow, using observations where both values are > 0.
+
+        Returns dict with rain_sigma_ln and snow_sigma_ln.
+        """
+        rain_log_resid: list[float] = []
+        snow_log_resid: list[float] = []
+
+        for obs in observations:
+            # Rain
+            forecast_precip = obs.get("precip_sum_in")
+            observed_precip = obs.get("observed_precip_in")
+            if (
+                forecast_precip is not None
+                and observed_precip is not None
+                and forecast_precip > 0.01
+                and observed_precip > 0.01
+            ):
+                rain_log_resid.append(
+                    math.log(observed_precip) - math.log(forecast_precip)
+                )
+
+            # Snow
+            forecast_snow = obs.get("snowfall_sum_in")
+            observed_snow = obs.get("observed_snowfall_in")
+            if (
+                forecast_snow is not None
+                and observed_snow is not None
+                and forecast_snow > 0.01
+                and observed_snow > 0.01
+            ):
+                snow_log_resid.append(
+                    math.log(observed_snow) - math.log(forecast_snow)
+                )
+
+        result: dict[str, float] = {}
+
+        if len(rain_log_resid) >= 10:
+            mean_r = sum(rain_log_resid) / len(rain_log_resid)
+            var_r = sum((r - mean_r) ** 2 for r in rain_log_resid) / (len(rain_log_resid) - 1)
+            result["rain_sigma_ln"] = round(math.sqrt(max(var_r, 0.01)), 4)
+        else:
+            result["rain_sigma_ln"] = 0.8  # default
+
+        if len(snow_log_resid) >= 10:
+            mean_s = sum(snow_log_resid) / len(snow_log_resid)
+            var_s = sum((s - mean_s) ** 2 for s in snow_log_resid) / (len(snow_log_resid) - 1)
+            result["snow_sigma_ln"] = round(math.sqrt(max(var_s, 0.01)), 4)
+        else:
+            result["snow_sigma_ln"] = 0.9  # default
+
+        logger.info(
+            "Precip sigma: rain=%.3f (%d pairs), snow=%.3f (%d pairs)",
+            result["rain_sigma_ln"], len(rain_log_resid),
+            result["snow_sigma_ln"], len(snow_log_resid),
+        )
+        return result
 
     def _fit_beta_calibration(
         self, y_pred_proba: np.ndarray, y_val: pd.Series,

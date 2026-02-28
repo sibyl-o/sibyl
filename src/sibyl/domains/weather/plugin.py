@@ -77,8 +77,24 @@ class WeatherDomainPlugin(DomainPlugin):
                     ctx["snowfall_sum_in"] = forecast.snowfall_sum_in
                     ctx["precip_sum_in"] = forecast.precip_sum_in
                     ctx["precip_probability_max"] = forecast.precip_probability_max
+                    ctx["precip_probability_mean"] = forecast.precip_probability_mean
+                    ctx["precip_hours"] = forecast.precip_hours
                     # Wind
                     ctx["wind_speed_max_mph"] = forecast.wind_speed_max_mph
+                    ctx["wind_gusts_max_mph"] = forecast.wind_gusts_max_mph
+                    ctx["wind_direction_dominant_deg"] = forecast.wind_direction_dominant_deg
+                    # Comfort
+                    ctx["apparent_temp_max_f"] = forecast.apparent_temp_max_f
+                    ctx["apparent_temp_min_f"] = forecast.apparent_temp_min_f
+                    # Sunshine / atmosphere
+                    ctx["sunshine_duration_s"] = forecast.sunshine_duration_s
+                    ctx["daylight_duration_s"] = forecast.daylight_duration_s
+                    ctx["shortwave_radiation_sum_mj"] = forecast.shortwave_radiation_sum_mj
+                    ctx["et0_evapotranspiration_mm"] = forecast.et0_evapotranspiration_mm
+                    # Ensemble data
+                    ensemble = self._forecast_service.get_ensemble(city, target_date)
+                    if ensemble is not None:
+                        ctx["ensemble"] = ensemble
                     return ctx
 
         # Fallback: static config values (tests, manual usage)

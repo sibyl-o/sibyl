@@ -1,19 +1,22 @@
-"""Weather feature extractor — 25 features for XGBoost binary classification.
+"""Weather feature extractor — 36 features for XGBoost binary classification.
 
 Transforms a ForecastData instance into a flat feature dict for the
 weather XGBoost ensemble model. Features cover:
 
     Temp (5):      forecast_high_f, forecast_low_f, temp_spread_f,
                    departure_from_norm_f, threshold_offset_f
-    Wind (4):      wind_speed_max_mph, wind_gusts_max_mph,
-                   wind_direction_sin, wind_direction_cos
-    Comfort (2):   apparent_temp_spread_f, wind_chill_delta_f
-    Precip (3):    precip_probability_max, precip_sum_in, snowfall_sum_in
-    Sun (1):       sunshine_hours
+    Wind (5):      wind_speed_max_mph, wind_gusts_max_mph,
+                   wind_direction_sin, wind_direction_cos, wind_gust_ratio
+    Comfort (4):   apparent_temp_max_f, apparent_temp_min_f,
+                   apparent_temp_spread_f, wind_chill_delta_f
+    Precip (5):    precip_probability_max, precip_probability_mean,
+                   precip_prob_spread, precip_sum_in, snowfall_sum_in
+    Sun/Atmo (3):  sunshine_hours, daylight_hours, et0_evapotranspiration_mm
     Cyclical (4):  month_sin, month_cos, day_of_year_sin, day_of_year_cos
-    Geographic (2): latitude, city_elevation_m
+    Geographic (3): latitude, longitude, city_elevation_m
     Bias (2):      bias_mean_f, bias_std_f
-    Meta (2):      days_until_target, is_low_contract
+    Meta (3):      days_until_target, forecast_lead_hours, is_low_contract
+    Precip dur (1): precip_hours
 
 All features are numeric. NaN for missing values (XGBoost handles natively).
 """
@@ -34,27 +37,45 @@ FEATURE_NAMES: list[str] = [
     "forecast_low_f",
     "temp_spread_f",
     "departure_from_norm_f",
+    "departure_from_norm_low_f",
     "wind_speed_max_mph",
     "wind_gusts_max_mph",
     "wind_direction_sin",
     "wind_direction_cos",
+    "wind_gust_ratio",
+    "apparent_temp_max_f",
+    "apparent_temp_min_f",
     "apparent_temp_spread_f",
     "wind_chill_delta_f",
     "precip_probability_max",
+    "precip_probability_mean",
+    "precip_prob_spread",
     "precip_sum_in",
     "snowfall_sum_in",
+    "precip_hours",
     "sunshine_hours",
+    "daylight_hours",
+    "et0_evapotranspiration_mm",
     "month_sin",
     "month_cos",
     "day_of_year_sin",
     "day_of_year_cos",
     "latitude",
+    "longitude",
     "city_elevation_m",
     "bias_mean_f",
     "bias_std_f",
     "days_until_target",
+    "forecast_lead_hours",
     "is_low_contract",
     "threshold_offset_f",
+    # Ensemble uncertainty features (NaN when ensemble data unavailable)
+    "ensemble_temp_std",
+    "ensemble_temp_iqr",
+    "ensemble_agreement",
+    "ensemble_skew",
+    "ensemble_precip_prob_any",
+    "ensemble_spread_ratio",
 ]
 
 
@@ -98,8 +119,27 @@ _MONTHLY_NORMAL_HIGH: dict[str, list[float]] = {
 }
 
 
+_MONTHLY_NORMAL_LOW: dict[str, list[float]] = {
+    "NYC": [26, 28, 34, 44, 54, 63, 68, 67, 60, 49, 39, 31],
+    "CHI": [16, 20, 30, 40, 50, 60, 66, 65, 56, 44, 33, 21],
+    "LAX": [48, 49, 50, 53, 57, 60, 64, 64, 63, 58, 52, 48],
+    "DFW": [36, 39, 47, 56, 64, 72, 76, 76, 68, 56, 46, 37],
+    "DEN": [16, 18, 25, 33, 43, 52, 59, 57, 47, 35, 23, 16],
+    "MIA": [60, 62, 65, 68, 73, 75, 77, 77, 76, 73, 67, 63],
+    "PHX": [44, 47, 52, 59, 68, 77, 83, 82, 76, 63, 51, 43],
+    "SEA": [36, 36, 38, 41, 47, 52, 56, 56, 52, 45, 39, 35],
+    "ATL": [33, 36, 43, 51, 59, 67, 71, 70, 64, 52, 42, 35],
+    "BOS": [22, 24, 31, 41, 50, 59, 65, 64, 57, 46, 37, 27],
+    "MSP": [5, 10, 23, 36, 48, 58, 63, 61, 51, 38, 24, 10],
+    "DTW": [19, 21, 28, 38, 48, 58, 63, 61, 53, 42, 33, 24],
+    "STL": [24, 28, 37, 48, 58, 67, 71, 69, 61, 49, 38, 27],
+    "SFO": [46, 48, 49, 50, 52, 54, 55, 56, 56, 53, 49, 46],
+    "DCA": [28, 31, 38, 47, 57, 66, 71, 70, 63, 51, 41, 32],
+}
+
+
 class WeatherFeatureExtractor:
-    """Extract 25 numeric features from a ForecastData for XGBoost.
+    """Extract 35 numeric features from a ForecastData for XGBoost.
 
     Usage:
         extractor = WeatherFeatureExtractor(bias_corrector=corrector)
@@ -117,6 +157,7 @@ class WeatherFeatureExtractor:
         forecast_date: str = "",
         is_low_contract: bool = False,
         threshold_offset: float = 0.0,
+        ensemble: Any | None = None,
     ) -> dict[str, Any]:
         """Extract feature dict from a ForecastData instance.
 
@@ -143,12 +184,17 @@ class WeatherFeatureExtractor:
             (high - low) if high is not None and low is not None else nan
         )
         features["departure_from_norm_f"] = self._departure(
-            forecast.city, target_date, high,
+            forecast.city, target_date, high, _MONTHLY_NORMAL_HIGH,
+        )
+        features["departure_from_norm_low_f"] = self._departure(
+            forecast.city, target_date, low, _MONTHLY_NORMAL_LOW,
         )
 
         # --- Wind features ---
-        features["wind_speed_max_mph"] = _or_nan(forecast.wind_speed_max_mph)
-        features["wind_gusts_max_mph"] = _or_nan(forecast.wind_gusts_max_mph)
+        wind_speed = forecast.wind_speed_max_mph
+        wind_gusts = forecast.wind_gusts_max_mph
+        features["wind_speed_max_mph"] = _or_nan(wind_speed)
+        features["wind_gusts_max_mph"] = _or_nan(wind_gusts)
         wind_dir = forecast.wind_direction_dominant_deg
         if wind_dir is not None:
             rad = math.radians(wind_dir)
@@ -157,10 +203,17 @@ class WeatherFeatureExtractor:
         else:
             features["wind_direction_sin"] = nan
             features["wind_direction_cos"] = nan
+        features["wind_gust_ratio"] = (
+            (wind_gusts / wind_speed)
+            if wind_speed is not None and wind_gusts is not None and wind_speed > 0
+            else nan
+        )
 
         # --- Comfort features ---
         app_max = forecast.apparent_temp_max_f
         app_min = forecast.apparent_temp_min_f
+        features["apparent_temp_max_f"] = _or_nan(app_max)
+        features["apparent_temp_min_f"] = _or_nan(app_min)
         features["apparent_temp_spread_f"] = (
             (app_max - app_min)
             if app_max is not None and app_min is not None
@@ -173,15 +226,27 @@ class WeatherFeatureExtractor:
         )
 
         # --- Precipitation features ---
-        features["precip_probability_max"] = _or_nan(
-            forecast.precip_probability_max,
+        precip_prob_max = forecast.precip_probability_max
+        precip_prob_mean = forecast.precip_probability_mean
+        features["precip_probability_max"] = _or_nan(precip_prob_max)
+        features["precip_probability_mean"] = _or_nan(precip_prob_mean)
+        features["precip_prob_spread"] = (
+            (precip_prob_max - precip_prob_mean)
+            if precip_prob_max is not None and precip_prob_mean is not None
+            else nan
         )
         features["precip_sum_in"] = _or_nan(forecast.precip_sum_in)
         features["snowfall_sum_in"] = _or_nan(forecast.snowfall_sum_in)
+        features["precip_hours"] = _or_nan(forecast.precip_hours)
 
-        # --- Sunshine ---
+        # --- Sunshine / atmosphere ---
         sun_s = forecast.sunshine_duration_s
         features["sunshine_hours"] = sun_s / 3600.0 if sun_s is not None else nan
+        daylight_s = forecast.daylight_duration_s
+        features["daylight_hours"] = daylight_s / 3600.0 if daylight_s is not None else nan
+        features["et0_evapotranspiration_mm"] = _or_nan(
+            forecast.et0_evapotranspiration_mm,
+        )
 
         # --- Cyclical date features ---
         month, day_of_year = _parse_date_parts(target_date)
@@ -195,14 +260,17 @@ class WeatherFeatureExtractor:
 
         coords = CITY_COORDS.get(forecast.city.upper())
         features["latitude"] = coords[0] if coords else nan
+        features["longitude"] = coords[1] if coords else nan
         features["city_elevation_m"] = _CITY_ELEVATION_M.get(
             forecast.city.upper(), nan,
         )
 
         # --- Bias correction features ---
         if self._bias is not None:
+            from sibyl.domains.weather.data.bias_correction import _get_season
+
             city_biases = self._bias._biases.get(forecast.city.upper(), {})
-            season = "summer" if 5 <= month <= 9 else "winter"
+            season = _get_season(target_date) if target_date else "winter"
             sb = city_biases.get(season)
             if sb:
                 features["bias_mean_f"] = sb.bias_mean
@@ -215,11 +283,57 @@ class WeatherFeatureExtractor:
             features["bias_std_f"] = 5.0
 
         # --- Meta features ---
-        features["days_until_target"] = _days_between(forecast_date, target_date)
+        days = _days_between(forecast_date, target_date)
+        features["days_until_target"] = days
+        features["forecast_lead_hours"] = days * 24.0 if not math.isnan(days) else nan
         features["is_low_contract"] = 1.0 if is_low_contract else 0.0
 
         # --- Threshold offset ---
         features["threshold_offset_f"] = threshold_offset
+
+        # --- Ensemble uncertainty features ---
+        if ensemble is not None and getattr(ensemble, "n_members", 0) > 0:
+            ens_std = (
+                ensemble.temp_high_std
+                if not is_low_contract
+                else getattr(ensemble, "temp_low_std", None)
+            )
+            features["ensemble_temp_std"] = _or_nan(ens_std)
+
+            p25 = getattr(ensemble, "temp_high_p25", None)
+            p75 = getattr(ensemble, "temp_high_p75", None)
+            features["ensemble_temp_iqr"] = (
+                (p75 - p25) if p75 is not None and p25 is not None else nan
+            )
+
+            # Agreement: do members agree with deterministic forecast direction?
+            ens_mean = getattr(ensemble, "temp_high_mean", None)
+            features["ensemble_agreement"] = (
+                1.0 if ens_mean is not None and ens_std is not None and ens_std < 2.0
+                else 0.0 if ens_std is not None
+                else nan
+            )
+
+            features["ensemble_skew"] = _or_nan(
+                getattr(ensemble, "temp_high_skew", None)
+            )
+            features["ensemble_precip_prob_any"] = _or_nan(
+                getattr(ensemble, "precip_frac_nonzero", None)
+            )
+
+            # Spread ratio: ensemble std / bias std
+            bias_std_val = features.get("bias_std_f", 5.0)
+            if ens_std is not None and bias_std_val > 0:
+                features["ensemble_spread_ratio"] = ens_std / bias_std_val
+            else:
+                features["ensemble_spread_ratio"] = nan
+        else:
+            features["ensemble_temp_std"] = nan
+            features["ensemble_temp_iqr"] = nan
+            features["ensemble_agreement"] = nan
+            features["ensemble_skew"] = nan
+            features["ensemble_precip_prob_any"] = nan
+            features["ensemble_spread_ratio"] = nan
 
         return features
 
@@ -229,12 +343,16 @@ class WeatherFeatureExtractor:
 
     @staticmethod
     def _departure(
-        city: str, target_date: str, forecast_temp: float | None,
+        city: str,
+        target_date: str,
+        forecast_temp: float | None,
+        normals_table: dict[str, list[float]] | None = None,
     ) -> float:
-        """Departure from monthly climatological normal high."""
+        """Departure from monthly climatological normal."""
         if forecast_temp is None:
             return float("nan")
-        normals = _MONTHLY_NORMAL_HIGH.get(city.upper())
+        table = normals_table or _MONTHLY_NORMAL_HIGH
+        normals = table.get(city.upper())
         if normals is None:
             return float("nan")
         try:

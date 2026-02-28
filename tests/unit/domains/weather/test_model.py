@@ -529,3 +529,173 @@ class TestXGBoostFallback:
                 model_dir=td, bias_corrector=bias,
             )
             assert model._xgb_model is None
+
+
+# -------------------------------------------------------------------
+# TestMonotonicity (PAVA)
+# -------------------------------------------------------------------
+
+
+class TestMonotonicity:
+    """Test Pool Adjacent Violators enforcement."""
+
+    def test_already_monotonic(self) -> None:
+        """Already monotonic → no change."""
+        from sibyl.domains.weather.model import _pava_increasing
+
+        vals = [0.1, 0.3, 0.5, 0.7, 0.9]
+        result = _pava_increasing(vals)
+        assert result == vals
+
+    def test_violating_pair(self) -> None:
+        """Adjacent violation → averaged."""
+        from sibyl.domains.weather.model import _pava_increasing
+
+        vals = [0.1, 0.5, 0.3, 0.7]
+        result = _pava_increasing(vals)
+        # 0.5 > 0.3: average = 0.4
+        for i in range(len(result) - 1):
+            assert result[i] <= result[i + 1]
+
+    def test_single_value(self) -> None:
+        from sibyl.domains.weather.model import _pava_increasing
+
+        assert _pava_increasing([0.5]) == [0.5]
+
+    def test_empty(self) -> None:
+        from sibyl.domains.weather.model import _pava_increasing
+
+        assert _pava_increasing([]) == []
+
+    def test_enforce_daily_high(self) -> None:
+        """P(high > 30) >= P(high > 35) >= P(high > 40)."""
+        predictions = [
+            {"threshold": 30, "probability": 0.8},
+            {"threshold": 35, "probability": 0.7},
+            {"threshold": 40, "probability": 0.75},  # Violation!
+        ]
+        result = WeatherPredictionModel.enforce_monotonicity(
+            predictions, contract_type="daily_high",
+        )
+        # After PAVA, should be non-increasing for daily_high
+        probs = [r["probability"] for r in sorted(result, key=lambda x: x["threshold"])]
+        for i in range(len(probs) - 1):
+            assert probs[i] >= probs[i + 1] - 0.001
+
+    def test_enforce_daily_low(self) -> None:
+        """P(low < 20) <= P(low < 25) <= P(low < 30)."""
+        predictions = [
+            {"threshold": 20, "probability": 0.5},
+            {"threshold": 25, "probability": 0.4},  # Violation!
+            {"threshold": 30, "probability": 0.7},
+        ]
+        result = WeatherPredictionModel.enforce_monotonicity(
+            predictions, contract_type="daily_low",
+        )
+        probs = [r["probability"] for r in sorted(result, key=lambda x: x["threshold"])]
+        for i in range(len(probs) - 1):
+            assert probs[i] <= probs[i + 1] + 0.001
+
+    def test_single_prediction_passthrough(self) -> None:
+        predictions = [{"threshold": 35, "probability": 0.6}]
+        result = WeatherPredictionModel.enforce_monotonicity(predictions)
+        assert result == predictions
+
+
+# -------------------------------------------------------------------
+# TestHorizonScaling
+# -------------------------------------------------------------------
+
+
+class TestHorizonScaling:
+    """Test horizon-dependent confidence degradation."""
+
+    def test_same_day_no_scaling(self, model: WeatherPredictionModel) -> None:
+        """Day-0 forecast → no horizon penalty."""
+        meta = _meta(city="CHI", threshold=35)
+        result = model.predict_full(
+            "KXHIGH-26JAN15-CHI-T35", meta,
+            forecast_high_f=40.0,
+            forecast_date="2026-01-15",
+        )
+        base_conf = result["confidence"]
+        assert base_conf > 0
+
+    def test_distant_forecast_lower_confidence(
+        self, model: WeatherPredictionModel,
+    ) -> None:
+        """7-day-out forecast should have lower confidence than day-0."""
+        meta = _meta(city="CHI", threshold=35)
+        result_near = model.predict_full(
+            "KXHIGH-26JAN15-CHI-T35", meta,
+            forecast_high_f=40.0,
+            forecast_date="2026-01-14",  # 1 day out
+        )
+        result_far = model.predict_full(
+            "KXHIGH-26JAN15-CHI-T35", meta,
+            forecast_high_f=40.0,
+            forecast_date="2026-01-08",  # 7 days out
+        )
+        assert result_near["confidence"] > result_far["confidence"]
+
+
+# -------------------------------------------------------------------
+# TestLearnedPrecipSigma
+# -------------------------------------------------------------------
+
+
+class TestLearnedPrecipSigma:
+    def test_loads_precip_params(self) -> None:
+        """Model loads precip_params.json if present in model_dir."""
+        with tempfile.TemporaryDirectory() as td:
+            (Path(td) / "bias_corrections.json").write_text("{}")
+            (Path(td) / "precip_params.json").write_text(
+                json.dumps({"rain_sigma_ln": 0.6, "snow_sigma_ln": 0.7})
+            )
+            model = WeatherPredictionModel(model_dir=td)
+            assert model._precip_params["rain_sigma_ln"] == 0.6
+            assert model._precip_params["snow_sigma_ln"] == 0.7
+
+    def test_default_without_params_file(self) -> None:
+        """Without precip_params.json, _precip_params is empty dict."""
+        with tempfile.TemporaryDirectory() as td:
+            (Path(td) / "bias_corrections.json").write_text("{}")
+            model = WeatherPredictionModel(model_dir=td)
+            assert model._precip_params == {}
+
+
+# -------------------------------------------------------------------
+# TestEnsembleSigma
+# -------------------------------------------------------------------
+
+
+class TestEnsembleSigma:
+    def test_ensemble_overrides_bias_sigma(
+        self, model: WeatherPredictionModel,
+    ) -> None:
+        """When ensemble data provides std, it should be used as sigma."""
+        meta = _meta(city="CHI", threshold=35)
+        result = model.predict_full(
+            "KXHIGH-26JAN15-CHI-T35", meta,
+            forecast_high_f=40.0,
+            ensemble=type("Ens", (), {
+                "temp_high_std": 2.0,
+                "temp_low_std": None,
+            })(),
+        )
+        assert result["sigma"] == 2.0
+
+    def test_ensemble_sigma_floor(
+        self, model: WeatherPredictionModel,
+    ) -> None:
+        """Ensemble std below 1.5 should be floored at 1.5."""
+        meta = _meta(city="CHI", threshold=35)
+        result = model.predict_full(
+            "KXHIGH-26JAN15-CHI-T35", meta,
+            forecast_high_f=40.0,
+            ensemble=type("Ens", (), {
+                "temp_high_std": 0.5,
+                "temp_low_std": None,
+            })(),
+        )
+        assert result["sigma"] == 1.5

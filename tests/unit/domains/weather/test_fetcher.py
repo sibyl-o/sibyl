@@ -221,10 +221,17 @@ class TestBiasCorrector:
     def test_season_detection(self) -> None:
         from sibyl.domains.weather.data.bias_correction import _get_season
 
+        # 4-season model: winter (Dec-Feb), spring (Mar-Apr), summer (May-Sep), fall (Oct-Nov)
         assert _get_season("2026-01-15") == "winter"
-        assert _get_season("2026-06-15") == "summer"
+        assert _get_season("2026-02-28") == "winter"
+        assert _get_season("2026-12-01") == "winter"
+        assert _get_season("2026-03-15") == "spring"
+        assert _get_season("2026-04-30") == "spring"
         assert _get_season("2026-05-01") == "summer"
-        assert _get_season("2026-10-01") == "winter"
+        assert _get_season("2026-06-15") == "summer"
+        assert _get_season("2026-09-30") == "summer"
+        assert _get_season("2026-10-01") == "fall"
+        assert _get_season("2026-11-30") == "fall"
 
     def test_train_and_correct(self) -> None:
         from sibyl.domains.weather.data.bias_correction import BiasCorrector
@@ -261,3 +268,78 @@ class TestBiasCorrector:
             c2, s2 = loaded.correct("CHI", 35.0, season="winter")
             assert c1 == c2
             assert s1 == s2
+
+    def test_backward_compat_2season_load(self) -> None:
+        """Old 2-season JSON files (summer/winter only) should load and create spring/fall."""
+        from sibyl.domains.weather.data.bias_correction import BiasCorrector
+
+        old_data = {
+            "CHI": {
+                "winter": {
+                    "city": "CHI", "season": "winter",
+                    "bias_mean": 2.0, "bias_std": 3.0, "n_observations": 50,
+                },
+                "summer": {
+                    "city": "CHI", "season": "summer",
+                    "bias_mean": -1.0, "bias_std": 2.5, "n_observations": 80,
+                },
+            },
+        }
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "old_bias.json"
+            path.write_text(json.dumps(old_data))
+
+            corrector = BiasCorrector()
+            corrector.load(path)
+
+            # Winter and summer should load directly
+            c_w, s_w = corrector.correct("CHI", 35.0, season="winter")
+            assert c_w == 33.0  # 35 - 2
+            assert s_w == 3.0
+
+            c_s, s_s = corrector.correct("CHI", 35.0, season="summer")
+            assert c_s == 36.0  # 35 - (-1)
+            assert s_s == 2.5
+
+            # Spring and fall should be interpolated
+            c_sp, s_sp = corrector.correct("CHI", 35.0, season="spring")
+            assert c_sp == pytest.approx(35.0 - 0.5)  # avg of 2.0 and -1.0
+            assert s_sp == pytest.approx(2.75)  # avg of 3.0 and 2.5
+
+    def test_4season_train_and_correct(self) -> None:
+        """Train bias for each season, verify correct routing."""
+        from sibyl.domains.weather.data.bias_correction import BiasCorrector
+
+        corrector = BiasCorrector()
+        corrector.train("CHI", [35.0, 38.0, 40.0], [33.0, 36.0, 38.0], "spring")
+
+        corrected, sigma = corrector.correct("CHI", 36.0, season="spring")
+        assert abs(corrected - 34.0) < 0.1
+        assert sigma > 0
+
+
+# -------------------------------------------------------------------
+# TestNewForecastDataFields
+# -------------------------------------------------------------------
+
+
+class TestNewForecastDataFields:
+    def test_new_fields_default_none(self) -> None:
+        fd = ForecastData(city="CHI", target_date="2026-01-15")
+        assert fd.precip_probability_mean is None
+        assert fd.precip_hours is None
+        assert fd.daylight_duration_s is None
+        assert fd.et0_evapotranspiration_mm is None
+
+    def test_new_fields_settable(self) -> None:
+        fd = ForecastData(
+            city="CHI", target_date="2026-01-15",
+            precip_probability_mean=25.0,
+            precip_hours=4.0,
+            daylight_duration_s=36000.0,
+            et0_evapotranspiration_mm=2.5,
+        )
+        assert fd.precip_probability_mean == 25.0
+        assert fd.precip_hours == 4.0
+        assert fd.daylight_duration_s == 36000.0
+        assert fd.et0_evapotranspiration_mm == 2.5

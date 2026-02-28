@@ -86,8 +86,80 @@ def _precip_probability(
     return max(0.01, min(0.99, prob_exceed))
 
 
-# Snow temperature gate: above this threshold, p_zero is forced high
-_SNOW_TEMP_GATE_F = 38.0
+# City-specific snow midpoints — some cities snow at higher temps (elevation,
+# lake effect) while others need colder air (marine influence).
+_SNOW_MIDPOINT_F: dict[str, float] = {
+    "DEN": 38.0,  # High elevation — snows at warmer surface temps
+    "MSP": 35.0,  # Continental, efficient cold air
+    "CHI": 35.0,  # Lake effect
+    "BOS": 35.0,
+    "NYC": 36.0,
+    "DTW": 35.0,
+    "STL": 36.0,
+    "DCA": 36.0,
+    "SEA": 37.0,  # Marine influence
+    "ATL": 34.0,  # Rare snow, needs very cold
+    "DFW": 34.0,
+    "SFO": 40.0,  # Extremely rare
+    "LAX": 40.0,
+    "MIA": 40.0,
+    "PHX": 40.0,
+}
+_DEFAULT_SNOW_MIDPOINT_F = 36.0
+_SNOW_LOGISTIC_SCALE = 3.0
+
+
+def _snow_p_zero_from_temp(
+    temp_f: float,
+    midpoint: float = _DEFAULT_SNOW_MIDPOINT_F,
+    scale: float = _SNOW_LOGISTIC_SCALE,
+) -> float:
+    """Smooth P(no snow) from temperature using logistic function.
+
+    ~0.95 at midpoint+9°F, ~0.5 at midpoint, ~0.05 at midpoint-9°F.
+    Much better than a hard gate — captures the gradual transition zone.
+    """
+    return 1.0 / (1.0 + math.exp(-(temp_f - midpoint) / scale))
+
+
+def _pava_increasing(values: list[float]) -> list[float]:
+    """Pool Adjacent Violators Algorithm for isotonic (non-decreasing) regression.
+
+    Runs in O(n). Guarantees output[i] <= output[i+1].
+    """
+    n = len(values)
+    if n <= 1:
+        return list(values)
+
+    result = list(values)
+    # Merge violating blocks
+    block_start = list(range(n))
+    block_size = [1] * n
+
+    i = 0
+    while i < n - 1:
+        if result[i] > result[i + 1]:
+            # Merge blocks: average the values
+            total = result[i] * block_size[i] + result[i + 1] * block_size[i + 1]
+            new_size = block_size[i] + block_size[i + 1]
+            avg = total / new_size
+            result[i] = avg
+            block_size[i] = new_size
+            # Remove i+1
+            result.pop(i + 1)
+            block_size.pop(i + 1)
+            n -= 1
+            # Step back to check previous
+            if i > 0:
+                i -= 1
+        else:
+            i += 1
+
+    # Expand blocks back to original size
+    expanded: list[float] = []
+    for i in range(len(result)):
+        expanded.extend([result[i]] * block_size[i])
+    return expanded
 
 
 class WeatherPredictionModel(PredictionModel):
@@ -127,12 +199,29 @@ class WeatherPredictionModel(PredictionModel):
         self._xgb_weight = xgb_weight
         self._cdf_weight = cdf_weight
 
+        # Learned precipitation parameters (sigma_ln per season/type)
+        self._precip_params: dict[str, float] = {}
+
         # Try to load saved bias corrections
         if model_dir:
             bias_path = Path(model_dir) / "bias_corrections.json"
             self._bias.load(bias_path)
+            self._load_precip_params()
             self._load_xgb_model()
             self._load_bayesian_expert()
+
+    def _load_precip_params(self) -> None:
+        """Load learned precip sigma parameters from model_dir if available."""
+        if not self._model_dir:
+            return
+        params_path = Path(self._model_dir) / "precip_params.json"
+        if not params_path.exists():
+            return
+        try:
+            self._precip_params = json.loads(params_path.read_text())
+            logger.info("Loaded precip params from %s", params_path)
+        except (json.JSONDecodeError, TypeError):
+            logger.warning("Failed to load precip_params.json", exc_info=True)
 
     def _load_xgb_model(self) -> None:
         """Load XGBoost model artifacts from model_dir if available.
@@ -283,6 +372,15 @@ class WeatherPredictionModel(PredictionModel):
         if sigma <= 0:
             sigma = 3.5  # Fallback
 
+        # Override with ensemble std if available (day-specific, better than seasonal)
+        ensemble = context.get("ensemble")
+        if ensemble is not None:
+            ens_std = getattr(ensemble, "temp_high_std", None)
+            if contract_type == "daily_low":
+                ens_std = getattr(ensemble, "temp_low_std", None)
+            if ens_std is not None and ens_std > 0:
+                sigma = max(ens_std, 1.5)  # Floor at 1.5°F
+
         # Compute probability
         # daily_high: P(actual_high > threshold)
         # daily_low: P(actual_low < threshold)
@@ -323,14 +421,12 @@ class WeatherPredictionModel(PredictionModel):
         bayesian_prob = None
         if self._bayesian_expert is not None and self._bayesian_expert.is_fitted:
             try:
+                from sibyl.domains.weather.data.bias_correction import _get_season
+
                 bay_features = {
                     "forecast_temp": float(forecast_temp),
                     "city": city,
-                    "season": (
-                        "summer"
-                        if 5 <= int(str(target_date).split("-")[1]) <= 9
-                        else "winter"
-                    ),
+                    "season": _get_season(str(target_date)),
                 }
                 self._bayesian_expert.city = city
                 self._bayesian_expert.season = bay_features["season"]
@@ -352,13 +448,28 @@ class WeatherPredictionModel(PredictionModel):
         # 1. Forecast horizon (implicit in sigma)
         # 2. Distance from 50/50 (extreme predictions = more confident)
         # 3. Number of bias observations
+        from sibyl.domains.weather.data.bias_correction import _get_season as _gs
+
         city_bias = self._bias._biases.get(city.upper(), {})
-        season_bias = city_bias.get(
-            "summer" if 5 <= int(target_date.split("-")[1]) <= 9 else "winter",
-        )
+        season_bias = city_bias.get(_gs(target_date))
         n_obs = season_bias.n_observations if season_bias else 0
 
         confidence = self._compute_confidence(probability, sigma, n_obs)
+
+        # Horizon-dependent confidence scaling: GFS skill degrades with lead time
+        forecast_date_str = context.get("forecast_date", "")
+        if forecast_date_str and target_date:
+            try:
+                from datetime import date as _date
+
+                fd = _date.fromisoformat(forecast_date_str)
+                td = _date.fromisoformat(target_date)
+                days_ahead = (td - fd).days
+                if days_ahead > 0:
+                    horizon_factor = max(0.3, 1.0 - 0.1 * days_ahead)
+                    confidence *= horizon_factor
+            except (ValueError, TypeError):
+                pass
 
         result: dict[str, Any] = {
             "probability": probability,
@@ -407,12 +518,16 @@ class WeatherPredictionModel(PredictionModel):
             wind_gusts_max_mph=context.get("wind_gusts_max_mph"),
             wind_direction_dominant_deg=context.get("wind_direction_dominant_deg"),
             precip_probability_max=context.get("precip_probability_max"),
+            precip_probability_mean=context.get("precip_probability_mean"),
             precip_sum_in=context.get("precip_sum_in"),
             snowfall_sum_in=context.get("snowfall_sum_in"),
+            precip_hours=context.get("precip_hours"),
             apparent_temp_max_f=context.get("apparent_temp_max_f"),
             apparent_temp_min_f=context.get("apparent_temp_min_f"),
             sunshine_duration_s=context.get("sunshine_duration_s"),
+            daylight_duration_s=context.get("daylight_duration_s"),
             shortwave_radiation_sum_mj=context.get("shortwave_radiation_sum_mj"),
+            et0_evapotranspiration_mm=context.get("et0_evapotranspiration_mm"),
         )
 
         features = self._feature_extractor.extract(
@@ -466,9 +581,10 @@ class WeatherPredictionModel(PredictionModel):
         if snowfall_in is None:
             return self._no_prediction("no_snowfall_forecast")
 
-        # Temperature gate: warm temps → very unlikely to snow
-        if forecast_high is not None and forecast_high > _SNOW_TEMP_GATE_F:
-            p_zero = 0.95
+        # Smooth logistic temperature gate (replaces hard 38°F cutoff)
+        if forecast_high is not None:
+            midpoint = _SNOW_MIDPOINT_F.get(city.upper(), _DEFAULT_SNOW_MIDPOINT_F)
+            p_zero = _snow_p_zero_from_temp(forecast_high, midpoint)
         else:
             # Use precip probability if available, else derive from forecast
             precip_prob = context.get("precip_probability_max")
@@ -477,8 +593,11 @@ class WeatherPredictionModel(PredictionModel):
             else:
                 p_zero = 0.3 if snowfall_in > 0 else 0.8
 
+        # Use learned sigma if available, else fallback
+        snow_sigma = self._precip_params.get("snow_sigma_ln", 0.9)
+
         probability = _precip_probability(
-            threshold, snowfall_in, p_zero, sigma_ln=0.9,
+            threshold, snowfall_in, p_zero, sigma_ln=snow_sigma,
         )
 
         return {
@@ -512,8 +631,10 @@ class WeatherPredictionModel(PredictionModel):
         else:
             p_zero = 0.3 if precip_in > 0 else 0.8
 
+        rain_sigma = self._precip_params.get("rain_sigma_ln", 0.8)
+
         probability = _precip_probability(
-            threshold, precip_in, p_zero, sigma_ln=0.8,
+            threshold, precip_in, p_zero, sigma_ln=rain_sigma,
         )
 
         return {
@@ -549,6 +670,50 @@ class WeatherPredictionModel(PredictionModel):
 
         confidence = signal_strength * 0.4 + precision * 0.3 + obs_factor * 0.3
         return max(0.0, min(1.0, confidence))
+
+    @staticmethod
+    def enforce_monotonicity(
+        predictions: list[dict[str, Any]],
+        *,
+        contract_type: str = "daily_high",
+    ) -> list[dict[str, Any]]:
+        """Enforce monotonicity across thresholds for the same city/date.
+
+        For daily_high: P(temp > 30°F) >= P(temp > 35°F) >= P(temp > 40°F).
+        For daily_low: P(temp < 30°F) <= P(temp < 35°F) <= P(temp < 40°F).
+
+        Uses Pool Adjacent Violators (PAVA) algorithm. Called at batch level
+        after predicting all thresholds for a city/date, not per-prediction.
+
+        Args:
+            predictions: List of prediction dicts, each with 'threshold'
+                and 'probability' keys.
+            contract_type: "daily_high" or "daily_low".
+
+        Returns:
+            Same list with probabilities adjusted for monotonicity.
+        """
+        if len(predictions) <= 1:
+            return predictions
+
+        # Sort by threshold ascending
+        indexed = sorted(enumerate(predictions), key=lambda x: x[1].get("threshold", 0))
+
+        probs = [p["probability"] for _, p in indexed]
+
+        # For daily_high, P should decrease as threshold increases → isotonic decreasing
+        # For daily_low, P should increase as threshold increases → isotonic increasing
+        if contract_type == "daily_high":
+            probs = probs[::-1]  # Reverse for increasing isotonic
+            probs = _pava_increasing(probs)
+            probs = probs[::-1]
+        else:
+            probs = _pava_increasing(probs)
+
+        for k, (orig_idx, _) in enumerate(indexed):
+            predictions[orig_idx]["probability"] = max(0.01, min(0.99, probs[k]))
+
+        return predictions
 
     @staticmethod
     def _no_prediction(reason: str) -> dict[str, Any]:

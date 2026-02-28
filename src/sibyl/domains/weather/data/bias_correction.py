@@ -33,7 +33,7 @@ class CityBias:
     """Bias correction parameters for a single city and season."""
 
     city: str
-    season: str           # "summer" or "winter"
+    season: str           # "winter", "spring", "summer", or "fall"
     bias_mean: float      # Mean(GFS - NWS) in Fahrenheit
     bias_std: float       # Std(GFS - NWS)
     n_observations: int   # Number of training observations
@@ -41,26 +41,51 @@ class CityBias:
 
 # Default bias estimates (from literature / common GFS tendencies).
 # These are conservative — per-city training data will override.
+# 4 seasons: winter (Dec-Feb), spring (Mar-Apr), summer (May-Sep), fall (Oct-Nov)
+_CITIES = [
+    "NYC", "CHI", "LAX", "DFW", "DEN", "MIA", "PHX", "SEA", "ATL", "BOS",
+    "MSP", "DTW", "STL", "SFO", "DCA",
+]
+
 DEFAULT_BIASES: dict[str, dict[str, CityBias]] = {
     city: {
-        "summer": CityBias(
-            city=city, season="summer", bias_mean=0.0, bias_std=3.5, n_observations=0,
-        ),
         "winter": CityBias(
             city=city, season="winter", bias_mean=0.0, bias_std=4.5, n_observations=0,
         ),
+        "spring": CityBias(
+            city=city, season="spring", bias_mean=0.0, bias_std=4.0, n_observations=0,
+        ),
+        "summer": CityBias(
+            city=city, season="summer", bias_mean=0.0, bias_std=3.5, n_observations=0,
+        ),
+        "fall": CityBias(
+            city=city, season="fall", bias_mean=0.0, bias_std=4.0, n_observations=0,
+        ),
     }
-    for city in [
-        "NYC", "CHI", "LAX", "DFW", "DEN", "MIA", "PHX", "SEA", "ATL", "BOS",
-        "MSP", "DTW", "STL", "SFO", "DCA",
-    ]
+    for city in _CITIES
+}
+
+# Map old 2-season keys to nearest 4-season equivalent for backward compat
+_OLD_SEASON_MAP: dict[str, str] = {
+    "summer": "summer",
+    "winter": "winter",
 }
 
 
 def _get_season(date_str: str) -> str:
-    """Classify a date as 'summer' or 'winter' for bias lookup."""
+    """Classify a date into 4 seasons for bias lookup.
+
+    Winter: Dec-Feb, Spring: Mar-Apr, Summer: May-Sep, Fall: Oct-Nov
+    """
     month = int(date_str.split("-")[1])
-    return "summer" if 5 <= month <= 9 else "winter"
+    if month in (12, 1, 2):
+        return "winter"
+    elif month in (3, 4):
+        return "spring"
+    elif 5 <= month <= 9:
+        return "summer"
+    else:  # 10, 11
+        return "fall"
 
 
 class BiasCorrector:
@@ -170,14 +195,40 @@ class BiasCorrector:
         logger.info("Bias corrections saved to %s", p)
 
     def load(self, path: str | Path) -> None:
-        """Load bias corrections from a JSON file."""
+        """Load bias corrections from a JSON file.
+
+        Handles backward compatibility: old 2-season files (summer/winter)
+        are mapped to the nearest 4-season equivalent. Old "summer" maps
+        to "summer", old "winter" maps to "winter", and spring/fall get
+        interpolated from their nearest neighbors.
+        """
         p = Path(path)
         if not p.exists():
             logger.info("No bias file at %s, using defaults", p)
             return
         data = json.loads(p.read_text())
         for city, seasons in data.items():
-            self._biases[city] = {
-                s: CityBias(**params) for s, params in seasons.items()
-            }
+            loaded: dict[str, CityBias] = {}
+            for s, params in seasons.items():
+                # Map old season names if needed
+                mapped = _OLD_SEASON_MAP.get(s, s)
+                bias = CityBias(**params)
+                bias.season = mapped
+                loaded[mapped] = bias
+            # If loading old 2-season file, fill spring/fall from neighbors
+            if "spring" not in loaded and "winter" in loaded and "summer" in loaded:
+                w, s = loaded["winter"], loaded["summer"]
+                loaded["spring"] = CityBias(
+                    city=city, season="spring",
+                    bias_mean=(w.bias_mean + s.bias_mean) / 2,
+                    bias_std=(w.bias_std + s.bias_std) / 2,
+                    n_observations=0,
+                )
+                loaded["fall"] = CityBias(
+                    city=city, season="fall",
+                    bias_mean=(w.bias_mean + s.bias_mean) / 2,
+                    bias_std=(w.bias_std + s.bias_std) / 2,
+                    n_observations=0,
+                )
+            self._biases[city] = loaded
         logger.info("Loaded bias corrections from %s (%d cities)", p, len(data))

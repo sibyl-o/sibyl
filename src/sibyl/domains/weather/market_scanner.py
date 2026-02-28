@@ -40,6 +40,8 @@ class WeatherScanResult:
     volume: int = 0
     open_interest: int = 0
     parsed: ContractMetadata | None = None
+    min_edge: float | None = None
+    min_hours_to_expiry: float | None = None
 
 
 @dataclass

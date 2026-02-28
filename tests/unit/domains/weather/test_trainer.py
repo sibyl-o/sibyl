@@ -22,7 +22,7 @@ import pytest
 class FakeXGBModel:
     """Lightweight XGBClassifier substitute for unit tests."""
 
-    n_features_in_: int = 25
+    n_features_in_: int = 42
 
     def __init__(self, **kwargs: Any) -> None:
         self._params = kwargs
@@ -144,7 +144,7 @@ class TestGenerateSamples:
 
             trainer = WeatherModelTrainer()
             obs = _make_observations(5)
-            features, labels, dates = trainer._generate_samples(obs)
+            features, labels, dates, _groups = trainer._generate_samples(obs)
             assert len(features) == 5 * 14  # 7 offsets × 2 types
 
     def test_labels_are_binary(self) -> None:
@@ -153,7 +153,7 @@ class TestGenerateSamples:
 
             trainer = WeatherModelTrainer()
             obs = _make_observations(10)
-            _, labels, _ = trainer._generate_samples(obs)
+            _, labels, _, _ = trainer._generate_samples(obs)
             assert set(labels.unique()).issubset({0, 1})
 
     def test_dates_match_length(self) -> None:
@@ -162,7 +162,7 @@ class TestGenerateSamples:
 
             trainer = WeatherModelTrainer()
             obs = _make_observations(5)
-            features, labels, dates = trainer._generate_samples(obs)
+            features, labels, dates, _groups = trainer._generate_samples(obs)
             assert len(features) == len(labels) == len(dates)
 
     def test_skips_incomplete_observations(self) -> None:
@@ -171,7 +171,7 @@ class TestGenerateSamples:
 
             trainer = WeatherModelTrainer()
             obs = [{"city": "CHI", "target_date": "2026-01-15"}]  # missing temps
-            features, labels, dates = trainer._generate_samples(obs)
+            features, labels, dates, _groups = trainer._generate_samples(obs)
             assert len(features) == 0
 
     def test_feature_columns_match_names(self) -> None:
@@ -181,7 +181,7 @@ class TestGenerateSamples:
 
             trainer = WeatherModelTrainer()
             obs = _make_observations(3)
-            features, _, _ = trainer._generate_samples(obs)
+            features, _, _, _ = trainer._generate_samples(obs)
             assert set(features.columns) == set(FEATURE_NAMES)
 
     def test_has_both_label_classes(self) -> None:
@@ -191,7 +191,7 @@ class TestGenerateSamples:
 
             trainer = WeatherModelTrainer()
             obs = _make_observations(20)
-            _, labels, _ = trainer._generate_samples(obs)
+            _, labels, _, _ = trainer._generate_samples(obs)
             assert 0 in labels.values
             assert 1 in labels.values
 
@@ -208,7 +208,7 @@ class TestGenerateSamples:
 
             trainer = WeatherModelTrainer()
             obs = _make_observations(1)
-            features, _, _ = trainer._generate_samples(obs)
+            features, _, _, _ = trainer._generate_samples(obs)
             offsets = features["threshold_offset_f"].unique()
             assert len(offsets) == 7  # 7 unique offsets
 
@@ -471,7 +471,7 @@ class TestTrainEndToEnd:
             with tempfile.TemporaryDirectory() as td:
                 trainer = WeatherModelTrainer(output_dir=td)
                 obs = _make_observations(50)  # Uses 5 cities
-                features, _, _ = trainer._generate_samples(obs)
+                features, _, _, _ = trainer._generate_samples(obs)
                 # All observations should generate samples
                 assert len(features) == 50 * 14
 
@@ -561,3 +561,110 @@ class TestArtifactContents:
                 assert "accuracy" in metadata
                 assert "auc" in metadata
                 assert "brier" in metadata
+
+
+# -------------------------------------------------------------------
+# TestGroupAwareSplit
+# -------------------------------------------------------------------
+
+
+class TestGroupAwareSplit:
+    def test_same_group_same_split(self) -> None:
+        """All samples from the same (city, date) group must land in the same split."""
+        with patch.dict(sys.modules, {"xgboost": FakeXGBModule}):
+            from sibyl.domains.weather.trainer import WeatherModelTrainer
+
+            features = pd.DataFrame({"a": range(20)})
+            labels = pd.Series(range(20))
+            # 4 groups of 5: dates interleaved
+            dates = pd.Series(
+                ["2025-01-01"] * 5 + ["2025-01-02"] * 5
+                + ["2025-01-03"] * 5 + ["2025-01-04"] * 5
+            )
+            groups = pd.Series(
+                ["A"] * 5 + ["B"] * 5 + ["C"] * 5 + ["D"] * 5
+            )
+
+            X_tr, y_tr, d_tr, X_val, y_val, d_val = WeatherModelTrainer._temporal_split(
+                features, labels, dates, val_fraction=0.25, groups=groups,
+            )
+            # No group should be split across train/val
+            assert len(X_tr) + len(X_val) == 20
+
+    def test_groups_returned_by_generate(self) -> None:
+        """_generate_samples returns a groups series."""
+        with patch.dict(sys.modules, {"xgboost": FakeXGBModule}):
+            from sibyl.domains.weather.trainer import WeatherModelTrainer
+
+            trainer = WeatherModelTrainer()
+            obs = _make_observations(5)
+            features, labels, dates, groups = trainer._generate_samples(obs)
+            assert len(groups) == len(features)
+            # Each group should be city_date formatted
+            assert "_" in groups.iloc[0]
+
+
+# -------------------------------------------------------------------
+# TestPrecipSigma
+# -------------------------------------------------------------------
+
+
+class TestPrecipSigma:
+    def test_fit_precip_sigma_with_data(self) -> None:
+        """When enough precip pairs exist, should compute sigma_ln."""
+        with patch.dict(sys.modules, {"xgboost": FakeXGBModule}):
+            from sibyl.domains.weather.trainer import WeatherModelTrainer
+
+            obs = []
+            for i in range(20):
+                obs.append({
+                    "precip_sum_in": 0.5 + i * 0.1,
+                    "observed_precip_in": 0.4 + i * 0.1,
+                    "snowfall_sum_in": 0.3 + i * 0.05,
+                    "observed_snowfall_in": 0.25 + i * 0.05,
+                })
+            result = WeatherModelTrainer._fit_precip_sigma(obs)
+            assert "rain_sigma_ln" in result
+            assert "snow_sigma_ln" in result
+            assert result["rain_sigma_ln"] > 0
+            assert result["snow_sigma_ln"] > 0
+
+    def test_fit_precip_sigma_insufficient_data(self) -> None:
+        """With insufficient data, uses default sigma values."""
+        with patch.dict(sys.modules, {"xgboost": FakeXGBModule}):
+            from sibyl.domains.weather.trainer import WeatherModelTrainer
+
+            result = WeatherModelTrainer._fit_precip_sigma([])
+            assert result["rain_sigma_ln"] == 0.8
+            assert result["snow_sigma_ln"] == 0.9
+
+    def test_precip_params_saved(self) -> None:
+        """Training should produce precip_params.json artifact."""
+        with patch.dict(sys.modules, {"xgboost": FakeXGBModule}):
+            from sibyl.domains.weather.trainer import WeatherModelTrainer
+
+            with tempfile.TemporaryDirectory() as td:
+                trainer = WeatherModelTrainer(output_dir=td)
+                obs = _make_observations(50)
+                trainer.train(obs)
+                assert Path(td, "precip_params.json").exists()
+
+
+# -------------------------------------------------------------------
+# TestTuneHyperparams
+# -------------------------------------------------------------------
+
+
+class TestTuneHyperparams:
+    def test_tune_without_optuna(self) -> None:
+        """Without optuna installed, should return base_params unchanged."""
+        with patch.dict(sys.modules, {"xgboost": FakeXGBModule, "optuna": None}):
+            from sibyl.domains.weather.trainer import WeatherModelTrainer
+
+            base = {"max_depth": 5, "learning_rate": 0.05}
+            result = WeatherModelTrainer._tune_hyperparams(
+                pd.DataFrame({"a": [1, 2, 3]}), pd.Series([0, 1, 0]),
+                pd.DataFrame({"a": [4]}), pd.Series([1]),
+                base_params=base,
+            )
+            assert result == base

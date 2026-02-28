@@ -10,6 +10,7 @@ from sibyl.domains.weather.model import (
     WeatherPredictionModel,
     _lognormal_exceedance,
     _precip_probability,
+    _snow_p_zero_from_temp,
 )
 
 
@@ -147,25 +148,44 @@ class TestSnowfallPrediction:
     def test_snowfall_warm_temp_gate(
         self, model: WeatherPredictionModel,
     ) -> None:
-        """Warm forecast → high p_zero → low snowfall probability."""
+        """Warm forecast → high p_zero via logistic gate → low snowfall probability."""
         meta = _meta(city="CHI", threshold=1.0, contract_type="snowfall")
         result = model.predict_full(
             "KXSNOW-26JAN15-CHI-S1", meta,
             snowfall_sum_in=2.0,
-            forecast_high_f=50.0,  # Well above 38°F gate
+            forecast_high_f=50.0,  # Well above midpoint (35°F for CHI)
         )
-        assert result["p_zero"] == 0.95
+        # Logistic: 1/(1+exp(-(50-35)/3)) ≈ 0.993
+        assert result["p_zero"] > 0.99
         assert result["probability"] < 0.1
 
     def test_snowfall_cold_temp(
         self, model: WeatherPredictionModel,
     ) -> None:
-        """Cold forecast → normal p_zero from precip probability."""
+        """Cold forecast → low p_zero via logistic gate → snow very likely.
+
+        The logistic gate now always uses temperature when forecast_high is
+        available, replacing the old precip_probability_max-based p_zero.
+        """
         meta = _meta(city="CHI", threshold=1.0, contract_type="snowfall")
         result = model.predict_full(
             "KXSNOW-26JAN15-CHI-S1", meta,
             snowfall_sum_in=3.0,
-            forecast_high_f=25.0,  # Below 38°F gate
+            forecast_high_f=25.0,  # Well below midpoint (35°F for CHI)
+            precip_probability_max=80.0,
+        )
+        # Logistic: 1/(1+exp(-(25-35)/3)) = 1/(1+exp(10/3)) ≈ 0.034
+        assert result["p_zero"] < 0.05
+
+    def test_snowfall_no_temp_uses_precip_prob(
+        self, model: WeatherPredictionModel,
+    ) -> None:
+        """Without forecast_high, falls back to precip_probability_max for p_zero."""
+        meta = _meta(city="CHI", threshold=1.0, contract_type="snowfall")
+        result = model.predict_full(
+            "KXSNOW-26JAN15-CHI-S1", meta,
+            snowfall_sum_in=3.0,
+            # No forecast_high_f → uses precip_probability_max
             precip_probability_max=80.0,
         )
         assert result["p_zero"] == pytest.approx(0.2)  # 1 - 80/100
@@ -262,3 +282,45 @@ class TestPrecipitationPrediction:
             precip_sum_in=0.5,
         )
         assert result["confidence"] == 0.4
+
+
+# -------------------------------------------------------------------
+# TestLogisticSnowGate
+# -------------------------------------------------------------------
+
+
+class TestLogisticSnowGate:
+    """Tests for the smooth logistic snow temperature gate."""
+
+    def test_at_midpoint_is_half(self) -> None:
+        """At midpoint temperature, P(no snow) = 0.5."""
+        assert _snow_p_zero_from_temp(36.0, midpoint=36.0) == pytest.approx(0.5)
+
+    def test_warm_near_one(self) -> None:
+        """Well above midpoint → P(no snow) ≈ 1.0."""
+        assert _snow_p_zero_from_temp(50.0, midpoint=36.0) > 0.99
+
+    def test_cold_near_zero(self) -> None:
+        """Well below midpoint → P(no snow) ≈ 0.0 → snow very likely."""
+        assert _snow_p_zero_from_temp(20.0, midpoint=36.0) < 0.01
+
+    def test_monotonic(self) -> None:
+        """p_zero should increase monotonically with temperature."""
+        temps = [10.0, 20.0, 30.0, 35.0, 40.0, 50.0]
+        p_zeros = [_snow_p_zero_from_temp(t) for t in temps]
+        for i in range(len(p_zeros) - 1):
+            assert p_zeros[i] < p_zeros[i + 1]
+
+    def test_city_specific_midpoints(self) -> None:
+        """Denver snows at higher temps; Atlanta needs colder air."""
+        from sibyl.domains.weather.model import _SNOW_MIDPOINT_F
+
+        assert _SNOW_MIDPOINT_F["DEN"] > _SNOW_MIDPOINT_F["ATL"]
+
+    def test_scale_parameter(self) -> None:
+        """Smaller scale → sharper transition."""
+        # At midpoint+3, default scale=3: p ≈ 0.73
+        # With scale=1: p ≈ 0.95
+        p_wide = _snow_p_zero_from_temp(39.0, midpoint=36.0, scale=3.0)
+        p_sharp = _snow_p_zero_from_temp(39.0, midpoint=36.0, scale=1.0)
+        assert p_sharp > p_wide

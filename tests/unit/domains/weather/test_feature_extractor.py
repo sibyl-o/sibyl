@@ -1,4 +1,4 @@
-"""Tests for WeatherFeatureExtractor — 25-feature extraction from ForecastData."""
+"""Tests for WeatherFeatureExtractor — 42-feature extraction from ForecastData."""
 
 from __future__ import annotations
 
@@ -48,12 +48,16 @@ def full_forecast() -> ForecastData:
         wind_gusts_max_mph=25.0,
         wind_direction_dominant_deg=270.0,
         precip_probability_max=30.0,
+        precip_probability_mean=20.0,
         precip_sum_in=0.1,
         snowfall_sum_in=0.5,
+        precip_hours=3.0,
         apparent_temp_max_f=30.0,
         apparent_temp_min_f=10.0,
         sunshine_duration_s=28800.0,
+        daylight_duration_s=36000.0,
         shortwave_radiation_sum_mj=5.0,
+        et0_evapotranspiration_mm=2.5,
     )
 
 
@@ -76,7 +80,7 @@ def minimal_forecast() -> ForecastData:
 
 class TestFeatureNames:
     def test_count(self) -> None:
-        assert len(FEATURE_NAMES) == 25
+        assert len(FEATURE_NAMES) == 42
 
     def test_no_duplicates(self) -> None:
         assert len(FEATURE_NAMES) == len(set(FEATURE_NAMES))
@@ -291,3 +295,164 @@ class TestThresholdOffset:
         )
         assert f0["threshold_offset_f"] == 0.0
         assert f5["threshold_offset_f"] == 5.0
+
+
+# -------------------------------------------------------------------
+# TestNewPhase1Features
+# -------------------------------------------------------------------
+
+
+class TestNewPhase1Features:
+    """Tests for Phase 1/2 expanded features."""
+
+    def test_departure_from_norm_low(
+        self, extractor: WeatherFeatureExtractor, full_forecast: ForecastData,
+    ) -> None:
+        """CHI Jan normal low ≈ 16°F, forecast_low 20°F → departure ≈ +4."""
+        f = extractor.extract(full_forecast, target_date="2026-01-15")
+        assert f["departure_from_norm_low_f"] == pytest.approx(4.0, abs=1.0)
+
+    def test_departure_from_norm_low_unknown_city(self) -> None:
+        """Unknown city → NaN departure_from_norm_low."""
+        extractor = WeatherFeatureExtractor()
+        forecast = ForecastData(
+            city="XYZ", target_date="2026-01-15",
+            forecast_high_f=50.0, forecast_low_f=30.0,
+            forecast_date="",
+        )
+        f = extractor.extract(forecast, target_date="2026-01-15")
+        assert math.isnan(f["departure_from_norm_low_f"])
+
+    def test_wind_gust_ratio(
+        self, extractor: WeatherFeatureExtractor, full_forecast: ForecastData,
+    ) -> None:
+        """25 mph gusts / 15 mph speed = 1.667 ratio."""
+        f = extractor.extract(full_forecast, target_date="2026-01-15")
+        assert f["wind_gust_ratio"] == pytest.approx(25.0 / 15.0, abs=0.01)
+
+    def test_wind_gust_ratio_zero_speed(self, extractor: WeatherFeatureExtractor) -> None:
+        """Zero wind speed → NaN gust ratio."""
+        forecast = ForecastData(
+            city="CHI", target_date="2026-01-15",
+            forecast_high_f=35.0, forecast_low_f=20.0,
+            forecast_date="",
+            wind_speed_max_mph=0.0, wind_gusts_max_mph=10.0,
+        )
+        f = extractor.extract(forecast, target_date="2026-01-15")
+        assert math.isnan(f["wind_gust_ratio"])
+
+    def test_apparent_temp_raw(
+        self, extractor: WeatherFeatureExtractor, full_forecast: ForecastData,
+    ) -> None:
+        """Raw apparent temp values propagated correctly."""
+        f = extractor.extract(full_forecast, target_date="2026-01-15")
+        assert f["apparent_temp_max_f"] == 30.0
+        assert f["apparent_temp_min_f"] == 10.0
+
+    def test_precip_probability_mean(
+        self, extractor: WeatherFeatureExtractor, full_forecast: ForecastData,
+    ) -> None:
+        f = extractor.extract(full_forecast, target_date="2026-01-15")
+        assert f["precip_probability_mean"] == 20.0
+
+    def test_precip_prob_spread(
+        self, extractor: WeatherFeatureExtractor, full_forecast: ForecastData,
+    ) -> None:
+        """max(30) - mean(20) = 10."""
+        f = extractor.extract(full_forecast, target_date="2026-01-15")
+        assert f["precip_prob_spread"] == pytest.approx(10.0)
+
+    def test_precip_hours(
+        self, extractor: WeatherFeatureExtractor, full_forecast: ForecastData,
+    ) -> None:
+        f = extractor.extract(full_forecast, target_date="2026-01-15")
+        assert f["precip_hours"] == 3.0
+
+    def test_daylight_hours(
+        self, extractor: WeatherFeatureExtractor, full_forecast: ForecastData,
+    ) -> None:
+        """36000s / 3600 = 10 hours."""
+        f = extractor.extract(full_forecast, target_date="2026-01-15")
+        assert f["daylight_hours"] == pytest.approx(10.0)
+
+    def test_et0_evapotranspiration(
+        self, extractor: WeatherFeatureExtractor, full_forecast: ForecastData,
+    ) -> None:
+        f = extractor.extract(full_forecast, target_date="2026-01-15")
+        assert f["et0_evapotranspiration_mm"] == 2.5
+
+    def test_longitude(
+        self, extractor: WeatherFeatureExtractor, full_forecast: ForecastData,
+    ) -> None:
+        """CHI longitude ≈ -87.6."""
+        f = extractor.extract(full_forecast, target_date="2026-01-15")
+        assert f["longitude"] == pytest.approx(-87.6, abs=0.5)
+
+    def test_forecast_lead_hours(
+        self, extractor: WeatherFeatureExtractor, full_forecast: ForecastData,
+    ) -> None:
+        """2 days until target → 48 lead hours."""
+        f = extractor.extract(
+            full_forecast, target_date="2026-01-15",
+            forecast_date="2026-01-13",
+        )
+        assert f["forecast_lead_hours"] == pytest.approx(48.0)
+
+
+# -------------------------------------------------------------------
+# TestEnsembleFeatures
+# -------------------------------------------------------------------
+
+
+class TestEnsembleFeatures:
+    """Tests for Phase 4 ensemble uncertainty features."""
+
+    def test_no_ensemble_all_nan(
+        self, extractor: WeatherFeatureExtractor, full_forecast: ForecastData,
+    ) -> None:
+        """Without ensemble, all ensemble features should be NaN."""
+        f = extractor.extract(full_forecast, target_date="2026-01-15")
+        assert math.isnan(f["ensemble_temp_std"])
+        assert math.isnan(f["ensemble_temp_iqr"])
+        assert math.isnan(f["ensemble_agreement"])
+        assert math.isnan(f["ensemble_skew"])
+        assert math.isnan(f["ensemble_precip_prob_any"])
+        assert math.isnan(f["ensemble_spread_ratio"])
+
+    def test_with_ensemble_data(
+        self, extractor: WeatherFeatureExtractor, full_forecast: ForecastData,
+    ) -> None:
+        """Ensemble data populated → features extracted."""
+        from sibyl.domains.weather.data.ensemble_fetcher import EnsembleForecast
+
+        ensemble = EnsembleForecast(
+            city="CHI", target_date="2026-01-15", n_members=31,
+            temp_high_mean=35.0, temp_high_std=1.5,
+            temp_high_p25=33.5, temp_high_p75=36.5,
+            temp_high_skew=-0.3,
+            precip_frac_nonzero=0.4,
+        )
+        f = extractor.extract(
+            full_forecast, target_date="2026-01-15", ensemble=ensemble,
+        )
+        assert f["ensemble_temp_std"] == 1.5
+        assert f["ensemble_temp_iqr"] == pytest.approx(3.0)  # 36.5 - 33.5
+        assert f["ensemble_agreement"] == 1.0  # std < 2.0
+        assert f["ensemble_skew"] == -0.3
+        assert f["ensemble_precip_prob_any"] == 0.4
+        assert f["ensemble_spread_ratio"] == pytest.approx(1.5 / 3.0)
+
+    def test_high_ensemble_std_disagreement(
+        self, extractor: WeatherFeatureExtractor, full_forecast: ForecastData,
+    ) -> None:
+        """High std → ensemble_agreement = 0 (members disagree)."""
+        from sibyl.domains.weather.data.ensemble_fetcher import EnsembleForecast
+
+        ensemble = EnsembleForecast(
+            city="CHI", target_date="2026-01-15", n_members=31,
+            temp_high_mean=35.0, temp_high_std=5.0,  # High spread
+        )
+        f = extractor.extract(
+            full_forecast, target_date="2026-01-15", ensemble=ensemble,
+        )
+        assert f["ensemble_agreement"] == 0.0

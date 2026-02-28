@@ -74,8 +74,10 @@ class ForecastData:
 
     # Precipitation
     precip_probability_max: float | None = None  # 0-100%
+    precip_probability_mean: float | None = None  # 0-100% (mean across day)
     precip_sum_in: float | None = None           # inches
     snowfall_sum_in: float | None = None         # inches
+    precip_hours: float | None = None            # hours with precip
 
     # Comfort / apparent temperature
     apparent_temp_max_f: float | None = None
@@ -83,7 +85,25 @@ class ForecastData:
 
     # Sunshine / radiation
     sunshine_duration_s: float | None = None
+    daylight_duration_s: float | None = None
     shortwave_radiation_sum_mj: float | None = None
+
+    # Evapotranspiration
+    et0_evapotranspiration_mm: float | None = None
+
+
+# Common daily variable list for both forecast and historical endpoints
+_DAILY_VARS = ",".join([
+    "temperature_2m_max", "temperature_2m_min",
+    "wind_speed_10m_max", "wind_gusts_10m_max",
+    "wind_direction_10m_dominant",
+    "precipitation_probability_max", "precipitation_probability_mean",
+    "precipitation_sum", "snowfall_sum", "precipitation_hours",
+    "apparent_temperature_max", "apparent_temperature_min",
+    "sunshine_duration", "daylight_duration",
+    "shortwave_radiation_sum",
+    "et0_fao_evapotranspiration",
+])
 
 
 class OpenMeteoFetcher:
@@ -91,8 +111,8 @@ class OpenMeteoFetcher:
 
     Features:
     - Free, no API key required
-    - Simple file-based cache (one JSON per city-date)
-    - Async via httpx
+    - Simple file-based cache (one JSON per city-date) with TTL
+    - Async via httpx with retry
     """
 
     def __init__(
@@ -100,9 +120,12 @@ class OpenMeteoFetcher:
         *,
         cache_dir: str | Path | None = None,
         timeout: float = 15.0,
+        cache_ttl_hours: int = 6,
     ) -> None:
-        self._client = httpx.AsyncClient(timeout=timeout)
+        transport = httpx.AsyncHTTPTransport(retries=3)
+        self._client = httpx.AsyncClient(timeout=timeout, transport=transport)
         self._cache_dir = Path(cache_dir) if cache_dir else None
+        self._cache_ttl_hours = cache_ttl_hours
         if self._cache_dir:
             self._cache_dir.mkdir(parents=True, exist_ok=True)
 
@@ -135,21 +158,11 @@ class OpenMeteoFetcher:
 
         lat, lon = coords
 
-        daily_vars = ",".join([
-            "temperature_2m_max", "temperature_2m_min",
-            "wind_speed_10m_max", "wind_gusts_10m_max",
-            "wind_direction_10m_dominant",
-            "precipitation_probability_max",
-            "precipitation_sum", "snowfall_sum",
-            "apparent_temperature_max", "apparent_temperature_min",
-            "sunshine_duration", "shortwave_radiation_sum",
-        ])
-
         try:
             resp = await self._client.get(GFS_BASE, params={
                 "latitude": lat,
                 "longitude": lon,
-                "daily": daily_vars,
+                "daily": _DAILY_VARS,
                 "temperature_unit": "fahrenheit",
                 "wind_speed_unit": "mph",
                 "precipitation_unit": "inch",
@@ -163,29 +176,8 @@ class OpenMeteoFetcher:
             logger.warning("Open-Meteo fetch failed for %s/%s: %s", city, target_date, exc)
             return ForecastData(city=city, target_date=target_date)
 
-        daily = data.get("daily", {})
-
-        def _first(key: str) -> float | None:
-            vals = daily.get(key, [])
-            return vals[0] if vals else None
-
-        result = ForecastData(
-            city=city,
-            target_date=target_date,
-            forecast_high_f=_first("temperature_2m_max"),
-            forecast_low_f=_first("temperature_2m_min"),
-            forecast_date=datetime.now().strftime("%Y-%m-%d"),
-            wind_speed_max_mph=_first("wind_speed_10m_max"),
-            wind_gusts_max_mph=_first("wind_gusts_10m_max"),
-            wind_direction_dominant_deg=_first("wind_direction_10m_dominant"),
-            precip_probability_max=_first("precipitation_probability_max"),
-            precip_sum_in=_first("precipitation_sum"),
-            snowfall_sum_in=_first("snowfall_sum"),
-            apparent_temp_max_f=_first("apparent_temperature_max"),
-            apparent_temp_min_f=_first("apparent_temperature_min"),
-            sunshine_duration_s=_first("sunshine_duration"),
-            shortwave_radiation_sum_mj=_first("shortwave_radiation_sum"),
-        )
+        result = _parse_daily_response(city, target_date, data)
+        result.forecast_date = datetime.now().strftime("%Y-%m-%d")
 
         self._save_cache(result)
         return result
@@ -198,7 +190,8 @@ class OpenMeteoFetcher:
         """Fetch what GFS predicted for a past date (for bias correction).
 
         Uses the Historical Forecast API to get what the model predicted
-        at the time, not what actually happened.
+        at the time, not what actually happened. Requests all daily variables
+        so training data includes wind, precip, comfort, and sunshine features.
         """
         coords = CITY_COORDS.get(city.upper())
         if coords is None:
@@ -210,8 +203,10 @@ class OpenMeteoFetcher:
             resp = await self._client.get(HISTORICAL_BASE, params={
                 "latitude": lat,
                 "longitude": lon,
-                "daily": "temperature_2m_max,temperature_2m_min",
+                "daily": _DAILY_VARS,
                 "temperature_unit": "fahrenheit",
+                "wind_speed_unit": "mph",
+                "precipitation_unit": "inch",
                 "start_date": target_date,
                 "end_date": target_date,
                 "timezone": "America/New_York",
@@ -222,17 +217,9 @@ class OpenMeteoFetcher:
             logger.warning("Open-Meteo historical fetch failed: %s", exc)
             return ForecastData(city=city, target_date=target_date)
 
-        daily = data.get("daily", {})
-        highs = daily.get("temperature_2m_max", [])
-        lows = daily.get("temperature_2m_min", [])
-
-        return ForecastData(
-            city=city,
-            target_date=target_date,
-            forecast_high_f=highs[0] if highs else None,
-            forecast_low_f=lows[0] if lows else None,
-            forecast_date=target_date,
-        )
+        result = _parse_daily_response(city, target_date, data)
+        result.forecast_date = target_date
+        return result
 
     # ------------------------------------------------------------------
     # Cache helpers
@@ -248,6 +235,15 @@ class OpenMeteoFetcher:
         if path is None or not path.exists():
             return None
         try:
+            # Check TTL: if cache file is older than TTL, treat as miss
+            if self._cache_ttl_hours > 0:
+                import time
+
+                mtime = path.stat().st_mtime
+                age_hours = (time.time() - mtime) / 3600.0
+                if age_hours > self._cache_ttl_hours:
+                    return None
+
             raw = json.loads(path.read_text())
             return ForecastData(**raw)
         except (json.JSONDecodeError, TypeError, KeyError):
@@ -260,3 +256,39 @@ class OpenMeteoFetcher:
         from dataclasses import asdict
 
         path.write_text(json.dumps(asdict(data)))
+
+
+def _parse_daily_response(
+    city: str, target_date: str, data: dict,
+) -> ForecastData:
+    """Parse Open-Meteo daily API response into ForecastData.
+
+    Shared between fetch_forecast() and fetch_historical_forecast()
+    to ensure both endpoints produce identical field coverage.
+    """
+    daily = data.get("daily", {})
+
+    def _first(key: str) -> float | None:
+        vals = daily.get(key, [])
+        return vals[0] if vals else None
+
+    return ForecastData(
+        city=city,
+        target_date=target_date,
+        forecast_high_f=_first("temperature_2m_max"),
+        forecast_low_f=_first("temperature_2m_min"),
+        wind_speed_max_mph=_first("wind_speed_10m_max"),
+        wind_gusts_max_mph=_first("wind_gusts_10m_max"),
+        wind_direction_dominant_deg=_first("wind_direction_10m_dominant"),
+        precip_probability_max=_first("precipitation_probability_max"),
+        precip_probability_mean=_first("precipitation_probability_mean"),
+        precip_sum_in=_first("precipitation_sum"),
+        snowfall_sum_in=_first("snowfall_sum"),
+        precip_hours=_first("precipitation_hours"),
+        apparent_temp_max_f=_first("apparent_temperature_max"),
+        apparent_temp_min_f=_first("apparent_temperature_min"),
+        sunshine_duration_s=_first("sunshine_duration"),
+        daylight_duration_s=_first("daylight_duration"),
+        shortwave_radiation_sum_mj=_first("shortwave_radiation_sum"),
+        et0_evapotranspiration_mm=_first("et0_fao_evapotranspiration"),
+    )
