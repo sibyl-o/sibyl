@@ -334,4 +334,5 @@ let create_strategy ~(config : config) ?pin_model () : Strategy_intf.strategy =
       | None -> ())
   ; portfolio_greeks = (fun () ->
       Sibyl_contract.Greeks.zero)
+  ; get_vol_arb_status = None
   }

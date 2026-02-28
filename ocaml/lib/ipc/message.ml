@@ -70,3 +70,20 @@ type regime_ipc =
   ; source : string               (** "hmm_v1", etc. *)
   }
 [@@deriving yojson]
+
+(** Vol regime classification — OCaml writes → vol_regime.json, Python reads. *)
+type vol_regime_ipc =
+  { vol_regime : string     (** "low" | "medium" | "high" *)
+  ; vol_percentile : float  (** 0.0–1.0, percentile rank *)
+  ; updated_at : string     (** ISO 8601 UTC *)
+  }
+[@@deriving yojson]
+
+(** Vol arb SVI z-score summary — OCaml writes → vol_arb_status.json, Python reads. *)
+type vol_arb_ipc =
+  { mean_zscore : float  (** mean |z-score| across scored options *)
+  ; net_skew : float     (** signed mean z — negative = IV cheap, positive = IV rich *)
+  ; n_expiries : int     (** number of distinct expiries with surface fit *)
+  ; updated_at : string  (** ISO 8601 UTC *)
+  }
+[@@deriving yojson]

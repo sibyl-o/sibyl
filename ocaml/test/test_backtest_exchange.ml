@@ -313,6 +313,7 @@ let always_buy_strategy inst =
         | None -> [])
     ; on_fill = (fun _ -> ())
     ; portfolio_greeks = (fun () -> Sibyl_contract.Greeks.zero)
+    ; get_vol_arb_status = None
     }
 
 let setup_backtest_conn () =
@@ -370,6 +371,7 @@ let test_strategy_gets_orderbook () =
           [])
       ; on_fill = (fun _ -> ())
       ; portfolio_greeks = (fun () -> Sibyl_contract.Greeks.zero)
+      ; get_vol_arb_status = None
       } in
     let%bind _result =
       BT_trader.run_strategy_cycle state

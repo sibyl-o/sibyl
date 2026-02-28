@@ -39,6 +39,7 @@ let make_strategy ?(fill_cb = fun _ -> ()) signals =
     ; on_tick = (fun _obs _regime -> signals)
     ; on_fill = fill_cb
     ; portfolio_greeks = (fun () -> Sibyl_contract.Greeks.zero)
+    ; get_vol_arb_status = None
     }
 
 (* ══════════════════════════════════════════════════════════

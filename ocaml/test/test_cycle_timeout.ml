@@ -44,6 +44,7 @@ let make_strategy () =
     ; on_tick = (fun _obs _regime -> [])
     ; on_fill = (fun _ -> ())
     ; portfolio_greeks = (fun () -> Sibyl_contract.Greeks.zero)
+    ; get_vol_arb_status = None
     }
 
 (* ── Test 1: Normal cycle completes within timeout ─── *)

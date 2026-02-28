@@ -37,6 +37,7 @@ let always_buy_strategy () =
       | None -> [])
   ; on_fill = (fun _ -> ())
   ; portfolio_greeks = (fun () -> Sibyl_contract.Greeks.zero)
+  ; get_vol_arb_status = None
   }
 
 (** Strategy that does nothing. *)
@@ -45,6 +46,7 @@ let passive_strategy () =
   ; on_tick = (fun _ _regime -> [])
   ; on_fill = (fun _ -> ())
   ; portfolio_greeks = (fun () -> Sibyl_contract.Greeks.zero)
+  ; get_vol_arb_status = None
   }
 
 let default_engine_config timeline =

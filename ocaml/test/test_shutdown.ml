@@ -209,6 +209,7 @@ let test_stale_cancel_wired () =
       ; on_tick = (fun _ _regime -> [])
       ; on_fill = (fun _ -> ())
       ; portfolio_greeks = (fun () -> Sibyl_contract.Greeks.zero)
+      ; get_vol_arb_status = None
       } in
     let%bind _result =
       PaperTrader.run_strategy_cycle state
@@ -239,6 +240,7 @@ let test_stale_cancel_error () =
       ; on_tick = (fun _ _regime -> [])
       ; on_fill = (fun _ -> ())
       ; portfolio_greeks = (fun () -> Sibyl_contract.Greeks.zero)
+      ; get_vol_arb_status = None
       } in
     let%bind result =
       PaperTrader.run_strategy_cycle state

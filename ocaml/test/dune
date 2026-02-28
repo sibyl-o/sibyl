@@ -55,7 +55,8 @@
   test_pnl_tracker
   test_rate_limiter
   test_cycle_timeout
-  test_exchange_error)
+  test_exchange_error
+  test_ipc_vol_export)
  (libraries
   alcotest
   core

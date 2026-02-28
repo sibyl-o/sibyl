@@ -119,6 +119,7 @@ let test_preflight_blocks_start () =
       ; on_tick = (fun _ _regime -> [])
       ; on_fill = (fun _ -> ())
       ; portfolio_greeks = (fun () -> Sibyl_contract.Greeks.zero)
+      ; get_vol_arb_status = None
       } in
     (* Set running state to track if the loop was entered *)
     let cycle_count = ref 0 in
