@@ -43,6 +43,38 @@ let norm_cdf x =
     then 1.0 -. q
     else q)
 
+(* ── Gamma function (Lanczos approximation) ────── *)
+
+(** Gamma function via Lanczos approximation (g=7, 9 coefficients).
+    ~15-digit accuracy for positive real arguments.
+    Used by fractional Riccati solver for Γ(α) and Γ(α+1). *)
+let rec gamma x =
+  if Float.(x <= 0.0) then Float.nan
+  else
+    let g = 7.0 in
+    let c = [|
+      0.99999999999980993;
+      676.5203681218851;
+      -1259.1392167224028;
+      771.32342877765313;
+      -176.61502916214059;
+      12.507343278686905;
+      -0.13857109526572012;
+      9.9843695780195716e-6;
+      1.5056327351493116e-7;
+    |] in
+    if Float.(x < 0.5) then
+      (* Reflection formula: Γ(z)Γ(1-z) = π/sin(πz) *)
+      pi /. (Float.sin (pi *. x) *. gamma (1.0 -. x))
+    else
+      let z = x -. 1.0 in
+      let ag = ref c.(0) in
+      for i = 1 to 8 do
+        ag := !ag +. c.(i) /. (z +. Float.of_int i)
+      done;
+      let t = z +. g +. 0.5 in
+      Float.sqrt (2.0 *. pi) *. (t ** (z +. 0.5)) *. Float.exp (Float.neg t) *. !ag
+
 (* ── Nelder-Mead simplex minimizer ─────────────── *)
 
 (** Nelder-Mead simplex minimizer for small-N problems.
