@@ -199,7 +199,7 @@
   "entropy-pooling": {
     "title": "Meucci Entropy Pooling for View Blending",
     "category": "portfolio",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 4,
     "effort": "medium",
     "ev_impact": "significant",
@@ -240,9 +240,9 @@
     ],
     "notes_file": null,
     "proposed_at": "2026-02-27T00:00:00+00:00",
-    "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "evaluated_at": "2026-02-28T00:00:00+00:00",
+    "implemented_at": "2026-02-28T00:00:00+00:00",
+    "implemented_in_session": "P4",
     "benchmark": null
   }
 }

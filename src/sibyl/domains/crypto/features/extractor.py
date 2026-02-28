@@ -411,6 +411,9 @@ class CryptoFeatureExtractor:
             "llm_news_sentiment", "llm_news_confidence", "llm_event_count",
             "llm_regime_risk_on", "llm_regime_risk_off",
             "llm_regime_regulatory_fear", "llm_regime_neutral",
+            "llm_event_severity", "llm_event_type_encoded",
+            "llm_event_recency_hours",
+            "llm_social_sentiment", "llm_social_momentum",
             # DeFi liquidity requires DeFi Llama API data
             "stablecoin_supply_change_7d", "stablecoin_supply_zscore_30d",
             "eth_tvl_change_7d", "stablecoin_tvl_ratio",
@@ -525,6 +528,9 @@ class CryptoFeatureExtractor:
             "llm_news_sentiment", "llm_news_confidence", "llm_event_count",
             "llm_regime_risk_on", "llm_regime_risk_off",
             "llm_regime_regulatory_fear", "llm_regime_neutral",
+            "llm_event_severity", "llm_event_type_encoded",
+            "llm_event_recency_hours",
+            "llm_social_sentiment", "llm_social_momentum",
             # DeFi liquidity (DeFi Llama stablecoin supply + TVL)
             "stablecoin_supply_change_7d", "stablecoin_supply_zscore_30d",
             "eth_tvl_change_7d", "stablecoin_tvl_ratio",
@@ -2169,7 +2175,7 @@ class CryptoFeatureExtractor:
 
     @staticmethod
     def _llm_signal_features(llm_signals: object | None) -> dict[str, float]:
-        """LLM signal features (7).
+        """LLM signal features (12).
 
         Features:
             llm_news_sentiment: Claude directional sentiment [-1, 1].
@@ -2179,6 +2185,11 @@ class CryptoFeatureExtractor:
             llm_regime_risk_off: Risk-off narrative probability.
             llm_regime_regulatory_fear: Regulatory fear probability.
             llm_regime_neutral: Neutral narrative probability.
+            llm_event_severity: Max event magnitude (0-1).
+            llm_event_type_encoded: Ordinal dominant event type (0-7).
+            llm_event_recency_hours: Hours since last significant event.
+            llm_social_sentiment: Claude social sentiment [-1, 1].
+            llm_social_momentum: Social sentiment delta vs previous.
         """
         nan = float("nan")
         if llm_signals is None:
@@ -2190,6 +2201,11 @@ class CryptoFeatureExtractor:
                 "llm_regime_risk_off": nan,
                 "llm_regime_regulatory_fear": nan,
                 "llm_regime_neutral": nan,
+                "llm_event_severity": nan,
+                "llm_event_type_encoded": nan,
+                "llm_event_recency_hours": nan,
+                "llm_social_sentiment": nan,
+                "llm_social_momentum": nan,
             }
         return {
             "llm_news_sentiment": getattr(llm_signals, "news_sentiment", nan),
@@ -2201,6 +2217,11 @@ class CryptoFeatureExtractor:
                 llm_signals, "regime_regulatory_fear", nan,
             ),
             "llm_regime_neutral": getattr(llm_signals, "regime_neutral", nan),
+            "llm_event_severity": getattr(llm_signals, "event_severity", nan),
+            "llm_event_type_encoded": float(getattr(llm_signals, "event_type_encoded", nan)),
+            "llm_event_recency_hours": getattr(llm_signals, "event_recency_hours", nan),
+            "llm_social_sentiment": getattr(llm_signals, "social_sentiment", nan),
+            "llm_social_momentum": getattr(llm_signals, "social_momentum", nan),
         }
 
     def _defi_features(

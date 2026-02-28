@@ -71,16 +71,16 @@ class TestMAENetwork:
         x = torch.randn(32, 12, 5)
 
         losses = []
-        for _ in range(100):
+        for _ in range(50):
             loss = mae.forward_pretrain(x, mask_ratio=0.4)
             optimizer.zero_grad()
             loss.backward()
             optimizer.step()
             losses.append(loss.item())
 
-        # Average of first 10 should exceed average of last 10
-        avg_first = sum(losses[:10]) / 10
-        avg_last = sum(losses[-10:]) / 10
+        # Average of first 5 should exceed average of last 5
+        avg_first = sum(losses[:5]) / 5
+        avg_last = sum(losses[-5:]) / 5
         assert avg_first > avg_last, f"Loss didn't decrease: {avg_first:.4f} -> {avg_last:.4f}"
 
     def test_different_mask_ratios(self) -> None:

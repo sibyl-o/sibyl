@@ -615,3 +615,250 @@ class HRPAllocator:
         allocator = cls(config=config)
         allocator._weights = data.get("weights", {})
         return allocator
+
+
+# =========================================================================
+# Entropy Pooling (Meucci 2008)
+# =========================================================================
+
+
+@dataclass(frozen=True)
+class EntropyView:
+    """A view for entropy pooling.
+
+    Attributes:
+        domain: Target domain (e.g. "crypto", "nfl").
+        expected_return: Expected return for this domain.
+        confidence: View confidence (0-1). Scales constraint tightness.
+        view_type: "equality", "inequality_gt", or "inequality_lt".
+    """
+
+    domain: str
+    expected_return: float
+    confidence: float = 0.5
+    view_type: str = "equality"
+
+
+class EntropyPoolingAllocator:
+    """Meucci (2008) entropy pooling for distributional view combination.
+
+    Minimizes KL(posterior || prior) subject to linear view constraints.
+    More flexible than Black-Litterman: supports inequality views,
+    distributional views, and rank-ordered views.
+
+    Reference: Meucci, A. (2008) "Fully Flexible Views: Theory and Practice"
+
+    Parameters
+    ----------
+    min_weight : float
+        Minimum allocation weight per domain.
+    max_weight : float
+        Maximum allocation weight per domain.
+    """
+
+    def __init__(
+        self,
+        min_weight: float = 0.0,
+        max_weight: float = 1.0,
+    ) -> None:
+        self._min_weight = min_weight
+        self._max_weight = max_weight
+
+    def allocate(
+        self,
+        returns: dict[str, list[float]],
+        views: list[EntropyView],
+    ) -> AllocationResult:
+        """Allocate across domains using entropy pooling.
+
+        Parameters
+        ----------
+        returns : dict[str, list[float]]
+            Historical returns per domain. All lists must have the same length.
+        views : list[EntropyView]
+            Constraints from models, LLM signals, or market-implied data.
+
+        Returns
+        -------
+        AllocationResult
+            Domain weights summing to 1.0.
+        """
+        domains = sorted(returns.keys())
+        n_domains = len(domains)
+
+        if n_domains == 0:
+            return AllocationResult(
+                weights={}, posterior_returns={},
+                equilibrium_returns={}, n_views=0,
+            )
+
+        if n_domains == 1:
+            d = domains[0]
+            eq_ret = float(np.mean(returns[d])) if returns[d] else 0.0
+            return AllocationResult(
+                weights={d: 1.0},
+                posterior_returns={d: eq_ret},
+                equilibrium_returns={d: eq_ret},
+                n_views=len(views),
+            )
+
+        # Build scenario matrix (T × N)
+        min_len = min(len(returns[d]) for d in domains)
+        X = np.column_stack([
+            np.array(returns[d][:min_len]) for d in domains
+        ])
+        T, N = X.shape
+
+        # Prior: equal weights (uniform distribution over scenarios)
+        prior = np.ones(T) / T
+
+        # Equilibrium returns (prior mean)
+        eq_returns = {d: float(np.mean(returns[d][:min_len])) for d in domains}
+
+        if not views:
+            # No views → equal allocation (prior)
+            w = self._clip_and_renormalize(
+                {d: 1.0 / n_domains for d in domains},
+            )
+            return AllocationResult(
+                weights=w,
+                posterior_returns=eq_returns,
+                equilibrium_returns=eq_returns,
+                n_views=0,
+            )
+
+        # Build view constraints: H @ E_p[X] = h
+        domain_idx = {d: i for i, d in enumerate(domains)}
+        H_rows: list[np.ndarray] = []
+        h_vals: list[float] = []
+        confidences: list[float] = []
+        for view in views:
+            if view.domain not in domain_idx:
+                continue
+            row = np.zeros(N)
+            row[domain_idx[view.domain]] = 1.0
+            H_rows.append(row)
+            h_vals.append(view.expected_return)
+            confidences.append(view.confidence)
+
+        if not H_rows:
+            w = self._clip_and_renormalize(
+                {d: 1.0 / n_domains for d in domains},
+            )
+            return AllocationResult(
+                weights=w,
+                posterior_returns=eq_returns,
+                equilibrium_returns=eq_returns,
+                n_views=len(views),
+            )
+
+        H = np.array(H_rows)  # (K × N)
+        h = np.array(h_vals)  # (K,)
+        conf = np.array(confidences)  # (K,)
+
+        # Solve dual problem: find λ that minimizes KL
+        # posterior_t ∝ prior_t × exp(λ @ H @ X_t)
+        from scipy.optimize import minimize as sp_minimize
+
+        HX = H @ X.T  # (K × T)
+
+        def neg_dual(lam: np.ndarray) -> float:
+            """Negative dual objective (to minimize)."""
+            scaled_lam = lam * conf
+            log_weights = scaled_lam @ HX  # (T,)
+            max_lw = log_weights.max()
+            log_weights_shifted = log_weights - max_lw
+            weights = prior * np.exp(log_weights_shifted)
+            Z = weights.sum()
+            if Z <= 0:
+                return 1e10
+            return float(np.log(Z) + max_lw - scaled_lam @ h)
+
+        K = len(H_rows)
+        x0 = np.zeros(K)
+        result = sp_minimize(neg_dual, x0, method="L-BFGS-B",
+                             options={"maxiter": 200})
+
+        # Compute posterior weights
+        scaled_lam = result.x * conf
+        log_weights = scaled_lam @ HX
+        log_weights -= log_weights.max()
+        posterior = prior * np.exp(log_weights)
+        Z = posterior.sum()
+        if Z > 0:
+            posterior /= Z
+        else:
+            posterior = prior
+
+        # Posterior expected returns
+        post_returns = posterior @ X  # (N,)
+        post_ret_dict = {d: float(post_returns[i]) for i, d in enumerate(domains)}
+
+        # Posterior covariance → inverse-variance weighting
+        post_cov = np.cov(X.T, aweights=posterior)
+        if post_cov.ndim == 0:
+            post_cov = np.array([[float(post_cov)]])
+
+        try:
+            diag_var = np.diag(post_cov)
+            diag_var = np.maximum(diag_var, 1e-10)
+            inv_var = 1.0 / diag_var
+            raw_weights = post_returns * inv_var
+            raw_weights = np.maximum(raw_weights, 0)
+            total = raw_weights.sum()
+            if total > 0:
+                raw_weights /= total
+            else:
+                raw_weights = np.ones(N) / N
+        except Exception:
+            raw_weights = np.ones(N) / N
+
+        raw_dict = {d: float(raw_weights[i]) for i, d in enumerate(domains)}
+        weights = self._clip_and_renormalize(raw_dict)
+
+        return AllocationResult(
+            weights=weights,
+            posterior_returns=post_ret_dict,
+            equilibrium_returns=eq_returns,
+            n_views=len(views),
+        )
+
+    def _clip_and_renormalize(
+        self, weights: dict[str, float],
+    ) -> dict[str, float]:
+        """Clip weights to [min, max] and renormalize to 1.0.
+
+        Iterates to handle the case where renormalization pushes
+        weights back outside bounds.
+        """
+        w = dict(weights)
+        for _ in range(20):  # converges in 2-3 iterations typically
+            w = {d: max(self._min_weight, min(self._max_weight, v))
+                 for d, v in w.items()}
+            total = sum(w.values())
+            if total <= 0:
+                n = len(w)
+                return {d: 1.0 / n for d in w}
+            w = {d: v / total for d, v in w.items()}
+            # Check convergence
+            if all(self._min_weight - 1e-9 <= v <= self._max_weight + 1e-9
+                   for v in w.values()):
+                break
+        return w
+
+    def save(self, path: str) -> None:
+        """Save configuration to JSON."""
+        data = {
+            "min_weight": self._min_weight,
+            "max_weight": self._max_weight,
+        }
+        Path(path).write_text(json.dumps(data, indent=2))
+
+    @classmethod
+    def load(cls, path: str) -> EntropyPoolingAllocator:
+        """Load from JSON."""
+        data = json.loads(Path(path).read_text())
+        return cls(
+            min_weight=data.get("min_weight", 0.0),
+            max_weight=data.get("max_weight", 1.0),
+        )

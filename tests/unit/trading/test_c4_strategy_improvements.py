@@ -75,19 +75,19 @@ class TestComputeEffectiveMinEdge:
         assert result == 12
 
     def test_longshot_no_side(self, strategy):
-        """Longshot without side uses only longshot multiplier."""
+        """10¢ lands in 10-25 bucket (1.6x), no YES/NO overlay."""
         result = strategy._compute_effective_min_edge(10, None)
-        assert result == 10  # round(5 * 2.0) — no YES/NO overlay
+        assert result == 8  # Bucket 10-25: round(5 * 1.6) = 8
 
     def test_favorite_bonus(self, strategy):
-        """90¢ contract gets reduced threshold."""
+        """90¢ lands in 90-100 bucket (1.2x near-certainty penalty)."""
         result = strategy._compute_effective_min_edge(90, Side.YES)
-        assert result == 3  # round(5 * 0.6)
+        assert result == 6  # Bucket 90-100: round(5 * 1.2) = 6
 
     def test_boundary_longshot(self, strategy):
-        """At exactly longshot threshold."""
+        """15¢ falls in 10-25 bucket (1.6x)."""
         result = strategy._compute_effective_min_edge(15, Side.NO)
-        assert result == 10  # round(5 * 2.0) — at threshold
+        assert result == 8  # Bucket 10-25: round(5 * 1.6) = 8
 
     def test_boundary_favorite(self, strategy):
         """At exactly favorite threshold."""
@@ -95,14 +95,14 @@ class TestComputeEffectiveMinEdge:
         assert result == 3  # round(5 * 0.6) — at threshold
 
     def test_just_above_longshot(self, strategy):
-        """16¢ is above threshold — no longshot penalty."""
+        """16¢ still in 10-25 bucket (1.6x)."""
         result = strategy._compute_effective_min_edge(16, Side.YES)
-        assert result == 5  # No adjustment
+        assert result == 8  # Bucket 10-25: round(5 * 1.6) = 8
 
     def test_just_below_favorite(self, strategy):
-        """84¢ is below threshold — no favorite bonus."""
+        """84¢ falls in 75-90 favorites bucket (0.6x)."""
         result = strategy._compute_effective_min_edge(84, Side.NO)
-        assert result == 5  # No adjustment
+        assert result == 3  # Bucket 75-90: round(5 * 0.6) = 3
 
     def test_min_edge_at_least_1(self, strategy):
         """Even with heavy favorite bonus, min edge never drops below 1."""
@@ -147,9 +147,9 @@ class TestYesNoAsymmetry:
         assert cfg.no_highprice_edge_multiplier == 0.5
 
     def test_yes_low_price_penalty(self, strategy):
-        """YES at 8¢ gets the max of longshot (2.0) and YES-low (2.5)."""
+        """YES at 8¢ gets max(bucket 0-10: 3.0, YES-low: 2.5) = 3.0."""
         result = strategy._compute_effective_min_edge(8, Side.YES)
-        assert result == 12  # round(5 * 2.5) = 12 (banker's rounding)
+        assert result == 15  # max(3.0, 2.5) = 3.0 → round(5 * 3.0) = 15
 
     def test_no_high_price_bonus(self, strategy):
         """NO at 92¢ gets the min of favorite (0.6) and NO-high (0.5)."""
@@ -157,19 +157,19 @@ class TestYesNoAsymmetry:
         assert result == 2  # round(5 * 0.5) = 2 (banker's rounding)
 
     def test_yes_at_high_price_no_penalty(self, strategy):
-        """YES at 92¢ only gets favorite bonus, not NO bonus."""
+        """YES at 92¢ gets 90-100 bucket (1.2x), not NO overlay."""
         result = strategy._compute_effective_min_edge(92, Side.YES)
-        assert result == 3  # round(5 * 0.6) — favorite only
+        assert result == 6  # Bucket 90-100: round(5 * 1.2) = 6
 
     def test_no_at_low_price_no_bonus(self, strategy):
-        """NO at 8¢ gets longshot penalty, not YES penalty."""
+        """NO at 8¢ gets 0-10 bucket (3.0x), not YES overlay."""
         result = strategy._compute_effective_min_edge(8, Side.NO)
-        assert result == 10  # round(5 * 2.0) — longshot only
+        assert result == 15  # Bucket 0-10: round(5 * 3.0) = 15
 
     def test_yes_above_lowprice_threshold(self, strategy):
-        """YES at 12¢ is above yes_lowprice_threshold — only longshot."""
+        """YES at 12¢ falls in 10-25 bucket (1.6x), above YES-low threshold."""
         result = strategy._compute_effective_min_edge(12, Side.YES)
-        assert result == 10  # round(5 * 2.0) — longshot only
+        assert result == 8  # Bucket 10-25: round(5 * 1.6) = 8
 
     def test_no_below_highprice_threshold(self, strategy):
         """NO at 88¢ is below no_highprice_threshold — only favorite."""

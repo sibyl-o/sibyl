@@ -66,7 +66,7 @@ class TestExtract:
         assert set(features.keys()) == set(expected_names)
 
     def test_feature_count(self, extractor):
-        assert len(extractor.feature_names()) == 159
+        assert len(extractor.feature_names()) == 164
 
     def test_insufficient_data_returns_nan(self, extractor):
         prices = _make_prices(1)
@@ -863,6 +863,9 @@ class TestBackwardCompat:
             "llm_news_sentiment", "llm_news_confidence", "llm_event_count",
             "llm_regime_risk_on", "llm_regime_risk_off",
             "llm_regime_regulatory_fear", "llm_regime_neutral",
+            "llm_event_severity", "llm_event_type_encoded",
+            "llm_event_recency_hours",
+            "llm_social_sentiment", "llm_social_momentum",
             # Phase 1: Fed Funds Rate
             "fed_funds_rate", "fed_funds_rate_change_60d",
             # Phase 1: Options Vega/Theta

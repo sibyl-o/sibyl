@@ -36,6 +36,13 @@ class LLMSignalSnapshot:
     regime_risk_off: float = 0.0      # Binary-ish: risk-off narrative
     regime_regulatory_fear: float = 0.0  # Binary-ish: regulatory fear
     regime_neutral: float = 0.0       # Binary-ish: no strong narrative
+    # Phase 4: event extraction
+    event_severity: float = 0.0       # Max magnitude of recent events (0-1)
+    event_type_encoded: int = 0       # Ordinal: dominant event type (0-7)
+    event_recency_hours: float = 0.0  # Hours since last significant event
+    # Phase 4: social sentiment LLM
+    social_sentiment: float = 0.0     # Claude social media sentiment [-1, 1]
+    social_momentum: float = 0.0      # Sentiment delta vs previous reading
 
     @property
     def is_default(self) -> bool:
