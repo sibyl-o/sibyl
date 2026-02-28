@@ -18,7 +18,6 @@ import asyncio
 import logging
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
 
 from sibyl.domains.weather.data.openmeteo_fetcher import (
     CITY_COORDS,

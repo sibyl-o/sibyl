@@ -14,7 +14,7 @@ Usage:
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from sibyl.domains.weather.data.forecast_service import WeatherForecastService
