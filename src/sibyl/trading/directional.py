@@ -240,6 +240,12 @@ class DirectionalConfig(StrategyConfig):
     vol_tracker_target_vol: float = 0.10
     vol_tracker_min_kelly_scale: float = 0.3
 
+    # Logit jump-diffusion: post-jump edge scaling (Task 6 execution wiring).
+    # When enabled and logit_post_jump > 0.5, scale options_adjusted_edge down
+    # to dampen signals immediately after detected jumps.
+    use_logit_diffusion: bool = False
+    logit_jump_scale: float = 0.5
+
 
 @dataclass
 class CachedPrediction:

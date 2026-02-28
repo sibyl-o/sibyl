@@ -66,7 +66,7 @@ class TestExtract:
         assert set(features.keys()) == set(expected_names)
 
     def test_feature_count(self, extractor):
-        assert len(extractor.feature_names()) == 155
+        assert len(extractor.feature_names()) == 159
 
     def test_insufficient_data_returns_nan(self, extractor):
         prices = _make_prices(1)
@@ -886,6 +886,9 @@ class TestBackwardCompat:
             # eSSVI vol surface
             "vol_surface_term_slope", "vol_surface_power_law_gamma",
             "vol_surface_vol_of_vol",
+            # Logit jump-diffusion
+            "logit_sigma", "logit_jump_intensity",
+            "logit_total_vol", "logit_post_jump",
         }
         assert supplementary == expected_supplementary
 
