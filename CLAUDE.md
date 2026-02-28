@@ -168,12 +168,12 @@ Dev: pytest, ruff, mypy
 
 Located in `ocaml/` — runs alongside Python via file-based IPC (`/tmp/sibyl-dx/`).
 
-- **OCaml handles**: Black-Scholes pricing, Greeks, delta hedge, vol arb, market maker (Avellaneda-Stoikov), execution (Almgren-Chriss/TWAP/VWAP)
+- **OCaml handles**: Pricing (BS, SVI, SABR, Heston, Rough Heston), Greeks, delta hedge, vol arb, market maker (Avellaneda-Stoikov), execution (Almgren-Chriss/TWAP/VWAP)
 - **Python handles**: ML signals, domain logic, model training
-- **Stats**: 65 lib files (10,888 LOC), 59 test files (13,230 LOC), 765 tests across 59 suites
+- **Stats**: 67 lib files, 65 test files, 866 tests across 65 suites
 - **Risk hierarchy**: Kill Switch → VPIN → LiquidityGate → Greeks Risk → Position Limits → DataQualityGate → CVaRGate → MarginGate → Execute
 - **Production readiness**: Graceful shutdown (cancel orders → flatten → checkpoint → halt IPC → log), preflight connectivity checks, margin utilization gate, partial fill handling
-- **Strategies**: delta hedge, vol arb (SVI fitter), market maker (Avellaneda-Stoikov)
+- **Strategies**: delta hedge, vol arb (SVI/SABR/Heston/Rough Heston), market maker (Avellaneda-Stoikov)
 - **Exchange**: Deribit REST+WS+HMAC, Paper, Backtest (timeline-based)
 - **Regime**: Two-axis regime state (direction from Python HMM via IPC × volatility from native rolling percentile), 3×3 multiplier adapter, IPC-primary with native fallback
 - **Flash crash**: Composite CUSUM+VPIN+spread blow-out detector, auto-trips kill switch with 600s cooldown
