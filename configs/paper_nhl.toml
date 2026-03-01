@@ -1,5 +1,5 @@
 # Sibyl — Paper Trading Config for NHL Domain
-# Usage: uv run sibyl run --paper --config configs/paper_nhl.toml
+# Usage: uv run sibyl run --paper --config configs/paper_nhl.toml --domain nhl
 
 paper_mode = true
 
@@ -23,7 +23,7 @@ min_meta_prob = 0.40
 
 [monitoring]
 log_trades = true
-log_dir = ""
+log_dir = "logs/trading"
 
 [domains.nhl]
 enabled = true
@@ -33,9 +33,7 @@ model_dir = "models/nhl_v1"
 mode = "paper"
 domain = "nhl"
 poll_interval_seconds = 60.0    # NHL games are ~2.5 hours
-contract_ids = [
-    "KXNHL-26MAR30-BOS-TOR-ML",
-    "KXNHL-26MAR30-COL-DAL-ML",
-    "KXNHL-26MAR31-NYR-WSH-ML",
-    "KXNHL-26MAR31-EDM-VAN-ML",
-]
+auto_generate_contracts = true
+contract_refresh_interval_seconds = 3600.0  # Refresh game list every hour
+checkpoint_path = "data/paper_nhl_state.json"
+empty_cycle_warn_threshold = 10

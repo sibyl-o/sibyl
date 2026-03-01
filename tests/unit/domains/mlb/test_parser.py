@@ -167,6 +167,37 @@ class TestParseWorldSeries:
         assert meta is not None
         assert meta.extra["season"] == 2025
 
+    # --- Short-form World Series (Kalshi actual format) ---
+
+    def test_world_series_short_form(self, parser: MLBContractParser) -> None:
+        """Kalshi uses KXMLB-26-CLE (no WS segment) for World Series."""
+        meta = parser.parse("KXMLB-26-CLE")
+        assert meta is not None
+        assert meta.domain == "mlb"
+        assert meta.contract_type == "world_series"
+        assert meta.extra["team"] == "CLE"
+        assert meta.extra["season"] == 2026
+        assert meta.extra["game_key"] == "2026-WS-CLE"
+
+    def test_world_series_short_form_two_char(self, parser: MLBContractParser) -> None:
+        meta = parser.parse("KXMLB-26-SF")
+        assert meta is not None
+        assert meta.contract_type == "world_series"
+        assert meta.extra["team"] == "SF"
+
+    def test_world_series_short_form_lowercase(self, parser: MLBContractParser) -> None:
+        meta = parser.parse("kxmlb-26-nyy")
+        assert meta is not None
+        assert meta.contract_type == "world_series"
+        assert meta.extra["team"] == "NYY"
+
+    def test_world_series_short_form_same_game_key_as_long(self, parser: MLBContractParser) -> None:
+        """Short and long forms produce the same game_key for dedup."""
+        short = parser.parse("KXMLB-26-BOS")
+        long = parser.parse("KXMLB-26-WS-BOS")
+        assert short is not None and long is not None
+        assert short.extra["game_key"] == long.extra["game_key"]
+
 
 class TestParsePennant:
     def test_pennant_al(self, parser: MLBContractParser) -> None:

@@ -1317,6 +1317,49 @@ def create_live_trader(
             feeds.append(weather_price_feed)  # type: ignore[arg-type]
             price_feed = CompositePaperPriceFeed(feeds)  # type: ignore[assignment]
 
+    # Auto-generate NHL/MLB contracts via Kalshi scanner.
+    # Paper mode uses PaperMarketClient which lacks get_events/get_markets,
+    # so we create a separate KalshiClient (demo mode) for scanning.
+    _scan_client = None
+    if paper and ({"nhl", "mlb"} & set(domain_names)):
+        try:
+            from sibyl.exchanges.kalshi.auth import KalshiAuth
+            from sibyl.exchanges.kalshi.client import KalshiClient
+
+            _scan_client = KalshiClient(auth=KalshiAuth.from_env(), demo=True)
+        except Exception:
+            logger.warning("Could not create Kalshi scan client for NHL/MLB", exc_info=True)
+
+    if paper and "nhl" in domain_names and _scan_client is not None:
+        auto_gen = tc.auto_generate_contracts
+        if auto_gen or not contract_ids:
+            from sibyl.domains.nhl.contract_generator import (
+                generate_nhl_contracts_sync,
+            )
+
+            nhl_contracts = generate_nhl_contracts_sync(_scan_client)
+            if nhl_contracts:
+                contract_ids = contract_ids + nhl_contracts
+                logger.info(
+                    "Auto-generated %d NHL paper contracts via scanner",
+                    len(nhl_contracts),
+                )
+
+    if paper and "mlb" in domain_names and _scan_client is not None:
+        auto_gen = tc.auto_generate_contracts
+        if auto_gen or not contract_ids:
+            from sibyl.domains.mlb.contract_generator import (
+                generate_mlb_contracts_sync,
+            )
+
+            mlb_contracts = generate_mlb_contracts_sync(_scan_client)
+            if mlb_contracts:
+                contract_ids = contract_ids + mlb_contracts
+                logger.info(
+                    "Auto-generated %d MLB paper contracts via scanner",
+                    len(mlb_contracts),
+                )
+
     trader_config = LiveTraderConfig(
         mode=mode,
         poll_interval_seconds=tc.poll_interval_seconds,
@@ -1905,6 +1948,10 @@ def _wire_economics_macro(
         return
 
     from sibyl.domains.crypto.data.macro_fetcher import MACRO_SERIES
+    from sibyl.domains.economics.features import ECONOMICS_FRED_SERIES
+
+    # Combine crypto's macro series with economics-specific series
+    all_series = list(dict.fromkeys(list(MACRO_SERIES) + ECONOMICS_FRED_SERIES))
 
     # Try loading from parquet first (shared data directory)
     econ_cfg = config.domains.get("economics")
@@ -1916,7 +1963,7 @@ def _wire_economics_macro(
 
     store = CryptoDataStore(data_dir)
     macro: dict[str, pd.DataFrame] = {}
-    for series_id in MACRO_SERIES:
+    for series_id in all_series:
         df = store.load_macro(series_id)
         if not df.empty:
             macro[series_id] = df

@@ -1,20 +1,28 @@
 """Economics feature extractor for prediction model.
 
-Extracts features from FRED macro data and economic calendar events
-for predicting Fed rate decisions, CPI readings, GDP, and payrolls.
+Extracts features from FRED macro data, nowcast estimates, consensus data,
+FedWatch probabilities, LLM-analyzed Fed statements, and economic calendar
+events for predicting Fed rate decisions, CPI readings, GDP, and payrolls.
 
-Unlike the crypto extractor which works on OHLCV price data, this
-extractor operates on macro time series: Fed funds rate, yields,
-VIX, and economic calendar proximity.
-
-Feature groups:
+Feature groups (50 total):
     - Rates (5): fed_funds_rate, yield_10y, yield_2y, yield_curve, rate_momentum
     - Volatility (3): vix, vix_change_7d, vix_level (categorical)
     - Calendar (4): days_to_fomc, is_fomc_week, days_to_cpi, post_fomc_hours
     - Trend (3): dxy, dxy_change_30d, rate_trend_90d
     - Consensus (2): prior_value, surprise_direction
-
-Total: 17 features
+    - Leading (7): icsa_4wk_avg, icsa_change_4w, ccsa_level, ism_pmi,
+                    ism_change, mfg_employment, hy_spread
+    - Inflation Expectations (4): breakeven_10y, breakeven_5y5y,
+                                   breakeven_change_30d, real_rate
+    - Nowcast (4): gdpnow_estimate, gdpnow_change, cpinow_estimate, cpinow_change
+    - Consensus V2 (4): consensus_estimate, consensus_surprise_z,
+                         revision_direction, actual_vs_prior
+    - Prior Actuals (4): prior_cpi_yoy, prior_gdp_qoq, prior_payrolls_k,
+                          prior_unemployment
+    - FedWatch (4): fedwatch_hold_prob, fedwatch_cut_prob,
+                     fedwatch_year_end_cuts, fedwatch_vs_model_divergence
+    - Fed LLM (6): fed_hawkish_score, fed_confidence, fed_dissent_count,
+                    fed_data_dependent, fed_stance_shift, fed_risk_tilt
 """
 
 from __future__ import annotations
@@ -23,6 +31,19 @@ from datetime import datetime
 
 import numpy as np
 import pandas as pd
+
+
+# FRED series IDs consumed by the extractor.
+# Original 5:
+#   DFF, DGS10, DGS2, VIXCLS, DTWEXBGS
+# New 12:
+#   ICSA, CCSA, MANEMP, NAPM, T10YIE, T5YIFR, BAMLH0A0HYM2,
+#   UNRATE, CPIAUCSL, GDPC1, PAYEMS, PCE
+ECONOMICS_FRED_SERIES: list[str] = [
+    "DFF", "DGS10", "DGS2", "VIXCLS", "DTWEXBGS",
+    "ICSA", "CCSA", "MANEMP", "NAPM", "T10YIE", "T5YIFR",
+    "BAMLH0A0HYM2", "UNRATE", "CPIAUCSL", "GDPC1", "PAYEMS", "PCE",
+]
 
 
 class EconomicsFeatureExtractor:
@@ -35,6 +56,10 @@ class EconomicsFeatureExtractor:
         *,
         prior_value: float | None = None,
         prior_surprise: float | None = None,
+        nowcast_data: dict | None = None,
+        consensus_data: dict | None = None,
+        fedwatch_data: dict | None = None,
+        fed_llm_data: dict | None = None,
     ) -> dict[str, float]:
         """Extract features at a point in time.
 
@@ -43,26 +68,31 @@ class EconomicsFeatureExtractor:
             as_of: Point in time for feature extraction.
             prior_value: Previous release value for the indicator.
             prior_surprise: Direction of last surprise (+1/-1/0).
+            nowcast_data: Dict with 'gdpnow' and/or 'cpinow' NowcastData objects.
+            consensus_data: Dict with consensus estimate info.
+            fedwatch_data: Dict with FedWatch features (from FedWatchFetcher).
+            fed_llm_data: Dict with LLM-analyzed Fed statement features.
 
         Returns:
             Dict of feature_name -> value.
         """
         features = self._empty_features()
 
-        # --- Rates features (5) ---
+        # --- Original 5 groups (17 features) ---
         features.update(self._rates_features(macro, as_of))
-
-        # --- Volatility features (3) ---
         features.update(self._volatility_features(macro, as_of))
-
-        # --- Calendar features (4) ---
         features.update(self._calendar_features(as_of))
-
-        # --- Trend features (3) ---
         features.update(self._trend_features(macro, as_of))
-
-        # --- Consensus features (2) ---
         features.update(self._consensus_features(prior_value, prior_surprise))
+
+        # --- New groups (33 features) ---
+        features.update(self._leading_features(macro, as_of))
+        features.update(self._inflation_expectations_features(macro, as_of))
+        features.update(self._nowcast_features(nowcast_data))
+        features.update(self._consensus_v2_features(consensus_data))
+        features.update(self._prior_actuals_features(macro, as_of))
+        features.update(self._fedwatch_features(fedwatch_data))
+        features.update(self._fed_llm_features(fed_llm_data))
 
         return features
 
@@ -73,19 +103,42 @@ class EconomicsFeatureExtractor:
     def _empty_features(self) -> dict[str, float]:
         """Return dict of all features set to NaN."""
         names = [
-            # Rates
+            # Rates (5)
             "fed_funds_rate", "yield_10y", "yield_2y", "yield_curve",
             "rate_momentum",
-            # Volatility
+            # Volatility (3)
             "vix", "vix_change_7d", "vix_level",
-            # Calendar
+            # Calendar (4)
             "days_to_fomc", "is_fomc_week", "days_to_cpi", "post_fomc_hours",
-            # Trend
+            # Trend (3)
             "dxy", "dxy_change_30d", "rate_trend_90d",
-            # Consensus
+            # Consensus (2)
             "prior_value", "surprise_direction",
+            # Leading (7)
+            "icsa_4wk_avg", "icsa_change_4w", "ccsa_level", "ism_pmi",
+            "ism_change", "mfg_employment", "hy_spread",
+            # Inflation Expectations (4)
+            "breakeven_10y", "breakeven_5y5y", "breakeven_change_30d",
+            "real_rate",
+            # Nowcast (4)
+            "gdpnow_estimate", "gdpnow_change", "cpinow_estimate",
+            "cpinow_change",
+            # Consensus V2 (4)
+            "consensus_estimate", "consensus_surprise_z",
+            "revision_direction", "actual_vs_prior",
+            # Prior Actuals (4)
+            "prior_cpi_yoy", "prior_gdp_qoq", "prior_payrolls_k",
+            "prior_unemployment",
+            # FedWatch (4)
+            "fedwatch_hold_prob", "fedwatch_cut_prob",
+            "fedwatch_year_end_cuts", "fedwatch_vs_model_divergence",
+            # Fed LLM (6)
+            "fed_hawkish_score", "fed_confidence", "fed_dissent_count",
+            "fed_data_dependent", "fed_stance_shift", "fed_risk_tilt",
         ]
         return {n: float("nan") for n in names}
+
+    # -- Helpers ----------------------------------------------------------
 
     def _latest_value(
         self,
@@ -133,6 +186,32 @@ class EconomicsFeatureExtractor:
         if len(filtered) < lookback + 1:
             return None
         return float(filtered["value"].iloc[-1]) - float(filtered["value"].iloc[-lookback - 1])
+
+    def _rolling_mean(
+        self,
+        macro: dict[str, pd.DataFrame] | None,
+        series_id: str,
+        as_of: datetime,
+        window: int,
+    ) -> float | None:
+        """Compute rolling mean over the last `window` observations."""
+        if macro is None:
+            return None
+        df = macro.get(series_id)
+        if df is None or df.empty:
+            return None
+        ts = pd.Timestamp(as_of)
+        if hasattr(df["timestamp"].dt, "tz") and df["timestamp"].dt.tz is not None:
+            if ts.tzinfo is None:
+                ts = ts.tz_localize(df["timestamp"].dt.tz)
+        elif ts.tzinfo is not None:
+            ts = ts.tz_localize(None)
+        filtered = df[df["timestamp"] <= ts]
+        if len(filtered) < window:
+            return None
+        return float(filtered["value"].iloc[-window:].mean())
+
+    # -- Original feature groups ------------------------------------------
 
     def _rates_features(
         self,
@@ -282,5 +361,268 @@ class EconomicsFeatureExtractor:
             features["prior_value"] = prior_value
         if prior_surprise is not None:
             features["surprise_direction"] = prior_surprise
+
+        return features
+
+    # -- New feature groups -----------------------------------------------
+
+    def _leading_features(
+        self,
+        macro: dict[str, pd.DataFrame] | None,
+        as_of: datetime,
+    ) -> dict[str, float]:
+        """Leading indicators that predict macro releases 2-6 weeks ahead.
+
+        Initial claims (ICSA) lead payrolls by ~4 weeks.
+        ISM PMI (NAPM) leads GDP by ~2-3 months.
+        HY spreads signal recession risk.
+        """
+        features: dict[str, float] = {
+            "icsa_4wk_avg": float("nan"),
+            "icsa_change_4w": float("nan"),
+            "ccsa_level": float("nan"),
+            "ism_pmi": float("nan"),
+            "ism_change": float("nan"),
+            "mfg_employment": float("nan"),
+            "hy_spread": float("nan"),
+        }
+        if macro is None:
+            return features
+
+        # Initial jobless claims — 4-week average smooths weekly noise
+        icsa_avg = self._rolling_mean(macro, "ICSA", as_of, 4)
+        if icsa_avg is not None:
+            features["icsa_4wk_avg"] = icsa_avg
+
+        icsa_change = self._change_value(macro, "ICSA", as_of, 4)
+        if icsa_change is not None:
+            features["icsa_change_4w"] = icsa_change
+
+        # Continued claims
+        ccsa = self._latest_value(macro, "CCSA", as_of)
+        if ccsa is not None:
+            features["ccsa_level"] = ccsa
+
+        # ISM PMI (> 50 = expansion, < 50 = contraction)
+        ism = self._latest_value(macro, "NAPM", as_of)
+        if ism is not None:
+            features["ism_pmi"] = ism
+
+        ism_change = self._change_value(macro, "NAPM", as_of, 1)
+        if ism_change is not None:
+            features["ism_change"] = ism_change
+
+        # Manufacturing employment (ADP/BLS sub-component proxy)
+        mfg = self._latest_value(macro, "MANEMP", as_of)
+        if mfg is not None:
+            features["mfg_employment"] = mfg
+
+        # High-yield credit spread (recession risk indicator)
+        hy = self._latest_value(macro, "BAMLH0A0HYM2", as_of)
+        if hy is not None:
+            features["hy_spread"] = hy
+
+        return features
+
+    def _inflation_expectations_features(
+        self,
+        macro: dict[str, pd.DataFrame] | None,
+        as_of: datetime,
+    ) -> dict[str, float]:
+        """Market-implied inflation expectations from TIPS breakevens.
+
+        10Y breakeven = nominal 10Y yield − TIPS 10Y yield = expected inflation.
+        5Y5Y forward = market's inflation expectation for years 5-10 ahead.
+        Real rate = nominal yield − breakeven = ex-ante real return.
+        """
+        features: dict[str, float] = {
+            "breakeven_10y": float("nan"),
+            "breakeven_5y5y": float("nan"),
+            "breakeven_change_30d": float("nan"),
+            "real_rate": float("nan"),
+        }
+        if macro is None:
+            return features
+
+        be10 = self._latest_value(macro, "T10YIE", as_of)
+        if be10 is not None:
+            features["breakeven_10y"] = be10
+
+        be5y5y = self._latest_value(macro, "T5YIFR", as_of)
+        if be5y5y is not None:
+            features["breakeven_5y5y"] = be5y5y
+
+        be_change = self._change_value(macro, "T10YIE", as_of, 20)
+        if be_change is not None:
+            features["breakeven_change_30d"] = be_change
+
+        # Real rate = yield_10y − breakeven_10y
+        y10 = self._latest_value(macro, "DGS10", as_of)
+        if y10 is not None and be10 is not None:
+            features["real_rate"] = y10 - be10
+
+        return features
+
+    def _nowcast_features(
+        self, nowcast_data: dict | None,
+    ) -> dict[str, float]:
+        """GDPNow and CPI Nowcast features from Fed branch models."""
+        features: dict[str, float] = {
+            "gdpnow_estimate": float("nan"),
+            "gdpnow_change": float("nan"),
+            "cpinow_estimate": float("nan"),
+            "cpinow_change": float("nan"),
+        }
+        if nowcast_data is None:
+            return features
+
+        gdp = nowcast_data.get("gdpnow")
+        if gdp is not None:
+            features["gdpnow_estimate"] = gdp.estimate
+            if gdp.previous is not None:
+                features["gdpnow_change"] = gdp.estimate - gdp.previous
+
+        cpi = nowcast_data.get("cpinow")
+        if cpi is not None:
+            features["cpinow_estimate"] = cpi.estimate
+            if cpi.previous is not None:
+                features["cpinow_change"] = cpi.estimate - cpi.previous
+
+        return features
+
+    def _consensus_v2_features(
+        self, consensus_data: dict | None,
+    ) -> dict[str, float]:
+        """Enhanced consensus features with surprise z-score and revision."""
+        features: dict[str, float] = {
+            "consensus_estimate": float("nan"),
+            "consensus_surprise_z": float("nan"),
+            "revision_direction": float("nan"),
+            "actual_vs_prior": float("nan"),
+        }
+        if consensus_data is None:
+            return features
+
+        estimate = consensus_data.get("estimate")
+        if estimate is not None:
+            features["consensus_estimate"] = float(estimate)
+
+        surprise_z = consensus_data.get("surprise_z")
+        if surprise_z is not None:
+            features["consensus_surprise_z"] = float(surprise_z)
+
+        revision = consensus_data.get("revision_direction")
+        if revision is not None:
+            features["revision_direction"] = float(revision)
+
+        actual_vs_prior = consensus_data.get("actual_vs_prior")
+        if actual_vs_prior is not None:
+            features["actual_vs_prior"] = float(actual_vs_prior)
+
+        return features
+
+    def _prior_actuals_features(
+        self,
+        macro: dict[str, pd.DataFrame] | None,
+        as_of: datetime,
+    ) -> dict[str, float]:
+        """Actual values from previous releases for momentum tracking.
+
+        These use the actual FRED series rather than Kalshi contract outcomes.
+        """
+        features: dict[str, float] = {
+            "prior_cpi_yoy": float("nan"),
+            "prior_gdp_qoq": float("nan"),
+            "prior_payrolls_k": float("nan"),
+            "prior_unemployment": float("nan"),
+        }
+        if macro is None:
+            return features
+
+        # CPI YoY — compute from CPIAUCSL (index level) if available
+        cpi_now = self._latest_value(macro, "CPIAUCSL", as_of)
+        # CPI is monthly; compare to 12 months ago (~12 observations)
+        if cpi_now is not None:
+            cpi_prior = self._change_value(macro, "CPIAUCSL", as_of, 12)
+            if cpi_prior is not None and cpi_now > 0:
+                cpi_12m_ago = cpi_now - cpi_prior
+                if cpi_12m_ago > 0:
+                    features["prior_cpi_yoy"] = (cpi_now / cpi_12m_ago - 1.0) * 100.0
+
+        # GDP QoQ — GDPC1 is quarterly real GDP in billions
+        gdp_now = self._latest_value(macro, "GDPC1", as_of)
+        if gdp_now is not None:
+            gdp_change = self._change_value(macro, "GDPC1", as_of, 1)
+            if gdp_change is not None and (gdp_now - gdp_change) > 0:
+                features["prior_gdp_qoq"] = (
+                    gdp_change / (gdp_now - gdp_change)
+                ) * 100.0 * 4.0  # Annualized
+
+        # Payrolls — PAYEMS is in thousands, MoM change
+        payrolls_change = self._change_value(macro, "PAYEMS", as_of, 1)
+        if payrolls_change is not None:
+            features["prior_payrolls_k"] = payrolls_change
+
+        # Unemployment rate
+        unemp = self._latest_value(macro, "UNRATE", as_of)
+        if unemp is not None:
+            features["prior_unemployment"] = unemp
+
+        return features
+
+    def _fedwatch_features(
+        self, fedwatch_data: dict | None,
+    ) -> dict[str, float]:
+        """CME FedWatch market-implied rate probabilities.
+
+        These are the highest-value single features for rate contracts —
+        they represent the "smart money" consensus derived from fed funds
+        futures pricing.
+        """
+        features: dict[str, float] = {
+            "fedwatch_hold_prob": float("nan"),
+            "fedwatch_cut_prob": float("nan"),
+            "fedwatch_year_end_cuts": float("nan"),
+            "fedwatch_vs_model_divergence": float("nan"),
+        }
+        if fedwatch_data is None:
+            return features
+
+        for key in features:
+            val = fedwatch_data.get(key)
+            if val is not None:
+                try:
+                    features[key] = float(val)
+                except (TypeError, ValueError):
+                    pass
+
+        return features
+
+    def _fed_llm_features(
+        self, fed_llm_data: dict | None,
+    ) -> dict[str, float]:
+        """LLM-analyzed Fed statement features.
+
+        Extracted from FOMC statements, meeting minutes, and governor speeches
+        by Claude. Falls back to keyword scoring when LLM unavailable.
+        """
+        features: dict[str, float] = {
+            "fed_hawkish_score": float("nan"),
+            "fed_confidence": float("nan"),
+            "fed_dissent_count": float("nan"),
+            "fed_data_dependent": float("nan"),
+            "fed_stance_shift": float("nan"),
+            "fed_risk_tilt": float("nan"),
+        }
+        if fed_llm_data is None:
+            return features
+
+        for key in features:
+            val = fed_llm_data.get(key)
+            if val is not None:
+                try:
+                    features[key] = float(val)
+                except (TypeError, ValueError):
+                    pass
 
         return features

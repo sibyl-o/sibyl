@@ -1,27 +1,32 @@
-"""Economics Bayesian expert — 2-regime switching logistic model.
+"""Economics Bayesian expert — 2-regime switching model.
 
-Loads a Stan-trained 2-regime (hawkish/dovish) model where each regime
-has its own logistic regression coefficients on the 17 FRED features.
-The model marginalizes over regimes at inference time:
+Supports two model types:
+1. **Logistic** (v1): Each regime has logistic regression coefficients.
+   P(Y=1) = Σ_k P(regime=k) * sigmoid(X @ β_k)
+2. **Distributional** (v2): Each regime predicts (μ, σ) for the indicator value.
+   μ = Σ_k P(regime=k) * (X @ β_mu_k + α_mu_k)
+   σ = Σ_k P(regime=k) * exp(X @ β_sigma_k + α_sigma_k)
 
-    P(Y=1) = Σ_k P(regime=k) * sigmoid(X @ β_k)
+The distributional model can price ANY bracket via CDF, replacing the
+binary logistic approach for bracket contracts.
 
 Online updating via on_observation() adjusts regime probabilities using
 softmax re-weighting after each FRED release, without re-running MCMC.
 
-The regime transition matrix from the Stan HMM is used for time-forward
-regime probability propagation between observations.
-
 Usage:
     expert = EconomicsBayesianExpert.load("models/economics_bayesian_v1/bayesian")
     prob = expert.predict_single(features, feature_names)
-    expert.on_observation(observed=1.0, predicted=0.7)  # Update regime weights
+
+    # Distributional (v2):
+    mu, sigma = expert.predict_distribution(features, feature_names)
+    bracket_prob = expert.predict_bracket(features, feature_names, lower=3.0, upper=3.5)
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import math
 from pathlib import Path
 from typing import Any
 
@@ -57,6 +62,10 @@ class EconomicsBayesianExpert(BayesianExpert):
         regime_intercept_draws: list[np.ndarray] | None = None,
         transition_matrix: np.ndarray | None = None,
         regime_probs: np.ndarray | None = None,
+        # Distributional model (v2) parameters
+        regime_sigma_coef_draws: list[np.ndarray] | None = None,
+        regime_sigma_intercept_draws: list[np.ndarray] | None = None,
+        is_distributional: bool = False,
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
@@ -69,6 +78,10 @@ class EconomicsBayesianExpert(BayesianExpert):
             else np.ones(_N_REGIMES) / _N_REGIMES
         )
         self._observation_count = 0
+        # Distributional model fields
+        self._regime_sigma_coef_draws = regime_sigma_coef_draws or []
+        self._regime_sigma_intercept_draws = regime_sigma_intercept_draws or []
+        self._is_distributional = is_distributional
 
     @property
     def is_fitted(self) -> bool:
@@ -151,6 +164,83 @@ class EconomicsBayesianExpert(BayesianExpert):
         upper = float(np.percentile(combined, 100 * (1 - alpha / 2)))
         return (lower, upper)
 
+    @property
+    def is_distributional(self) -> bool:
+        """True if distributional (v2) coefficients are loaded."""
+        return (
+            self._is_distributional
+            and len(self._regime_sigma_coef_draws) == _N_REGIMES
+            and len(self._regime_sigma_intercept_draws) == _N_REGIMES
+        )
+
+    def predict_distribution(
+        self, features: dict[str, float], feature_names: list[str],
+    ) -> tuple[float, float]:
+        """Predict (μ, σ) for the indicator value.
+
+        Marginalizes over regimes:
+            μ = Σ_k P(k) * mean(X @ β_mu_k + α_mu_k)
+            σ = Σ_k P(k) * mean(exp(X @ β_sigma_k + α_sigma_k))
+
+        Returns (mu, sigma) tuple.
+        """
+        if not self.is_distributional:
+            raise ValueError("Distributional model not loaded (need v2 posterior)")
+
+        X = self._build_feature_vector(features)
+
+        mu_total = 0.0
+        sigma_total = 0.0
+        for k in range(_N_REGIMES):
+            # Location: X @ beta_mu + alpha_mu
+            mu_draws = self._regime_coef_draws[k] @ X + self._regime_intercept_draws[k]
+            mu_k = float(np.mean(mu_draws))
+
+            # Scale: exp(X @ beta_sigma + alpha_sigma)
+            log_sigma_draws = (
+                self._regime_sigma_coef_draws[k] @ X
+                + self._regime_sigma_intercept_draws[k]
+            )
+            sigma_k = float(np.mean(np.exp(np.clip(log_sigma_draws, -10, 10))))
+
+            mu_total += self._regime_probs[k] * mu_k
+            sigma_total += self._regime_probs[k] * sigma_k
+
+        return (mu_total, max(sigma_total, 1e-6))
+
+    def predict_bracket(
+        self,
+        features: dict[str, float],
+        feature_names: list[str],
+        lower: float | None = None,
+        upper: float | None = None,
+    ) -> float:
+        """Price a bracket contract via CDF.
+
+        P(lower < X ≤ upper) = CDF(upper) - CDF(lower)
+        P(X > threshold) = 1 - CDF(threshold)  (when only lower is given)
+        P(X ≤ threshold) = CDF(threshold)       (when only upper is given)
+        """
+        mu, sigma = self.predict_distribution(features, feature_names)
+
+        if lower is not None and upper is not None:
+            p = self._normal_cdf(upper, mu, sigma) - self._normal_cdf(lower, mu, sigma)
+        elif lower is not None:
+            p = 1.0 - self._normal_cdf(lower, mu, sigma)
+        elif upper is not None:
+            p = self._normal_cdf(upper, mu, sigma)
+        else:
+            p = 0.5
+
+        return max(0.01, min(0.99, p))
+
+    @staticmethod
+    def _normal_cdf(x: float, mu: float, sigma: float) -> float:
+        """Normal CDF via math.erfc (no scipy dependency)."""
+        if sigma <= 0:
+            return 1.0 if x >= mu else 0.0
+        return 0.5 * math.erfc(-(x - mu) / (sigma * math.sqrt(2)))
+
     def on_observation(self, observed: float, predicted: float) -> None:
         """Update regime probabilities after observing an outcome.
 
@@ -221,9 +311,14 @@ class EconomicsBayesianExpert(BayesianExpert):
             regime_data.append(fixed)
 
         artifact: dict[str, Any] = {
-            "model_type": "stan_regime_switching",
+            "model_type": (
+                "stan_regime_switching_distributional"
+                if self._is_distributional
+                else "stan_regime_switching"
+            ),
             "domain": "economics",
-            "version": 1,
+            "version": 2 if self._is_distributional else 1,
+            "is_distributional": self._is_distributional,
             "n_draws": self._n_draws,
             "n_regimes": _N_REGIMES,
             "regime_names": self.regime_names,
@@ -237,6 +332,18 @@ class EconomicsBayesianExpert(BayesianExpert):
             "regime_probs": self._regime_probs.tolist(),
             "diagnostics": self._diagnostics,
         }
+
+        # Save distributional sigma coefficients if present
+        if self._is_distributional and self._regime_sigma_coef_draws:
+            sigma_data: list[dict[str, list[float]]] = []
+            for k in range(_N_REGIMES):
+                sd: dict[str, list[float]] = {
+                    "intercept": self._regime_sigma_intercept_draws[k].tolist(),
+                }
+                for i, name in enumerate(self._feature_names):
+                    sd[name] = self._regime_sigma_coef_draws[k][:, i].tolist()
+                sigma_data.append(sd)
+            artifact["sigma_regimes"] = sigma_data
 
         with open(p / "posterior.json", "w") as f:
             json.dump(artifact, f, indent=2)
@@ -279,6 +386,20 @@ class EconomicsBayesianExpert(BayesianExpert):
             artifact.get("regime_probs", [0.5, 0.5]), dtype=np.float64,
         )
 
+        # Load distributional sigma coefficients if present
+        is_distributional = artifact.get("is_distributional", False)
+        regime_sigma_coef_draws: list[np.ndarray] = []
+        regime_sigma_intercept_draws: list[np.ndarray] = []
+
+        if is_distributional and "sigma_regimes" in artifact:
+            for sigma_data in artifact["sigma_regimes"]:
+                intercept = np.array(sigma_data["intercept"], dtype=np.float64)
+                coefs = np.column_stack(
+                    [np.array(sigma_data[name], dtype=np.float64) for name in feature_names]
+                )
+                regime_sigma_intercept_draws.append(intercept)
+                regime_sigma_coef_draws.append(coefs)
+
         expert = cls(
             model_type=artifact.get("model_type", "stan_regime_switching"),
             domain="economics",
@@ -289,10 +410,13 @@ class EconomicsBayesianExpert(BayesianExpert):
             transition_matrix=transition_matrix,
             regime_probs=regime_probs,
             diagnostics=artifact.get("diagnostics", {}),
+            regime_sigma_coef_draws=regime_sigma_coef_draws,
+            regime_sigma_intercept_draws=regime_sigma_intercept_draws,
+            is_distributional=is_distributional,
         )
 
         logger.info(
-            "EconomicsBayesianExpert loaded from %s (%d draws, %d regimes, probs=%s)",
-            p, n_draws, _N_REGIMES, np.round(regime_probs, 3).tolist(),
+            "EconomicsBayesianExpert loaded from %s (%d draws, %d regimes, distributional=%s)",
+            p, n_draws, _N_REGIMES, is_distributional,
         )
         return expert

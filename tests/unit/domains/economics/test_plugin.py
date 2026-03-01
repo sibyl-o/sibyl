@@ -108,3 +108,42 @@ class TestConfigure:
         )
         ctx = plugin.get_prediction_context(meta)
         assert ctx["prior_value"] == 3.1
+
+
+class TestDataFetcherWiring:
+    """Test that the plugin initializes and wires data fetchers."""
+
+    def test_nowcast_fetcher_initialized(self, plugin):
+        assert plugin._nowcast_fetcher is not None
+
+    def test_consensus_fetcher_initialized(self, plugin):
+        assert plugin._consensus_fetcher is not None
+
+    def test_fedwatch_fetcher_initialized(self, plugin):
+        assert plugin._fedwatch_fetcher is not None
+
+    def test_fed_analyzer_initialized(self, plugin):
+        # Analyzer initializes even without API key (uses keyword fallback)
+        assert plugin._fed_analyzer is not None
+
+    def test_fed_statement_fetcher_initialized(self, plugin):
+        assert plugin._fed_statement_fetcher is not None
+
+
+class TestFeatureGroups:
+    def test_all_groups_present(self, plugin):
+        groups = plugin.get_feature_groups()
+        expected = {
+            "rates", "volatility", "calendar", "trend",
+            "leading", "inflation_expectations", "nowcast",
+            "prior_actuals", "fedwatch", "fed_llm",
+        }
+        assert set(groups.keys()) == expected
+
+    def test_each_group_has_required_keys(self, plugin):
+        groups = plugin.get_feature_groups()
+        for name, group in groups.items():
+            assert "prefixes" in group, f"Missing prefixes in {name}"
+            assert "min_count" in group, f"Missing min_count in {name}"
+            assert "critical" in group, f"Missing critical in {name}"
+            assert "source" in group, f"Missing source in {name}"

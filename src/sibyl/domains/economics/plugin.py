@@ -31,6 +31,57 @@ class EconomicsDomainPlugin(DomainPlugin):
         self._parser = EconomicsContractParser()
         self._model: PredictionModel | None = None
         self._macro_data = macro_data
+        # Data fetchers (lazily initialized)
+        self._nowcast_fetcher: Any = None
+        self._consensus_fetcher: Any = None
+        self._fedwatch_fetcher: Any = None
+        self._fed_analyzer: Any = None
+        self._fed_statement_fetcher: Any = None
+        self._init_data_fetchers()
+
+    def _init_data_fetchers(self) -> None:
+        """Initialize optional data fetchers (nowcast, consensus, FedWatch, LLM)."""
+        try:
+            from sibyl.domains.economics.data.nowcast_fetcher import NowcastFetcher
+
+            self._nowcast_fetcher = NowcastFetcher()
+        except Exception:
+            logger.debug("NowcastFetcher not available", exc_info=True)
+
+        try:
+            from sibyl.domains.economics.data.consensus_fetcher import ConsensusFetcher
+
+            self._consensus_fetcher = ConsensusFetcher()
+        except Exception:
+            logger.debug("ConsensusFetcher not available", exc_info=True)
+
+        try:
+            from sibyl.domains.economics.data.fedwatch_fetcher import FedWatchFetcher
+
+            self._fedwatch_fetcher = FedWatchFetcher()
+        except Exception:
+            logger.debug("FedWatchFetcher not available", exc_info=True)
+
+        try:
+            import os
+
+            from sibyl.domains.economics.data.fed_statement_fetcher import (
+                FedStatementFetcher,
+            )
+            from sibyl.domains.economics.llm.fed_statement_analyzer import (
+                FedAnalyzerConfig,
+                FedStatementAnalyzer,
+            )
+
+            fomc_dir = self._config.get("fomc_texts_dir", "data/economics/fomc_texts")
+            self._fed_statement_fetcher = FedStatementFetcher(local_dir=fomc_dir)
+
+            api_key = os.environ.get("ANTHROPIC_API_KEY", "")
+            self._fed_analyzer = FedStatementAnalyzer(
+                FedAnalyzerConfig(api_key=api_key),
+            )
+        except Exception:
+            logger.debug("FedStatementAnalyzer not available", exc_info=True)
 
     @property
     def name(self) -> str:
@@ -46,9 +97,14 @@ class EconomicsDomainPlugin(DomainPlugin):
         return self._parser
 
     def get_prediction_context(self, metadata: ContractMetadata) -> dict[str, Any]:
-        """Return macro data context for prediction."""
+        """Return macro data context for prediction.
+
+        Assembles all data sources: macro FRED data, nowcasts, consensus,
+        FedWatch, and LLM-analyzed Fed statement signals.
+        """
+        as_of = datetime.now(UTC)
         ctx: dict[str, Any] = {
-            "as_of": datetime.now(UTC),
+            "as_of": as_of,
         }
 
         if self._macro_data is not None:
@@ -62,6 +118,55 @@ class EconomicsDomainPlugin(DomainPlugin):
         surprise_key = f"surprise_{indicator.lower()}"
         if surprise_key in self._config:
             ctx["prior_surprise"] = self._config[surprise_key]
+
+        # Nowcast data (GDPNow + CPI Nowcast)
+        if self._nowcast_fetcher is not None:
+            try:
+                ctx["nowcast_data"] = self._nowcast_fetcher.get_all()
+            except Exception:
+                logger.debug("Nowcast fetch failed", exc_info=True)
+
+        # Consensus estimates
+        if self._consensus_fetcher is not None and indicator:
+            try:
+                consensus = self._consensus_fetcher.get_consensus(
+                    indicator,
+                    config_estimate=self._config.get(f"consensus_{indicator.lower()}"),
+                )
+                if consensus is not None:
+                    ctx["consensus_data"] = {
+                        "estimate": consensus.estimate,
+                        "surprise_z": self._consensus_fetcher.compute_surprise_z(
+                            indicator, consensus.prior_actual, consensus.estimate,
+                        ),
+                        "revision_direction": self._consensus_fetcher.compute_revision_direction(
+                            consensus.prior_actual, None,
+                        ),
+                        "actual_vs_prior": consensus.prior_actual - consensus.estimate
+                        if consensus.prior_actual
+                        else 0.0,
+                    }
+            except Exception:
+                logger.debug("Consensus fetch failed", exc_info=True)
+
+        # FedWatch data (CME rate probabilities)
+        if self._fedwatch_fetcher is not None:
+            try:
+                fedwatch = self._fedwatch_fetcher.get_fedwatch()
+                if fedwatch is not None:
+                    ctx["fedwatch_data"] = fedwatch.features()
+            except Exception:
+                logger.debug("FedWatch fetch failed", exc_info=True)
+
+        # LLM-analyzed Fed statement signals
+        if self._fed_analyzer is not None and self._fed_statement_fetcher is not None:
+            try:
+                statement = self._fed_statement_fetcher.get_latest_statement(as_of=as_of)
+                if statement is not None:
+                    signals = self._fed_analyzer.analyze(statement.text)
+                    ctx["fed_llm_data"] = signals.features()
+            except Exception:
+                logger.debug("Fed LLM analysis failed", exc_info=True)
 
         return ctx
 
@@ -97,6 +202,42 @@ class EconomicsDomainPlugin(DomainPlugin):
                 "min_count": 1,
                 "critical": False,
                 "source": "FRED API (DTWEXBGS)",
+            },
+            "leading": {
+                "prefixes": ["icsa_", "ccsa_", "ism_", "mfg_", "hy_"],
+                "min_count": 2,
+                "critical": False,
+                "source": "FRED API (ICSA, CCSA, NAPM, MANEMP, BAMLH0A0HYM2)",
+            },
+            "inflation_expectations": {
+                "prefixes": ["breakeven_", "real_rate"],
+                "min_count": 1,
+                "critical": False,
+                "source": "FRED API (T10YIE, T5YIFR)",
+            },
+            "nowcast": {
+                "prefixes": ["gdpnow_", "cpinow_"],
+                "min_count": 1,
+                "critical": False,
+                "source": "Atlanta Fed GDPNow, Cleveland Fed CPI Nowcast",
+            },
+            "prior_actuals": {
+                "prefixes": ["prior_cpi_", "prior_gdp_", "prior_payrolls_", "prior_unemployment"],
+                "min_count": 1,
+                "critical": False,
+                "source": "FRED API (CPIAUCSL, GDPC1, PAYEMS, UNRATE)",
+            },
+            "fedwatch": {
+                "prefixes": ["fedwatch_"],
+                "min_count": 1,
+                "critical": False,
+                "source": "CME FedWatch Tool",
+            },
+            "fed_llm": {
+                "prefixes": ["fed_hawkish_", "fed_confidence", "fed_dissent_", "fed_data_", "fed_stance_", "fed_risk_"],
+                "min_count": 1,
+                "critical": False,
+                "source": "Claude FOMC statement analyzer",
             },
         }
 

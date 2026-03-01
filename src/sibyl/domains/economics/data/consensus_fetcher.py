@@ -1,0 +1,223 @@
+"""Consensus estimate fetcher for economics indicators.
+
+Provides consensus (market expectation) estimates for economic releases.
+The surprise_z feature — (actual − consensus) / historical_std — is one of
+the strongest predictors because macro markets misprice relative to consensus.
+
+Sources:
+- FRED median forecast series where available
+- FMP Economic Calendar API (Financial Modeling Prep)
+- Manual overrides from TOML config
+
+Historical standard deviations are hardcoded from long-run BLS/BEA data.
+These are stable over decades and don't need frequent updating.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import time
+from dataclasses import dataclass
+from typing import Any
+
+logger = logging.getLogger(__name__)
+
+try:
+    import httpx
+
+    _HAS_HTTPX = True
+except ImportError:
+    httpx = None  # type: ignore[assignment]
+    _HAS_HTTPX = False
+
+
+# Historical standard deviations of forecast errors, from academic literature.
+# Used to compute surprise_z = (actual - consensus) / historical_std.
+_FORECAST_ERROR_STD: dict[str, float] = {
+    "CPI": 0.10,        # CPI YoY% — ~10bp typical miss
+    "GDP": 0.80,        # GDP QoQ% annualized — ~80bp typical miss
+    "PAYROLLS": 75.0,   # NFP thousands — ~75K typical miss
+    "RATE_CUTS": 0.50,  # Rate cuts count — wide uncertainty
+    "UNEMPLOYMENT": 0.10,  # Unemployment rate — ~10bp typical miss
+    "PCE": 0.08,        # PCE YoY% — ~8bp typical miss
+    "RETAIL": 0.30,     # Retail sales MoM% — ~30bp typical miss
+}
+
+
+@dataclass(frozen=True)
+class ConsensusEstimate:
+    """Market consensus for an upcoming economic release."""
+
+    indicator: str       # CPI, GDP, PAYROLLS, RATE_CUTS, etc.
+    estimate: float      # Consensus point estimate
+    prior_actual: float  # Previous release's actual value
+    source: str = ""     # "fmp", "fred", "config"
+
+
+_FMP_CALENDAR_URL = "https://financialmodelingprep.com/api/v3/economic_calendar"
+
+# Indicator → FMP event name mapping
+_FMP_EVENT_MAP: dict[str, list[str]] = {
+    "CPI": ["CPI", "Consumer Price Index"],
+    "GDP": ["GDP", "Gross Domestic Product"],
+    "PAYROLLS": ["Nonfarm Payrolls", "Non-Farm Payrolls"],
+    "UNEMPLOYMENT": ["Unemployment Rate"],
+    "PCE": ["PCE", "Personal Consumption Expenditures"],
+    "RETAIL": ["Retail Sales"],
+}
+
+
+class ConsensusFetcher:
+    """Fetches consensus estimates for upcoming economic releases.
+
+    Tries FMP Economic Calendar API first (requires FMP_API_KEY),
+    falls back to config-provided values.
+
+    Parameters
+    ----------
+    cache_ttl_seconds:
+        Cache duration (default 12 hours).
+    """
+
+    def __init__(self, cache_ttl_seconds: int = 43200) -> None:
+        self._cache_ttl = cache_ttl_seconds
+        self._cache: dict[str, tuple[float, ConsensusEstimate]] = {}
+
+    def get_consensus(
+        self,
+        indicator: str,
+        *,
+        config_estimate: float | None = None,
+        config_prior: float | None = None,
+    ) -> ConsensusEstimate | None:
+        """Get consensus estimate for an indicator.
+
+        Parameters
+        ----------
+        indicator:
+            One of CPI, GDP, PAYROLLS, RATE_CUTS, UNEMPLOYMENT, PCE, RETAIL.
+        config_estimate:
+            Override from TOML config (takes priority over API).
+        config_prior:
+            Prior actual value from config.
+        """
+        # Config override takes priority (user may have fresher data)
+        if config_estimate is not None:
+            return ConsensusEstimate(
+                indicator=indicator,
+                estimate=config_estimate,
+                prior_actual=config_prior if config_prior is not None else 0.0,
+                source="config",
+            )
+
+        # Check cache
+        cached = self._check_cache(indicator)
+        if cached is not None:
+            return cached
+
+        # Try FMP API
+        result = self._fetch_fmp(indicator)
+        if result is not None:
+            self._set_cache(indicator, result)
+            return result
+
+        return None
+
+    def compute_surprise_z(
+        self,
+        indicator: str,
+        actual: float,
+        consensus: float,
+    ) -> float:
+        """Compute standardized surprise: (actual - consensus) / historical_std."""
+        std = _FORECAST_ERROR_STD.get(indicator, 1.0)
+        if std <= 0:
+            return 0.0
+        return (actual - consensus) / std
+
+    def compute_revision_direction(
+        self,
+        prior_actual: float,
+        prior_consensus: float | None,
+    ) -> float:
+        """Direction of prior revision: +1 if revised up, -1 if down, 0 if no data."""
+        if prior_consensus is None:
+            return 0.0
+        diff = prior_actual - prior_consensus
+        if abs(diff) < 1e-6:
+            return 0.0
+        return 1.0 if diff > 0 else -1.0
+
+    # -- FMP API ----------------------------------------------------------
+
+    def _fetch_fmp(self, indicator: str) -> ConsensusEstimate | None:
+        """Fetch from FMP Economic Calendar API."""
+        if not _HAS_HTTPX:
+            return None
+        api_key = os.environ.get("FMP_API_KEY", "")
+        if not api_key:
+            return None
+
+        event_names = _FMP_EVENT_MAP.get(indicator)
+        if not event_names:
+            return None
+
+        try:
+            resp = httpx.get(
+                _FMP_CALENDAR_URL,
+                params={"apikey": api_key},
+                timeout=10.0,
+            )
+            resp.raise_for_status()
+            events = resp.json()
+            return self._parse_fmp_events(indicator, events, event_names)
+        except Exception:
+            logger.warning("FMP consensus fetch failed for %s", indicator, exc_info=True)
+            return None
+
+    @staticmethod
+    def _parse_fmp_events(
+        indicator: str,
+        events: Any,
+        event_names: list[str],
+    ) -> ConsensusEstimate | None:
+        """Parse FMP calendar events to find the next consensus estimate."""
+        if not isinstance(events, list):
+            return None
+
+        for event in events:
+            name = event.get("event", "")
+            if not any(en.lower() in name.lower() for en in event_names):
+                continue
+            if event.get("country", "") != "US":
+                continue
+
+            estimate = event.get("estimate")
+            previous = event.get("previous")
+            if estimate is not None:
+                return ConsensusEstimate(
+                    indicator=indicator,
+                    estimate=float(estimate),
+                    prior_actual=float(previous) if previous is not None else 0.0,
+                    source="fmp",
+                )
+        return None
+
+    # -- Caching ----------------------------------------------------------
+
+    def _check_cache(self, key: str) -> ConsensusEstimate | None:
+        entry = self._cache.get(key)
+        if entry is None:
+            return None
+        ts, data = entry
+        if time.monotonic() - ts > self._cache_ttl:
+            del self._cache[key]
+            return None
+        return data
+
+    def _set_cache(self, key: str, data: ConsensusEstimate) -> None:
+        self._cache[key] = (time.monotonic(), data)
+
+    def clear_cache(self) -> None:
+        self._cache.clear()

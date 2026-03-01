@@ -9,7 +9,8 @@ Game-level (during season):
     Total:  KXMLB-{YY}-TOTAL-{O|U}{LINE}
 
 Futures (year-round):
-    World Series:  KXMLB-{YY}-WS-{TEAM}
+    World Series:  KXMLB-{YY}-WS-{TEAM}  (legacy)
+                   KXMLB-{YY}-{TEAM}      (Kalshi short form)
     Pennant:       KXMLB-{YY}-PENNANT-{AL|NL}-{TEAM}
     Division:      KXMLB-{YY}-DIV-{DIV}-{TEAM}
 
@@ -52,6 +53,11 @@ _TOTAL_PATTERN = re.compile(
 # ---------------------------------------------------------------------------
 _WS_PATTERN = re.compile(
     r"KXMLB-(\d{2})-WS-([A-Z]{2,3})$", re.IGNORECASE
+)
+# Kalshi uses short form KXMLB-{YY}-{TEAM} (no WS segment) for World Series.
+# Must be checked AFTER all more-specific patterns to avoid false matches.
+_WS_SHORT_PATTERN = re.compile(
+    r"KXMLB-(\d{2})-([A-Z]{2,3})$", re.IGNORECASE
 )
 _PENNANT_PATTERN = re.compile(
     r"KXMLB-(\d{2})-PENNANT-(AL|NL)-([A-Z]{2,3})$", re.IGNORECASE
@@ -179,6 +185,23 @@ class MLBContractParser(ContractParser):
                     "division": division,
                     "season": year,
                     "game_key": f"{year}-DIV-{division}-{team}",
+                },
+            )
+
+        # Short-form World Series: KXMLB-26-NYY (Kalshi's actual format).
+        # Checked last to avoid matching more specific patterns above.
+        m = _WS_SHORT_PATTERN.match(contract_id)
+        if m:
+            year = 2000 + int(m.group(1))
+            team = m.group(2).upper()
+            return ContractMetadata(
+                domain="mlb",
+                contract_type="world_series",
+                raw_id=contract_id,
+                extra={
+                    "team": team,
+                    "season": year,
+                    "game_key": f"{year}-WS-{team}",
                 },
             )
 

@@ -2251,10 +2251,31 @@ def markets(
                         " | sibyl markets event --domain nhl --event KXNHLGAME-26JAN15BOSTOR[/]",
                     )
                     raise typer.Exit(1)
+            elif domain == "economics":
+                from sibyl.domains.economics.market_scanner import EconomicsMarketScanner
+
+                econ_scanner = EconomicsMarketScanner(client)
+                if action == "scan":
+                    console.print("[bold green]Scanning Kalshi[/] for economics markets...")
+                    econ_summary = await econ_scanner.scan(
+                        status=None if show_all else "open",
+                        include_inactive=show_all,
+                    )
+                    _display_economics_scan(econ_summary, output)
+                elif action == "event" and event_ticker:
+                    console.print(f"[bold green]Scanning event[/] [cyan]{event_ticker}[/]")
+                    econ_results = await econ_scanner.scan_event(event_ticker)
+                    _display_economics_event(econ_results)
+                else:
+                    console.print(
+                        "[red]Usage: sibyl markets scan --domain economics"
+                        " | sibyl markets event --domain economics --event KXCPI-26MAR[/]",
+                    )
+                    raise typer.Exit(1)
             else:
                 console.print(
                     f"[red]Unknown domain: {domain}."
-                    " Valid: nfl, crypto, weather, mlb, nhl[/]",
+                    " Valid: nfl, crypto, weather, mlb, nhl, economics[/]",
                 )
                 raise typer.Exit(1)
         finally:
@@ -2446,6 +2467,65 @@ def _display_nhl_event(results: list) -> None:
     for r in results:
         table.add_row(
             r.ticker, r.title[:50],
+            str(r.yes_bid) if r.yes_bid else "-",
+            str(r.yes_ask) if r.yes_ask else "-",
+            str(r.volume) if r.volume else "-",
+        )
+    console.print(table)
+
+
+def _display_economics_scan(summary: Any, output: str | None) -> None:
+    """Display economics scan summary grouped by indicator."""
+    console.print("\n[bold]Economics Scan Results[/]")
+    console.print(f"  Events searched: [cyan]{summary.events_searched}[/]")
+    console.print(f"  Markets found:   [cyan]{summary.markets_found}[/]")
+    console.print(f"  Markets parsed:  [cyan]{summary.markets_parsed}[/]")
+
+    for indicator, markets in sorted(summary.by_indicator.items()):
+        console.print(f"\n[bold yellow]{indicator.upper()}[/] ({len(markets)} markets)")
+        table = Table()
+        table.add_column("Ticker", style="cyan", max_width=40)
+        table.add_column("Title", max_width=50)
+        table.add_column("Bid", justify="right")
+        table.add_column("Ask", justify="right")
+        table.add_column("Vol", justify="right")
+        table.add_column("OI", justify="right")
+
+        for mkt in sorted(markets, key=lambda m: m.volume, reverse=True):
+            table.add_row(
+                mkt.ticker,
+                mkt.title[:50],
+                str(mkt.yes_bid) if mkt.yes_bid else "-",
+                str(mkt.yes_ask) if mkt.yes_ask else "-",
+                str(mkt.volume) if mkt.volume else "-",
+                str(mkt.open_interest) if mkt.open_interest else "-",
+            )
+        console.print(table)
+
+    if output:
+        import json
+        Path(output).write_text(json.dumps(
+            [{"ticker": m.ticker, "indicator": m.indicator_group,
+              "yes_bid": m.yes_bid, "yes_ask": m.yes_ask,
+              "volume": m.volume, "open_interest": m.open_interest}
+             for m in summary.markets],
+            indent=2,
+        ))
+        console.print(f"\n[green]Results written to {output}[/]")
+
+
+def _display_economics_event(results: list) -> None:
+    """Display results from a single economics event scan."""
+    table = Table()
+    table.add_column("Ticker", style="cyan", max_width=40)
+    table.add_column("Title", max_width=50)
+    table.add_column("Indicator", max_width=12)
+    table.add_column("Bid", justify="right")
+    table.add_column("Ask", justify="right")
+    table.add_column("Vol", justify="right")
+    for r in results:
+        table.add_row(
+            r.ticker, r.title[:50], r.indicator_group,
             str(r.yes_bid) if r.yes_bid else "-",
             str(r.yes_ask) if r.yes_ask else "-",
             str(r.volume) if r.volume else "-",

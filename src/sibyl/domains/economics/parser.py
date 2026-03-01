@@ -27,7 +27,10 @@ import re
 
 from sibyl.domains.base import ContractMetadata, ContractParser
 
-ECONOMICS_PREFIXES = ("KXCPI", "KXGDP", "KXRATECUTCOUNT", "KXPAYROLLS")
+ECONOMICS_PREFIXES = (
+    "KXCPI", "KXGDP", "KXRATECUTCOUNT", "KXPAYROLLS",
+    "KXRETAIL", "KXPCE", "KXUNEMPLOYMENT",
+)
 
 _MONTH_MAP = {
     "JAN": 1, "FEB": 2, "MAR": 3, "APR": 4, "MAY": 5, "JUN": 6,
@@ -62,9 +65,30 @@ _PAYROLLS_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
+# KXRETAIL-26FEB  or  KXRETAIL-26FEB-T0.5
+_RETAIL_PATTERN = re.compile(
+    r"KXRETAIL-(\d{2})(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)"
+    r"(?:-([TB])?([\d.]+))?$",
+    re.IGNORECASE,
+)
+
+# KXPCE-26FEB  or  KXPCE-26FEB-T2.5
+_PCE_PATTERN = re.compile(
+    r"KXPCE-(\d{2})(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)"
+    r"(?:-([TB])?([\d.]+))?$",
+    re.IGNORECASE,
+)
+
+# KXUNEMPLOYMENT-26FEB  or  KXUNEMPLOYMENT-26FEB-T4.0
+_UNEMPLOYMENT_PATTERN = re.compile(
+    r"KXUNEMPLOYMENT-(\d{2})(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)"
+    r"(?:-([TB])?([\d.]+))?$",
+    re.IGNORECASE,
+)
+
 # Generic fallback for any economics contract
 _GENERIC_PATTERN = re.compile(
-    r"(KXCPI|KXGDP|KXRATECUTCOUNT|KXPAYROLLS)-(.+)$",
+    r"(KXCPI|KXGDP|KXRATECUTCOUNT|KXPAYROLLS|KXRETAIL|KXPCE|KXUNEMPLOYMENT)-(.+)$",
     re.IGNORECASE,
 )
 
@@ -132,6 +156,42 @@ class EconomicsContractParser(ContractParser):
                 direction=direction, threshold=threshold,
             )
 
+        # Retail sales contracts
+        m = _RETAIL_PATTERN.match(upper)
+        if m:
+            year = 2000 + int(m.group(1))
+            month = _MONTH_MAP[m.group(2)]
+            direction = m.group(3)
+            threshold = float(m.group(4)) if m.group(4) else None
+            return self._make_metadata(
+                contract_id, "RETAIL", "retail", year, month,
+                direction=direction, threshold=threshold,
+            )
+
+        # PCE price index contracts
+        m = _PCE_PATTERN.match(upper)
+        if m:
+            year = 2000 + int(m.group(1))
+            month = _MONTH_MAP[m.group(2)]
+            direction = m.group(3)
+            threshold = float(m.group(4)) if m.group(4) else None
+            return self._make_metadata(
+                contract_id, "PCE", "pce", year, month,
+                direction=direction, threshold=threshold,
+            )
+
+        # Unemployment rate contracts
+        m = _UNEMPLOYMENT_PATTERN.match(upper)
+        if m:
+            year = 2000 + int(m.group(1))
+            month = _MONTH_MAP[m.group(2)]
+            direction = m.group(3)
+            threshold = float(m.group(4)) if m.group(4) else None
+            return self._make_metadata(
+                contract_id, "UNEMPLOYMENT", "unemployment", year, month,
+                direction=direction, threshold=threshold,
+            )
+
         # Generic fallback
         m = _GENERIC_PATTERN.match(upper)
         if m:
@@ -140,6 +200,8 @@ class EconomicsContractParser(ContractParser):
             indicator_map = {
                 "KXCPI": "CPI", "KXGDP": "GDP",
                 "KXRATECUTCOUNT": "RATE_CUTS", "KXPAYROLLS": "PAYROLLS",
+                "KXRETAIL": "RETAIL", "KXPCE": "PCE",
+                "KXUNEMPLOYMENT": "UNEMPLOYMENT",
             }
             return ContractMetadata(
                 domain="economics",

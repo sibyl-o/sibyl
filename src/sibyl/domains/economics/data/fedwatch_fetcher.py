@@ -1,0 +1,248 @@
+"""CME FedWatch tool data fetcher.
+
+FedWatch probabilities are the single most informative prior for rate decisions.
+They're derived from 30-Day Fed Funds futures prices and represent the
+"smart money" consensus for each upcoming FOMC meeting.
+
+Source: CME FedWatch Tool (public JSON endpoint, no auth required)
+Alternative: FRED's DFEDTAR (target rate) + fed funds futures implied rates
+
+The fetcher extracts:
+- Meeting-by-meeting rate probabilities (hold, 25bp cut, 50bp cut, etc.)
+- Cumulative expected cuts by year-end
+- Implied probability of any cut at next meeting
+
+Cached with 1-hour TTL since FedWatch updates intraday.
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+from dataclasses import dataclass, field
+from typing import Any
+
+logger = logging.getLogger(__name__)
+
+try:
+    import httpx
+
+    _HAS_HTTPX = True
+except ImportError:
+    httpx = None  # type: ignore[assignment]
+    _HAS_HTTPX = False
+
+
+@dataclass(frozen=True)
+class MeetingProbabilities:
+    """Rate probabilities for a single FOMC meeting."""
+
+    meeting_date: str
+    hold_prob: float       # P(no change)
+    cut_25_prob: float     # P(25bp cut)
+    cut_50_prob: float     # P(50bp cut)
+    hike_25_prob: float    # P(25bp hike)
+    any_cut_prob: float    # P(any cut) = 1 - hold - hike
+    current_rate: float    # Current target rate midpoint
+
+
+@dataclass
+class FedWatchData:
+    """Full FedWatch data for all upcoming meetings."""
+
+    meetings: list[MeetingProbabilities] = field(default_factory=list)
+    year_end_expected_cuts: float = 0.0
+    as_of: str = ""
+
+    @property
+    def next_meeting(self) -> MeetingProbabilities | None:
+        return self.meetings[0] if self.meetings else None
+
+    def features(self) -> dict[str, float]:
+        """Extract features for the economics feature extractor."""
+        f: dict[str, float] = {
+            "fedwatch_hold_prob": float("nan"),
+            "fedwatch_cut_prob": float("nan"),
+            "fedwatch_year_end_cuts": float("nan"),
+            "fedwatch_vs_model_divergence": float("nan"),
+        }
+        nm = self.next_meeting
+        if nm is not None:
+            f["fedwatch_hold_prob"] = nm.hold_prob
+            f["fedwatch_cut_prob"] = nm.any_cut_prob
+        f["fedwatch_year_end_cuts"] = self.year_end_expected_cuts
+        return f
+
+
+_FEDWATCH_URL = "https://www.cmegroup.com/services/fed-funds-target"
+
+
+class FedWatchFetcher:
+    """Fetches CME FedWatch meeting-by-meeting rate probabilities.
+
+    The public JSON endpoint requires no authentication. Cached for 1 hour.
+
+    Parameters
+    ----------
+    cache_ttl_seconds:
+        Cache duration (default 1 hour).
+    """
+
+    def __init__(self, cache_ttl_seconds: int = 3600) -> None:
+        self._cache_ttl = cache_ttl_seconds
+        self._cache: tuple[float, FedWatchData] | None = None
+
+    def get_fedwatch(self) -> FedWatchData | None:
+        """Fetch the latest FedWatch probabilities.
+
+        Returns None if the fetch fails or httpx is unavailable.
+        """
+        cached = self._check_cache()
+        if cached is not None:
+            return cached
+
+        if not _HAS_HTTPX:
+            return None
+
+        try:
+            resp = httpx.get(
+                _FEDWATCH_URL,
+                timeout=10.0,
+                follow_redirects=True,
+                headers={"Accept": "application/json"},
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            result = self._parse_fedwatch(data)
+            if result is not None:
+                self._cache = (time.monotonic(), result)
+            return result
+        except Exception:
+            logger.warning("FedWatch fetch failed", exc_info=True)
+            return None
+
+    def get_features(self) -> dict[str, float]:
+        """Convenience: fetch + extract features dict."""
+        data = self.get_fedwatch()
+        if data is None:
+            return {
+                "fedwatch_hold_prob": float("nan"),
+                "fedwatch_cut_prob": float("nan"),
+                "fedwatch_year_end_cuts": float("nan"),
+                "fedwatch_vs_model_divergence": float("nan"),
+            }
+        return data.features()
+
+    @staticmethod
+    def _parse_fedwatch(data: Any) -> FedWatchData | None:
+        """Parse CME FedWatch JSON response.
+
+        The response format varies — we handle multiple structures:
+        - Direct list of meeting objects
+        - Nested under "meetings" or "data" key
+        """
+        try:
+            meetings_raw: list[dict] = []
+            if isinstance(data, list):
+                meetings_raw = data
+            elif isinstance(data, dict):
+                meetings_raw = data.get("meetings", data.get("data", []))
+                if not isinstance(meetings_raw, list):
+                    meetings_raw = []
+
+            meetings: list[MeetingProbabilities] = []
+            current_rate = 5.25  # Default, updated from data if available
+
+            for m in meetings_raw:
+                # Extract probabilities — different possible keys
+                probs = m.get("probabilities", m.get("outcomes", {}))
+                if isinstance(probs, list):
+                    # List of {target, probability} objects
+                    prob_dict: dict[str, float] = {}
+                    for p in probs:
+                        target = str(p.get("target", p.get("rate", "")))
+                        prob_dict[target] = float(p.get("probability", p.get("prob", 0.0)))
+                    probs = prob_dict
+
+                hold = float(probs.get("hold", probs.get("unchanged", 0.0)))
+                cut25 = float(probs.get("cut_25", probs.get("-25", 0.0)))
+                cut50 = float(probs.get("cut_50", probs.get("-50", 0.0)))
+                hike25 = float(probs.get("hike_25", probs.get("+25", 0.0)))
+
+                # Normalize if given as percentages (0-100 → 0-1)
+                if hold > 1.0 or cut25 > 1.0:
+                    hold /= 100.0
+                    cut25 /= 100.0
+                    cut50 /= 100.0
+                    hike25 /= 100.0
+
+                any_cut = max(0.0, min(1.0, cut25 + cut50 + float(probs.get("cut_75", probs.get("-75", 0.0)))))
+
+                if m.get("currentRate") or m.get("current_rate"):
+                    current_rate = float(m.get("currentRate", m.get("current_rate", current_rate)))
+
+                meetings.append(MeetingProbabilities(
+                    meeting_date=str(m.get("date", m.get("meetingDate", ""))),
+                    hold_prob=hold,
+                    cut_25_prob=cut25,
+                    cut_50_prob=cut50,
+                    hike_25_prob=hike25,
+                    any_cut_prob=any_cut,
+                    current_rate=current_rate,
+                ))
+
+            if not meetings:
+                return None
+
+            # Compute expected year-end cuts (sum of expected cuts per meeting)
+            year_end_cuts = sum(
+                m.cut_25_prob * 1.0 + m.cut_50_prob * 2.0
+                for m in meetings
+            )
+
+            return FedWatchData(
+                meetings=meetings,
+                year_end_expected_cuts=year_end_cuts,
+            )
+
+        except (KeyError, TypeError, ValueError):
+            logger.warning("Failed to parse FedWatch response", exc_info=True)
+            return None
+
+    @staticmethod
+    def from_manual(
+        hold_prob: float,
+        cut_prob: float,
+        year_end_cuts: float,
+        current_rate: float = 5.25,
+    ) -> FedWatchData:
+        """Create FedWatchData from manually specified probabilities.
+
+        Useful for testing or when the CME endpoint is unavailable and
+        values can be read manually from the website.
+        """
+        meeting = MeetingProbabilities(
+            meeting_date="manual",
+            hold_prob=hold_prob,
+            cut_25_prob=cut_prob * 0.7,  # Rough split
+            cut_50_prob=cut_prob * 0.3,
+            hike_25_prob=max(0.0, 1.0 - hold_prob - cut_prob),
+            any_cut_prob=cut_prob,
+            current_rate=current_rate,
+        )
+        return FedWatchData(
+            meetings=[meeting],
+            year_end_expected_cuts=year_end_cuts,
+        )
+
+    def _check_cache(self) -> FedWatchData | None:
+        if self._cache is None:
+            return None
+        ts, data = self._cache
+        if time.monotonic() - ts > self._cache_ttl:
+            self._cache = None
+            return None
+        return data
+
+    def clear_cache(self) -> None:
+        self._cache = None

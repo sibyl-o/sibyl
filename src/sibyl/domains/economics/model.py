@@ -53,7 +53,9 @@ class EconomicsPredictionModel(PredictionModel):
         self._extractor = EconomicsFeatureExtractor()
         self.calibration_tracker: BayesianCalibrationTracker | None = None
         self._bayesian_expert: Any = None
+        self._distribution_model: Any = None
         self._load_bayesian_expert()
+        self._load_distribution_model()
 
     def _load_bayesian_expert(self) -> None:
         """Load Bayesian expert from model_dir/bayesian/ if available."""
@@ -71,6 +73,45 @@ class EconomicsPredictionModel(PredictionModel):
             logger.info("Loaded economics Bayesian expert from %s", bayesian_dir)
         except Exception:
             logger.warning("Failed to load economics Bayesian expert", exc_info=True)
+
+    def _load_distribution_model(self) -> None:
+        """Initialize the distribution model for CDF-based bracket pricing."""
+        try:
+            from sibyl.domains.economics.distribution_model import DistributionModel
+
+            self._distribution_model = DistributionModel()
+        except Exception:
+            logger.warning("Failed to load distribution model", exc_info=True)
+
+    def _predict_distribution(
+        self,
+        indicator: str,
+        features: dict[str, float],
+        threshold: float | None,
+        direction: str | None,
+    ) -> float | None:
+        """Price a bracket contract via parametric CDF.
+
+        Returns None if distribution pricing is not applicable (no threshold,
+        no distribution model, or unsupported indicator).
+        """
+        if self._distribution_model is None:
+            return None
+        if threshold is None:
+            return None
+
+        from sibyl.domains.economics.distribution_model import DistributionModel
+
+        dm: DistributionModel = self._distribution_model
+        dm.set_estimate_from_features(indicator, features)
+
+        if direction == "below":
+            return dm.price_below(indicator, threshold)
+        elif direction == "above":
+            return dm.price_above(indicator, threshold)
+        else:
+            # No direction specified — default to "above" for bracket contracts
+            return dm.price_above(indicator, threshold)
 
     def predict(
         self, contract_id: str, metadata: ContractMetadata, **context: Any,
@@ -92,14 +133,25 @@ class EconomicsPredictionModel(PredictionModel):
             macro, as_of,
             prior_value=prior_value,
             prior_surprise=prior_surprise,
+            nowcast_data=context.get("nowcast_data"),
+            consensus_data=context.get("consensus_data"),
+            fedwatch_data=context.get("fedwatch_data"),
+            fed_llm_data=context.get("fed_llm_data"),
         )
 
         indicator = metadata.extra.get("indicator", "")
         threshold = metadata.extra.get("threshold")
         direction = metadata.extra.get("direction")
 
-        # Dispatch to indicator-specific estimator
-        if indicator == "RATE_CUTS":
+        # Try distribution-based pricing first (for bracket contracts)
+        dist_prob = self._predict_distribution(
+            indicator, features, threshold, direction,
+        )
+
+        if dist_prob is not None:
+            prob = dist_prob
+        # Fall back to rule-based estimators
+        elif indicator == "RATE_CUTS":
             prob = self._predict_rate_cuts(features, threshold)
         elif indicator == "CPI":
             prob = self._predict_cpi(features, threshold, direction)
@@ -109,6 +161,13 @@ class EconomicsPredictionModel(PredictionModel):
             prob = self._predict_payrolls(features, threshold, direction)
         else:
             prob = _BASE_PROB
+
+        # Use FedWatch as informed prior for rate contracts
+        if indicator == "RATE_CUTS":
+            fedwatch_cut = features.get("fedwatch_cut_prob", float("nan"))
+            if not math.isnan(fedwatch_cut):
+                # Blend: 40% our model + 60% FedWatch (market is usually right)
+                prob = 0.4 * prob + 0.6 * fedwatch_cut
 
         # Clamp to [0.02, 0.98] — never be absolutely certain about macro events
         prob = max(0.02, min(0.98, prob))
@@ -129,8 +188,16 @@ class EconomicsPredictionModel(PredictionModel):
         if self.calibration_tracker is not None:
             prob = self.calibration_tracker.adjusted_prob(prob)
 
-        # Confidence scales with how far from 0.5 we are, capped at max
-        confidence = min(abs(prob - 0.5) * 2, _MAX_CONFIDENCE)
+        # Confidence: use distribution model's sigma-based confidence when
+        # available (replaces hardcoded 0.65 cap). Falls back to the
+        # original heuristic for non-bracket contracts.
+        if self._distribution_model is not None and threshold is not None:
+            from sibyl.domains.economics.distribution_model import DistributionModel
+
+            dm: DistributionModel = self._distribution_model
+            confidence = dm.get_confidence(indicator)
+        else:
+            confidence = min(abs(prob - 0.5) * 2, _MAX_CONFIDENCE)
 
         result: dict[str, Any] = {
             "probability": prob,
