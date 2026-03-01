@@ -44,6 +44,7 @@ rl = [
     "gymnasium>=0.28",
 ]
 dashboard = ["fastapi>=0.115", "uvicorn[standard]>=0.34"]
+ibkr = ["ib_async>=1.0"]
 prod = [
     "sibyl[nfl,claude]",
 ]
