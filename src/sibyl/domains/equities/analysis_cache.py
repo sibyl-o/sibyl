@@ -251,3 +251,4 @@ class EquityAnalysisCache:
             prompt_version=str(row.get("prompt_version", PROMPT_VERSION)),
             used_llm=bool(row.get("used_llm", False)),
         )
+

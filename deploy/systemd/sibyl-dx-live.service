@@ -1,0 +1,37 @@
+[Unit]
+Description=Sibyl-DX OCaml derivatives engine (live testnet)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=sibyl
+Group=sibyl
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/opt/sibyl/current/ocaml
+ExecStartPre=/usr/bin/mkdir -p /tmp/sibyl-dx
+ExecStartPre=/usr/bin/mkdir -p /opt/sibyl/current/ocaml/data
+ExecStart=/opt/sibyl/current/ocaml/_build/default/bin/main.exe \
+    live \
+    -config /etc/sibyl/dx-live.toml \
+    -preflight
+TimeoutStopSec=30
+KillSignal=SIGTERM
+Restart=on-failure
+RestartSec=15
+RestartMaxDelaySec=300
+RestartSteps=5
+MemoryMax=1G
+CPUWeight=80
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=no
+ReadWritePaths=/tmp/sibyl-dx /opt/sibyl/current/ocaml/data /opt/sibyl/current/ocaml/models
+ReadOnlyPaths=/etc/sibyl /opt/sibyl/current
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-dx-live
+
+[Install]
+WantedBy=multi-user.target
