@@ -1,39 +1,39 @@
 # Model Registry
 
-Local model registry for Sibyl's prediction models. 18 trained models across 4 domains (crypto, NFL, weather, economics), backed by a JSON catalog (`registry.json`) with full metrics, features, and lineage tracking.
+Local model registry for Sibyl's prediction models. 21 registered models across 5 domains (crypto, NFL, MLB, NHL, weather), backed by a JSON catalog (`registry.json`) with full metrics, features, and lineage tracking.
 
 ## Status at a Glance
 
 ```
-  2 Production    ██░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  11%
-  8 Experimental  ████████████████░░░░░░░░░░░░░░░░░░░░░░░  44%
-  5 Deprecated    █████████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  28%
-  3 Other*        ██████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  17%
+   2 Production    ██░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  10%
+  10 Experimental  ███████████████████░░░░░░░░░░░░░░░░░░░░  48%
+   9 Deprecated    █████████████████░░░░░░░░░░░░░░░░░░░░░░  43%
   ─────────────────────────────────────────────────────────
-  18 Total Models  4 domains (crypto, NFL, weather, economics)
+  21 Total Models  5 domains (crypto, NFL, MLB, NHL, weather)
 ```
 
-*MLB v2, NHL v1, Economics Bayesian v1 are trained but not yet in the XGBoost registry (different model types/pipelines).
+Additionally, Economics Bayesian v1 (regime-switching Stan model) is trained but uses a separate pipeline (R/Stan, not XGBoost registry).
 
 ## Production Models
 
 The two models currently serving live predictions:
 
-| | Crypto v9 | NFL v3 |
+| | Crypto v11 | NFL v3 |
 |---|---|---|
 | **Status** | Production | Production |
-| **Accuracy** | 77.47% | 61.76% |
-| **AUC** | 0.879 | 0.661 |
-| **Brier** | 0.152 | 0.229 |
-| **Features** | 51 (from 88) | 418 |
+| **Accuracy** | 87.45% | 61.76% |
+| **AUC** | 0.963 | 0.661 |
+| **Brier** | 0.106 | 0.229 |
+| **Features** | 31 (from 129) | 418 |
 | **Assets** | BTC, ETH | -- |
 | **Training set** | ~160K samples | 1,349 games |
 | **Validation** | 2025 | 272 (2025 season) |
 | **Sub-models** | 1 (binary classifier) | 3 (win_prob, spread, total) |
 | **Calibration** | Platt + Beta + Venn-ABERS | -- |
-| **Ensemble** | 5-seed XGB + LGB + CB | 5-seed XGB |
-| **PBO** | 0.800 | -- |
-| **Description** | Sample uniqueness + denoise + tuned | 3 sub-models, 418 features |
+| **Ensemble** | XGBoost x5 | 5-seed XGB |
+| **Stacking** | DirichletStacker (up to 11 experts) | -- |
+| **PBO** | 0.838 | -- |
+| **Description** | +LLM signals, iTransformer, HMM passthrough, Boruta pruning | 3 sub-models, 418 features |
 
 ## Version Evolution
 
@@ -51,7 +51,9 @@ graph LR
     v8 --> v9["v9\n51 features\n77.5% acc"]:::prod
     v9 --> v9r["v9_rmoe\n51 features\n77.5% acc\n(regime-MOE)"]:::exp
     v9 --> v10["v10\n32 features\n77.0% acc\n(Phase 1-6, 118→32)"]:::exp
-    v10 --> v11["v11\n31 features\n87.5% acc\n(+DL experts, 129→31)"]:::exp
+    v10 --> v11["v11\n31 features\n87.5% acc"]:::prod
+    v11 --> v12["v12\n32 features\n76.2% acc\n(all 6 DL artifacts)"]:::exp
+    v11 --> v13["v13\n60 features\n76.4% acc\n(7-expert stacker)"]:::exp
 
     classDef prod fill:#2d6a4f,stroke:#1b4332,color:#d8f3dc
     classDef exp fill:#92400e,stroke:#78350f,color:#fde68a
@@ -62,12 +64,13 @@ graph LR
 ```
   v1 ──▶ v2 ──▶ v3 ──▶ v4 (dead end: Fear & Greed was noisy)
                   │
-                  └──▶ v5 ──▶ v6 ──▶ v7 [EXPERIMENTAL]
-                       (pruned)       ──▶ v8 ──▶ v9 [PRODUCTION]
+                  └──▶ v5 ──▶ v6 ──▶ v7 [DEPRECATED]
+                       (pruned)       ──▶ v8 ──▶ v9 ──▶ v9_rmoe [DEPRECATED]
                                                   │    (uniqueness+denoise)
-                                                  ├──▶ v9_rmoe [EXPERIMENTAL]
-                                                  └──▶ v10 ──▶ v11 [EXPERIMENTAL]
+                                                  └──▶ v10 ──▶ v11 [PRODUCTION]
                                                        (118→32)   (129→31, 87.5% acc, 0.963 AUC)
+                                                                   ├──▶ v12 [EXPERIMENTAL]
+                                                                   └──▶ v13 [EXPERIMENTAL]
 ```
 
 | Version | Features | Accuracy | AUC | Brier | What Changed |
@@ -84,6 +87,8 @@ graph LR
 | v9_rmoe | 51 | 77.45% | 0.878 | 0.153 | + regime-MOE + regime conformal, PBO=0.829 |
 | v10 | 32 | 76.97% | 0.883 | 0.154 | Phase 1-6 features (118 original), aggressive Boruta pruning, PBO=0.867 |
 | **v11** | **31** | **87.45%** | **0.963** | **0.106** | +LLM signals, iTransformer, HMM passthrough, momentum fix (129→31 Boruta), PBO=0.838 |
+| v12 | 32 | 76.21% | 0.879 | -- | All 6 DL expert artifacts, PBO=0.810 |
+| v13 | 60 | 76.39% | 0.883 | -- | 7-expert stacker, less aggressive pruning |
 
 ### NFL Model Lineage
 
@@ -101,6 +106,26 @@ graph LR
 | **v3** | **418** | **61.76%** | **0.661** | **0.229** | **10.49** | **10.89** | Production |
 | v4 | 119 | 59.93% | 0.642 | 0.232 | 10.67 | 10.76 | Experimental |
 
+### MLB Model Lineage
+
+| Version | Features | Win Acc | Win AUC | Brier | Status |
+|---------|:--------:|:-------:|:-------:|:-----:|--------|
+| v1 | 63 | 52.93% | 0.534 | 0.251 | Experimental |
+| **v2** | **80** | **56.12%** | **0.564** | **0.246** | **Experimental** |
+
+### NHL Model Lineage
+
+| Version | Features | Win Acc | Win AUC | Brier | Status |
+|---------|:--------:|:-------:|:-------:|:-----:|--------|
+| **v1** | **54** | **58.82%** | **0.646** | **0.237** | **Experimental** |
+
+### Weather Model Lineage
+
+| Version | Description | Status |
+|---------|-------------|--------|
+| v1 | Bias-corrected GFS (42 features, 4-season bias, normal CDF) | Experimental |
+| v2 | +GFS ensemble uncertainty, +6 strategies | Experimental |
+
 ## Metrics Progression
 
 ### Crypto Accuracy & AUC Over Versions
@@ -108,10 +133,10 @@ graph LR
 ```mermaid
 xychart-beta
     title "Crypto Model Metrics by Version"
-    x-axis ["v1", "v2", "v3", "v4", "v5", "v6", "v7", "v8", "v9", "v10", "v11"]
+    x-axis ["v1", "v2", "v3", "v4", "v5", "v6", "v7", "v8", "v9", "v10", "v11", "v12", "v13"]
     y-axis "Score" 0.7 --> 1.0
-    line "AUC" [0.872, 0.883, 0.885, 0.883, 0.892, 0.893, 0.890, 0.872, 0.879, 0.883, 0.963]
-    line "Accuracy" [0.784, 0.796, 0.799, 0.794, 0.808, 0.808, 0.767, 0.748, 0.775, 0.770, 0.875]
+    line "AUC" [0.872, 0.883, 0.885, 0.883, 0.892, 0.893, 0.890, 0.872, 0.879, 0.883, 0.963, 0.879, 0.883]
+    line "Accuracy" [0.784, 0.796, 0.799, 0.794, 0.808, 0.808, 0.767, 0.748, 0.775, 0.770, 0.875, 0.762, 0.764]
 ```
 
 ### Crypto Brier Score (Lower is Better)
@@ -119,9 +144,9 @@ xychart-beta
 ```mermaid
 xychart-beta
     title "Crypto Brier Score by Version"
-    x-axis ["v1", "v2", "v3", "v4", "v5", "v6", "v7", "v8", "v9", "v10", "v11"]
+    x-axis ["v1", "v2", "v3", "v4", "v5", "v6", "v7", "v8", "v9", "v10", "v11", "v12", "v13"]
     y-axis "Brier" 0.10 --> 0.17
-    line "Brier" [0.152, 0.144, 0.143, 0.145, 0.134, 0.133, 0.159, 0.163, 0.152, 0.154, 0.106]
+    line "Brier" [0.152, 0.144, 0.143, 0.145, 0.134, 0.133, 0.159, 0.163, 0.152, 0.154, 0.106, 0.155, 0.155]
 ```
 
 ### Feature Count vs Accuracy
@@ -136,7 +161,7 @@ xychart-beta
 
 ## Feature Importance (Production Models)
 
-### Crypto v6 — Top 15 Features
+### Crypto v11 — Top 15 Features (by Boruta selection)
 
 ```
   Feature                  Importance
@@ -158,7 +183,7 @@ xychart-beta
   vol_ratio_7d             ██                                    1.5%
 ```
 
-### Crypto v6 — Feature Groups
+### Crypto v11 — Feature Groups
 
 ```mermaid
 pie title Feature Importance by Group (Crypto v6)
@@ -224,11 +249,11 @@ Each model version is a directory containing JSON artifacts:
 
 ```
   models/
-  ├── registry.json              ← Master catalog (all models)
+  ├── registry.json              ← Master catalog (21 models)
   │
-  ├── crypto_v6/                 ← Production crypto model
+  ├── crypto_v11/                ← Production crypto model
   │   ├── model.json             ← XGBoost model (JSON dump)
-  │   ├── features.json          ← Ordered feature name list
+  │   ├── features.json          ← Ordered feature name list (31 features)
   │   ├── metrics.json           ← Accuracy, AUC, Brier, sample counts
   │   ├── platt.json             ← Platt calibration coefficients
   │   └── feature_importance.json← Per-feature gain importance
@@ -240,7 +265,11 @@ Each model version is a directory containing JSON artifacts:
   │   ├── feature_names.json     ← 418 feature names
   │   └── metadata.json          ← Training config + metrics
   │
-  ├── crypto_v1/ ... crypto_v5/  ← Deprecated crypto versions
+  ├── crypto_v1/ ... crypto_v10/ ← Deprecated/experimental crypto versions
+  ├── crypto_v12/, crypto_v13/   ← Experimental crypto versions
+  ├── mlb_v1/, mlb_v2/           ← Experimental MLB versions
+  ├── nhl_v1/                    ← Experimental NHL version
+  ├── weather_v1/, weather_v2/   ← Experimental weather versions
   └── nfl_v4/                    ← Experimental NFL version
 ```
 
@@ -262,15 +291,16 @@ Production models are augmented at load time with components stored alongside or
 
 ## Hyperparameters
 
-### Crypto v6
+### Crypto v11
 
 | Parameter | Value | Notes |
 |-----------|-------|-------|
 | `max_depth` | 5 | Shallow trees for generalization |
 | `gamma` | 0.5 | Pruning threshold |
 | `min_child_weight` | 10 | Conservative leaf splits |
-| `n_features` | 36 | Pruned from 56 original |
+| `n_features` | 31 | Boruta-pruned from 129 original |
 | `val_year` | 2025 | Temporal holdout |
+| `stacker` | DirichletStacker (up to 11) | ML, BS, Options, TabPFN, TFT, ChronosLite, PatchTST, Mamba, iTransformer, KAN, Bayesian |
 
 ### NFL v3
 
@@ -304,7 +334,12 @@ sibyl train crypto --tune --mlflow --experiment my-exp
 # NFL
 sibyl train nfl --seasons 2022,2023,2024 --val-season 2025
 
-# MLB / NHL (not yet in registry — no trained models saved)
+# MLB
 sibyl train mlb --seasons 2022,2023,2024 --val-season 2025
+
+# NHL
 sibyl train nhl --seasons 2022,2023,2024 --val-season 2025
+
+# Weather
+sibyl train weather --data-dir data/weather
 ```

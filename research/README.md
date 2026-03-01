@@ -1,6 +1,6 @@
 # Research Registry Summary
 
-High-level overview of Sibyl's ML research registry: 172 tracked enhancement items across 16 categories, backed by academic papers and mapped to specific code targets.
+High-level overview of Sibyl's ML research registry: 193 tracked enhancement items across 17 categories, backed by academic papers and mapped to specific code targets.
 
 ## File Architecture
 
@@ -11,21 +11,22 @@ research/
   index.json                  # Category → filename manifest
   categories/
     backtesting.json          # 3 items
-    calibration.json          # 9 items
-    deep_learning.json        # 15 items  (NEW in P5)
+    calibration.json          # 10 items
+    deep_learning.json        # 16 items  (NEW in P5)
     drift.json                # 5 items
-    ensemble.json             # 10 items
-    execution.json            # 28 items
-    feature_engineering.json  # 17 items
+    ensemble.json             # 12 items
+    execution.json            # 35 items
+    feature_engineering.json  # 26 items
     feature_selection.json    # 5 items
     llm_signals.json          # 12 items  (NEW in P5)
-    microstructure.json       # 14 items  (NEW in P5)
-    monitoring.json           # 3 items
-    portfolio.json            # 3 items
-    regime.json               # 2 items
+    microstructure.json       # 16 items  (NEW in P5)
+    monitoring.json           # 5 items
+    portfolio.json            # 5 items
+    regime.json               # 3 items
     risk.json                 # 9 items
     sizing.json               # 7 items
-    strategy.json             # 2 items
+    strategy.json             # 3 items
+    weather.json              # 21 items
   benchmarks/                 # Evaluation results
   papers/                     # Paper notes per item
 ```
@@ -33,16 +34,16 @@ research/
 ## Status at a Glance
 
 ```
-  116 Implemented ████████████████████████████████████░░░░░  81%
-   27 Proposed    ████████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  19%
+  168 Implemented ████████████████████████████████████░░░░░  87%
+   24 Proposed    █████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  12%
     1 Superseded  ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   1%
   ─────────────────────────────────────────────────────────
-  170 Total Items   across 16 categories, 5 priority phases
+  193 Total Items   across 17 categories, 5 priority phases
 ```
 
 ## How It All Fits Together
 
-The 16 research categories map onto the production trading pipeline. Each category addresses a different layer of the system:
+The 17 research categories map onto the production trading pipeline. Each category addresses a different layer of the system:
 
 ```
                               RESEARCH CATEGORY MAP
@@ -280,7 +281,7 @@ Items with explicit `depends_on` / `blocks` relationships. Arrows point from dep
 
 ### Full Research Item Graph
 
-All 170 items grouped by category, with dependency edges and status coloring. Green = implemented, orange = proposed.
+All 193 items grouped by category, with dependency edges and status coloring. Green = implemented, orange = proposed.
 
 ```mermaid
 graph TB
@@ -1365,7 +1366,7 @@ Large language model integration for sentiment analysis, event extraction, and a
 
 ## Registry Status
 
-Of 170 total items: 123 implemented (72%), 46 proposed (27%), 1 superseded (stacking-ensemble, replaced by CatBoostMetaStacker + RegimeMOEStacker + DirichletStacker).
+Of 193 total items: 168 implemented (87%), 24 proposed (12%), 1 superseded (stacking-ensemble, replaced by CatBoostMetaStacker + RegimeMOEStacker + DirichletStacker).
 
 Per-section counts verified against `research/categories/*.json` as of Q1 session sync, 2026-02-27.
 

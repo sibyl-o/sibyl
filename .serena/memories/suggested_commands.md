@@ -125,6 +125,10 @@ uv run sibyl prices                                      # Price history tracker
 uv run sibyl run --config configs/paper_crypto_v6.toml --streaming  # WebSocket streaming mode
 uv run sibyl run --config configs/paper_crypto_v6.toml --ppo-tuner  # Enable PPO RL parameter tuning
 uv run sibyl train-ppo --log-dir logs/trading --output models/ppo_tuner.zip --timesteps 10000  # Offline PPO training
+uv run sibyl allocate --total-bankroll 500000 --domains nfl,crypto,economics,mlb,nhl,weather  # Portfolio allocation
+uv run sibyl allocate --entropy-views --output data/allocation.json  # Allocation with entropy pooling
+uv run sibyl dashboard                                               # Launch OpsDashboard (port 8271)
+uv run sibyl markets scan --domain equities                          # Scan equities universe
 uv run sibyl version
 ```
 
@@ -153,7 +157,7 @@ git diff
 ```bash
 # Build + test (must be in ocaml/ dir with opam env)
 cd ocaml && eval $(opam env) && dune build
-dune test                                    # 712 tests across 54 suites
+dune test                                    # 906 tests across 67 suites
 dune test --force                            # Force re-run (no cache)
 
 # Paper trading

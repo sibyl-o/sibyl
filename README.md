@@ -6,7 +6,7 @@
 
 **Prediction Market Trading System**
 
-Crypto · Economics · NFL · MLB · NHL · Weather
+Crypto · Economics · NFL · MLB · NHL · Weather · Equities
 
 </div>
 
@@ -35,7 +35,7 @@ Sibyl is a domain-agnostic prediction market trading system supporting multiple 
 
 ### Domain Plugin System
 
-Six domains route through a shared plugin architecture. Each domain implements `ContractParser.can_handle()` for contract routing and `PredictionModel.predict()` for probability estimation.
+Seven domains route through a shared plugin architecture. Each domain implements `ContractParser.can_handle()` for contract routing and `PredictionModel.predict()` for probability estimation.
 
 ```
                   DOMAIN PLUGIN SYSTEM
@@ -47,15 +47,15 @@ Six domains route through a shared plugin architecture. Each domain implements `
                    DomainRegistry
                  (try each parser)
                          │
-        ┌────────┬───────┼───────┬────────┬──────────┐
-        ▼        ▼       ▼       ▼        ▼          ▼
-      NFL    Crypto    Econ    MLB      NHL      Weather
-        │        │       │       │        │          │
-        ▼        ▼       ▼       ▼        ▼          ▼
-     XGBoost  XGB+BS   Rule   XGB      XGB     GFS+Bias
-     5-seed   +Diri   based   3-way    3-way   Corrected
-     ensem.   Stack   17 ft   w/s/t    w/p/t   31-member
-     418 ft   31 ft   FRED    ~80 ft   ~80 ft  42 ft
+        ┌────────┬───────┼───────┬────────┬──────────┬─────────┐
+        ▼        ▼       ▼       ▼        ▼          ▼         ▼
+      NFL    Crypto    Econ    MLB      NHL      Weather  Equities
+        │        │       │       │        │          │         │
+        ▼        ▼       ▼       ▼        ▼          ▼         ▼
+     XGBoost  XGB+BS   Rule   XGB      XGB     GFS+Bias   Claude
+     5-seed   +Diri   based   3-way    3-way   Corrected  LLM+XGB
+     ensem.   Stack   17 ft   w/s/t    w/p/t   31-member  90 ft
+     418 ft   31 ft   FRED    ~80 ft   ~80 ft  42 ft     Alpaca
 ```
 
 | Domain | Parser Patterns | Model | Data Source |
@@ -66,6 +66,7 @@ Six domains route through a shared plugin architecture. Each domain implements `
 | MLB | `KXMLB-*` | XGBoost win/spread/total (~80 features) | MLB Stats API → PostgreSQL |
 | NHL | `KXNHLGAME-*`, `KXNHL-*` | XGBoost win/puck_line/total (~80 features) | NHL Stats API → PostgreSQL |
 | Weather | `KXHIGH-*`, `KXLOW-*`, `KXSNOW-*` | Bias-corrected GFS ensemble (42 features, 31-member) | Open-Meteo + NWS + GFS Ensemble |
+| Equities | Stock tickers (S&P 500) | Claude LLM analyst + XGBoost outperformance (~90 features) | Polygon + FMP + SEC EDGAR → Parquet |
 
 ### Exchange Abstraction
 
@@ -75,13 +76,13 @@ Six domains route through a shared plugin architecture. Each domain implements `
 
                   MarketClient (ABC)
                         │
-           ┌────────────┼────────────┐
-           ▼            ▼            ▼
-        Kalshi     Polymarket      Paper
-        Client       Client       Client
-           ·            ·            ·
-        RSA-PSS    HMAC-SHA256   in-memory
-        signing     base64url     no auth
+           ┌────────────┼────────────┬──────────┐
+           ▼            ▼            ▼          ▼
+        Kalshi     Polymarket     Alpaca      Paper
+        Client       Client       Client     Client
+           ·            ·            ·          ·
+        RSA-PSS    HMAC-SHA256   API key    in-memory
+        signing     base64url     auth       no auth
 
      ─────────────────────────────────────────
      DualExchangeExecutor
@@ -462,7 +463,8 @@ The OCaml engine runs alongside Python via file-based IPC (`/tmp/sibyl-dx/`). Py
            ▼                            ▼
         Pricing                     Trading
         BS · SVI · SABR          Delta Hedge
-        Heston · Greeks          Vol Arb (3 models)
+        Heston · RHeston        Vol Arb (4 models)
+        Greeks · Rough          Deep Hedger (NN)
                                  Market Maker (A-S)
                                         │
                                         ▼
@@ -480,12 +482,12 @@ The OCaml engine runs alongside Python via file-based IPC (`/tmp/sibyl-dx/`). Py
 
 | Metric | Value |
 |--------|-------|
-| Source files | 67 lib + 64 test |
-| LOC | ~11K lib + ~13K test |
-| Tests | 846 across 64 suites |
-| Pricing models | BS, SVI, SABR, Heston |
+| Source files | 70 lib + 69 test |
+| LOC | ~12K lib + ~14K test |
+| Tests | 906 across 67 suites |
+| Pricing models | BS, SVI, SABR, Heston, Rough Heston |
 | Risk gates | 8 (vs Python's 6) |
-| Strategies | delta hedge, vol arb, market maker |
+| Strategies | delta hedge, deep hedger (NN), vol arb, market maker |
 | Exchange | Deribit (REST+WS+HMAC), paper, backtest |
 | IPC | File-based `/tmp/sibyl-dx/` |
 
@@ -517,7 +519,8 @@ configs/
   paper_crypto_v11.toml    # Production crypto (31 features)
   paper_nfl.toml           # NFL directional
   paper_mlb.toml           # MLB win/spread/total
-  paper_multi.toml         # Multi-domain portfolio
+  paper_all_domains.toml   # All 6 prediction market domains
+  paper_equities.toml      # Equities via Alpaca
   paper_weather_v1.toml    # Weather bias-corrected
   live_crypto.toml         # Live trading
 ```
@@ -541,15 +544,16 @@ See `deploy/README.md` for unit descriptions and bootstrap scripts.
 
 | Metric | Value |
 |--------|-------|
-| Python source | 339 files, ~98K LOC |
+| Python source | 384 files, ~112K LOC |
 | R scripts | 26 files |
-| OCaml source | 67 files, ~11K LOC |
-| Unit tests | 7570 Python + 846 OCaml |
+| OCaml source | 70 files, ~12K LOC |
+| Unit tests | 8298 Python + 906 OCaml |
 | Integration tests | 83 |
-| Domains | 6 (NFL, Crypto, Economics, MLB, NHL, Weather) |
-| Research items | 172 (144 implemented, 27 proposed) |
+| Domains | 7 (NFL, Crypto, Economics, MLB, NHL, Weather, Equities) |
+| Research items | 193 (168 implemented, 24 proposed) |
 | Trained models | NFL v3, Crypto v11 (production) |
-| Systemd units | 14 |
+| Exchanges | Kalshi, Polymarket, Alpaca |
+| Systemd units | 14 + local dev dashboard |
 
 See [CLAUDE.md](CLAUDE.md) for the complete module map, key classes, and implementation details.
 

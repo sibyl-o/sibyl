@@ -14,11 +14,19 @@ Paper trading configuration profiles for local development and testing. Each TOM
   ├── paper_crypto_v10.toml    Crypto v10 (118→32 Boruta, PBO 0.867), isolated state
   ├── paper_crypto_v11.toml    Crypto v11 (+ChronosLite+NeuralRegime+HMM), isolated state
   ├── paper_crypto_v12.toml    Crypto v12 (all 9 experts, 6 DL artifacts), isolated state
+  ├── paper_crypto_v13.toml    Crypto v13 (60-feature, 7-expert stacker), isolated state
+  ├── paper_crypto_dx.toml     Crypto + OCaml DX bridge, isolated state
   ├── live_crypto.toml         Crypto LIVE ($100 real money, conservative risk)
   ├── paper_economics.toml     Economics-only, $10K bankroll, 60s poll
   ├── paper_multi.toml         NFL + Crypto, $1K bankroll, 30s poll
   ├── paper_nfl.toml           NFL game-level, $1K bankroll, 5s poll
-  └── paper_nfl_futures.toml   NFL futures (Elo+MC), $1K bankroll, 30s poll
+  ├── paper_nfl_futures.toml   NFL futures (Elo+MC), $1K bankroll, 30s poll
+  ├── paper_mlb.toml           MLB game-level, $1K bankroll
+  ├── paper_nhl.toml           NHL game-level, $1K bankroll
+  ├── paper_weather_v1.toml    Weather v1 (bias-corrected GFS), $1K bankroll
+  ├── paper_weather_v2.toml    Weather v2 (ensemble + strategies), $1K bankroll
+  ├── paper_equities.toml      Equities (Claude analyst + XGBoost), $15K bankroll
+  └── paper_all_domains.toml   All 7 domains, $20K bankroll, multi-domain
 ```
 
 ## Profile Comparison
@@ -33,11 +41,19 @@ Paper trading configuration profiles for local development and testing. Each TOM
 | `paper_crypto_v10` | crypto (v10) | $10,000 | 10% | 0.15 | 30s | auto-generated |
 | `paper_crypto_v11` | crypto (v11) | $10,000 | 10% | 0.15 | 30s | auto-generated |
 | `paper_crypto_v12` | crypto (v12) | $10,000 | 10% | 0.15 | 30s | auto-generated |
+| `paper_crypto_v13` | crypto (v13) | $10,000 | 10% | 0.15 | 30s | auto-generated |
+| `paper_crypto_dx` | crypto (DX) | $10,000 | 10% | 0.15 | 30s | auto-generated |
 | `live_crypto` | crypto (v9) | **$100** | **1%** | **0.10** | 60s | real only |
 | `paper_economics` | economics | $10,000 | 5% | 0.10 | 60s | manual list |
 | `paper_multi` | nfl, crypto | $1,000 | 5% | 0.12 | 30s | manual list |
 | `paper_nfl` | nfl | $1,000 | 5% | 0.25 | 5s | manual list |
 | `paper_nfl_futures` | nfl (futures) | $1,000 | 5% | 0.15 | 30s | manual list |
+| `paper_mlb` | mlb | $1,000 | 5% | 0.15 | 30s | manual list |
+| `paper_nhl` | nhl | $1,000 | 5% | 0.15 | 30s | manual list |
+| `paper_weather_v1` | weather (v1) | $1,000 | 5% | 0.15 | 30s | auto-generated |
+| `paper_weather_v2` | weather (v2) | $1,000 | 5% | 0.15 | 30s | auto-generated |
+| `paper_equities` | equities | $15,000 | 5% | 0.10 | 300s | universe scan |
+| `paper_all_domains` | all 7 | $20,000 | 10% | 0.15 | 30s | mixed |
 
 ## Usage
 
@@ -126,7 +142,7 @@ The VPIN (Volume-Synchronized Probability of Informed Trading) gate is **disable
 | Config | VPIN Gate |
 |--------|-----------|
 | `paper_crypto_v6/v7` | `true` (legacy, pre-fix) |
-| `paper_crypto_v8–v12` | `false` |
+| `paper_crypto_v8–v13` | `false` |
 | `live_crypto` | `true` |
 
 ## Production Configs

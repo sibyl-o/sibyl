@@ -2,20 +2,22 @@
 
 > Extracted from CLAUDE.md. Full implementation history by session.
 
-## Summary Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D9 + E1-E5 + F1-F4 + G1-G10 + H1-H8 + I1-I4 + J1-J2 + K1 + L1-L3 + M1 + N1-N2 + Phase 8 DL + Pre-v11 Bugfixes + O1-O2 + P1 + v11 Retrain + Q1 + DX11 + R1 + DX12 + S2 + Integration Testing + DX14 + DX13/15 + Live Hardening + Logging P2 + R Audit + Q2 + T1 + U1 + Post-U1 + V1 + W1 + X1 + DX16 + Weather Alpha + Econ Phase 1)
+## Summary Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D9 + E1-E5 + F1-F4 + G1-G10 + H1-H8 + I1-I4 + J1-J2 + K1 + L1-L3 + M1 + N1-N2 + Phase 8 DL + Pre-v11 Bugfixes + O1-O2 + P1 + v11 Retrain + Q1 + DX11 + R1 + DX12 + S2 + Integration Testing + DX14 + DX13/15 + Live Hardening + Logging P2 + R Audit + Q2 + T1 + U1 + Post-U1 + V1 + W1 + X1 + DX16 + Weather Alpha + DX17-DX20 + Econ Phase 1 + Y1 + Z1)
 
-- 382 source files (339 Python + 19 R + 3 SQL + 1 Stan) + 26 deploy files, ~83K LOC src, ~111K LOC tests
-- 7558 unit tests + 83 integration tests (all passing, 83 deselected)
+- 414 source files (384 Python + 26 R + 3 SQL + 1 Stan) + 31 deploy files, ~112K LOC src, ~127K LOC tests
+- 8298 unit tests + 83 integration tests (all passing, 83 deselected)
 - Integration tests excluded by default (`addopts`), opt-in via `uv run pytest -m integration`
 - ruff src/ tests/: 0 errors
-- 6 domains: NFL (19 DB tables + 1 view, XGBoost + 5-seed ensemble), Crypto (BS baseline + XGBoost + diverse ensemble (XGB+LGB+CB) + beta calibration + DirichletStacker + MetaLabeler + options-implied 3rd expert, parquet store, EWMA correlation tracker), Economics (rule-based, FRED), MLB (6 DB tables, XGBoost win/spread/total + beta calibration, ~80 features), NHL (5 DB tables, XGBoost win/puck_line/total + beta calibration, ~80+ features, 7 sub-extractors), Weather (bias-corrected GFS, normal CDF, Open-Meteo + NWS APIs)
-- Trained models: NFL v3 (418 features, 61.8% win acc, 0.661 AUC), Crypto v11 (31 features from 129, 87.45% acc, 0.963 AUC, PBO 0.838) — production; Crypto v6-v10 experimental/deprecated, Crypto v12 (32/129, 0.879 AUC) — experimental, Crypto v13 (60/129, 0.883 AUC, 7-expert stacker) — experimental, Weather v1 (bias-corrected GFS)
-- Production infra: 14 systemd units, deploy hook, 3 bootstrap scripts (full + crypto-only + Debian), PG tuning
+- 7 domains: NFL (19 DB tables + 1 view, XGBoost + 5-seed ensemble), Crypto (BS baseline + XGBoost + diverse ensemble (XGB+LGB+CB) + beta calibration + DirichletStacker + MetaLabeler + options-implied 3rd expert, parquet store, EWMA correlation tracker), Economics (rule-based + Bayesian HMM, FRED), MLB (6 DB tables, XGBoost win/spread/total + beta calibration, ~80 features), NHL (5 DB tables, XGBoost win/puck_line/total + beta calibration, ~80+ features, 7 sub-extractors), Weather (bias-corrected GFS, normal CDF, Open-Meteo + NWS + GFS Ensemble), Equities (Claude LLM analyst, XGBoost outperformance, Polygon/FMP/SEC EDGAR data, Alpaca brokerage)
+- Trained models: NFL v3 (418 features, 61.8% win acc, 0.661 AUC), Crypto v11 (31 features from 129, 87.45% acc, 0.963 AUC, PBO 0.838) — production; Crypto v6-v10 experimental/deprecated, Crypto v12 (32/129, 0.879 AUC) — experimental, Crypto v13 (60/129, 0.883 AUC, 7-expert stacker) — experimental, Weather v1 (bias-corrected GFS), Economics Bayesian v1 (2-regime HMM, Rhat 1.003)
+- Production infra: 14 systemd units, deploy hook, 3 bootstrap scripts (full + crypto-only + Debian), PG tuning, local dev dashboard service
+- Exchanges: Kalshi (live, $100), Polymarket (waitlist), Alpaca (paper mode)
 - Strategy layer: domain-agnostic via DomainRegistry routing + domain context injection
-- Observability: signal metadata (JSONL), settlement-outcome pairing, calibration analysis (ECE), per-asset/daily P&L
-- Online learning wired: SettlementBus → PerModelTracker + refit triggers + CalibrationDriftDetector → DriftGate in RiskManager; PCA drift in FeatureHealthChecker; Venn-ABERS prediction intervals in all 4 XGBoost domain models; DirichletStacker for crypto ML+BS combination
+- Observability: signal metadata (JSONL), settlement-outcome pairing, calibration analysis (ECE), per-asset/daily P&L, OpsDashboard (FastAPI, 10 endpoints)
+- Online learning wired: SettlementBus → PerModelTracker + refit triggers + CalibrationDriftDetector → DriftGate in RiskManager; PCA drift in FeatureHealthChecker; Venn-ABERS prediction intervals in all 4 XGBoost domain models; DirichletStacker for crypto ML+BS combination; ClaudeTradeReviewer post-settlement analysis
+- Portfolio: PortfolioOrchestrator (HRP + EntropyPooling + CorrelationRegime → allocation.json), BlackLitterman allocator, `sibyl allocate` CLI
 - Integrations: MLflow experiment tracking, DuckDB query engine, Prefect workflow orchestration (all optional)
-- Research registry: 172 ML enhancement items tracked (140 implemented, 31 proposed, 1 superseded) across 16 categories, `sibyl research` CLI
+- Research registry: 193 ML enhancement items tracked (168 implemented, 24 proposed, 1 superseded) across 17 categories, `sibyl research` CLI
 
 ## Per-Session Changelog
 
@@ -395,3 +397,22 @@ Train the 2-regime switching Stan HMM on real FRED data:
 - **Python validation**: `EconomicsBayesianExpert.load()` works, `EconomicsPredictionModel` 50/50 blending confirmed.
 - **Config**: Updated `configs/paper_economics.toml` model_dir to `models/economics_bayesian_v1`.
 - All 88 economics unit tests pass. Committed: a5633e6.
+
+### Y1: Equities Domain + Alpaca Exchange + Claude-in-the-Loop
+Full equities domain implementation (Phase 1B + Phase 2):
+- **Equities domain** (`domains/equities/`, 17 files): `EquitiesDomainPlugin`, `EquitiesContractParser`, `EquitiesMarketScanner`, 8 data fetchers (price/fundamental/filing/insider/earnings/news/store/universe via Polygon/FMP/SEC EDGAR/yfinance), `ClaudeEquityAnalyst` (15-signal structured LLM analysis with parquet cache), `EquitiesFeatureExtractor` (80-120 features: technical + fundamental + LLM-derived + insider + macro), `EquitiesPredictionModel` (XGBoost outperformance), `EquitiesModelTrainer` (walk-forward validation), `EquitiesBacktester`.
+- **Alpaca exchange** (`exchanges/alpaca/`, 4 files): `AlpacaClient(MarketClient)` (fractional shares, paper/live mode), `AlpacaAuth` (API key auth), response schemas.
+- **Phase 2 Claude-in-the-loop** (3 files): `ClaudeTradeReviewer` (SettlementBus subscriber, post-settlement LLM trade analysis), `ClaudeTradingOverseer` (pre-trade LLM sanity check, approve/reject/adjust), `ClaudeBriefingGenerator` (daily portfolio summary).
+- **Core extensions** (`markets/base.py`): `Side.BUY`/`Side.SELL` enum values, `ContractType.EQUITY`/`ContractType.ETF`, conditional price validation (skip 1-99 constraint for equities), `Contract.asset_class` field.
+- **CLI/config**: `sibyl scan --domain equities`, `configs/paper_equities.toml`, `configs/paper_all_domains.toml`.
+- 45 new files, +11,617 LOC. +370 tests. Stats: 414 source files, 8267 unit tests.
+
+### Z1: Phase 3 — Portfolio Integration + Dashboard Service
+Unified allocation pipeline, dashboard extension, persistent service:
+- **PortfolioOrchestrator** (`trading/portfolio_orchestrator.py`): Unified HRP + optional EntropyPooling + CorrelationRegimeDetector pipeline. Writes `allocation.json` (per-domain weights + bankroll_cents). `extract_returns()` from JSONL trade logs.
+- **AllocationConfig** (`config/schema.py`): New dataclass (enabled, total_bankroll_cents, rebalance_interval_days, use_entropy_pooling, correlation_regime_scaling, high_corr_exposure_factor, allocation_path, min_history_days). Wired into SibylConfig.
+- **`sibyl allocate` CLI**: --total-bankroll, --log-path, --output, --domains, --entropy-views. Equal-weight fallback for insufficient history.
+- **LiveTrader allocation cap**: `_read_allocation_cap()` loads allocation.json for per-domain bankroll caps.
+- **OpsDashboard extensions**: +2 API endpoints (`/api/equities`, `/api/allocation`, 10 total). +2 HTML sections (equity portfolio holdings table, allocation weight bars + correlation regime badge).
+- **Dashboard systemd service**: `~/.config/systemd/user/sibyl-dashboard.service` — persistent FastAPI on port 8271, auto-start at login, Restart=on-failure.
+- +26 tests (16 orchestrator + 10 dashboard). Stats: 414 source files, 8298 unit tests + 83 integration.

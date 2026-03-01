@@ -24,5 +24,5 @@
 ## Branch State
 - On `main`, weather alpha committed at a916584
 - Python: 382 source files (339 Py + 19 R + 3 SQL + 1 Stan), 7558 unit + 83 integration tests
-- Research registry: 172 items (140 implemented, 31 proposed, 1 superseded)
+- Research registry: 193 items (168 implemented, 24 proposed, 1 superseded)
 - OCaml: 65 lib + 59 test files, 765 tests across 59 suites

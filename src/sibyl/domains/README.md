@@ -27,6 +27,7 @@ Contract ID ──▶ DomainRegistry ──▶ parser.can_handle()? ──▶ Do
 | MLB | `MLBDomainPlugin` | `KXMLB` | XGBoost (3 sub-models) |
 | NHL | `NHLDomainPlugin` | `KXNHLGAME`, `KXNHL-` | XGBoost (3 sub-models) |
 | Weather | `WeatherDomainPlugin` | `KXHIGH`, `KXLOW`, `KXSNOW` | Bias-corrected GFS (normal CDF) |
+| Equities | `EquitiesDomainPlugin` | Stock tickers (S&P 500) | Claude LLM analyst + XGBoost outperformance |
 
 ## ABCs (base.py)
 

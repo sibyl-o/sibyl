@@ -4,24 +4,24 @@ BTC/ETH binary price contracts on Kalshi and Polymarket. The most complex domain
 
 ## Model Performance
 
-| Metric | v6 (production) | v10 (experimental) | v11 (experimental) |
-|--------|:---------------:|:------------------:|:------------------:|
-| Accuracy | **80.78%** | 76.97% | 76.97% |
-| AUC | **0.893** | 0.883 | 0.883 |
-| Total features | 122 | 129 | 129 |
-| Surviving features | 36 | 32 | 32 |
-| PBO | -- | 0.867 | 0.867 |
+| Metric | v11 (production) | v12 (experimental) | v13 (experimental) |
+|--------|:----------------:|:------------------:|:------------------:|
+| Accuracy | **87.45%** | 76.21% | 76.39% |
+| AUC | **0.963** | 0.879 | 0.883 |
+| Total features | 129 | 129 | 129 |
+| Surviving features | 31 | 32 | 60 |
+| PBO | 0.838 | 0.810 | -- |
 | Calibration | Platt + Beta + Venn-ABERS | Platt + Beta + Venn-ABERS | Platt + Beta + Venn-ABERS |
-| Ensemble | XGBoost x3 + LGB + CB | XGBoost x5 | XGBoost x5 |
-| Stacking | DirichletStacker (4 experts) | DirichletStacker + CatBoostMetaStacker | DirichletStacker + CatBoostMetaStacker |
-| DL experts | -- | -- | ChronosLite + NeuralRegime |
-| HMM regime | internal only | internal only | saved + passed to extractor |
-| Status | Production | Experimental | Experimental (latest) |
+| Ensemble | XGBoost x5 | XGBoost x5 | XGBoost x5 |
+| Stacking | DirichletStacker (up to 11 experts) | DirichletStacker (up to 11 experts) | DirichletStacker (7 experts) |
+| DL experts | ChronosLite + NeuralRegime | All 6 (TFT, ChronosLite, PatchTST, Mamba, iTransformer, KAN) | 7 experts |
+| HMM regime | saved + passed to extractor | saved + passed to extractor | saved + passed to extractor |
+| Status | **Production** | Experimental | Experimental |
 
 ### Prediction Pipeline
 
 ```
-Contract ──▶ CryptoFeatureExtractor (159 features)
+Contract ──▶ CryptoFeatureExtractor (164 features)
                     │
          ┌──────────┼──────────────────┬──────────────┐
          ▼          ▼                  ▼              ▼
@@ -45,7 +45,7 @@ Contract ──▶ CryptoFeatureExtractor (159 features)
              (P(trade profitable))
 ```
 
-## Feature Extractor (159 features, 22+ groups, frequency-aware)
+## Feature Extractor (164 features, 22+ groups, frequency-aware)
 
 The extractor accepts an `interval` parameter (`"1h"`, `"4h"`, `"1d"`) and scales all lookback windows via `_bars()` so feature semantics remain consistent across bar frequencies (e.g., `ret_7d` always represents 7 calendar days of return regardless of interval).
 
@@ -82,7 +82,9 @@ The extractor accepts an `interval` parameter (`"1h"`, `"4h"`, `"1d"`) and scale
 | Realized Measures | 5 | Realized vol, realized kernel, bipower variation, jump component, jump count |
 | FOMC Minutes | 2 | fomc_hawkish_score, fomc_surprise_delta |
 | News Sentiment | 2 | news_sentiment_score, news_sentiment_volume |
-| LLM Signals | 7 | llm_news_sentiment, llm_news_confidence, llm_event_count, llm_regime_risk_on/off, llm_regime_regulatory_fear, llm_regime_neutral |
+| LLM Signals | 12 | llm_news_sentiment, llm_news_confidence, llm_event_count, llm_regime_risk_on/off, llm_regime_regulatory_fear, llm_regime_neutral, llm_event_severity, llm_event_type_encoded, llm_event_recency_hours, llm_social_sentiment, llm_social_momentum |
+| eSSVI Surface | 3 | essvi_atm_total_var, essvi_power_law_eta, essvi_curvature_rho |
+| Logit Diffusion | 4 | logit_diffusion_fair_price, logit_diffusion_vol, logit_diffusion_jump_intensity, logit_diffusion_mispricing |
 
 ## Data Pipeline (14+ fetchers/processors)
 
@@ -148,9 +150,10 @@ Opaque token IDs resolved via `UnifiedContractRegistry` lookup (populated by sca
 
 | Method | Formula | Weight |
 |--------|---------|--------|
-| Vertical Spread (Moontower) | `P = spread_price / strike_distance` | 0.4 |
-| Z-Score | `Z = ln(strike/spot) / (IV * sqrt(T))`, `P = Phi(Z)` | 0.35 |
-| Touch Probability | `P(touch) = 2 * abs(delta)` | 0.25 |
+| Vertical Spread (Moontower) | `P = spread_price / strike_distance` | 0.30 |
+| Z-Score | `Z = ln(strike/spot) / (IV * sqrt(T))`, `P = Phi(Z)` | 0.30 |
+| Touch Probability | `P(touch) = 2 * abs(delta)` | 0.20 |
+| BAW American | Barone-Adesi & Whaley (1987) early exercise approximation | 0.20 |
 
 Integrated as 3rd expert in DirichletStacker alongside ML and BS.
 
@@ -172,7 +175,7 @@ Integrated as 3rd expert in DirichletStacker alongside ML and BS.
 | `polymarket_parser.py` | `PolymarketCryptoParser` -- registry-backed token lookup |
 | `options_implied.py` | `OptionsImpliedCalculator` -- 4-method probability extraction (vertical spread, z-score, touch, BAW American) |
 | `settlement_rules.py` | `SettlementRuleEngine` -- timezone-aware settlement zone detection, edge boost |
-| `features/extractor.py` | `CryptoFeatureExtractor` -- 159 features across 22+ groups |
+| `features/extractor.py` | `CryptoFeatureExtractor` -- 164 features across 22+ groups |
 | `features/denoising.py` | `SavitzkyGolayDenoiser` -- S-G smoothing on training features |
 | `features/frac_diff.py` | `FractionalDifferentiator` -- De Prado AFML Ch.5, training-time only |
 | `data/fetcher.py` | Binance OHLCV fetcher |
