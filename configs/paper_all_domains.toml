@@ -53,6 +53,14 @@ model_dir = "models/nhl_v1"
 enabled = true
 model_dir = "models/weather_v1"
 
+[allocation]
+enabled = true
+total_bankroll_cents = 500_000
+rebalance_interval_days = 30
+use_entropy_pooling = false
+correlation_regime_scaling = true
+high_corr_exposure_factor = 0.7
+
 [trader]
 mode = "paper"
 poll_interval_seconds = 30.0

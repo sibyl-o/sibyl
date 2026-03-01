@@ -37,6 +37,9 @@ mode = "paper"
 domain = "equities"
 poll_interval_seconds = 3600.0  # Check hourly (equities are daily horizon)
 
+[allocation]
+enabled = false  # Single-domain, no cross-domain allocation needed
+
 [claude_overseer]
 enabled = false  # Enable after initial paper validation
 mode = "advisory"
