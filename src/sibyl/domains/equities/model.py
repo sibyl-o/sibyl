@@ -297,6 +297,12 @@ class EquitiesPredictionModel(PredictionModel):
             llm_analysis=context.get("llm_analysis"),
             insider_signals=context.get("insider_signals"),
             macro=context.get("macro"),
+            news_signals=context.get("news_signals"),
+            institutional_signals=context.get("institutional_signals"),
+            short_interest_signals=context.get("short_interest_signals"),
+            estimates_data=context.get("estimates_data"),
+            options_flow=context.get("options_flow"),
+            congressional_signals=context.get("congressional_signals"),
         )
         result: dict[str, float | None] = {k: v for k, v in raw.items()}
         return result

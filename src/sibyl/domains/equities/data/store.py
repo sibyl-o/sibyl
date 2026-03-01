@@ -1,8 +1,10 @@
 """Parquet-based storage for equity data.
 
-Stores price, fundamental, analysis, insider transaction, and earnings
-data as parquet files in a configurable directory. Follows the
-CryptoDataStore pattern: merge-save with dedup by timestamp.
+Stores price, fundamental, analysis, insider transaction, earnings,
+news, institutional holdings, short interest, estimates, filing metadata,
+transcripts, options flow, and congressional trading data as parquet
+files in a configurable directory.  Follows the CryptoDataStore pattern:
+merge-save with dedup by timestamp.
 
 Usage:
     store = EquityDataStore("data/equities")
@@ -34,6 +36,31 @@ _INSIDER_COLS = [
 _EARNINGS_COLS = [
     "date", "eps_estimated", "eps_actual", "surprise_pct",
     "revenue_estimated", "revenue_actual",
+]
+_NEWS_COLS = ["date", "title", "source", "description", "sentiment", "keywords"]
+_INSTITUTIONAL_COLS = [
+    "date", "institution_count", "shares_held_total",
+    "shares_change_pct", "top10_concentration",
+]
+_SHORT_INTEREST_COLS = [
+    "date", "short_interest", "short_pct_float",
+    "days_to_cover", "short_change_pct",
+]
+_ESTIMATES_COLS = [
+    "date", "estimated_eps_avg", "estimated_revenue_avg",
+    "number_of_analysts", "eps_revision_pct",
+]
+_FILING_META_COLS = [
+    "date", "form_type", "accession_number", "primary_document_url",
+]
+_TRANSCRIPT_COLS = ["date", "quarter", "year", "text"]
+_OPTIONS_FLOW_COLS = [
+    "date", "put_call_ratio", "iv_percentile",
+    "unusual_volume_flag", "options_volume_ratio",
+]
+_CONGRESSIONAL_COLS = [
+    "date", "representative", "chamber",
+    "transaction_type", "amount_range",
 ]
 
 
@@ -199,6 +226,164 @@ class EquityDataStore:
             self._earnings_path(ticker), _EARNINGS_COLS, start, end,
         )
 
+    # ── News ──────────────────────────────────────────────
+
+    def _news_path(self, ticker: str) -> Path:
+        return self._dir / "news" / f"{ticker.upper()}.parquet"
+
+    def save_news(self, ticker: str, df: pd.DataFrame) -> int:
+        """Save news articles, returns total rows."""
+        return self._save_df(self._news_path(ticker), df)
+
+    def load_news(
+        self,
+        ticker: str,
+        start: datetime | None = None,
+        end: datetime | None = None,
+    ) -> pd.DataFrame:
+        """Load news. Columns: date, title, source, description, sentiment, keywords."""
+        return self._load_df(self._news_path(ticker), _NEWS_COLS, start, end)
+
+    # ── Institutional Holdings ────────────────────────────
+
+    def _institutional_path(self, ticker: str) -> Path:
+        return self._dir / "institutional" / f"{ticker.upper()}.parquet"
+
+    def save_institutional(self, ticker: str, df: pd.DataFrame) -> int:
+        """Save institutional holdings, returns total rows."""
+        return self._save_df(self._institutional_path(ticker), df)
+
+    def load_institutional(
+        self,
+        ticker: str,
+        start: datetime | None = None,
+        end: datetime | None = None,
+    ) -> pd.DataFrame:
+        """Load institutional. Columns: date, institution_count, shares_held_total, ..."""
+        return self._load_df(
+            self._institutional_path(ticker), _INSTITUTIONAL_COLS, start, end,
+        )
+
+    # ── Short Interest ────────────────────────────────────
+
+    def _short_interest_path(self, ticker: str) -> Path:
+        return self._dir / "short_interest" / f"{ticker.upper()}.parquet"
+
+    def save_short_interest(self, ticker: str, df: pd.DataFrame) -> int:
+        """Save short interest data, returns total rows."""
+        return self._save_df(self._short_interest_path(ticker), df)
+
+    def load_short_interest(
+        self,
+        ticker: str,
+        start: datetime | None = None,
+        end: datetime | None = None,
+    ) -> pd.DataFrame:
+        """Load short interest. Columns: date, short_interest, short_pct_float, ..."""
+        return self._load_df(
+            self._short_interest_path(ticker), _SHORT_INTEREST_COLS, start, end,
+        )
+
+    # ── Estimates ─────────────────────────────────────────
+
+    def _estimates_path(self, ticker: str) -> Path:
+        return self._dir / "estimates" / f"{ticker.upper()}.parquet"
+
+    def save_estimates(self, ticker: str, df: pd.DataFrame) -> int:
+        """Save analyst estimates, returns total rows."""
+        return self._save_df(self._estimates_path(ticker), df)
+
+    def load_estimates(
+        self,
+        ticker: str,
+        start: datetime | None = None,
+        end: datetime | None = None,
+    ) -> pd.DataFrame:
+        """Load estimates. Columns: date, estimated_eps_avg, ..."""
+        return self._load_df(
+            self._estimates_path(ticker), _ESTIMATES_COLS, start, end,
+        )
+
+    # ── Filing Metadata ───────────────────────────────────
+
+    def _filing_meta_path(self, ticker: str) -> Path:
+        return self._dir / "filings" / f"{ticker.upper()}.parquet"
+
+    def save_filing_meta(self, ticker: str, df: pd.DataFrame) -> int:
+        """Save filing metadata (10-K/10-Q/8-K), returns total rows."""
+        return self._save_df(self._filing_meta_path(ticker), df)
+
+    def load_filing_meta(
+        self,
+        ticker: str,
+        start: datetime | None = None,
+        end: datetime | None = None,
+    ) -> pd.DataFrame:
+        """Load filing metadata. Columns: date, form_type, accession_number, ..."""
+        return self._load_df(
+            self._filing_meta_path(ticker), _FILING_META_COLS, start, end,
+        )
+
+    # ── Transcripts ───────────────────────────────────────
+
+    def _transcript_path(self, ticker: str) -> Path:
+        return self._dir / "transcripts" / f"{ticker.upper()}.parquet"
+
+    def save_transcripts(self, ticker: str, df: pd.DataFrame) -> int:
+        """Save earnings call transcripts, returns total rows."""
+        return self._save_df(self._transcript_path(ticker), df)
+
+    def load_transcripts(
+        self,
+        ticker: str,
+        start: datetime | None = None,
+        end: datetime | None = None,
+    ) -> pd.DataFrame:
+        """Load transcripts. Columns: date, quarter, year, text."""
+        return self._load_df(
+            self._transcript_path(ticker), _TRANSCRIPT_COLS, start, end,
+        )
+
+    # ── Options Flow ──────────────────────────────────────
+
+    def _options_flow_path(self, ticker: str) -> Path:
+        return self._dir / "options_flow" / f"{ticker.upper()}.parquet"
+
+    def save_options_flow(self, ticker: str, df: pd.DataFrame) -> int:
+        """Save options flow snapshot, returns total rows."""
+        return self._save_df(self._options_flow_path(ticker), df)
+
+    def load_options_flow(
+        self,
+        ticker: str,
+        start: datetime | None = None,
+        end: datetime | None = None,
+    ) -> pd.DataFrame:
+        """Load options flow. Columns: date, put_call_ratio, iv_percentile, ..."""
+        return self._load_df(
+            self._options_flow_path(ticker), _OPTIONS_FLOW_COLS, start, end,
+        )
+
+    # ── Congressional Trading ─────────────────────────────
+
+    def _congressional_path(self, ticker: str) -> Path:
+        return self._dir / "congressional" / f"{ticker.upper()}.parquet"
+
+    def save_congressional(self, ticker: str, df: pd.DataFrame) -> int:
+        """Save congressional trading data, returns total rows."""
+        return self._save_df(self._congressional_path(ticker), df)
+
+    def load_congressional(
+        self,
+        ticker: str,
+        start: datetime | None = None,
+        end: datetime | None = None,
+    ) -> pd.DataFrame:
+        """Load congressional. Columns: date, representative, chamber, ..."""
+        return self._load_df(
+            self._congressional_path(ticker), _CONGRESSIONAL_COLS, start, end,
+        )
+
     # ── Utility ────────────────────────────────────────────
 
     def has_data(self, ticker: str, data_type: str) -> bool:
@@ -207,7 +392,9 @@ class EquityDataStore:
         Args:
             ticker: Stock ticker symbol.
             data_type: One of "prices", "fundamentals", "analyses",
-                       "insider", "earnings".
+                       "insider", "earnings", "news", "institutional",
+                       "short_interest", "estimates", "filings",
+                       "transcripts", "options_flow", "congressional".
         """
         path_map = {
             "prices": self._price_path,
@@ -215,6 +402,14 @@ class EquityDataStore:
             "analyses": self._analysis_path,
             "insider": self._insider_path,
             "earnings": self._earnings_path,
+            "news": self._news_path,
+            "institutional": self._institutional_path,
+            "short_interest": self._short_interest_path,
+            "estimates": self._estimates_path,
+            "filings": self._filing_meta_path,
+            "transcripts": self._transcript_path,
+            "options_flow": self._options_flow_path,
+            "congressional": self._congressional_path,
         }
         path_fn = path_map.get(data_type)
         if path_fn is None:

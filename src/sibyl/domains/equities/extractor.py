@@ -1,8 +1,8 @@
 """Equities feature extractor for prediction model.
 
-Extracts ~90 features from price data, fundamentals, LLM analysis,
-insider signals, and macro indicators for equity binary-contract
-prediction (will stock close above/below threshold, hit 52-week high, etc.).
+Extracts ~108 features from price data, fundamentals, LLM analysis,
+insider signals, macro indicators, alternative data, and options flow
+for equity binary-contract prediction.
 
 Feature groups:
     - Technical (35): SMA ratios, RSI, MACD, Bollinger, ATR, returns,
@@ -14,8 +14,13 @@ Feature groups:
     - Insider (7): net buys, cluster, officer/director, recency
     - Macro/Sector (8): VIX, yield curve, credit spread, DXY, FOMC,
       sector relative strength
+    - Alternative (11): news sentiment, institutional, short interest,
+      analyst estimates, congressional trading
+    - Options Flow (4): put/call ratio, IV percentile, unusual volume,
+      volume ratio
+    - Congressional (3): net buys, buyer count, bipartisan flag
 
-Total: 90 features
+Total: 108 features
 """
 
 from __future__ import annotations
@@ -48,6 +53,13 @@ class EquitiesFeatureExtractor:
         as_of: datetime | None = None,
         sector_etf_prices: pd.DataFrame | None = None,
         spy_prices: pd.DataFrame | None = None,
+        # Alternative data sources (Tier 2 + 3)
+        news_signals: dict | None = None,
+        institutional_signals: dict | None = None,
+        short_interest_signals: dict | None = None,
+        estimates_data: dict | None = None,
+        options_flow: dict | None = None,
+        congressional_signals: dict | None = None,
     ) -> dict[str, float]:
         """Extract all features at a point in time.
 
@@ -65,6 +77,12 @@ class EquitiesFeatureExtractor:
             sector_etf_prices: Sector ETF OHLCV DataFrame (for relative
                                strength).
             spy_prices: SPY OHLCV DataFrame (for relative strength).
+            news_signals: Dict from EquityNewsFetcher.compute_news_signals.
+            institutional_signals: Dict from InstitutionalFetcher.compute_institutional_signals.
+            short_interest_signals: Dict from ShortInterestFetcher.compute_short_signals.
+            estimates_data: Dict with eps_revision_pct key.
+            options_flow: Dict from OptionsFlowFetcher.compute_options_signals.
+            congressional_signals: Dict from CongressionalFetcher.compute_congressional_signals.
 
         Returns:
             Dict of feature_name -> value.
@@ -78,6 +96,11 @@ class EquitiesFeatureExtractor:
         features.update(
             self._macro_features(macro, as_of, sector_etf_prices, spy_prices)
         )
+        features.update(self._alternative_features(
+            news_signals, institutional_signals, short_interest_signals,
+            estimates_data, congressional_signals,
+        ))
+        features.update(self._options_features(options_flow))
 
         return features
 
@@ -141,6 +164,30 @@ class EquitiesFeatureExtractor:
             "macro_credit_spread",
             "macro_days_to_fomc", "macro_is_fomc_week",
             "sector_relative_strength_21d",
+            # --- News/Sentiment (3) ---
+            "news_sentiment_avg_30d",
+            "news_volume_zscore_30d",
+            "news_sentiment_momentum",
+            # --- Institutional (4) ---
+            "institutional_holders_change",
+            "institutional_shares_change",
+            "institutional_concentration",
+            "institutional_ownership_pct",
+            # --- Short Interest (3) ---
+            "short_pct_float",
+            "short_change_30d",
+            "days_to_cover",
+            # --- Analyst Estimates (1) ---
+            "eps_revision_pct",
+            # --- Options Flow (4) ---
+            "options_put_call_ratio",
+            "options_iv_percentile",
+            "options_unusual_volume",
+            "options_volume_ratio",
+            # --- Congressional (3) ---
+            "congress_net_buys_90d",
+            "congress_buyer_count",
+            "congress_bipartisan_flag",
         ]
         return {n: NAN for n in names}
 
@@ -692,6 +739,114 @@ class EquitiesFeatureExtractor:
             logger.debug(
                 "Sector relative strength extraction failed", exc_info=True
             )
+
+        return out
+
+    # ================================================================== #
+    #  Category 6: Alternative Data Features (11)                          #
+    # ================================================================== #
+
+    def _alternative_features(
+        self,
+        news_signals: dict | None,
+        institutional_signals: dict | None,
+        short_interest_signals: dict | None,
+        estimates_data: dict | None,
+        congressional_signals: dict | None,
+    ) -> dict[str, float]:
+        """Extract alternative data features."""
+        keys = [
+            "news_sentiment_avg_30d", "news_volume_zscore_30d",
+            "news_sentiment_momentum",
+            "institutional_holders_change", "institutional_shares_change",
+            "institutional_concentration", "institutional_ownership_pct",
+            "short_pct_float", "short_change_30d", "days_to_cover",
+            "eps_revision_pct",
+            "congress_net_buys_90d", "congress_buyer_count",
+            "congress_bipartisan_flag",
+        ]
+        out: dict[str, float] = {k: NAN for k in keys}
+
+        # News signals
+        if news_signals:
+            for k in ("news_sentiment_avg_30d", "news_volume_zscore_30d",
+                       "news_sentiment_momentum"):
+                val = news_signals.get(k)
+                if val is not None:
+                    out[k] = float(val)
+
+        # Institutional signals
+        if institutional_signals:
+            _inst_map = {
+                "institutional_holders_change": "institutional_holders_change",
+                "institutional_shares_change": "institutional_shares_change",
+                "institutional_concentration": "institutional_concentration",
+                "institutional_ownership_pct": "institutional_ownership_pct",
+            }
+            for feat, sig_key in _inst_map.items():
+                val = institutional_signals.get(sig_key)
+                if val is not None:
+                    out[feat] = float(val)
+
+        # Short interest signals
+        if short_interest_signals:
+            _short_map = {
+                "short_pct_float": "short_pct_float",
+                "short_change_30d": "short_change_30d",
+                "days_to_cover": "days_to_cover",
+            }
+            for feat, sig_key in _short_map.items():
+                val = short_interest_signals.get(sig_key)
+                if val is not None:
+                    out[feat] = float(val)
+
+        # EPS revision
+        if estimates_data:
+            val = estimates_data.get("eps_revision_pct")
+            if val is not None:
+                out["eps_revision_pct"] = float(val)
+
+        # Congressional signals
+        if congressional_signals:
+            _cong_map = {
+                "congress_net_buys_90d": "congress_net_buys_90d",
+                "congress_buyer_count": "congress_buyer_count",
+                "congress_bipartisan_flag": "congress_bipartisan_flag",
+            }
+            for feat, sig_key in _cong_map.items():
+                val = congressional_signals.get(sig_key)
+                if val is not None:
+                    out[feat] = float(val)
+
+        return out
+
+    # ================================================================== #
+    #  Category 7: Options Flow Features (4)                               #
+    # ================================================================== #
+
+    def _options_features(
+        self, options_flow: dict | None,
+    ) -> dict[str, float]:
+        """Extract options flow features."""
+        keys = [
+            "options_put_call_ratio", "options_iv_percentile",
+            "options_unusual_volume", "options_volume_ratio",
+        ]
+        out: dict[str, float] = {k: NAN for k in keys}
+
+        if not options_flow:
+            return out
+
+        _map = {
+            "options_put_call_ratio": "options_put_call_ratio",
+            "options_iv_percentile": "options_iv_percentile",
+            "options_unusual_volume": "options_unusual_volume",
+            "options_volume_ratio": "options_volume_ratio",
+        }
+        for feat, sig_key in _map.items():
+            val = options_flow.get(sig_key)
+            if val is not None:
+                out[feat] = float(val)
 
         return out
 

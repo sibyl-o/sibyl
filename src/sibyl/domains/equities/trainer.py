@@ -256,6 +256,19 @@ class EquitiesModelTrainer:
         Returns:
             (feature_df, target_series) with MultiIndex (ticker, date).
         """
+        from sibyl.domains.equities.data.congressional_fetcher import (
+            CongressionalFetcher,
+        )
+        from sibyl.domains.equities.data.institutional_fetcher import (
+            InstitutionalFetcher,
+        )
+        from sibyl.domains.equities.data.news_fetcher import EquityNewsFetcher
+        from sibyl.domains.equities.data.options_flow_fetcher import (
+            OptionsFlowFetcher,
+        )
+        from sibyl.domains.equities.data.short_interest_fetcher import (
+            ShortInterestFetcher,
+        )
         from sibyl.domains.equities.extractor import EquitiesFeatureExtractor
 
         extractor = EquitiesFeatureExtractor()
@@ -284,6 +297,14 @@ class EquitiesModelTrainer:
                 analyses = store.load_analyses(ticker)
             except Exception:
                 analyses = pd.DataFrame()
+
+            # Tier 2/3 data sources
+            news_df = store.load_news(ticker)
+            institutional_df = store.load_institutional(ticker)
+            short_df = store.load_short_interest(ticker)
+            estimates_df = store.load_estimates(ticker)
+            options_df = store.load_options_flow(ticker)
+            congressional_df = store.load_congressional(ticker)
 
             # Compute forward returns for target creation
             prices_sorted = prices.sort_values("date").reset_index(drop=True)
@@ -324,12 +345,70 @@ class EquitiesModelTrainer:
                             "confidence": latest.get("confidence"),
                         }
 
+                # News signals (point-in-time)
+                news_signals = None
+                if not news_df.empty:
+                    news_pit = news_df[news_df["date"] <= dt]
+                    if not news_pit.empty:
+                        news_signals = EquityNewsFetcher.compute_news_signals(
+                            news_pit.to_dict("records")
+                        )
+
+                # Institutional signals (point-in-time)
+                inst_signals = None
+                if not institutional_df.empty:
+                    inst_pit = institutional_df[institutional_df["date"] <= dt]
+                    if not inst_pit.empty:
+                        inst_signals = InstitutionalFetcher.compute_institutional_signals(
+                            inst_pit.to_dict("records")
+                        )
+
+                # Short interest signals (point-in-time)
+                short_signals = None
+                if not short_df.empty:
+                    short_pit = short_df[short_df["date"] <= dt]
+                    if not short_pit.empty:
+                        short_signals = ShortInterestFetcher.compute_short_signals(
+                            short_pit.to_dict("records")
+                        )
+
+                # Estimates data (most recent before this date)
+                estimates_data = None
+                if not estimates_df.empty:
+                    est_pit = estimates_df[estimates_df["date"] <= dt]
+                    if not est_pit.empty:
+                        estimates_data = est_pit.sort_values("date").iloc[-1].to_dict()
+
+                # Options flow (most recent before this date)
+                options_flow = None
+                if not options_df.empty:
+                    opt_pit = options_df[options_df["date"] <= dt]
+                    if not opt_pit.empty:
+                        options_flow = OptionsFlowFetcher.compute_options_signals(
+                            opt_pit.sort_values("date").iloc[-1].to_dict()
+                        )
+
+                # Congressional signals (point-in-time)
+                cong_signals = None
+                if not congressional_df.empty:
+                    cong_pit = congressional_df[congressional_df["date"] <= dt]
+                    if not cong_pit.empty:
+                        cong_signals = CongressionalFetcher.compute_congressional_signals(
+                            cong_pit.to_dict("records")
+                        )
+
                 try:
                     features = extractor.extract(
                         prices=prices_pit,
                         fundamentals=fund_pit,
                         llm_analysis=llm_analysis,
                         insider_signals=insider_signals,
+                        news_signals=news_signals,
+                        institutional_signals=inst_signals,
+                        short_interest_signals=short_signals,
+                        estimates_data=estimates_data,
+                        options_flow=options_flow,
+                        congressional_signals=cong_signals,
                     )
                 except Exception:
                     logger.debug(

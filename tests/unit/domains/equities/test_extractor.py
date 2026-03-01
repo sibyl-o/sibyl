@@ -51,7 +51,7 @@ class TestFeatureNames:
 
     def test_feature_names_count(self, extractor: EquitiesFeatureExtractor) -> None:
         names = extractor.feature_names()
-        assert len(names) == 90
+        assert len(names) == 108
 
     def test_feature_names_are_strings(self, extractor: EquitiesFeatureExtractor) -> None:
         names = extractor.feature_names()
@@ -69,7 +69,7 @@ class TestEmptyFeatures:
 
     def test_correct_count(self, extractor: EquitiesFeatureExtractor) -> None:
         features = extractor._empty_features()
-        assert len(features) == 90
+        assert len(features) == 108
 
 
 # ------------------------------------------------------------------ #
@@ -80,7 +80,7 @@ class TestEmptyFeatures:
 class TestExtractNoData:
     def test_no_args_all_nan(self, extractor: EquitiesFeatureExtractor) -> None:
         features = extractor.extract()
-        assert len(features) == 90
+        assert len(features) == 108
         assert all(np.isnan(v) for v in features.values())
 
     def test_none_prices_all_nan_technical(
@@ -519,6 +519,130 @@ class TestMacroFeatures:
 
 
 # ------------------------------------------------------------------ #
+#  Alternative features                                              #
+# ------------------------------------------------------------------ #
+
+
+class TestAlternativeFeatures:
+    def test_none_signals_all_nan(self, extractor: EquitiesFeatureExtractor) -> None:
+        features = extractor._alternative_features(None, None, None, None, None)
+        assert np.isnan(features["news_sentiment_avg_30d"])
+        assert np.isnan(features["institutional_holders_change"])
+        assert np.isnan(features["short_pct_float"])
+        assert np.isnan(features["eps_revision_pct"])
+        assert np.isnan(features["congress_net_buys_90d"])
+
+    def test_news_signals(self, extractor: EquitiesFeatureExtractor) -> None:
+        news = {
+            "news_sentiment_avg_30d": 0.6,
+            "news_volume_zscore_30d": 1.2,
+            "news_sentiment_momentum": 0.15,
+        }
+        features = extractor._alternative_features(news, None, None, None, None)
+        assert features["news_sentiment_avg_30d"] == 0.6
+        assert features["news_volume_zscore_30d"] == 1.2
+        assert features["news_sentiment_momentum"] == 0.15
+
+    def test_institutional_signals(self, extractor: EquitiesFeatureExtractor) -> None:
+        inst = {
+            "institutional_holders_change": 5.0,
+            "institutional_shares_change": 0.03,
+            "institutional_concentration": 0.15,
+            "institutional_ownership_pct": 0.72,
+        }
+        features = extractor._alternative_features(None, inst, None, None, None)
+        assert features["institutional_holders_change"] == 5.0
+        assert features["institutional_shares_change"] == 0.03
+        assert features["institutional_concentration"] == 0.15
+        assert features["institutional_ownership_pct"] == 0.72
+
+    def test_short_interest_signals(self, extractor: EquitiesFeatureExtractor) -> None:
+        short = {
+            "short_pct_float": 8.5,
+            "short_change_30d": 1.2,
+            "days_to_cover": 3.5,
+        }
+        features = extractor._alternative_features(None, None, short, None, None)
+        assert features["short_pct_float"] == 8.5
+        assert features["short_change_30d"] == 1.2
+        assert features["days_to_cover"] == 3.5
+
+    def test_eps_revision(self, extractor: EquitiesFeatureExtractor) -> None:
+        est = {"eps_revision_pct": -0.05}
+        features = extractor._alternative_features(None, None, None, est, None)
+        assert features["eps_revision_pct"] == -0.05
+
+    def test_congressional_signals(self, extractor: EquitiesFeatureExtractor) -> None:
+        cong = {
+            "congress_net_buys_90d": 3,
+            "congress_buyer_count": 2,
+            "congress_bipartisan_flag": 1.0,
+        }
+        features = extractor._alternative_features(None, None, None, None, cong)
+        assert features["congress_net_buys_90d"] == 3.0
+        assert features["congress_buyer_count"] == 2.0
+        assert features["congress_bipartisan_flag"] == 1.0
+
+    def test_all_signals_combined(self, extractor: EquitiesFeatureExtractor) -> None:
+        news = {"news_sentiment_avg_30d": 0.5}
+        inst = {"institutional_ownership_pct": 0.8}
+        short = {"short_pct_float": 4.0}
+        est = {"eps_revision_pct": 0.02}
+        cong = {"congress_net_buys_90d": 1}
+        features = extractor._alternative_features(news, inst, short, est, cong)
+        assert features["news_sentiment_avg_30d"] == 0.5
+        assert features["institutional_ownership_pct"] == 0.8
+        assert features["short_pct_float"] == 4.0
+        assert features["eps_revision_pct"] == 0.02
+        assert features["congress_net_buys_90d"] == 1.0
+
+    def test_correct_count(self, extractor: EquitiesFeatureExtractor) -> None:
+        features = extractor._alternative_features(None, None, None, None, None)
+        assert len(features) == 14
+
+
+# ------------------------------------------------------------------ #
+#  Options flow features                                             #
+# ------------------------------------------------------------------ #
+
+
+class TestOptionsFeatures:
+    def test_none_flow_all_nan(self, extractor: EquitiesFeatureExtractor) -> None:
+        features = extractor._options_features(None)
+        assert np.isnan(features["options_put_call_ratio"])
+        assert np.isnan(features["options_iv_percentile"])
+        assert np.isnan(features["options_unusual_volume"])
+        assert np.isnan(features["options_volume_ratio"])
+
+    def test_empty_flow_all_nan(self, extractor: EquitiesFeatureExtractor) -> None:
+        features = extractor._options_features({})
+        assert np.isnan(features["options_put_call_ratio"])
+
+    def test_with_data(self, extractor: EquitiesFeatureExtractor) -> None:
+        flow = {
+            "options_put_call_ratio": 1.3,
+            "options_iv_percentile": 0.75,
+            "options_unusual_volume": 1.0,
+            "options_volume_ratio": 2500.0,
+        }
+        features = extractor._options_features(flow)
+        assert features["options_put_call_ratio"] == 1.3
+        assert features["options_iv_percentile"] == 0.75
+        assert features["options_unusual_volume"] == 1.0
+        assert features["options_volume_ratio"] == 2500.0
+
+    def test_partial_data(self, extractor: EquitiesFeatureExtractor) -> None:
+        flow = {"options_put_call_ratio": 0.8}
+        features = extractor._options_features(flow)
+        assert features["options_put_call_ratio"] == 0.8
+        assert np.isnan(features["options_iv_percentile"])
+
+    def test_correct_count(self, extractor: EquitiesFeatureExtractor) -> None:
+        features = extractor._options_features(None)
+        assert len(features) == 4
+
+
+# ------------------------------------------------------------------ #
 #  Full extract with all data                                         #
 # ------------------------------------------------------------------ #
 
@@ -541,18 +665,37 @@ class TestFullExtract:
             "insider_buy_ratio": 0.75,
         }
 
+        news = {"news_sentiment_avg_30d": 0.4}
+        inst = {"institutional_ownership_pct": 0.65}
+        short = {"short_pct_float": 5.0}
+        est = {"eps_revision_pct": 0.01}
+        cong = {"congress_net_buys_90d": 2}
+        opt = {"options_put_call_ratio": 1.1}
+
         features = extractor.extract(
             prices=prices,
             fundamentals=fundamentals,
             llm_analysis=analysis,
             insider_signals=insider,
             as_of=now,
+            news_signals=news,
+            institutional_signals=inst,
+            short_interest_signals=short,
+            estimates_data=est,
+            congressional_signals=cong,
+            options_flow=opt,
         )
         # Technical, fundamental, LLM, and insider features should be populated
         assert not np.isnan(features["sma_20_ratio"])
         assert not np.isnan(features["pe_ratio"])
         assert not np.isnan(features["llm_management_quality"])
         assert not np.isnan(features["insider_net_buys_90d"])
+        # Alternative and options features should be populated
+        assert features["news_sentiment_avg_30d"] == 0.4
+        assert features["institutional_ownership_pct"] == 0.65
+        assert features["short_pct_float"] == 5.0
+        assert features["options_put_call_ratio"] == 1.1
+        assert features["congress_net_buys_90d"] == 2.0
 
     def test_partial_data_no_crash(self, extractor: EquitiesFeatureExtractor) -> None:
         # Only prices, everything else missing

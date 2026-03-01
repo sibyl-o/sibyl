@@ -1,0 +1,721 @@
+"""Equities data ingestion pipeline.
+
+Orchestrates fetching from Polygon, FMP, SEC EDGAR, Alpaca, and FRED
+APIs into parquet files via EquityDataStore.  Async pipeline with
+per-ticker error isolation and per-API rate limiting.
+
+Usage:
+    ingestion = EquityIngestion()
+    counts = await ingestion.ingest("all")
+    await ingestion.close()
+
+CLI:
+    sibyl ingest equities prices
+    sibyl ingest equities all
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
+
+import pandas as pd
+
+from sibyl.domains.equities.data.store import EquityDataStore
+from sibyl.domains.equities.data.universe import EquityUniverse
+
+logger = logging.getLogger(__name__)
+
+# Rate-limit delays (seconds between requests per API).
+_POLYGON_DELAY = 12.5  # 5 calls/min free tier
+_FMP_DELAY = 0.5  # ~250/day free tier
+_EDGAR_DELAY = 0.15  # 10 req/sec
+_ALPACA_DELAY = 0.3  # 200 req/min
+_FRED_DELAY = 0.5  # 120 req/min
+
+# Valid source names for the ``ingest`` method.
+VALID_SOURCES = frozenset({
+    # Tier 1
+    "prices", "fundamentals", "filings", "insider", "earnings",
+    # Tier 2
+    "news", "institutional", "short", "estimates", "events",
+    # Tier 3
+    "options", "transcripts", "congressional", "macro",
+    # Orchestrator
+    "all",
+})
+
+# FRED series used by equities extractor macro features.
+_FRED_SERIES = ["VIXCLS", "DGS10", "DGS2", "DTWEXBGS", "DBAA", "DAAA"]
+
+
+class EquityIngestion:
+    """Orchestrate equities data ingestion from multiple APIs to parquet.
+
+    Args:
+        store: EquityDataStore instance (created if None).
+        universe: EquityUniverse instance (created if None).
+        data_dir: Root data directory for parquet files.
+        polygon_rate_delay: Seconds between Polygon API calls.
+        edgar_rate_delay: Seconds between EDGAR API calls.
+        fmp_rate_delay: Seconds between FMP API calls.
+    """
+
+    def __init__(
+        self,
+        store: EquityDataStore | None = None,
+        universe: EquityUniverse | None = None,
+        *,
+        data_dir: str = "data/equities",
+        polygon_rate_delay: float = _POLYGON_DELAY,
+        edgar_rate_delay: float = _EDGAR_DELAY,
+        fmp_rate_delay: float = _FMP_DELAY,
+    ) -> None:
+        self._store = store or EquityDataStore(data_dir=data_dir)
+        self._universe = universe or EquityUniverse()
+        self._data_dir = Path(data_dir)
+        self._polygon_delay = polygon_rate_delay
+        self._edgar_delay = edgar_rate_delay
+        self._fmp_delay = fmp_rate_delay
+
+        # Lazy-initialised fetchers (created on first use).
+        self._price_fetcher = None
+        self._fundamental_fetcher = None
+        self._earnings_fetcher = None
+        self._filing_fetcher = None
+        self._insider_fetcher = None
+        self._news_fetcher = None
+        self._institutional_fetcher = None
+        self._short_interest_fetcher = None
+        self._options_flow_fetcher = None
+        self._transcript_fetcher = None
+        self._congressional_fetcher = None
+
+    # ── Fetcher access (lazy init) ────────────────────────────
+
+    def _get_price_fetcher(self):
+        if self._price_fetcher is None:
+            from sibyl.domains.equities.data.price_fetcher import EquityPriceFetcher
+            self._price_fetcher = EquityPriceFetcher()
+        return self._price_fetcher
+
+    def _get_fundamental_fetcher(self):
+        if self._fundamental_fetcher is None:
+            from sibyl.domains.equities.data.fundamental_fetcher import FundamentalFetcher
+            self._fundamental_fetcher = FundamentalFetcher()
+        return self._fundamental_fetcher
+
+    def _get_earnings_fetcher(self):
+        if self._earnings_fetcher is None:
+            from sibyl.domains.equities.data.earnings_fetcher import EarningsFetcher
+            self._earnings_fetcher = EarningsFetcher()
+        return self._earnings_fetcher
+
+    def _get_filing_fetcher(self):
+        if self._filing_fetcher is None:
+            from sibyl.domains.equities.data.filing_fetcher import FilingFetcher
+            self._filing_fetcher = FilingFetcher()
+        return self._filing_fetcher
+
+    def _get_insider_fetcher(self):
+        if self._insider_fetcher is None:
+            from sibyl.domains.equities.data.insider_fetcher import InsiderFetcher
+            self._insider_fetcher = InsiderFetcher()
+        return self._insider_fetcher
+
+    def _get_news_fetcher(self):
+        if self._news_fetcher is None:
+            from sibyl.domains.equities.data.news_fetcher import EquityNewsFetcher
+            self._news_fetcher = EquityNewsFetcher()
+        return self._news_fetcher
+
+    def _get_institutional_fetcher(self):
+        if self._institutional_fetcher is None:
+            from sibyl.domains.equities.data.institutional_fetcher import InstitutionalFetcher
+            self._institutional_fetcher = InstitutionalFetcher()
+        return self._institutional_fetcher
+
+    def _get_short_interest_fetcher(self):
+        if self._short_interest_fetcher is None:
+            from sibyl.domains.equities.data.short_interest_fetcher import ShortInterestFetcher
+            self._short_interest_fetcher = ShortInterestFetcher()
+        return self._short_interest_fetcher
+
+    def _get_options_flow_fetcher(self):
+        if self._options_flow_fetcher is None:
+            from sibyl.domains.equities.data.options_flow_fetcher import OptionsFlowFetcher
+            self._options_flow_fetcher = OptionsFlowFetcher()
+        return self._options_flow_fetcher
+
+    def _get_transcript_fetcher(self):
+        if self._transcript_fetcher is None:
+            from sibyl.domains.equities.data.transcript_fetcher import TranscriptFetcher
+            self._transcript_fetcher = TranscriptFetcher()
+        return self._transcript_fetcher
+
+    def _get_congressional_fetcher(self):
+        if self._congressional_fetcher is None:
+            from sibyl.domains.equities.data.congressional_fetcher import CongressionalFetcher
+            self._congressional_fetcher = CongressionalFetcher()
+        return self._congressional_fetcher
+
+    # ── Public API ────────────────────────────────────────────
+
+    async def ingest(
+        self,
+        source: str = "all",
+        *,
+        tickers: list[str] | None = None,
+        lookback_days: int = 730,
+    ) -> dict[str, int]:
+        """Run ingestion for the specified source(s).
+
+        Args:
+            source: Data source name or ``"all"`` for everything.
+            tickers: Override universe tickers.
+            lookback_days: How far back to fetch price data (default 2yr).
+
+        Returns:
+            Dict mapping source name to total rows saved.
+        """
+        if source not in VALID_SOURCES:
+            raise ValueError(
+                f"Unknown source: {source!r}. Valid: {sorted(VALID_SOURCES)}"
+            )
+
+        ticker_list = tickers or self._universe.get_tickers()
+        counts: dict[str, int] = {}
+
+        if source == "all":
+            # Sequential by API to avoid cross-API rate conflicts.
+            # Order: Polygon → FMP → EDGAR → Alpaca → FRED
+            counts.update(await self._ingest_prices(ticker_list, lookback_days))
+            counts.update(await self._ingest_fundamentals(ticker_list))
+            counts.update(await self._ingest_earnings(ticker_list))
+            counts.update(await self._ingest_estimates(ticker_list))
+            counts.update(await self._ingest_short_interest(ticker_list))
+            counts.update(await self._ingest_institutional(ticker_list))
+            counts.update(await self._ingest_transcripts(ticker_list))
+            counts.update(await self._ingest_filings(ticker_list))
+            counts.update(await self._ingest_insider(ticker_list))
+            counts.update(await self._ingest_events(ticker_list))
+            counts.update(await self._ingest_congressional(ticker_list))
+            counts.update(await self._ingest_options_flow(ticker_list))
+            counts.update(await self._ingest_news(ticker_list))
+            counts.update(await self._ingest_macro())
+        else:
+            dispatch = {
+                "prices": lambda: self._ingest_prices(ticker_list, lookback_days),
+                "fundamentals": lambda: self._ingest_fundamentals(ticker_list),
+                "earnings": lambda: self._ingest_earnings(ticker_list),
+                "filings": lambda: self._ingest_filings(ticker_list),
+                "insider": lambda: self._ingest_insider(ticker_list),
+                "news": lambda: self._ingest_news(ticker_list),
+                "institutional": lambda: self._ingest_institutional(ticker_list),
+                "short": lambda: self._ingest_short_interest(ticker_list),
+                "estimates": lambda: self._ingest_estimates(ticker_list),
+                "events": lambda: self._ingest_events(ticker_list),
+                "options": lambda: self._ingest_options_flow(ticker_list),
+                "transcripts": lambda: self._ingest_transcripts(ticker_list),
+                "congressional": lambda: self._ingest_congressional(ticker_list),
+                "macro": lambda: self._ingest_macro(),
+            }
+            counts.update(await dispatch[source]())
+
+        return counts
+
+    async def close(self) -> None:
+        """Close all open HTTP clients."""
+        closeable = [
+            self._price_fetcher, self._fundamental_fetcher,
+            self._earnings_fetcher, self._filing_fetcher,
+            self._insider_fetcher, self._news_fetcher,
+            self._institutional_fetcher, self._short_interest_fetcher,
+            self._options_flow_fetcher, self._transcript_fetcher,
+            self._congressional_fetcher,
+        ]
+        for fetcher in closeable:
+            if fetcher is not None and hasattr(fetcher, "close"):
+                try:
+                    await fetcher.close()
+                except Exception:
+                    pass
+
+    # ── Tier 1: Core Sources ─────────────────────────────────
+
+    async def _ingest_prices(
+        self, tickers: list[str], lookback_days: int,
+    ) -> dict[str, int]:
+        """Fetch daily OHLCV from Polygon and save to parquet."""
+        fetcher = self._get_price_fetcher()
+        end = date.today()
+        start = end - timedelta(days=lookback_days)
+        total = 0
+
+        for i, ticker in enumerate(tickers):
+            try:
+                df = await fetcher.fetch_daily(ticker, start, end)
+                if not df.empty:
+                    total += self._store.save_prices(ticker, df)
+                logger.info("prices [%d/%d] %s: %d rows", i + 1, len(tickers), ticker, len(df))
+            except Exception:
+                logger.warning("prices failed for %s", ticker, exc_info=True)
+            await asyncio.sleep(self._polygon_delay)
+
+        return {"prices": total}
+
+    async def _ingest_fundamentals(
+        self, tickers: list[str],
+    ) -> dict[str, int]:
+        """Fetch ratios + key metrics + profile from FMP, merge into fundamentals."""
+        fetcher = self._get_fundamental_fetcher()
+        total = 0
+
+        for i, ticker in enumerate(tickers):
+            try:
+                ratios = await fetcher.fetch_ratios(ticker, period="quarter", limit=8)
+                await asyncio.sleep(self._fmp_delay)
+
+                key_metrics = await fetcher.fetch_key_metrics(ticker, period="quarter", limit=8)
+                await asyncio.sleep(self._fmp_delay)
+
+                profile = await fetcher.fetch_profile(ticker)
+                await asyncio.sleep(self._fmp_delay)
+
+                rows = self._merge_fundamentals(ratios, key_metrics, profile)
+                if rows:
+                    df = pd.DataFrame(rows)
+                    total += self._store.save_fundamentals(ticker, df)
+
+                logger.info(
+                    "fundamentals [%d/%d] %s: %d rows",
+                    i + 1, len(tickers), ticker, len(rows),
+                )
+            except Exception:
+                logger.warning("fundamentals failed for %s", ticker, exc_info=True)
+
+        return {"fundamentals": total}
+
+    async def _ingest_filings(
+        self, tickers: list[str],
+    ) -> dict[str, int]:
+        """Fetch 10-K + 10-Q filing metadata from EDGAR."""
+        fetcher = self._get_filing_fetcher()
+        total = 0
+
+        for i, ticker in enumerate(tickers):
+            try:
+                filings_10k = await fetcher.fetch_recent_filings(
+                    ticker, form_type="10-K", limit=3,
+                )
+                await asyncio.sleep(self._edgar_delay)
+
+                filings_10q = await fetcher.fetch_recent_filings(
+                    ticker, form_type="10-Q", limit=6,
+                )
+                await asyncio.sleep(self._edgar_delay)
+
+                all_filings = filings_10k + filings_10q
+                if all_filings:
+                    rows = [
+                        {
+                            "date": f.get("filing_date", ""),
+                            "form_type": f.get("form_type", ""),
+                            "accession_number": f.get("accession_number", ""),
+                            "primary_document_url": f.get("primary_document_url", ""),
+                        }
+                        for f in all_filings
+                    ]
+                    df = pd.DataFrame(rows)
+                    total += self._store.save_filing_meta(ticker, df)
+
+                logger.info(
+                    "filings [%d/%d] %s: %d filings",
+                    i + 1, len(tickers), ticker, len(all_filings),
+                )
+            except Exception:
+                logger.warning("filings failed for %s", ticker, exc_info=True)
+
+        return {"filings": total}
+
+    async def _ingest_insider(
+        self, tickers: list[str],
+    ) -> dict[str, int]:
+        """Fetch Form 4 insider transactions from EDGAR."""
+        fetcher = self._get_insider_fetcher()
+        total = 0
+
+        for i, ticker in enumerate(tickers):
+            try:
+                txns = await fetcher.fetch_insider_txns(ticker, days=365)
+                if txns:
+                    df = pd.DataFrame(txns)
+                    total += self._store.save_insider_txns(ticker, df)
+                logger.info(
+                    "insider [%d/%d] %s: %d txns",
+                    i + 1, len(tickers), ticker, len(txns),
+                )
+            except Exception:
+                logger.warning("insider failed for %s", ticker, exc_info=True)
+            await asyncio.sleep(self._edgar_delay)
+
+        return {"insider": total}
+
+    async def _ingest_earnings(
+        self, tickers: list[str],
+    ) -> dict[str, int]:
+        """Fetch earnings history from FMP."""
+        fetcher = self._get_earnings_fetcher()
+        total = 0
+
+        for i, ticker in enumerate(tickers):
+            try:
+                history = await fetcher.fetch_earnings_history(ticker, limit=12)
+                if history:
+                    df = pd.DataFrame(history)
+                    total += self._store.save_earnings(ticker, df)
+                logger.info(
+                    "earnings [%d/%d] %s: %d records",
+                    i + 1, len(tickers), ticker, len(history),
+                )
+            except Exception:
+                logger.warning("earnings failed for %s", ticker, exc_info=True)
+            await asyncio.sleep(self._fmp_delay)
+
+        return {"earnings": total}
+
+    # ── Tier 2: High-Value Additions ─────────────────────────
+
+    async def _ingest_news(
+        self, tickers: list[str],
+    ) -> dict[str, int]:
+        """Fetch news headlines + sentiment from Polygon."""
+        fetcher = self._get_news_fetcher()
+        total = 0
+
+        for i, ticker in enumerate(tickers):
+            try:
+                articles = await fetcher.fetch_news(ticker, limit=50, days_back=90)
+                if articles:
+                    df = pd.DataFrame(articles)
+                    total += self._store.save_news(ticker, df)
+                logger.info(
+                    "news [%d/%d] %s: %d articles",
+                    i + 1, len(tickers), ticker, len(articles),
+                )
+            except Exception:
+                logger.warning("news failed for %s", ticker, exc_info=True)
+            await asyncio.sleep(self._polygon_delay)
+
+        return {"news": total}
+
+    async def _ingest_institutional(
+        self, tickers: list[str],
+    ) -> dict[str, int]:
+        """Fetch 13-F institutional holdings from FMP."""
+        fetcher = self._get_institutional_fetcher()
+        total = 0
+
+        for i, ticker in enumerate(tickers):
+            try:
+                holdings = await fetcher.fetch_institutional_holdings(ticker, limit=8)
+                if holdings:
+                    df = pd.DataFrame(holdings)
+                    total += self._store.save_institutional(ticker, df)
+                logger.info(
+                    "institutional [%d/%d] %s: %d records",
+                    i + 1, len(tickers), ticker, len(holdings),
+                )
+            except Exception:
+                logger.warning("institutional failed for %s", ticker, exc_info=True)
+            await asyncio.sleep(self._fmp_delay)
+
+        return {"institutional": total}
+
+    async def _ingest_short_interest(
+        self, tickers: list[str],
+    ) -> dict[str, int]:
+        """Fetch historical short interest from FMP."""
+        fetcher = self._get_short_interest_fetcher()
+        total = 0
+
+        for i, ticker in enumerate(tickers):
+            try:
+                history = await fetcher.fetch_short_interest(ticker, limit=24)
+                if history:
+                    df = pd.DataFrame(history)
+                    total += self._store.save_short_interest(ticker, df)
+                logger.info(
+                    "short_interest [%d/%d] %s: %d records",
+                    i + 1, len(tickers), ticker, len(history),
+                )
+            except Exception:
+                logger.warning("short_interest failed for %s", ticker, exc_info=True)
+            await asyncio.sleep(self._fmp_delay)
+
+        return {"short_interest": total}
+
+    async def _ingest_estimates(
+        self, tickers: list[str],
+    ) -> dict[str, int]:
+        """Fetch analyst earnings estimates from FMP."""
+        fetcher = self._get_fundamental_fetcher()
+        total = 0
+
+        for i, ticker in enumerate(tickers):
+            try:
+                estimates = await fetcher.fetch_earnings_estimates(ticker)
+                if estimates:
+                    rows = [
+                        {
+                            "date": e.get("date", ""),
+                            "estimated_eps_avg": e.get("estimatedEpsAvg"),
+                            "estimated_revenue_avg": e.get("estimatedRevenueAvg"),
+                            "number_of_analysts": e.get("numberAnalystEstimatedEps"),
+                            "eps_revision_pct": self._compute_eps_revision(estimates, idx),
+                        }
+                        for idx, e in enumerate(estimates[:8])
+                    ]
+                    df = pd.DataFrame(rows)
+                    total += self._store.save_estimates(ticker, df)
+                logger.info(
+                    "estimates [%d/%d] %s: %d records",
+                    i + 1, len(tickers), ticker, len(estimates[:8]) if estimates else 0,
+                )
+            except Exception:
+                logger.warning("estimates failed for %s", ticker, exc_info=True)
+            await asyncio.sleep(self._fmp_delay)
+
+        return {"estimates": total}
+
+    async def _ingest_events(
+        self, tickers: list[str],
+    ) -> dict[str, int]:
+        """Fetch 8-K material event filings from EDGAR."""
+        fetcher = self._get_filing_fetcher()
+        total = 0
+
+        for i, ticker in enumerate(tickers):
+            try:
+                filings_8k = await fetcher.fetch_recent_filings(
+                    ticker, form_type="8-K", limit=10,
+                )
+                if filings_8k:
+                    rows = [
+                        {
+                            "date": f.get("filing_date", ""),
+                            "form_type": "8-K",
+                            "accession_number": f.get("accession_number", ""),
+                            "primary_document_url": f.get("primary_document_url", ""),
+                        }
+                        for f in filings_8k
+                    ]
+                    df = pd.DataFrame(rows)
+                    total += self._store.save_filing_meta(ticker, df)
+                logger.info(
+                    "events [%d/%d] %s: %d 8-K filings",
+                    i + 1, len(tickers), ticker, len(filings_8k),
+                )
+            except Exception:
+                logger.warning("events failed for %s", ticker, exc_info=True)
+            await asyncio.sleep(self._edgar_delay)
+
+        return {"events": total}
+
+    # ── Tier 3: Supplementary Sources ────────────────────────
+
+    async def _ingest_options_flow(
+        self, tickers: list[str],
+    ) -> dict[str, int]:
+        """Fetch options chain flow from Alpaca."""
+        fetcher = self._get_options_flow_fetcher()
+        total = 0
+
+        for i, ticker in enumerate(tickers):
+            try:
+                flow = await fetcher.fetch_options_flow(ticker)
+                if flow:
+                    row = {"date": datetime.now(UTC).strftime("%Y-%m-%d"), **flow}
+                    df = pd.DataFrame([row])
+                    total += self._store.save_options_flow(ticker, df)
+                logger.info(
+                    "options_flow [%d/%d] %s",
+                    i + 1, len(tickers), ticker,
+                )
+            except Exception:
+                logger.warning("options_flow failed for %s", ticker, exc_info=True)
+            await asyncio.sleep(_ALPACA_DELAY)
+
+        return {"options_flow": total}
+
+    async def _ingest_transcripts(
+        self, tickers: list[str],
+    ) -> dict[str, int]:
+        """Fetch earnings call transcripts from FMP."""
+        fetcher = self._get_transcript_fetcher()
+        total = 0
+
+        for i, ticker in enumerate(tickers):
+            try:
+                transcripts = await fetcher.fetch_recent_transcripts(ticker, limit=4)
+                if transcripts:
+                    df = pd.DataFrame(transcripts)
+                    total += self._store.save_transcripts(ticker, df)
+                logger.info(
+                    "transcripts [%d/%d] %s: %d transcripts",
+                    i + 1, len(tickers), ticker, len(transcripts),
+                )
+            except Exception:
+                logger.warning("transcripts failed for %s", ticker, exc_info=True)
+            await asyncio.sleep(self._fmp_delay)
+
+        return {"transcripts": total}
+
+    async def _ingest_congressional(
+        self, tickers: list[str],
+    ) -> dict[str, int]:
+        """Fetch congressional trading disclosures."""
+        fetcher = self._get_congressional_fetcher()
+        total = 0
+
+        for i, ticker in enumerate(tickers):
+            try:
+                trades = await fetcher.fetch_congressional_trades(ticker, days_back=180)
+                if trades:
+                    df = pd.DataFrame(trades)
+                    total += self._store.save_congressional(ticker, df)
+                logger.info(
+                    "congressional [%d/%d] %s: %d trades",
+                    i + 1, len(tickers), ticker, len(trades),
+                )
+            except Exception:
+                logger.warning("congressional failed for %s", ticker, exc_info=True)
+            await asyncio.sleep(self._edgar_delay)
+
+        return {"congressional": total}
+
+    async def _ingest_macro(self) -> dict[str, int]:
+        """Fetch FRED macro series used by the equities extractor."""
+        total = 0
+        fred_key = os.environ.get("FRED_API_KEY", "")
+        if not fred_key:
+            logger.warning("FRED_API_KEY not set, skipping macro ingestion")
+            return {"macro": 0}
+
+        import httpx
+
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            for series_id in _FRED_SERIES:
+                try:
+                    resp = await client.get(
+                        "https://api.stlouisfed.org/fred/series/observations",
+                        params={
+                            "series_id": series_id,
+                            "api_key": fred_key,
+                            "file_type": "json",
+                            "observation_start": (
+                                date.today() - timedelta(days=730)
+                            ).isoformat(),
+                        },
+                    )
+                    resp.raise_for_status()
+                    data = resp.json()
+
+                    observations = data.get("observations", [])
+                    rows = []
+                    for obs in observations:
+                        val = obs.get("value", ".")
+                        if val == ".":
+                            continue
+                        rows.append({
+                            "date": obs["date"],
+                            "value": float(val),
+                        })
+
+                    if rows:
+                        df = pd.DataFrame(rows)
+                        macro_dir = self._data_dir / "macro"
+                        macro_dir.mkdir(parents=True, exist_ok=True)
+                        path = macro_dir / f"{series_id}.parquet"
+                        df["date"] = pd.to_datetime(df["date"], utc=True)
+                        df = df.drop_duplicates(subset=["date"], keep="last")
+                        df = df.sort_values("date").reset_index(drop=True)
+                        df.to_parquet(path, index=False)
+                        total += len(df)
+                        logger.info("macro %s: %d observations", series_id, len(df))
+
+                except Exception:
+                    logger.warning("macro %s fetch failed", series_id, exc_info=True)
+                await asyncio.sleep(_FRED_DELAY)
+
+        return {"macro": total}
+
+    # ── Helpers ───────────────────────────────────────────────
+
+    @staticmethod
+    def _merge_fundamentals(
+        ratios: list[dict],
+        key_metrics: list[dict],
+        profile: dict,
+    ) -> list[dict]:
+        """Merge FMP ratios + key metrics + profile into _FUNDAMENTAL_COLS schema."""
+        # Build rows keyed by date from ratios.
+        by_date: dict[str, dict] = {}
+
+        for r in ratios:
+            d = r.get("date", "")
+            if not d:
+                continue
+            row = by_date.setdefault(d, {"date": d})
+            row["pe"] = r.get("priceEarningsRatio")
+            row["pb"] = r.get("priceBookValueRatio")
+            row["ps"] = r.get("priceToSalesRatio")
+            row["roe"] = r.get("returnOnEquity")
+            row["roa"] = r.get("returnOnAssets")
+            row["debt_to_equity"] = r.get("debtEquityRatio")
+            row["current_ratio"] = r.get("currentRatio")
+            row["gross_margin"] = r.get("grossProfitMargin")
+            row["operating_margin"] = r.get("operatingProfitMargin")
+            row["net_margin"] = r.get("netProfitMargin")
+            row["dividend_yield"] = r.get("dividendYield")
+            row["payout_ratio"] = r.get("payoutRatio")
+
+        for km in key_metrics:
+            d = km.get("date", "")
+            if not d:
+                continue
+            row = by_date.setdefault(d, {"date": d})
+            row["ev_ebitda"] = km.get("enterpriseValueOverEBITDA")
+
+        # Profile is a snapshot — fill missing values in most recent period.
+        if profile and by_date:
+            most_recent = max(by_date.keys())
+            row = by_date[most_recent]
+            for feat, profile_key in [("pe", "pe"), ("pb", "priceToBookRatio")]:
+                if row.get(feat) is None:
+                    val = profile.get(profile_key)
+                    if val is not None:
+                        row[feat] = val
+
+        return list(by_date.values())
+
+    @staticmethod
+    def _compute_eps_revision(estimates: list[dict], idx: int) -> float | None:
+        """Compute EPS revision percentage for estimate at index idx.
+
+        Compares current estimate to the previous period's estimate for
+        the same future quarter.
+        """
+        if idx + 1 >= len(estimates):
+            return None
+        current = estimates[idx].get("estimatedEpsAvg")
+        previous = estimates[idx + 1].get("estimatedEpsAvg")
+        if current is None or previous is None or previous == 0:
+            return None
+        try:
+            return (float(current) - float(previous)) / abs(float(previous)) * 100
+        except (ValueError, TypeError, ZeroDivisionError):
+            return None

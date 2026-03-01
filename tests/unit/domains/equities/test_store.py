@@ -286,3 +286,199 @@ class TestHasData:
         df = pd.DataFrame(columns=["date", "open", "high", "low", "close", "volume", "vwap"])
         count = store.save_prices("AAPL", df)
         assert count == 0
+
+    def test_has_data_new_types(self, store: EquityDataStore) -> None:
+        for dt in ("news", "institutional", "short_interest", "estimates",
+                    "filings", "transcripts", "options_flow", "congressional"):
+            assert not store.has_data("AAPL", dt)
+
+
+# ------------------------------------------------------------------ #
+#  News                                                                #
+# ------------------------------------------------------------------ #
+
+
+class TestNews:
+    def test_save_load_roundtrip(self, store: EquityDataStore) -> None:
+        df = pd.DataFrame({
+            "date": pd.to_datetime(["2026-02-15"], utc=True),
+            "title": ["AAPL beats earnings"],
+            "source": ["Reuters"],
+            "description": ["Strong Q4 results"],
+            "sentiment": [1.0],
+            "keywords": ["earnings,tech"],
+        })
+        store.save_news("AAPL", df)
+        loaded = store.load_news("AAPL")
+        assert len(loaded) == 1
+        assert loaded["sentiment"].iloc[0] == 1.0
+
+    def test_empty_load(self, store: EquityDataStore) -> None:
+        loaded = store.load_news("NONEXISTENT")
+        assert loaded.empty
+
+
+# ------------------------------------------------------------------ #
+#  Institutional                                                       #
+# ------------------------------------------------------------------ #
+
+
+class TestInstitutional:
+    def test_save_load_roundtrip(self, store: EquityDataStore) -> None:
+        df = pd.DataFrame({
+            "date": pd.to_datetime(["2025-12-31"], utc=True),
+            "institution_count": [120],
+            "shares_held_total": [50_000_000],
+            "shares_change_pct": [5.0],
+            "top10_concentration": [0.45],
+        })
+        store.save_institutional("AAPL", df)
+        loaded = store.load_institutional("AAPL")
+        assert len(loaded) == 1
+        assert loaded["institution_count"].iloc[0] == 120
+
+    def test_empty_load(self, store: EquityDataStore) -> None:
+        loaded = store.load_institutional("NONEXISTENT")
+        assert loaded.empty
+
+
+# ------------------------------------------------------------------ #
+#  Short Interest                                                      #
+# ------------------------------------------------------------------ #
+
+
+class TestShortInterest:
+    def test_save_load_roundtrip(self, store: EquityDataStore) -> None:
+        df = pd.DataFrame({
+            "date": pd.to_datetime(["2026-02-15"], utc=True),
+            "short_interest": [10_000_000],
+            "short_pct_float": [10.0],
+            "days_to_cover": [2.0],
+            "short_change_pct": [5.0],
+        })
+        store.save_short_interest("AAPL", df)
+        loaded = store.load_short_interest("AAPL")
+        assert len(loaded) == 1
+        assert loaded["short_pct_float"].iloc[0] == 10.0
+
+    def test_empty_load(self, store: EquityDataStore) -> None:
+        loaded = store.load_short_interest("NONEXISTENT")
+        assert loaded.empty
+
+
+# ------------------------------------------------------------------ #
+#  Estimates                                                           #
+# ------------------------------------------------------------------ #
+
+
+class TestEstimates:
+    def test_save_load_roundtrip(self, store: EquityDataStore) -> None:
+        df = pd.DataFrame({
+            "date": pd.to_datetime(["2026-03-01"], utc=True),
+            "estimated_eps_avg": [2.05],
+            "estimated_revenue_avg": [1.1e11],
+            "number_of_analysts": [32],
+            "eps_revision_pct": [3.5],
+        })
+        store.save_estimates("AAPL", df)
+        loaded = store.load_estimates("AAPL")
+        assert len(loaded) == 1
+        assert loaded["eps_revision_pct"].iloc[0] == pytest.approx(3.5)
+
+    def test_empty_load(self, store: EquityDataStore) -> None:
+        loaded = store.load_estimates("NONEXISTENT")
+        assert loaded.empty
+
+
+# ------------------------------------------------------------------ #
+#  Filing Metadata                                                     #
+# ------------------------------------------------------------------ #
+
+
+class TestFilingMeta:
+    def test_save_load_roundtrip(self, store: EquityDataStore) -> None:
+        df = pd.DataFrame({
+            "date": pd.to_datetime(["2025-11-01"], utc=True),
+            "form_type": ["10-K"],
+            "accession_number": ["0001-23-456"],
+            "primary_document_url": ["https://sec.gov/example"],
+        })
+        store.save_filing_meta("AAPL", df)
+        loaded = store.load_filing_meta("AAPL")
+        assert len(loaded) == 1
+        assert loaded["form_type"].iloc[0] == "10-K"
+
+    def test_empty_load(self, store: EquityDataStore) -> None:
+        loaded = store.load_filing_meta("NONEXISTENT")
+        assert loaded.empty
+
+
+# ------------------------------------------------------------------ #
+#  Transcripts                                                         #
+# ------------------------------------------------------------------ #
+
+
+class TestTranscripts:
+    def test_save_load_roundtrip(self, store: EquityDataStore) -> None:
+        df = pd.DataFrame({
+            "date": pd.to_datetime(["2025-10-28"], utc=True),
+            "quarter": [4],
+            "year": [2025],
+            "text": ["Good morning, welcome to our Q4 call..."],
+        })
+        store.save_transcripts("AAPL", df)
+        loaded = store.load_transcripts("AAPL")
+        assert len(loaded) == 1
+        assert loaded["quarter"].iloc[0] == 4
+
+    def test_empty_load(self, store: EquityDataStore) -> None:
+        loaded = store.load_transcripts("NONEXISTENT")
+        assert loaded.empty
+
+
+# ------------------------------------------------------------------ #
+#  Options Flow                                                        #
+# ------------------------------------------------------------------ #
+
+
+class TestOptionsFlow:
+    def test_save_load_roundtrip(self, store: EquityDataStore) -> None:
+        df = pd.DataFrame({
+            "date": pd.to_datetime(["2026-02-28"], utc=True),
+            "put_call_ratio": [0.8],
+            "iv_percentile": [0.65],
+            "unusual_volume_flag": [1],
+            "options_volume_ratio": [50000],
+        })
+        store.save_options_flow("AAPL", df)
+        loaded = store.load_options_flow("AAPL")
+        assert len(loaded) == 1
+        assert loaded["put_call_ratio"].iloc[0] == pytest.approx(0.8)
+
+    def test_empty_load(self, store: EquityDataStore) -> None:
+        loaded = store.load_options_flow("NONEXISTENT")
+        assert loaded.empty
+
+
+# ------------------------------------------------------------------ #
+#  Congressional                                                       #
+# ------------------------------------------------------------------ #
+
+
+class TestCongressional:
+    def test_save_load_roundtrip(self, store: EquityDataStore) -> None:
+        df = pd.DataFrame({
+            "date": pd.to_datetime(["2026-02-01"], utc=True),
+            "representative": ["Nancy Pelosi"],
+            "chamber": ["house"],
+            "transaction_type": ["purchase"],
+            "amount_range": ["$1,000,001 - $5,000,000"],
+        })
+        store.save_congressional("AAPL", df)
+        loaded = store.load_congressional("AAPL")
+        assert len(loaded) == 1
+        assert loaded["representative"].iloc[0] == "Nancy Pelosi"
+
+    def test_empty_load(self, store: EquityDataStore) -> None:
+        loaded = store.load_congressional("NONEXISTENT")
+        assert loaded.empty

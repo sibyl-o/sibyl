@@ -57,8 +57,9 @@ class EquitiesDomainPlugin(DomainPlugin):
     def get_prediction_context(self, metadata: ContractMetadata) -> dict[str, Any]:
         """Return data context for equity prediction.
 
-        Provides prices, fundamentals, LLM analysis, and insider data
-        for the ticker being predicted.
+        Provides prices, fundamentals, LLM analysis, insider data,
+        and alternative data (news, institutional, short interest,
+        estimates, options flow, congressional) for the ticker.
         """
         ctx: dict[str, Any] = {}
         ticker = metadata.extra.get("ticker", "")
@@ -71,6 +72,8 @@ class EquitiesDomainPlugin(DomainPlugin):
             from sibyl.domains.equities.data.store import EquityDataStore
 
             store = EquityDataStore(data_dir=data_dir)
+
+            # Tier 1: Core
             prices = store.load_prices(ticker)
             if not prices.empty:
                 ctx["prices"] = prices
@@ -81,11 +84,79 @@ class EquitiesDomainPlugin(DomainPlugin):
 
             analyses = store.load_analyses(ticker)
             if not analyses.empty:
-                ctx["llm_analysis_raw"] = analyses.iloc[-1].to_dict()
+                ctx["llm_analysis"] = analyses.iloc[-1].to_dict()
 
             insider_df = store.load_insider_txns(ticker)
             if not insider_df.empty:
-                ctx["insider_txns"] = insider_df
+                from sibyl.domains.equities.data.insider_fetcher import InsiderFetcher
+
+                ctx["insider_signals"] = InsiderFetcher.compute_insider_signals(
+                    insider_df.to_dict("records")
+                )
+
+            earnings_df = store.load_earnings(ticker)
+            if not earnings_df.empty:
+                ctx["earnings"] = earnings_df
+
+            # Tier 2: Alternative data
+            news_df = store.load_news(ticker)
+            if not news_df.empty:
+                from sibyl.domains.equities.data.news_fetcher import EquityNewsFetcher
+
+                ctx["news_signals"] = EquityNewsFetcher.compute_news_signals(
+                    news_df.to_dict("records")
+                )
+
+            institutional_df = store.load_institutional(ticker)
+            if not institutional_df.empty:
+                from sibyl.domains.equities.data.institutional_fetcher import (
+                    InstitutionalFetcher,
+                )
+
+                ctx["institutional_signals"] = (
+                    InstitutionalFetcher.compute_institutional_signals(
+                        institutional_df.to_dict("records")
+                    )
+                )
+
+            short_df = store.load_short_interest(ticker)
+            if not short_df.empty:
+                from sibyl.domains.equities.data.short_interest_fetcher import (
+                    ShortInterestFetcher,
+                )
+
+                ctx["short_interest_signals"] = (
+                    ShortInterestFetcher.compute_short_signals(
+                        short_df.to_dict("records")
+                    )
+                )
+
+            estimates_df = store.load_estimates(ticker)
+            if not estimates_df.empty:
+                ctx["estimates_data"] = estimates_df.sort_values("date").iloc[-1].to_dict()
+
+            # Tier 3: Supplementary
+            options_df = store.load_options_flow(ticker)
+            if not options_df.empty:
+                from sibyl.domains.equities.data.options_flow_fetcher import (
+                    OptionsFlowFetcher,
+                )
+
+                ctx["options_flow"] = OptionsFlowFetcher.compute_options_signals(
+                    options_df.sort_values("date").iloc[-1].to_dict()
+                )
+
+            congressional_df = store.load_congressional(ticker)
+            if not congressional_df.empty:
+                from sibyl.domains.equities.data.congressional_fetcher import (
+                    CongressionalFetcher,
+                )
+
+                ctx["congressional_signals"] = (
+                    CongressionalFetcher.compute_congressional_signals(
+                        congressional_df.to_dict("records")
+                    )
+                )
 
         except Exception:
             logger.warning("Failed to load context for %s", ticker, exc_info=True)
@@ -133,5 +204,26 @@ class EquitiesDomainPlugin(DomainPlugin):
                 "min_count": 3,
                 "critical": False,
                 "source": "FRED API + sector ETFs",
+            },
+            "alternative": {
+                "prefixes": [
+                    "news_", "institutional_", "short_",
+                    "days_to_cover", "eps_revision",
+                ],
+                "min_count": 3,
+                "critical": False,
+                "source": "Polygon news, FMP institutional/short interest",
+            },
+            "options_flow": {
+                "prefixes": ["options_"],
+                "min_count": 2,
+                "critical": False,
+                "source": "Alpaca options chain",
+            },
+            "congressional": {
+                "prefixes": ["congress_"],
+                "min_count": 1,
+                "critical": False,
+                "source": "STOCK Act financial disclosures",
             },
         }

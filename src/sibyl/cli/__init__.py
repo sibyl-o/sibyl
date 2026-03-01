@@ -590,8 +590,12 @@ def ingest(
         _ingest_nhl(seasons, console)
         return
 
+    if domain == "equities":
+        _ingest_equities(source, console)
+        return
+
     if domain != "nfl":
-        console.print(f"[red]Unknown domain: {domain}. Valid: nfl, crypto, mlb, nhl[/]")
+        console.print(f"[red]Unknown domain: {domain}. Valid: nfl, crypto, mlb, nhl, equities[/]")
         raise typer.Exit(1)
 
     # R-based ingestion sources
@@ -898,6 +902,31 @@ def _ingest_nhl(seasons_str: str | None, console: Console) -> None:
     db.close()
 
 
+def _ingest_equities(source: str, console: Console) -> None:
+    """Handle equities data ingestion commands."""
+    import asyncio
+
+    from sibyl.domains.equities.ingestion import VALID_SOURCES, EquityIngestion
+
+    if source not in VALID_SOURCES:
+        console.print(
+            f"[red]Unknown source: {source}[/]\n"
+            f"Valid: {', '.join(sorted(VALID_SOURCES))}"
+        )
+        raise typer.Exit(1)
+
+    console.print(f"[bold green]Ingesting[/] equities source: [cyan]{source}[/]")
+    ingestion = EquityIngestion()
+    try:
+        counts = asyncio.run(ingestion.ingest(source))
+    finally:
+        asyncio.run(ingestion.close())
+
+    for src_name, count in counts.items():
+        console.print(f"  {src_name}: [cyan]{count}[/] rows")
+    console.print("[green]Equities ingestion complete[/]")
+
+
 @app.command()
 def db(
     action: str = typer.Argument(help="Action: init, status"),
@@ -974,7 +1003,7 @@ def db(
 
 @app.command()
 def train(
-    domain: str = typer.Argument("nfl", help="Domain to train (nfl, crypto, mlb, nhl, weather)"),
+    domain: str = typer.Argument("nfl", help="Domain to train (nfl, crypto, mlb, nhl, weather, equities)"),
     seasons: str = typer.Option("2022,2023,2024", help="Comma-separated training seasons (NFL)"),
     val_season: int = typer.Option(2025, help="Validation season/year (temporal holdout)"),
     output: str | None = typer.Option(None, help="Output directory for model artifacts"),
@@ -1107,8 +1136,12 @@ def train(
         _train_weather(output=output, xgboost=tune, tune=tune)
         return
 
+    if domain == "equities":
+        _train_equities(output=output, use_boruta=use_boruta)
+        return
+
     if domain != "nfl":
-        console.print(f"[red]Unknown domain: {domain}. Valid: nfl, crypto, mlb, nhl, weather[/]")
+        console.print(f"[red]Unknown domain: {domain}. Valid: nfl, crypto, mlb, nhl, weather, equities[/]")
         raise typer.Exit(1)
 
     season_list = [int(s.strip()) for s in seasons.split(",")]
@@ -1626,6 +1659,57 @@ def _train_weather(
 
         console.print(table)
         console.print(f"\n[green]Bias corrections saved to {result['output_path']}[/]")
+
+
+def _train_equities(
+    output: str | None = None,
+    use_boruta: bool = False,
+) -> None:
+    """Train equities XGBoost model for stock outperformance prediction."""
+    from sibyl.domains.equities.trainer import EquitiesModelTrainer, EquitiesTrainerConfig
+
+    output_dir = output or "models/equities_v1"
+
+    console.print("[bold green]Sibyl Train[/] -- Equities domain")
+    console.print(f"  Output:     [cyan]{output_dir}[/]")
+    console.print(f"  Boruta:     [cyan]{use_boruta}[/]")
+    console.print()
+
+    config = EquitiesTrainerConfig(output_dir=output_dir, use_boruta=use_boruta)
+    trainer = EquitiesModelTrainer(config=config)
+
+    from rich.progress import Progress
+
+    with Progress(console=console) as progress:
+        task = progress.add_task("Training equities model...", total=None)
+
+        def progress_cb(current: int, total: int) -> None:
+            progress.update(
+                task, total=total, completed=current,
+                description=f"Extracting features ({current}/{total})",
+            )
+
+        try:
+            metrics = trainer.train(progress_cb=progress_cb)
+        except Exception as e:
+            console.print(f"[red]Training failed: {e}[/]")
+            raise typer.Exit(1) from e
+
+    console.print()
+    table = Table(title="Equities Training Results")
+    table.add_column("Metric", style="cyan")
+    table.add_column("Value", justify="right")
+
+    for key, value in metrics.items():
+        if isinstance(value, float):
+            table.add_row(key, f"{value:.4f}")
+        else:
+            table.add_row(key, str(value))
+
+    console.print(table)
+    console.print(f"\n[green]Artifacts saved to {output_dir}[/]")
+
+    _auto_register_model(output_dir, "equities", metrics)
 
 
 @app.command()
@@ -4008,85 +4092,6 @@ def allocate(
         f"Correlation regime: [bold]{regime_labels.get(result.correlation_regime, '?')}[/]  "
         f"Exposure factor: [bold]{result.exposure_factor:.0%}[/]"
     )
-
-
-@app.command("llm-usage")
-def llm_usage(
-    budget_file: str = typer.Option("data/llm_budget.json", help="Budget state JSON"),
-    json_output: bool = typer.Option(False, "--json", help="Output raw JSON"),
-) -> None:
-    """Show LLM API budget usage and remaining limits."""
-    from sibyl.llm_budget import LLMBudgetConfig, LLMBudgetTracker
-
-    config = LLMBudgetConfig(budget_file=budget_file)
-    tracker = LLMBudgetTracker(config)
-    report = tracker.usage_report()
-
-    if json_output:
-        console.print_json(json.dumps(report, indent=2))
-        return
-
-    # Header
-    console.print("\n[bold]LLM API Budget Report[/]\n")
-
-    # Budget bars
-    budget_table = Table(title="Budget Limits")
-    budget_table.add_column("Layer", style="bold")
-    budget_table.add_column("Spent", justify="right")
-    budget_table.add_column("Limit", justify="right")
-    budget_table.add_column("Remaining", justify="right")
-    budget_table.add_column("Usage", justify="right")
-
-    for layer, spent_key, limit_key, rem_key in [
-        ("Total", "total_spent_usd", "total_budget_usd", "total_remaining_usd"),
-        ("Monthly", "monthly_spent_usd", "monthly_limit_usd", "monthly_remaining_usd"),
-        ("Daily", "daily_spent_usd", "daily_limit_usd", "daily_remaining_usd"),
-    ]:
-        spent = report[spent_key]
-        limit = report[limit_key]
-        remaining = report[rem_key]
-        pct = (spent / limit * 100) if limit > 0 else 0
-        color = "green" if pct < 50 else "yellow" if pct < 80 else "red"
-        budget_table.add_row(
-            layer,
-            f"${spent:.4f}",
-            f"${limit:.2f}",
-            f"${remaining:.4f}",
-            f"[{color}]{pct:.1f}%[/]",
-        )
-    console.print(budget_table)
-
-    # Module breakdown
-    module_spend = report.get("module_breakdown", {})
-    if module_spend:
-        console.print()
-        mod_table = Table(title="Per-Module Spend")
-        mod_table.add_column("Module", style="bold")
-        mod_table.add_column("Total USD", justify="right")
-        for mod, cost in sorted(module_spend.items(), key=lambda x: -x[1]):
-            mod_table.add_row(mod, f"${cost:.4f}")
-        console.print(mod_table)
-
-    # Recent records
-    recent = report.get("recent_records", [])
-    if recent:
-        console.print()
-        rec_table = Table(title=f"Recent API Calls (last {len(recent)})")
-        rec_table.add_column("Time", style="dim")
-        rec_table.add_column("Module")
-        rec_table.add_column("Model", style="dim")
-        rec_table.add_column("Tokens", justify="right")
-        rec_table.add_column("Cost", justify="right")
-        for r in recent[-10:]:
-            ts = r.get("timestamp", "")[:19]
-            tokens = f"{r.get('tokens_in', 0)}→{r.get('tokens_out', 0)}"
-            rec_table.add_row(
-                ts, r.get("module", ""), r.get("model", "")[-12:],
-                tokens, f"${r.get('cost_usd', 0):.4f}",
-            )
-        console.print(rec_table)
-
-    console.print()
 
 
 @app.command()
