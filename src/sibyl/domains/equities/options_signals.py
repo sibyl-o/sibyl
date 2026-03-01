@@ -191,7 +191,7 @@ class OptionsSignalGenerator:
 
         # Use the client's get_options_chain method
         try:
-            contracts = await self._client.get_options_chain(
+            contracts = await self._client.get_options_chain(  # type: ignore[attr-defined]
                 underlying,
                 expiration_date_gte=min_expiry.isoformat(),
                 expiration_date_lte=max_expiry.isoformat(),

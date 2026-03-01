@@ -1314,8 +1314,8 @@ def create_live_trader(
             feeds = []
             if price_feed is not None:
                 feeds.append(price_feed)
-            feeds.append(weather_price_feed)
-            price_feed = CompositePaperPriceFeed(feeds)
+            feeds.append(weather_price_feed)  # type: ignore[arg-type]
+            price_feed = CompositePaperPriceFeed(feeds)  # type: ignore[assignment]
 
     trader_config = LiveTraderConfig(
         mode=mode,

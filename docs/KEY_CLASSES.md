@@ -279,3 +279,33 @@
 - `ExecutionMLConfig` — config dataclass for XGBoost execution ML selector: enabled, model_path. Predicts order type in LiveTrader pre-submit via `[execution_ml]`
 - `DirectionalConfig.use_logit_diffusion` — opt-in logit jump-diffusion post-jump edge scaling (logit_jump_scale multiplier)
 - 4 logit diffusion features added to crypto extractor: `logit_sigma`, `logit_jump_intensity`, `logit_total_vol`, `logit_post_jump` (159 total features)
+
+## Y1: Equities Domain + Alpaca Exchange
+
+- `EquitiesDomainPlugin` (`domains/equities/plugin.py`) — domain plugin for US equities; routes ticker-format contracts
+- `EquitiesContractParser` (`domains/equities/parser.py`) — matches 1-5 letter tickers (A-Z, optional .class suffix)
+- `EquitiesMarketScanner` (`domains/equities/scanner.py`) — scans universe for outperformance signals
+- `ClaudeEquityAnalyst` (`domains/equities/llm_analyst.py`) — 15-signal structured LLM analysis with parquet cache
+- `EquitiesFeatureExtractor` (`domains/equities/features/extractor.py`) — 80-120 features (technical + fundamental + LLM-derived + insider + macro)
+- `EquitiesPredictionModel` (`domains/equities/model.py`) — XGBoost outperformance model
+- `AlpacaClient` (`exchanges/alpaca/client.py`) — MarketClient for Alpaca: equity spot + options (chain/snapshot/order), fractional shares, paper/live mode
+- `AlpacaAuth` (`exchanges/alpaca/auth.py`) — API key auth (2 headers), paper/live/data URL dispatch
+- `AlpacaOptionsContract` / `AlpacaOptionsSnapshot` (`exchanges/alpaca/schemas.py`) — options chain and NBBO quote dataclasses
+- `Side.BUY` / `Side.SELL` (`markets/base.py`) — equity order sides added to existing YES/NO enum
+- `ContractType.EQUITY` / `ContractType.ETF` / `ContractType.EQUITY_OPTION` — asset class enum values
+
+## Z1: Portfolio Integration + Dashboard Service
+
+- `PortfolioOrchestrator` (`trading/portfolio_orchestrator.py`) — unified HRP + EntropyPooling + CorrelationRegime pipeline → allocation.json
+- `AllocationConfig` (`config/schema.py`) — allocation pipeline config: total_bankroll_cents, rebalance_interval_days, entropy/correlation settings
+
+## DX-Alpaca: OCaml Alpaca Equity Options
+
+- `Alpaca` exchange variant (`ocaml/lib/contract/instrument.ml`) — new exchange type, compiler-enforced exhaustive matches
+- `Alpaca.parse_occ_symbol` / `occ_symbol_of_option` (`ocaml/lib/exchange/alpaca.ml`) — OCC symbol parser (AAPL250620C00150000 ↔ Option)
+- `Alpaca_auth` (`ocaml/lib/exchange/alpaca_auth.ml`) — env var credentials, paper/live/data URL dispatch
+- `Alpaca_rest` (`ocaml/lib/exchange/alpaca_rest.ml`) — HTTP transport with retry/rate-limit
+- `Alpaca_client` (`ocaml/lib/exchange/alpaca_client.ml`) — full EXCHANGE interface: connect, place_order, cancel, positions, orderbook, balance
+- Portfolio multiplier fix (`ocaml/lib/trading/portfolio.ml`) — Greeks scaled by qty × multiplier (100 for equity options)
+- `OptionsSignalGenerator` (`domains/equities/options_signals.py`) — converts directional forecasts → ATM option signals → IPC JSON for OCaml signal_consumer
+- `OptionsSignal` — dataclass: symbol, underlying, direction, confidence, option_type, strike, expiry, quantity, source
