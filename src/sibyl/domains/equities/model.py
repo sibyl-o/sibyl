@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from sibyl.domains.equities.bayesian_expert import EquitiesBayesianExpert
     from sibyl.domains.equities.extractor import EquitiesFeatureExtractor
 
 import numpy as np
@@ -62,6 +63,7 @@ class EquitiesPredictionModel(PredictionModel):
         self._loaded: bool = False
         self._beta_cal: Any = None
         self._venn_abers: Any = None
+        self._bayesian_expert: EquitiesBayesianExpert | None = None
         self._feature_extractor: EquitiesFeatureExtractor | None = None
         self._metadata: dict[str, Any] = {}
         self.calibration_tracker: BayesianCalibrationTracker | None = None
@@ -136,6 +138,27 @@ class EquitiesPredictionModel(PredictionModel):
                 self.calibration_tracker.n_updates = cal_state.get("n_updates", 0)
                 logger.info("Calibration tracker loaded from %s", cal_path)
 
+            # Load Bayesian expert (sector regime model) if available
+            bayesian_path = model_path / "bayesian"
+            if bayesian_path.exists() and (bayesian_path / "posterior.json").exists():
+                try:
+                    from sibyl.domains.equities.bayesian_expert import (
+                        EquitiesBayesianExpert,
+                    )
+
+                    self._bayesian_expert = EquitiesBayesianExpert.load(
+                        bayesian_path,
+                    )
+                    logger.info(
+                        "Bayesian expert loaded from %s", bayesian_path,
+                    )
+                except Exception:
+                    logger.warning(
+                        "Failed to load Bayesian expert from %s",
+                        bayesian_path,
+                        exc_info=True,
+                    )
+
             self._loaded = True
             logger.info(
                 "Loaded equities model from %s (%d features)",
@@ -152,6 +175,7 @@ class EquitiesPredictionModel(PredictionModel):
         self._feature_names = None
         self._beta_cal = None
         self._venn_abers = None
+        self._bayesian_expert = None
         self._feature_extractor = None
         self._metadata = {}
         self._loaded = False
@@ -239,6 +263,21 @@ class EquitiesPredictionModel(PredictionModel):
         # Apply Bayesian calibration tracker if available
         if self.calibration_tracker is not None:
             prob = self.calibration_tracker.adjusted_prob(prob)
+
+        # Blend with Bayesian expert (50/50) if available
+        if self._bayesian_expert is not None and self._bayesian_expert.is_fitted:
+            macro_features = context.get("macro") or {}
+            bayesian_feature_names = self._bayesian_expert.feature_names
+            try:
+                bayesian_prob = self._bayesian_expert.predict_single(
+                    macro_features, bayesian_feature_names,
+                )
+                prob = 0.5 * prob + 0.5 * bayesian_prob
+            except Exception:
+                logger.debug(
+                    "Bayesian expert prediction failed, using XGBoost only",
+                    exc_info=True,
+                )
 
         # Clamp to avoid extremes
         prob = max(0.01, min(0.99, prob))

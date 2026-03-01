@@ -158,10 +158,60 @@ class EquitiesDomainPlugin(DomainPlugin):
                     )
                 )
 
+            # Macro features for Bayesian expert (sector regime model)
+            macro = self._load_macro_features()
+            if macro:
+                ctx["macro"] = macro
+
         except Exception:
             logger.warning("Failed to load context for %s", ticker, exc_info=True)
 
         return ctx
+
+    def _load_macro_features(self) -> dict[str, float]:
+        """Load macro features from FRED parquet files for Bayesian expert.
+
+        Returns dict mapping Bayesian feature names to values.
+        Missing series yield empty dict (graceful degradation).
+        """
+        from pathlib import Path
+
+        macro_dir = Path("data/crypto")  # FRED macro parquets live here
+        macro: dict[str, float] = {}
+
+        # FRED series → Bayesian feature name mapping
+        series_map = {
+            "VIXCLS": "vix",
+            "DGS10": "yield_10y",
+            "DGS2": "yield_2y",
+            "DTWEXBGS": "dollar_index",
+            "BAMLH0A0HYM2": "credit_spread",
+        }
+
+        try:
+            import pandas as pd
+
+            for series_id, feat_name in series_map.items():
+                path = macro_dir / f"macro_{series_id}.parquet"
+                if not path.exists():
+                    continue
+                df = pd.read_parquet(path)
+                if df.empty:
+                    continue
+                df.columns = [c.lower() for c in df.columns]
+                val_col = "value" if "value" in df.columns else df.columns[-1]
+                vals = pd.to_numeric(df[val_col], errors="coerce").dropna()
+                if not vals.empty:
+                    macro[feat_name] = float(vals.iloc[-1])
+
+            # Derived features
+            if "yield_10y" in macro and "yield_2y" in macro:
+                macro["yield_curve"] = macro["yield_10y"] - macro["yield_2y"]
+
+        except Exception:
+            logger.debug("Failed to load macro features for Bayesian expert", exc_info=True)
+
+        return macro
 
     def configure(self, config: dict[str, Any]) -> None:
         self._config = config

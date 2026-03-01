@@ -98,6 +98,11 @@ enabled = true
 model_dir = "models/weather_v1"
 venues = ["kalshi", "forecastex"]
 
+[domains.equities]
+enabled = true
+model_dir = "models/equities_v1"
+venues = ["alpaca"]
+
 # ---------------------------------------------------------------------------
 # Multi-venue routing
 # ---------------------------------------------------------------------------

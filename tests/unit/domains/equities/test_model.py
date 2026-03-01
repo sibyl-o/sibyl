@@ -167,3 +167,108 @@ class TestLoadUnload:
     def test_model_metadata_empty_default(self) -> None:
         model = EquitiesPredictionModel()
         assert model.model_metadata == {}
+
+    def test_unload_clears_bayesian_expert(self) -> None:
+        model = EquitiesPredictionModel()
+        model._bayesian_expert = MagicMock()
+        model._loaded = True
+        model.unload()
+        assert model._bayesian_expert is None
+
+
+# ------------------------------------------------------------------ #
+#  Bayesian blending                                                   #
+# ------------------------------------------------------------------ #
+
+
+class TestBayesianBlending:
+    def _make_loaded_model(self) -> EquitiesPredictionModel:
+        """Create a model with mocked XGBoost and features."""
+        model = EquitiesPredictionModel()
+        model._loaded = True
+        model._feature_names = ["feat_a", "feat_b"]
+
+        mock_classifier = MagicMock()
+        mock_classifier.predict_proba.return_value = np.array([[0.3, 0.7]])
+        mock_classifier.feature_importances_ = np.array([0.6, 0.4])
+        model._classifier = mock_classifier
+
+        mock_extractor = MagicMock()
+        mock_extractor.extract.return_value = {"feat_a": 1.0, "feat_b": 2.0}
+        model._feature_extractor = mock_extractor
+
+        return model
+
+    def test_predict_full_with_bayesian_expert(self) -> None:
+        """When Bayesian expert is loaded, probability is 50/50 blend."""
+        model = self._make_loaded_model()
+
+        # Mock Bayesian expert returning 0.4
+        mock_bayesian = MagicMock()
+        mock_bayesian.is_fitted = True
+        mock_bayesian.feature_names = ["vix", "yield_10y"]
+        mock_bayesian.predict_single.return_value = 0.4
+        model._bayesian_expert = mock_bayesian
+
+        meta = ContractMetadata(
+            domain="equities", contract_type="outperformance",
+            raw_id="AAPL", extra={"ticker": "AAPL"},
+        )
+
+        result = model.predict_full("AAPL", meta, macro={"vix": 20.0})
+
+        # XGBoost returns 0.7, Bayesian returns 0.4 → blend = 0.55
+        expected = 0.5 * 0.7 + 0.5 * 0.4
+        assert abs(result["probability"] - expected) < 1e-6
+
+    def test_predict_full_without_bayesian_falls_back(self) -> None:
+        """Without Bayesian expert, pure XGBoost output is used."""
+        model = self._make_loaded_model()
+        assert model._bayesian_expert is None
+
+        meta = ContractMetadata(
+            domain="equities", contract_type="outperformance",
+            raw_id="AAPL", extra={"ticker": "AAPL"},
+        )
+
+        result = model.predict_full("AAPL", meta)
+
+        # XGBoost returns 0.7, no Bayesian → probability = 0.7
+        assert abs(result["probability"] - 0.7) < 1e-6
+
+    def test_bayesian_expert_exception_graceful(self) -> None:
+        """If Bayesian expert raises, fall back to XGBoost only."""
+        model = self._make_loaded_model()
+
+        mock_bayesian = MagicMock()
+        mock_bayesian.is_fitted = True
+        mock_bayesian.feature_names = ["vix"]
+        mock_bayesian.predict_single.side_effect = RuntimeError("posterior NaN")
+        model._bayesian_expert = mock_bayesian
+
+        meta = ContractMetadata(
+            domain="equities", contract_type="outperformance",
+            raw_id="AAPL", extra={"ticker": "AAPL"},
+        )
+
+        result = model.predict_full("AAPL", meta)
+
+        # Should fall back to XGBoost-only: 0.7
+        assert abs(result["probability"] - 0.7) < 1e-6
+
+    def test_bayesian_expert_unfitted_skipped(self) -> None:
+        """If Bayesian expert exists but is_fitted=False, skip blending."""
+        model = self._make_loaded_model()
+
+        mock_bayesian = MagicMock()
+        mock_bayesian.is_fitted = False
+        model._bayesian_expert = mock_bayesian
+
+        meta = ContractMetadata(
+            domain="equities", contract_type="outperformance",
+            raw_id="AAPL", extra={"ticker": "AAPL"},
+        )
+
+        result = model.predict_full("AAPL", meta)
+        assert abs(result["probability"] - 0.7) < 1e-6
+        mock_bayesian.predict_single.assert_not_called()
