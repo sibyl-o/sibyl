@@ -4,7 +4,7 @@ Extracts features from FRED macro data, nowcast estimates, consensus data,
 FedWatch probabilities, LLM-analyzed Fed statements, and economic calendar
 events for predicting Fed rate decisions, CPI readings, GDP, and payrolls.
 
-Feature groups (50 total):
+Feature groups (57 total):
     - Rates (5): fed_funds_rate, yield_10y, yield_2y, yield_curve, rate_momentum
     - Volatility (3): vix, vix_change_7d, vix_level (categorical)
     - Calendar (4): days_to_fomc, is_fomc_week, days_to_cpi, post_fomc_hours
@@ -23,6 +23,10 @@ Feature groups (50 total):
                      fedwatch_year_end_cuts, fedwatch_vs_model_divergence
     - Fed LLM (6): fed_hawkish_score, fed_confidence, fed_dissent_count,
                     fed_data_dependent, fed_stance_shift, fed_risk_tilt
+    - FMP Macro (3): treasury_10y_realtime, sector_rotation_score,
+                      market_risk_premium
+    - Equity-derived (4): equity_sector_rotation_score, equity_credit_spread_proxy,
+                           equity_market_breadth, equity_vix_term_structure
 """
 
 from __future__ import annotations
