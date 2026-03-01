@@ -27,7 +27,7 @@ log_dir = ""
 
 [domains.nfl]
 enabled = true
-model_dir = "src/sibyl/domains/nfl/models/game_outcome_v2"
+model_dir = "models/nfl_v4"
 
 [trader]
 mode = "paper"

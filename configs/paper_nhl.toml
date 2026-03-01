@@ -33,3 +33,9 @@ model_dir = "models/nhl_v1"
 mode = "paper"
 domain = "nhl"
 poll_interval_seconds = 60.0    # NHL games are ~2.5 hours
+contract_ids = [
+    "KXNHL-26MAR30-BOS-TOR-ML",
+    "KXNHL-26MAR30-COL-DAL-ML",
+    "KXNHL-26MAR31-NYR-WSH-ML",
+    "KXNHL-26MAR31-EDM-VAN-ML",
+]

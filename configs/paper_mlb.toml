@@ -33,3 +33,9 @@ model_dir = "models/mlb_v2"
 mode = "paper"
 domain = "mlb"
 poll_interval_seconds = 30.0    # MLB games are 3+ hours, no need to poll fast
+contract_ids = [
+    "KXMLB-26MAR30-NYY-BOS-ML",
+    "KXMLB-26MAR30-LAD-SDP-ML",
+    "KXMLB-26MAR31-ATL-NYM-ML",
+    "KXMLB-26MAR31-HOU-TEX-ML",
+]
