@@ -1,6 +1,6 @@
 # Exchanges
 
-Live exchange implementations for the `MarketClient` ABC. Two exchanges supported: **Kalshi** (US-regulated, RSA-PSS auth) and **Polymarket** (CLOB, HMAC-SHA256 auth). Each provides a REST client, WebSocket client, auth module, and schema converters.
+Live exchange implementations for the `MarketClient` ABC. Three exchanges supported: **Kalshi** (US-regulated, RSA-PSS auth), **Polymarket** (CLOB, HMAC-SHA256 auth), and **Alpaca** (US equities + options, API key auth). Kalshi and Polymarket each provide REST client, WebSocket client, auth module, and schema converters. Alpaca provides REST client, auth module, and schemas for equity spot + options trading.
 
 ## Architecture
 
@@ -13,11 +13,16 @@ Live exchange implementations for the `MarketClient` ABC. Two exchanges supporte
   │   ├── KalshiWebSocket    Streaming (ticker, orderbook, fills)
   │   └── schemas            Kalshi JSON ↔ internal dataclasses
   │
-  └── exchanges/polymarket/
-      ├── PolymarketAuth     HMAC-SHA256 signing (5 headers)
-      ├── PolymarketClient   REST client → MarketClient (3 API endpoints)
-      ├── PolymarketWebSocket Streaming (market, book, trades)
-      └── schemas            Polymarket JSON ↔ internal dataclasses
+  ├── exchanges/polymarket/
+  │   ├── PolymarketAuth     HMAC-SHA256 signing (5 headers)
+  │   ├── PolymarketClient   REST client → MarketClient (3 API endpoints)
+  │   ├── PolymarketWebSocket Streaming (market, book, trades)
+  │   └── schemas            Polymarket JSON ↔ internal dataclasses
+  │
+  └── exchanges/alpaca/
+      ├── AlpacaAuth         API key auth (2 headers)
+      ├── AlpacaClient       REST client → MarketClient (spot + options)
+      └── schemas            Alpaca JSON ↔ internal dataclasses (incl. options)
 ```
 
 Schemas are the **only** modules that understand exchange-specific JSON. All other code works with generic dataclasses from `markets/base.py`.
@@ -44,18 +49,27 @@ Schemas are the **only** modules that understand exchange-specific JSON. All oth
 | `websocket.py` | `PolymarketWebSocket`, `LocalOrderBook` | Real-time streaming: price_change, book (snapshot + delta), trade notifications; auto-reconnect; no auth required for public channels |
 | `__init__.py` | -- | Exports `PolymarketAuth`, `PolymarketClient`, `PolymarketWebSocket` |
 
+### alpaca/
+
+| File | Key Classes | Purpose |
+|------|-------------|---------|
+| `auth.py` | `AlpacaAuth` | API key auth (2 headers: `APCA-API-KEY-ID`, `APCA-API-SECRET-KEY`); paper/live/data URL dispatch |
+| `client.py` | `AlpacaClient` | REST client: equity spot + options (chain, snapshot, order), fractional shares, paper/live mode, rate-limited |
+| `schemas.py` | `AlpacaAccount`, `AlpacaOrder`, `AlpacaPosition`, `AlpacaQuote`, `AlpacaOptionsContract`, `AlpacaOptionsSnapshot` | Alpaca JSON → internal dataclasses; dollars-to-cents conversion, OCC symbol parsing for options |
+| `__init__.py` | -- | Exports `AlpacaAuth`, `AlpacaClient` |
+
 ## Auth Comparison
 
-| | Kalshi | Polymarket |
-|---|---|---|
-| **Scheme** | RSA-PSS (SHA-256) | HMAC-SHA256 |
-| **Key type** | PEM RSA private key | Base64url-encoded secret |
-| **Signature message** | `{timestamp_ms}{METHOD}{path}` | `{timestamp_s}{METHOD}{path}[{body}]` |
-| **Timestamp unit** | Milliseconds | Seconds |
-| **Includes body** | No | Yes (if present) |
-| **Headers** | 3: `KALSHI-ACCESS-KEY`, `KALSHI-ACCESS-TIMESTAMP`, `KALSHI-ACCESS-SIGNATURE` | 5: `POLY_ADDRESS`, `POLY_SIGNATURE`, `POLY_TIMESTAMP`, `POLY_API_KEY`, `POLY_PASSPHRASE` |
-| **WebSocket auth** | RSA-PSS signed upgrade headers | Not required (public channels) |
-| **Library** | `cryptography` (hazmat RSA) | `hmac` + `hashlib` (stdlib) |
+| | Kalshi | Polymarket | Alpaca |
+|---|---|---|---|
+| **Scheme** | RSA-PSS (SHA-256) | HMAC-SHA256 | API key (plaintext) |
+| **Key type** | PEM RSA private key | Base64url-encoded secret | API key + secret strings |
+| **Signature message** | `{timestamp_ms}{METHOD}{path}` | `{timestamp_s}{METHOD}{path}[{body}]` | N/A (key in header) |
+| **Timestamp unit** | Milliseconds | Seconds | N/A |
+| **Includes body** | No | Yes (if present) | N/A |
+| **Headers** | 3: `KALSHI-ACCESS-KEY`, `KALSHI-ACCESS-TIMESTAMP`, `KALSHI-ACCESS-SIGNATURE` | 5: `POLY_ADDRESS`, `POLY_SIGNATURE`, `POLY_TIMESTAMP`, `POLY_API_KEY`, `POLY_PASSPHRASE` | 2: `APCA-API-KEY-ID`, `APCA-API-SECRET-KEY` |
+| **WebSocket auth** | RSA-PSS signed upgrade headers | Not required (public channels) | JSON `{"action":"auth","key":"...","secret":"..."}` |
+| **Library** | `cryptography` (hazmat RSA) | `hmac` + `hashlib` (stdlib) | None (plaintext headers) |
 
 ## Environment Variables
 
@@ -73,6 +87,14 @@ POLYMARKET_API_KEY=uuid-api-key        # From Polymarket dashboard
 POLYMARKET_API_SECRET=base64url...     # Base64url-encoded HMAC secret
 POLYMARKET_PASSPHRASE=your-passphrase  # Sent with every request
 POLYMARKET_ADDRESS=0x...               # Polygon wallet address (checksummed)
+```
+
+### Alpaca
+
+```bash
+ALPACA_API_KEY=your-api-key-id        # From Alpaca dashboard
+ALPACA_API_SECRET=your-secret         # From Alpaca dashboard
+ALPACA_PAPER=true                     # Use paper trading endpoint
 ```
 
 ## Exchange Feature Comparison

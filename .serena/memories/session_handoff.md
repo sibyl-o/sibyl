@@ -1,28 +1,23 @@
 # Session Handoff
 
-## Last Completed (Weather Alpha: 5-Phase Weather Domain Upgrade)
-- Phase 1: Fix historical data gap — fetch_historical_forecast() requests all GFS vars, 4 new ForecastData fields, feature extractor 25→42 features, retry + cache TTL
-- Phase 2: 4-season bias correction (winter/spring/summer/fall), logistic snow gate with city-specific midpoints, learned precip sigma via MLE
-- Phase 3: Group-aware temporal split (no leakage), Optuna tuning (optional), PAVA monotonicity enforcement
-- Phase 4: GFS Ensemble fetcher (31-member), 6 ensemble uncertainty features, ensemble-informed sigma override
-- Phase 5: Forecast staleness detection, horizon confidence scaling, edge-aware contract filtering
-- New modules: data/ensemble_fetcher.py, data/staleness.py
-- Weather tests: 222→296 (+74 new tests)
-- Prior: DX16 (OCaml IPC feedback loop), X1 (execution module wiring)
-- Python: 7558 unit tests + 83 integration (all passing)
-- OCaml: 65 lib files (10,888 LOC), 59 test files (13,230 LOC), 765 tests across 59 suites
+## Last Completed (DX-Alpaca: Alpaca Equity Options via OCaml Sibyl-DX)
+- Phase 1: OCaml Alpaca exchange variant, OCC symbol parser, auth/REST/EXCHANGE client (34 OCaml tests)
+- Phase 2: Portfolio multiplier fix (qty × multiplier, backward-compatible)
+- Phase 3: Config exchange dispatch, paper-alpaca CLI subcommand, paper config ($25K PDT)
+- Phase 4: Python options chain/snapshot/order on AlpacaClient, OptionsSignalGenerator, EQUITY_OPTION ContractType (31 Python tests)
+- Prior: Z1 (portfolio integration + dashboard), Y1 (equities + Alpaca), Econ Phase 1 (Bayesian expert)
 
 ## Uncommitted Work
-- Pre-existing parquet/crypto test edits (not weather-related)
+- None — all committed and pushed (d90a08a)
 
 ## What's Next
-- Retrain weather v2 with full 42-feature set: `uv run python -m sibyl train weather --xgboost --n-days 180 --output models/weather_v2`
-- Paper trade v11/v12/v13 to validate live performance
-- Consider promoting v11 to production if paper results hold
-- OCaml DX Phase 17+ (monitoring, metrics, alerting)
+- Paper trade all 7 domains, retrain crypto
+- Test Alpaca paper trading with options (need ALPACA_API_KEY + options level >= 1)
+- Phase 4 go live after 30+ days validation
+- OCaml: WebSocket live feed for Alpaca (deferred — REST polling works for paper)
 
 ## Branch State
-- On `main`, weather alpha committed at a916584
-- Python: 382 source files (339 Py + 19 R + 3 SQL + 1 Stan), 7558 unit + 83 integration tests
+- On `main`, Alpaca equity options committed at d90a08a
+- Python: 415 source files (385 Py + 26 R + 3 SQL + 1 Stan), 8329 unit + 83 integration tests
 - Research registry: 193 items (168 implemented, 24 proposed, 1 superseded)
-- OCaml: 65 lib + 59 test files, 765 tests across 59 suites
+- OCaml: 74 lib + 72 test files, 943 tests across 70 suites

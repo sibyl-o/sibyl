@@ -2,10 +2,10 @@
 
 > Extracted from CLAUDE.md. Full implementation history by session.
 
-## Summary Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D9 + E1-E5 + F1-F4 + G1-G10 + H1-H8 + I1-I4 + J1-J2 + K1 + L1-L3 + M1 + N1-N2 + Phase 8 DL + Pre-v11 Bugfixes + O1-O2 + P1 + v11 Retrain + Q1 + DX11 + R1 + DX12 + S2 + Integration Testing + DX14 + DX13/15 + Live Hardening + Logging P2 + R Audit + Q2 + T1 + U1 + Post-U1 + V1 + W1 + X1 + DX16 + Weather Alpha + DX17-DX20 + Econ Phase 1 + Y1 + Z1)
+## Summary Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D9 + E1-E5 + F1-F4 + G1-G10 + H1-H8 + I1-I4 + J1-J2 + K1 + L1-L3 + M1 + N1-N2 + Phase 8 DL + Pre-v11 Bugfixes + O1-O2 + P1 + v11 Retrain + Q1 + DX11 + R1 + DX12 + S2 + Integration Testing + DX14 + DX13/15 + Live Hardening + Logging P2 + R Audit + Q2 + T1 + U1 + Post-U1 + V1 + W1 + X1 + DX16 + Weather Alpha + DX17-DX20 + Econ Phase 1 + Y1 + Z1 + DX-Alpaca)
 
-- 414 source files (384 Python + 26 R + 3 SQL + 1 Stan) + 31 deploy files, ~112K LOC src, ~127K LOC tests
-- 8298 unit tests + 83 integration tests (all passing, 83 deselected)
+- 415 source files (385 Python + 26 R + 3 SQL + 1 Stan) + 31 deploy files, ~118K LOC src, ~122K LOC tests
+- 8329 unit tests + 83 integration tests (all passing, 83 deselected)
 - Integration tests excluded by default (`addopts`), opt-in via `uv run pytest -m integration`
 - ruff src/ tests/: 0 errors
 - 7 domains: NFL (19 DB tables + 1 view, XGBoost + 5-seed ensemble), Crypto (BS baseline + XGBoost + diverse ensemble (XGB+LGB+CB) + beta calibration + DirichletStacker + MetaLabeler + options-implied 3rd expert, parquet store, EWMA correlation tracker), Economics (rule-based + Bayesian HMM, FRED), MLB (6 DB tables, XGBoost win/spread/total + beta calibration, ~80 features), NHL (5 DB tables, XGBoost win/puck_line/total + beta calibration, ~80+ features, 7 sub-extractors), Weather (bias-corrected GFS, normal CDF, Open-Meteo + NWS + GFS Ensemble), Equities (Claude LLM analyst, XGBoost outperformance, Polygon/FMP/SEC EDGAR data, Alpaca brokerage)
@@ -416,3 +416,11 @@ Unified allocation pipeline, dashboard extension, persistent service:
 - **OpsDashboard extensions**: +2 API endpoints (`/api/equities`, `/api/allocation`, 10 total). +2 HTML sections (equity portfolio holdings table, allocation weight bars + correlation regime badge).
 - **Dashboard systemd service**: `~/.config/systemd/user/sibyl-dashboard.service` — persistent FastAPI on port 8271, auto-start at login, Restart=on-failure.
 - +26 tests (16 orchestrator + 10 dashboard). Stats: 414 source files, 8298 unit tests + 83 integration.
+
+### DX-Alpaca: Alpaca Equity Options via OCaml Sibyl-DX
+4-phase implementation enabling US equity options trading through OCaml derivatives engine:
+- **Phase 1 — OCaml Exchange Foundation**: Added `Alpaca` variant to `instrument.ml` exchange type (compiler-guided exhaustive match fixes). OCC symbol parser (`alpaca.ml`: bidirectional `AAPL250620C00150000` ↔ `Option` conversion). Alpaca auth (`alpaca_auth.ml`: env vars, paper/live URL dispatch), REST transport (`alpaca_rest.ml`: retry/rate-limit), full `EXCHANGE` client (`alpaca_client.ml`: 7-method interface with OCC parsing, equity-as-Future dispatch). Updated `exchange/dune` for `cohttp-async`.
+- **Phase 2 — Portfolio Multiplier Fix**: Fixed `portfolio.ml:70` to scale Greeks by `qty * multiplier` (was ignoring multiplier). Backward-compatible: Deribit `multiplier=1` unchanged, Alpaca equity options `multiplier=100` → 1 contract at delta=0.5 gives portfolio delta=50.
+- **Phase 3 — Config + CLI**: Config exchange dispatch (`config.ml`: parse `exchange` field first, dispatch `ALPACA_API_KEY`/`DERIBIT_CLIENT_ID` env vars based on type). Exchange-aware instrument parsing in `main.ml` (`parse_instrument_for_exchange` dispatches OCC vs Deribit parser). `paper-alpaca` CLI subcommand using `Trader.Make(Alpaca_client)`. Paper config: `paper_alpaca_delta_hedge.toml` ($25K PDT minimum, AAPL options + equity hedge). 3 new config tests.
+- **Phase 4 — Python Signal Flow**: `AlpacaOptionsContract`/`AlpacaOptionsSnapshot` schemas. `get_options_chain`, `get_options_snapshot`, `place_options_order` on AlpacaClient. `OptionsSignalGenerator` (directional forecast → ATM option ~30 DTE → IPC JSON for OCaml signal_consumer). `EQUITY_OPTION` ContractType. IPC bridge `_parse_iso` bugfix (was passing `fmt` twice).
+- 26 files changed, +2,693 LOC. +34 OCaml tests (14 parser + 11 client + 9 portfolio), +31 Python tests (22 signals + 9 options API). OCaml: 74 lib files, 72 test files, 943 tests across 70 suites. Python: 8329 unit + 83 integration.

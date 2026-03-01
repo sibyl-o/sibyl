@@ -29,7 +29,7 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 - `markets/` — ABCs (`MarketClient`, `Order`, `Position`, etc.)
 - `exchanges/kalshi/` — Kalshi implementation (RSA-PSS auth, REST client, schemas, websocket)
 - `exchanges/polymarket/` — Polymarket implementation (HMAC-SHA256 auth, CLOB REST client, schemas, websocket)
-- `exchanges/alpaca/` — Alpaca implementation (API key auth, REST client, fractional shares, paper mode)
+- `exchanges/alpaca/` — Alpaca implementation (API key auth, REST client, fractional shares, paper mode, options chain/snapshot/order)
 - `markets/paper_client.py` — Paper trading (exchange-agnostic)
 
 ## Module Map
@@ -49,7 +49,7 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | `src/sibyl/domains/mlb/` | MLB plugin, XGBoost (win/spread/total), 6 sub-extractors (~80 features), 6 DB tables, API/Statcast, market scanner |
 | `src/sibyl/domains/nhl/` | NHL plugin, XGBoost (win/puck_line/total), 7 sub-extractors (~80+ features), 5 DB tables, NHL API, market scanner |
 | `src/sibyl/domains/weather/` | Weather plugin, XGBoost+bias-corrected GFS model (42 features, 4-season bias, logistic snow gate, PAVA monotonicity), Open-Meteo + NWS + GFS Ensemble (31-member) fetchers, per-city bias correction, learned precip sigma, horizon scaling, staleness detection, BayesianExpert (conjugate normal-normal updating), 6 weather strategies (CycleSniper, HRRROverride, PairTrader, TailHarvester, PrecipTiming, WeatherMM) |
-| `src/sibyl/domains/equities/` | Equities plugin, Claude LLM analyst (15-signal structured analysis), XGBoost outperformance model, 80-120 features (technical + fundamental + LLM-derived + insider + macro), Polygon/FMP/SEC EDGAR data fetchers, universe screening, analysis cache |
+| `src/sibyl/domains/equities/` | Equities plugin, Claude LLM analyst (15-signal structured analysis), XGBoost outperformance model, 80-120 features (technical + fundamental + LLM-derived + insider + macro), Polygon/FMP/SEC EDGAR data fetchers, universe screening, analysis cache, OptionsSignalGenerator (directional forecast → ATM option signal → IPC for OCaml sibyl-dx) |
 | `src/sibyl/domains/shared/` | FOMC/CPI calendar, FOMCMinutesAnalyzer (keyword hawkish/dovish scoring), Glicko-2 ratings, Becker loader, CPCVSplitter, target permutation test, TailGAN (WGAN-GP stress scenarios), LogitDiffusionCalibrator (jump-diffusion pricing for prediction markets) |
 | `src/sibyl/models/` | Local model registry (JSON-backed catalog, lifecycle, CLI) |
 | `src/sibyl/cli/` | Typer CLI: `sibyl markets/model/research/compare/arb/calibrate/logs/monitor/execution-report/dashboard/allocate` |
@@ -157,8 +157,8 @@ Dev: pytest, ruff, mypy
 
 ## Stats
 
-- 414 source files (384 Python + 26 R + 3 SQL + 1 Stan) + 31 deploy files, ~100K LOC src, ~115K LOC tests
-- 8298 unit tests + 83 integration tests (all passing)
+- 415 source files (385 Python + 26 R + 3 SQL + 1 Stan) + 31 deploy files, ~118K LOC src, ~122K LOC tests
+- 8329 unit tests + 83 integration tests (all passing)
 - 7 domains: NFL, Crypto, Economics, MLB, NHL, Weather, Equities
 - Trained models: NFL v3 (418 features, 61.8% acc, 0.661 AUC), Crypto v11 (31 features from 129, 87.45% acc, 0.963 AUC, PBO 0.838, +ChronosLite +NeuralRegime +HMM passthrough +liquidity features) — production; Crypto v6-v10 experimental/deprecated, Crypto v12 (32 features from 129, 76.21% acc, 0.879 AUC, PBO 0.810, all 6 DL expert artifacts) — experimental, Crypto v13 (60 features from 129, 76.4% acc, 0.883 AUC) — experimental, Weather v1 (bias-corrected GFS), Economics Bayesian v1 (2-regime HMM, 17 features, 4000 draws, Rhat 1.003)
 - Production infra: 14 systemd units, deploy hook, 3 bootstraps
@@ -172,11 +172,11 @@ Located in `ocaml/` — runs alongside Python via file-based IPC (`/tmp/sibyl-dx
 
 - **OCaml handles**: Pricing (BS, SVI, SABR, Heston, Rough Heston), Greeks, delta hedge, deep hedger (NN policy), vol arb, market maker (Avellaneda-Stoikov), execution (Almgren-Chriss/TWAP/VWAP)
 - **Python handles**: ML signals, domain logic, model training, deep hedge training (CVaR loss)
-- **Stats**: 70 lib files, 69 test files, 906 tests across 67 suites
+- **Stats**: 74 lib files, 72 test files, 943 tests across 70 suites
 - **Risk hierarchy**: Kill Switch → VPIN → LiquidityGate → Greeks Risk → Position Limits → DataQualityGate → CVaRGate → MarginGate → Execute
 - **Production readiness**: Graceful shutdown (cancel orders → flatten → checkpoint → halt IPC → log), preflight connectivity checks, margin utilization gate, partial fill handling
 - **Strategies**: delta hedge, deep hedger (Bühler et al. 2019, NN policy + analytical fallback), vol arb (SVI/SABR/Heston/Rough Heston), market maker (Avellaneda-Stoikov)
-- **Exchange**: Deribit REST+WS+HMAC, Paper, Backtest (timeline-based)
+- **Exchange**: Deribit REST+WS+HMAC, Alpaca REST (OCC options + equity, paper/live), Paper, Backtest (timeline-based)
 - **Regime**: Two-axis regime state (direction from Python HMM via IPC × volatility from native rolling percentile), 3×3 multiplier adapter, IPC-primary with native fallback
 - **Flash crash**: Composite CUSUM+VPIN+spread blow-out detector, auto-trips kill switch with 600s cooldown
 - **Build**: `cd ocaml && eval $(opam env) && dune build && dune test`
