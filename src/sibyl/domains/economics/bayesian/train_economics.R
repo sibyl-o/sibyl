@@ -276,11 +276,30 @@ build_feature_matrix <- function(macro_data) {
   merged <- merged[!is.na(merged$y), ]
   cat(sprintf("  After outcome alignment: %d rows\n", nrow(merged)))
 
+  # --- Downsample to weekly frequency ---
+  # Daily data has extreme autocorrelation (adjacent days nearly identical features
+  # and identical outcomes), causing HMM regime assignments to have many near-
+  # equivalent modes. Weekly subsampling removes this degeneracy.
+  merged$week <- format(merged$date, "%G-%V")
+  weekly_idx <- !duplicated(merged$week)  # First trading day of each week
+  merged <- merged[weekly_idx, ]
+  cat(sprintf("  After weekly downsample: %d rows\n", nrow(merged)))
+
   # --- Build Stan data ---
   X <- as.matrix(merged[, feat_cols])
   colnames(X) <- feat_cols
 
-  list(X = X, y = merged$y, N = nrow(merged), P = length(feat_cols), K = 2)
+  # Standardize features for MCMC stability
+  X_means <- colMeans(X)
+  X_sds <- apply(X, 2, sd)
+  X_sds[X_sds < 1e-10] <- 1.0  # Avoid division by zero for constant features
+  X_std <- scale(X, center = X_means, scale = X_sds)
+
+  cat(sprintf("  Feature scale ranges: min_sd=%.4f, max_sd=%.4f\n",
+              min(X_sds), max(X_sds)))
+
+  list(X = X_std, y = merged$y, N = nrow(merged), P = length(feat_cols), K = 2,
+       X_means = X_means, X_sds = X_sds)
 }
 
 generate_synthetic_data <- function(n = 200) {
@@ -304,16 +323,28 @@ generate_synthetic_data <- function(n = 200) {
   )
   y <- rbinom(n, 1, plogis(eta))
 
-  list(X = X, y = y, N = n, P = P, K = 2)
+  list(X = X, y = y, N = n, P = P, K = 2,
+       X_means = NULL, X_sds = NULL)  # Synthetic data: no standardization
 }
+
+# --- Resolve script directory (robust for Rscript and source()) ---
+SCRIPT_DIR <- tryCatch({
+  dirname(normalizePath(sys.frame(1)$ofile))
+}, error = function(e) {
+  # Fallback: commandArgs parsing for Rscript invocation
+  args <- commandArgs(trailingOnly = FALSE)
+  file_arg <- grep("^--file=", args, value = TRUE)
+  if (length(file_arg) > 0) {
+    dirname(normalizePath(sub("^--file=", "", file_arg[1])))
+  } else {
+    # Last resort: known relative path from project root
+    normalizePath("src/sibyl/domains/economics/bayesian")
+  }
+})
 
 # --- Model fitting ---
 fit_model <- function(stan_data) {
-  stan_file <- file.path(dirname(sys.frame(1)$ofile %||% "."), "regime_switching.stan")
-  if (!file.exists(stan_file)) {
-    # Try relative path from working directory
-    stan_file <- "src/sibyl/domains/economics/bayesian/regime_switching.stan"
-  }
+  stan_file <- file.path(SCRIPT_DIR, "regime_switching.stan")
 
   cat(sprintf("Compiling Stan model: %s\n", stan_file))
   model <- cmdstan_model(stan_file)
@@ -335,9 +366,9 @@ fit_model <- function(stan_data) {
 }
 
 # --- Export ---
-export_posterior <- function(fit, output_dir) {
-  source(file.path(dirname(sys.frame(1)$ofile %||% "."), "export_posterior.R"))
-  export_economics_posterior(fit, output_dir, FEATURE_NAMES)
+export_posterior <- function(fit, output_dir, stan_data) {
+  source(file.path(SCRIPT_DIR, "export_posterior.R"))
+  export_economics_posterior(fit, output_dir, FEATURE_NAMES, stan_data)
 }
 
 # --- Main ---
@@ -367,6 +398,6 @@ print(fit$diagnostic_summary())
 
 # Export
 dir.create(output_dir, recursive = TRUE, showWarnings = FALSE)
-export_posterior(fit, output_dir)
+export_posterior(fit, output_dir, stan_data)
 
 cat("\nDone! Artifact saved to: ", output_dir, "\n")

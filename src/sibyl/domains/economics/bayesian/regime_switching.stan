@@ -9,22 +9,30 @@
 // Data: N observations with P features, binary outcome y.
 // Output: per-regime coefficients, transition matrix, regime assignments.
 
+functions {
+  vector one_hot(int k, int K) {
+    vector[K] v = rep_vector(0.0, K);
+    v[k] = 1.0;
+    return v;
+  }
+}
+
 data {
   int<lower=1> N;               // Number of observations
   int<lower=1> P;               // Number of features
-  int<lower=0, upper=1> y[N];   // Binary outcome
+  array[N] int<lower=0, upper=1> y;   // Binary outcome
   matrix[N, P] X;               // Feature matrix (standardized)
   int<lower=1> K;               // Number of regimes (fixed at 2)
 }
 
 parameters {
   // Per-regime logistic regression coefficients
-  vector[P] beta[K];            // Coefficients for each regime
-  real alpha[K];                 // Intercepts for each regime
+  array[K] vector[P] beta;      // Coefficients for each regime
+  ordered[K] alpha;              // Ordered intercepts (breaks label switching)
 
   // HMM transition probabilities
   // transition[k] is the probability of transitioning FROM regime k
-  simplex[K] transition[K];
+  array[K] simplex[K] transition;
 
   // Initial regime probabilities
   simplex[K] pi_init;
@@ -91,7 +99,7 @@ model {
 
 generated quantities {
   // Viterbi-decoded most likely regime sequence
-  int<lower=1, upper=K> regime[N];
+  array[N] int<lower=1, upper=K> regime;
 
   {
     matrix[N, K] log_omega;
@@ -114,14 +122,5 @@ generated quantities {
         }
       }
     }
-  }
-}
-
-// Helper function for creating one-hot vector
-functions {
-  vector one_hot(int k, int K) {
-    vector[K] v = rep_vector(0.0, K);
-    v[k] = 1.0;
-    return v;
   }
 }
