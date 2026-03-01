@@ -68,6 +68,7 @@ class LiveTraderConfig:
     contract_refresh_interval_seconds: float = 0.0  # 0 = disabled
     checkpoint_path: str = ""  # Path for PnL state checkpoints
     empty_cycle_warn_threshold: int = 10  # Warn after N empty cycles
+    allocation_path: str = ""  # Path to allocation.json for per-domain caps
 
 
 class LiveTrader:
@@ -185,6 +186,32 @@ class LiveTrader:
             drawdown_state=dd_state,
             tracked_orders=tracked,
         )
+
+    # ------------------------------------------------------------------
+    # Allocation cap helper
+    # ------------------------------------------------------------------
+
+    def _read_allocation_cap(self) -> int | None:
+        """Read per-domain bankroll cap from allocation.json.
+
+        Returns allocated bankroll_cents for the active domain, or None
+        if allocation is not configured or the domain isn't found.
+        """
+        if not self._config.allocation_path:
+            return None
+        from sibyl.trading.portfolio_orchestrator import PortfolioOrchestrator
+
+        domains = PortfolioOrchestrator.load(self._config.allocation_path)
+        if domains is None:
+            return None
+        # Determine active domain from config
+        domain = getattr(self._config, "domain", "") or ""
+        if not domain:
+            return None
+        entry = domains.get(domain)
+        if entry is None:
+            return None
+        return entry.get("bankroll_cents")
 
     # ------------------------------------------------------------------
     # Lifecycle
