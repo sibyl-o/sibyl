@@ -427,6 +427,124 @@ class TestAPI:
         data = r.json()
         assert "total" in data
 
+    def test_equities_empty(self, client):
+        r = client.get("/api/equities")
+        assert r.status_code == 200
+        data = r.json()
+        assert data["holdings"] == []
+        assert data["total_value_cents"] == 0
+
+    def test_equities_with_data(self, client, project_root: Path):
+        eq_dir = project_root / "data" / "equities" / "paper"
+        eq_dir.mkdir(parents=True)
+        state = {
+            "positions": [
+                {"ticker": "AAPL", "shares": 10, "cost_basis_cents": 17500,
+                 "current_price_cents": 18000, "pnl_cents": 5000},
+            ],
+            "total_value_cents": 180000,
+            "pnl_cents": 5000,
+        }
+        (eq_dir / "state.json").write_text(json.dumps(state))
+
+        r = client.get("/api/equities")
+        assert r.status_code == 200
+        data = r.json()
+        assert len(data["holdings"]) == 1
+        assert data["holdings"][0]["ticker"] == "AAPL"
+        assert data["total_value_cents"] == 180000
+        assert data["pnl_cents"] == 5000
+
+    def test_allocation_not_configured(self, client):
+        r = client.get("/api/allocation")
+        assert r.status_code == 200
+        data = r.json()
+        assert data["configured"] is False
+
+    def test_allocation_with_data(self, client, project_root: Path):
+        alloc = {
+            "updated_at": "2026-02-28T12:00:00Z",
+            "total_bankroll_cents": 2000000,
+            "correlation_regime": 1,
+            "exposure_factor": 1.0,
+            "domains": {
+                "crypto": {"weight": 0.3, "bankroll_cents": 600000},
+                "nfl": {"weight": 0.2, "bankroll_cents": 400000},
+            },
+        }
+        (project_root / "data" / "allocation.json").write_text(json.dumps(alloc))
+
+        r = client.get("/api/allocation")
+        assert r.status_code == 200
+        data = r.json()
+        assert data["configured"] is True
+        assert "domains" in data
+        assert data["domains"]["crypto"]["weight"] == 0.3
+
+    def test_allocation_corrupt_json(self, client, project_root: Path):
+        (project_root / "data" / "allocation.json").write_text("{bad json")
+        r = client.get("/api/allocation")
+        assert r.status_code == 200
+        data = r.json()
+        assert data["configured"] is False
+
+
+# ============================================================
+# DashboardDataReader — equities
+# ============================================================
+
+
+class TestReadEquities:
+    def test_empty_when_no_dir(self, reader: DashboardDataReader):
+        result = reader.read_equities()
+        assert result["holdings"] == []
+        assert result["total_value_cents"] == 0
+
+    def test_reads_state_file(self, reader: DashboardDataReader, project_root: Path):
+        eq_dir = project_root / "data" / "equities" / "paper"
+        eq_dir.mkdir(parents=True)
+        state = {
+            "positions": [{"ticker": "MSFT", "shares": 5}],
+            "total_value_cents": 250000,
+            "pnl_cents": 10000,
+        }
+        (eq_dir / "state.json").write_text(json.dumps(state))
+
+        result = reader.read_equities()
+        assert len(result["holdings"]) == 1
+        assert result["total_value_cents"] == 250000
+
+
+# ============================================================
+# DashboardDataReader — allocation
+# ============================================================
+
+
+class TestReadAllocation:
+    def test_not_configured_when_missing(self, reader: DashboardDataReader):
+        result = reader.read_allocation()
+        assert result["configured"] is False
+
+    def test_reads_allocation_json(self, reader: DashboardDataReader, project_root: Path):
+        alloc = {
+            "total_bankroll_cents": 1000000,
+            "domains": {"crypto": {"weight": 0.5, "bankroll_cents": 500000}},
+        }
+        (project_root / "data" / "allocation.json").write_text(json.dumps(alloc))
+
+        # Wait for TTL
+        time.sleep(0.15)
+        result = reader.read_allocation()
+        assert result["configured"] is True
+        assert "domains" in result
+
+    def test_corrupt_json_returns_not_configured(
+        self, reader: DashboardDataReader, project_root: Path
+    ):
+        (project_root / "data" / "allocation.json").write_text("{bad")
+        result = reader.read_allocation()
+        assert result["configured"] is False
+
 
 # ============================================================
 # CLI registration
