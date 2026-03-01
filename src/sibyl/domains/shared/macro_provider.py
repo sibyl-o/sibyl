@@ -1,0 +1,215 @@
+"""Shared macro data provider for FRED parquet access.
+
+Unifies FRED series reading between economics and equities domains.
+Both domains previously had duplicate helper functions for reading
+FRED parquets — this module provides a single shared implementation
+with TTL-cached parquet loading (4 hours).
+
+Usage:
+    provider = MacroDataProvider(data_dir="data/crypto")
+    macro = provider.load()
+    vix = provider.latest_value(macro, "VIXCLS", as_of)
+    arr = provider.series_array(macro, "VIXCLS", as_of, lookback=252)
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+logger = logging.getLogger(__name__)
+
+# Union of FRED series consumed by economics (17) and equities (6).
+# Equities' DGS10, DGS2, VIXCLS, DTWEXBGS overlap with economics.
+# DBAA and DAAA are equities-only (corporate bond yields for credit spread).
+ALL_FRED_SERIES: list[str] = [
+    # Economics domain (17)
+    "DFF", "DGS10", "DGS2", "VIXCLS", "DTWEXBGS",
+    "ICSA", "CCSA", "MANEMP", "IPMAN", "T10YIE", "T5YIFR",
+    "BAMLH0A0HYM2", "UNRATE", "CPIAUCSL", "GDPC1", "PAYEMS", "PCE",
+    # Equities-only (2)
+    "DBAA", "DAAA",
+]
+
+# Default TTL: 4 hours (14400 seconds).
+_DEFAULT_TTL = 14400
+
+
+class MacroDataProvider:
+    """TTL-cached FRED parquet reader for cross-domain macro features.
+
+    Parameters
+    ----------
+    data_dir:
+        Directory containing macro parquet files (``macro_{SERIES}.parquet``).
+        Defaults to ``data/crypto`` where FRED parquets are stored.
+    ttl_seconds:
+        Cache TTL in seconds.  Parquets are re-read after this interval.
+    """
+
+    def __init__(
+        self,
+        data_dir: str | Path = "data/crypto",
+        ttl_seconds: int = _DEFAULT_TTL,
+    ) -> None:
+        self._data_dir = Path(data_dir)
+        self._ttl = ttl_seconds
+        self._cache: dict[str, pd.DataFrame] | None = None
+        self._cache_time: float = 0.0
+
+    def load(self) -> dict[str, pd.DataFrame]:
+        """Load all FRED parquets, returning dict[series_id -> DataFrame].
+
+        Uses monotonic-clock TTL caching.  Thread-safe enough for the
+        single-threaded prediction pipeline.
+        """
+        now = time.monotonic()
+        if self._cache is not None and (now - self._cache_time) < self._ttl:
+            return self._cache
+
+        macro: dict[str, pd.DataFrame] = {}
+        for series_id in ALL_FRED_SERIES:
+            path = self._data_dir / f"macro_{series_id}.parquet"
+            if not path.exists():
+                continue
+            try:
+                df = pd.read_parquet(path)
+                if df.empty:
+                    continue
+                # Normalise column names
+                df.columns = [c.lower() for c in df.columns]
+                if "timestamp" not in df.columns and "date" in df.columns:
+                    df = df.rename(columns={"date": "timestamp"})
+                df["timestamp"] = pd.to_datetime(df["timestamp"], utc=True)
+                if "value" not in df.columns:
+                    # Use last column as value
+                    val_col = [c for c in df.columns if c != "timestamp"][-1]
+                    df = df.rename(columns={val_col: "value"})
+                df["value"] = pd.to_numeric(df["value"], errors="coerce")
+                df = df.dropna(subset=["value"])
+                df = df.sort_values("timestamp").reset_index(drop=True)
+                macro[series_id] = df
+            except Exception:
+                logger.debug("Failed to load FRED parquet %s", path, exc_info=True)
+
+        self._cache = macro
+        self._cache_time = now
+        logger.debug("MacroDataProvider loaded %d/%d FRED series", len(macro), len(ALL_FRED_SERIES))
+        return macro
+
+    def invalidate(self) -> None:
+        """Force cache invalidation."""
+        self._cache = None
+        self._cache_time = 0.0
+
+    # -- Query helpers (stateless, take macro dict) ----------------------
+
+    @staticmethod
+    def latest_value(
+        macro: dict[str, pd.DataFrame] | None,
+        series_id: str,
+        as_of: object,
+    ) -> float | None:
+        """Get the latest value for a FRED series at or before *as_of*.
+
+        Parameters
+        ----------
+        macro:
+            Dict from ``load()``.
+        series_id:
+            FRED series identifier (e.g. "VIXCLS").
+        as_of:
+            Point in time (datetime or Timestamp).
+        """
+        if macro is None or as_of is None:
+            return None
+        df = macro.get(series_id)
+        if df is None or df.empty:
+            return None
+        ts = pd.Timestamp(as_of)
+        if hasattr(df["timestamp"].dt, "tz") and df["timestamp"].dt.tz is not None:
+            if ts.tzinfo is None:
+                ts = ts.tz_localize(df["timestamp"].dt.tz)
+        elif ts.tzinfo is not None:
+            ts = ts.tz_localize(None)
+        filtered = df[df["timestamp"] <= ts]
+        if filtered.empty:
+            return None
+        return float(filtered["value"].iloc[-1])
+
+    @staticmethod
+    def change_value(
+        macro: dict[str, pd.DataFrame] | None,
+        series_id: str,
+        as_of: object,
+        lookback: int,
+    ) -> float | None:
+        """Get the change in a FRED series over *lookback* observations."""
+        if macro is None or as_of is None:
+            return None
+        df = macro.get(series_id)
+        if df is None or df.empty:
+            return None
+        ts = pd.Timestamp(as_of)
+        if hasattr(df["timestamp"].dt, "tz") and df["timestamp"].dt.tz is not None:
+            if ts.tzinfo is None:
+                ts = ts.tz_localize(df["timestamp"].dt.tz)
+        elif ts.tzinfo is not None:
+            ts = ts.tz_localize(None)
+        filtered = df[df["timestamp"] <= ts]
+        if len(filtered) < lookback + 1:
+            return None
+        return float(filtered["value"].iloc[-1]) - float(filtered["value"].iloc[-lookback - 1])
+
+    @staticmethod
+    def rolling_mean(
+        macro: dict[str, pd.DataFrame] | None,
+        series_id: str,
+        as_of: object,
+        window: int,
+    ) -> float | None:
+        """Compute rolling mean over the last *window* observations."""
+        if macro is None or as_of is None:
+            return None
+        df = macro.get(series_id)
+        if df is None or df.empty:
+            return None
+        ts = pd.Timestamp(as_of)
+        if hasattr(df["timestamp"].dt, "tz") and df["timestamp"].dt.tz is not None:
+            if ts.tzinfo is None:
+                ts = ts.tz_localize(df["timestamp"].dt.tz)
+        elif ts.tzinfo is not None:
+            ts = ts.tz_localize(None)
+        filtered = df[df["timestamp"] <= ts]
+        if len(filtered) < window:
+            return None
+        return float(filtered["value"].iloc[-window:].mean())
+
+    @staticmethod
+    def series_array(
+        macro: dict[str, pd.DataFrame] | None,
+        series_id: str,
+        as_of: object,
+        lookback: int,
+    ) -> np.ndarray | None:
+        """Get the last *lookback* values for a FRED series up to *as_of*."""
+        if macro is None or as_of is None:
+            return None
+        df = macro.get(series_id)
+        if df is None or df.empty:
+            return None
+        ts = pd.Timestamp(as_of)
+        if hasattr(df["timestamp"].dt, "tz") and df["timestamp"].dt.tz is not None:
+            if ts.tzinfo is None:
+                ts = ts.tz_localize(df["timestamp"].dt.tz)
+        elif ts.tzinfo is not None:
+            ts = ts.tz_localize(None)
+        filtered = df[df["timestamp"] <= ts]
+        if filtered.empty:
+            return None
+        vals: np.ndarray = filtered["value"].values.astype(float)
+        return vals[-lookback:] if len(vals) >= lookback else vals

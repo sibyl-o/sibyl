@@ -140,78 +140,39 @@ class EconomicsFeatureExtractor:
         ]
         return {n: float("nan") for n in names}
 
-    # -- Helpers ----------------------------------------------------------
+    # -- Helpers (delegate to shared MacroDataProvider) ------------------
 
+    @staticmethod
     def _latest_value(
-        self,
         macro: dict[str, pd.DataFrame] | None,
         series_id: str,
         as_of: datetime,
     ) -> float | None:
         """Get the latest value for a FRED series at or before as_of."""
-        if macro is None:
-            return None
-        df = macro.get(series_id)
-        if df is None or df.empty:
-            return None
-        ts = pd.Timestamp(as_of)
-        if hasattr(df["timestamp"].dt, "tz") and df["timestamp"].dt.tz is not None:
-            if ts.tzinfo is None:
-                ts = ts.tz_localize(df["timestamp"].dt.tz)
-        elif ts.tzinfo is not None:
-            ts = ts.tz_localize(None)
-        filtered = df[df["timestamp"] <= ts]
-        if filtered.empty:
-            return None
-        return float(filtered["value"].iloc[-1])
+        from sibyl.domains.shared.macro_provider import MacroDataProvider
+        return MacroDataProvider.latest_value(macro, series_id, as_of)
 
+    @staticmethod
     def _change_value(
-        self,
         macro: dict[str, pd.DataFrame] | None,
         series_id: str,
         as_of: datetime,
         lookback: int,
     ) -> float | None:
         """Get the change in a FRED series over lookback observations."""
-        if macro is None:
-            return None
-        df = macro.get(series_id)
-        if df is None or df.empty:
-            return None
-        ts = pd.Timestamp(as_of)
-        if hasattr(df["timestamp"].dt, "tz") and df["timestamp"].dt.tz is not None:
-            if ts.tzinfo is None:
-                ts = ts.tz_localize(df["timestamp"].dt.tz)
-        elif ts.tzinfo is not None:
-            ts = ts.tz_localize(None)
-        filtered = df[df["timestamp"] <= ts]
-        if len(filtered) < lookback + 1:
-            return None
-        return float(filtered["value"].iloc[-1]) - float(filtered["value"].iloc[-lookback - 1])
+        from sibyl.domains.shared.macro_provider import MacroDataProvider
+        return MacroDataProvider.change_value(macro, series_id, as_of, lookback)
 
+    @staticmethod
     def _rolling_mean(
-        self,
         macro: dict[str, pd.DataFrame] | None,
         series_id: str,
         as_of: datetime,
         window: int,
     ) -> float | None:
         """Compute rolling mean over the last `window` observations."""
-        if macro is None:
-            return None
-        df = macro.get(series_id)
-        if df is None or df.empty:
-            return None
-        ts = pd.Timestamp(as_of)
-        if hasattr(df["timestamp"].dt, "tz") and df["timestamp"].dt.tz is not None:
-            if ts.tzinfo is None:
-                ts = ts.tz_localize(df["timestamp"].dt.tz)
-        elif ts.tzinfo is not None:
-            ts = ts.tz_localize(None)
-        filtered = df[df["timestamp"] <= ts]
-        if len(filtered) < window:
-            return None
-        return float(filtered["value"].iloc[-window:].mean())
+        from sibyl.domains.shared.macro_provider import MacroDataProvider
+        return MacroDataProvider.rolling_mean(macro, series_id, as_of, window)
 
     # -- Original feature groups ------------------------------------------
 

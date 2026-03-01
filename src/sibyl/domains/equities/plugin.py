@@ -179,10 +179,12 @@ class EquitiesDomainPlugin(DomainPlugin):
 
         Returns dict mapping Bayesian feature names to values.
         Missing series yield empty dict (graceful degradation).
+        Uses the shared MacroDataProvider for TTL-cached parquet loading.
         """
-        from pathlib import Path
+        from datetime import UTC, datetime
 
-        macro_dir = Path("data/crypto")  # FRED macro parquets live here
+        from sibyl.domains.shared.macro_provider import MacroDataProvider
+
         macro: dict[str, float] = {}
 
         # FRED series → Bayesian feature name mapping
@@ -195,20 +197,14 @@ class EquitiesDomainPlugin(DomainPlugin):
         }
 
         try:
-            import pandas as pd
+            provider = MacroDataProvider(data_dir="data/crypto")
+            fred = provider.load()
+            as_of = datetime.now(UTC)
 
             for series_id, feat_name in series_map.items():
-                path = macro_dir / f"macro_{series_id}.parquet"
-                if not path.exists():
-                    continue
-                df = pd.read_parquet(path)
-                if df.empty:
-                    continue
-                df.columns = [c.lower() for c in df.columns]
-                val_col = "value" if "value" in df.columns else df.columns[-1]
-                vals = pd.to_numeric(df[val_col], errors="coerce").dropna()
-                if not vals.empty:
-                    macro[feat_name] = float(vals.iloc[-1])
+                val = MacroDataProvider.latest_value(fred, series_id, as_of)
+                if val is not None:
+                    macro[feat_name] = val
 
             # Derived features
             if "yield_10y" in macro and "yield_2y" in macro:

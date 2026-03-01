@@ -1136,7 +1136,7 @@ class EquitiesFeatureExtractor:
         return (pct_k, pct_d)
 
     # ================================================================== #
-    #  FRED / macro helpers (reuses economics pattern)                    #
+    #  FRED / macro helpers (delegates to shared MacroDataProvider)       #
     # ================================================================== #
 
     @staticmethod
@@ -1146,21 +1146,8 @@ class EquitiesFeatureExtractor:
         as_of: datetime | None,
     ) -> float | None:
         """Get the latest value for a FRED series at or before as_of."""
-        if macro is None or as_of is None:
-            return None
-        df = macro.get(series_id)
-        if df is None or df.empty:
-            return None
-        ts = pd.Timestamp(as_of)
-        if hasattr(df["timestamp"].dt, "tz") and df["timestamp"].dt.tz is not None:
-            if ts.tzinfo is None:
-                ts = ts.tz_localize(df["timestamp"].dt.tz)
-        elif ts.tzinfo is not None:
-            ts = ts.tz_localize(None)
-        filtered = df[df["timestamp"] <= ts]
-        if filtered.empty:
-            return None
-        return float(filtered["value"].iloc[-1])
+        from sibyl.domains.shared.macro_provider import MacroDataProvider
+        return MacroDataProvider.latest_value(macro, series_id, as_of)
 
     @staticmethod
     def _series_array(
@@ -1170,19 +1157,5 @@ class EquitiesFeatureExtractor:
         lookback: int,
     ) -> np.ndarray | None:
         """Get the last *lookback* values for a FRED series up to as_of."""
-        if macro is None or as_of is None:
-            return None
-        df = macro.get(series_id)
-        if df is None or df.empty:
-            return None
-        ts = pd.Timestamp(as_of)
-        if hasattr(df["timestamp"].dt, "tz") and df["timestamp"].dt.tz is not None:
-            if ts.tzinfo is None:
-                ts = ts.tz_localize(df["timestamp"].dt.tz)
-        elif ts.tzinfo is not None:
-            ts = ts.tz_localize(None)
-        filtered = df[df["timestamp"] <= ts]
-        if filtered.empty:
-            return None
-        vals: np.ndarray = filtered["value"].values.astype(float)
-        return vals[-lookback:] if len(vals) >= lookback else vals
+        from sibyl.domains.shared.macro_provider import MacroDataProvider
+        return MacroDataProvider.series_array(macro, series_id, as_of, lookback)
