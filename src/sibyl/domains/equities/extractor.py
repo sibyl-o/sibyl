@@ -64,6 +64,7 @@ class EquitiesFeatureExtractor:
         price_target_data: dict | None = None,
         cross_domain_signals: dict | None = None,
         financial_scores: dict | None = None,
+        fmp_technical: dict | None = None,
     ) -> dict[str, float]:
         """Extract all features at a point in time.
 
@@ -111,6 +112,7 @@ class EquitiesFeatureExtractor:
         features.update(self._options_features(options_flow))
         features.update(self._price_target_features(price_target_data, prices))
         features.update(self._financial_score_features(financial_scores))
+        features.update(self._fmp_technical_features(fmp_technical))
 
         return features
 
@@ -213,6 +215,10 @@ class EquitiesFeatureExtractor:
             "piotroski_f_score",
             "interest_coverage",
             "financial_health_composite",
+            # --- FMP Technical (3) ---
+            "adx_14d",
+            "cci_20d",
+            "sector_perf_relative",
         ]
         return {n: NAN for n in names}
 
@@ -1011,6 +1017,38 @@ class EquitiesFeatureExtractor:
                 out["financial_health_composite"] = sum(components) / len(components)
         except Exception:
             logger.warning("Financial score feature extraction failed", exc_info=True)
+
+        return out
+
+    # ================================================================== #
+    #  Category 10: FMP Technical Features (3)                             #
+    # ================================================================== #
+
+    def _fmp_technical_features(
+        self,
+        fmp_technical: dict | None,
+    ) -> dict[str, float]:
+        """Extract FMP-sourced technical indicators (ADX, CCI, sector perf)."""
+        keys = ["adx_14d", "cci_20d", "sector_perf_relative"]
+        out: dict[str, float] = {k: NAN for k in keys}
+
+        if not fmp_technical:
+            return out
+
+        try:
+            adx = fmp_technical.get("adx_14d")
+            if adx is not None:
+                out["adx_14d"] = float(adx)
+
+            cci = fmp_technical.get("cci_20d")
+            if cci is not None:
+                out["cci_20d"] = float(cci)
+
+            sector_rel = fmp_technical.get("sector_perf_relative")
+            if sector_rel is not None:
+                out["sector_perf_relative"] = float(sector_rel)
+        except Exception:
+            logger.warning("FMP technical feature extraction failed", exc_info=True)
 
         return out
 

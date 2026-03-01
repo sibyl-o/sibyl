@@ -345,6 +345,7 @@ class EquitiesPredictionModel(PredictionModel):
             price_target_data=context.get("price_target_data"),
             cross_domain_signals=context.get("cross_domain_signals"),
             financial_scores=context.get("financial_scores"),
+            fmp_technical=context.get("fmp_technical"),
         )
         result: dict[str, float | None] = {k: v for k, v in raw.items()}
         return result
