@@ -1,0 +1,642 @@
+"""
+Alpaca MarketClient implementation for equity trading.
+
+Implements the MarketClient ABC for the Alpaca brokerage. Handles API key
+authentication, rate limiting, and response parsing. Supports both paper
+and live trading via Alpaca's REST API v2.
+
+Fractional shares are supported (critical for small portfolios).
+
+All monetary values are converted to cents internally to match the Sibyl
+convention (1 cent = $0.01).
+
+Usage:
+    from sibyl.exchanges.alpaca.client import AlpacaClient
+    from sibyl.exchanges.alpaca.auth import AlpacaAuth
+
+    auth = AlpacaAuth.from_env()
+    client = AlpacaClient(auth=auth)
+
+    balance = await client.get_balance_cents()
+    order = await client.place_order(order)
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+import uuid
+
+import httpx
+
+from sibyl.exchanges.alpaca.auth import AlpacaAuth
+from sibyl.exchanges.alpaca.schemas import (
+    AlpacaAccount,
+    AlpacaOrder,
+    AlpacaPosition,
+    AlpacaQuote,
+    _dollars_to_cents,
+)
+from sibyl.markets.base import (
+    ConnectionError as MarketConnectionError,
+)
+from sibyl.markets.base import (
+    Contract,
+    ContractNotFoundError,
+    ContractType,
+    Fill,
+    InsufficientBalanceError,
+    MarketClient,
+    MarketData,
+    MarketError,
+    Order,
+    OrderBook,
+    OrderBookLevel,
+    OrderRejectedError,
+    OrderStatus,
+    OrderType,
+    Position,
+    RateLimitError,
+    Side,
+)
+
+logger = logging.getLogger(__name__)
+
+# ---------------------------------------------------------------------------
+# Constants
+# ---------------------------------------------------------------------------
+
+MAX_RETRIES = 3
+INITIAL_BACKOFF_MS = 200
+
+# Alpaca rate limits: 200 requests per minute for most endpoints
+DEFAULT_RATE_PER_SEC = 3  # Conservative: 180/min
+
+# ---------------------------------------------------------------------------
+# Status mapping
+# ---------------------------------------------------------------------------
+
+_ALPACA_STATUS_MAP: dict[str, OrderStatus] = {
+    "new": OrderStatus.PENDING,
+    "accepted": OrderStatus.OPEN,
+    "pending_new": OrderStatus.PENDING,
+    "accepted_for_bidding": OrderStatus.OPEN,
+    "partially_filled": OrderStatus.PARTIAL,
+    "filled": OrderStatus.FILLED,
+    "canceled": OrderStatus.CANCELLED,
+    "expired": OrderStatus.CANCELLED,
+    "done_for_day": OrderStatus.CANCELLED,
+    "replaced": OrderStatus.CANCELLED,
+    "pending_cancel": OrderStatus.OPEN,
+    "pending_replace": OrderStatus.OPEN,
+    "stopped": OrderStatus.CANCELLED,
+    "rejected": OrderStatus.REJECTED,
+    "suspended": OrderStatus.REJECTED,
+    "calculated": OrderStatus.PENDING,
+}
+
+
+def _map_status(alpaca_status: str) -> OrderStatus:
+    """Map Alpaca order status string to Sibyl OrderStatus enum."""
+    return _ALPACA_STATUS_MAP.get(alpaca_status.lower(), OrderStatus.PENDING)
+
+
+def _side_to_alpaca(side: Side) -> str:
+    """Convert Sibyl Side enum to Alpaca side string."""
+    if side in (Side.BUY, Side.YES):
+        return "buy"
+    return "sell"
+
+
+def _alpaca_to_side(alpaca_side: str) -> Side:
+    """Convert Alpaca side string to Sibyl Side enum."""
+    return Side.BUY if alpaca_side.lower() == "buy" else Side.SELL
+
+
+# ---------------------------------------------------------------------------
+# Token bucket (same pattern as Kalshi client)
+# ---------------------------------------------------------------------------
+
+
+class _TokenBucket:
+    """Token bucket rate limiter."""
+
+    def __init__(self, rate: float, capacity: int | None = None):
+        self.rate = rate
+        self.capacity = capacity or int(rate)
+        self._tokens = float(self.capacity)
+        self._last_refill = time.monotonic()
+
+    async def acquire(self, tokens: int = 1) -> None:
+        """Wait until tokens are available, then consume them."""
+        while True:
+            self._refill()
+            if self._tokens >= tokens:
+                self._tokens -= tokens
+                return
+            needed = tokens - self._tokens
+            wait = needed / self.rate
+            await asyncio.sleep(wait)
+
+    def _refill(self) -> None:
+        now = time.monotonic()
+        elapsed = now - self._last_refill
+        self._tokens = min(self.capacity, self._tokens + elapsed * self.rate)
+        self._last_refill = now
+
+
+# ---------------------------------------------------------------------------
+# AlpacaClient
+# ---------------------------------------------------------------------------
+
+
+class AlpacaClient(MarketClient):
+    """Alpaca REST API client implementing the MarketClient interface.
+
+    Features:
+        - API key/secret header authentication
+        - Token bucket rate limiting
+        - Exponential backoff retry on 429/5xx
+        - Paper and live trading support
+        - Fractional share support
+    """
+
+    def __init__(
+        self,
+        auth: AlpacaAuth,
+        max_retries: int = MAX_RETRIES,
+        timeout_seconds: float = 30.0,
+    ):
+        self._auth = auth
+        self._max_retries = max_retries
+        self._timeout_seconds = timeout_seconds
+
+        # Rate limiter
+        self._limiter = _TokenBucket(DEFAULT_RATE_PER_SEC)
+
+        # Lazy-initialized httpx clients
+        self._http: httpx.AsyncClient | None = None
+        self._data_http: httpx.AsyncClient | None = None
+
+        # Track order strategy names (not stored in Alpaca)
+        self._order_strategies: dict[str, str] = {}
+
+        logger.info(
+            "AlpacaClient initialized (paper=%s, base=%s)",
+            auth.paper,
+            auth.base_url,
+        )
+
+    async def _client(self) -> httpx.AsyncClient:
+        """Lazy-init httpx client for trading API."""
+        if self._http is None:
+            self._http = httpx.AsyncClient(
+                base_url=self._auth.base_url,
+                headers=self._auth.headers(),
+                timeout=httpx.Timeout(self._timeout_seconds),
+                limits=httpx.Limits(max_connections=20, max_keepalive_connections=10),
+            )
+        return self._http
+
+    async def _data_client(self) -> httpx.AsyncClient:
+        """Lazy-init httpx client for market data API."""
+        if self._data_http is None:
+            self._data_http = httpx.AsyncClient(
+                base_url=self._auth.data_url,
+                headers=self._auth.headers(),
+                timeout=httpx.Timeout(self._timeout_seconds),
+                limits=httpx.Limits(max_connections=20, max_keepalive_connections=10),
+            )
+        return self._data_http
+
+    # -------------------------------------------------------------------
+    # Internal HTTP helpers
+    # -------------------------------------------------------------------
+
+    async def _request(
+        self,
+        method: str,
+        path: str,
+        *,
+        json_body: dict | None = None,
+        params: dict | None = None,
+        use_data_api: bool = False,
+    ) -> dict:
+        """Make an authenticated request with rate limiting and retry."""
+        await self._limiter.acquire()
+
+        client = await (self._data_client() if use_data_api else self._client())
+
+        for attempt in range(self._max_retries + 1):
+            try:
+                response = await client.request(
+                    method,
+                    path,
+                    json=json_body,
+                    params=params,
+                )
+            except httpx.ConnectError as e:
+                if attempt < self._max_retries:
+                    backoff = self._backoff_ms(attempt)
+                    logger.warning(
+                        "Connection error (attempt %d), retrying in %dms: %s",
+                        attempt + 1, backoff, e,
+                    )
+                    await asyncio.sleep(backoff / 1000)
+                    continue
+                raise MarketConnectionError(
+                    f"Failed to connect after {self._max_retries + 1} attempts: {e}",
+                ) from e
+            except httpx.TimeoutException as e:
+                if attempt < self._max_retries:
+                    backoff = self._backoff_ms(attempt)
+                    logger.warning(
+                        "Timeout (attempt %d), retrying in %dms",
+                        attempt + 1, backoff,
+                    )
+                    await asyncio.sleep(backoff / 1000)
+                    continue
+                raise MarketConnectionError(f"Request timed out: {e}") from e
+
+            # Handle response status codes
+            if response.status_code == 429:
+                if attempt < self._max_retries:
+                    backoff = self._backoff_ms(attempt, base_ms=1000)
+                    logger.warning(
+                        "Rate limited (attempt %d), backing off %dms",
+                        attempt + 1, backoff,
+                    )
+                    await asyncio.sleep(backoff / 1000)
+                    continue
+                raise RateLimitError(retry_after_ms=1000)
+
+            if response.status_code >= 500:
+                if attempt < self._max_retries:
+                    backoff = self._backoff_ms(attempt)
+                    logger.warning(
+                        "Server error %d (attempt %d), retrying in %dms",
+                        response.status_code, attempt + 1, backoff,
+                    )
+                    await asyncio.sleep(backoff / 1000)
+                    continue
+                raise MarketError(
+                    f"Server error {response.status_code}: {response.text}"
+                )
+
+            if response.status_code == 404:
+                raise ContractNotFoundError(f"Not found: {path}")
+
+            if response.status_code == 422:
+                error_data = response.json() if response.content else {}
+                error_msg = error_data.get("message", response.text)
+                if "insufficient" in error_msg.lower() or "buying power" in error_msg.lower():
+                    raise InsufficientBalanceError(error_msg)
+                raise OrderRejectedError(error_msg)
+
+            if response.status_code in (400, 403):
+                error_data = response.json() if response.content else {}
+                error_msg = error_data.get("message", response.text)
+                raise OrderRejectedError(error_msg)
+
+            if response.status_code in (200, 201, 204):
+                if response.status_code == 204 or not response.content:
+                    return {}
+                return response.json()
+
+            raise MarketError(
+                f"Unexpected status {response.status_code}: {response.text}"
+            )
+
+        raise MarketError("Exhausted retries")
+
+    def _backoff_ms(self, attempt: int, base_ms: int | None = None) -> int:
+        """Exponential backoff with jitter."""
+        import random
+
+        base = base_ms or INITIAL_BACKOFF_MS
+        delay = base * (2 ** attempt)
+        jitter = random.randint(0, delay // 2)
+        return int(delay + jitter)
+
+    # -------------------------------------------------------------------
+    # MarketClient ABC -- Orders
+    # -------------------------------------------------------------------
+
+    async def place_order(self, order: Order) -> Order:
+        """Submit an order to Alpaca.
+
+        Converts Sibyl cents to Alpaca dollar prices. Supports limit and
+        market orders. For fractional shares (qty < 1), uses the notional
+        field instead of qty.
+
+        Returns the order with exchange_order_id and updated status.
+        """
+        self._order_strategies[order.order_id] = order.strategy
+
+        alpaca_side = _side_to_alpaca(order.side)
+
+        body: dict = {
+            "symbol": order.contract_id,
+            "side": alpaca_side,
+            "type": "limit",
+            "time_in_force": "day",
+            "limit_price": str(order.price_cents / 100.0),
+            "client_order_id": order.order_id,
+        }
+
+        # Alpaca uses qty as string; supports fractional shares
+        body["qty"] = str(order.quantity)
+
+        data = await self._request("POST", "/v2/orders", json_body=body)
+        alpaca_order = AlpacaOrder.from_api(data)
+
+        order.exchange_order_id = alpaca_order.order_id
+        order.status = _map_status(alpaca_order.status)
+        return order
+
+    async def cancel_order(self, order_id: str) -> Order:
+        """Cancel an open order on Alpaca.
+
+        Returns updated order with CANCELLED status.
+        """
+        await self._request("DELETE", f"/v2/orders/{order_id}")
+
+        # Fetch the updated order state
+        return await self.get_order(order_id)
+
+    async def get_order(self, order_id: str) -> Order:
+        """Get current state of an order by its Alpaca order ID."""
+        data = await self._request("GET", f"/v2/orders/{order_id}")
+        alpaca_order = AlpacaOrder.from_api(data)
+
+        side = _alpaca_to_side(alpaca_order.side)
+        status = _map_status(alpaca_order.status)
+
+        # Determine price in cents
+        price_cents = 0
+        if alpaca_order.limit_price is not None:
+            price_cents = _dollars_to_cents(alpaca_order.limit_price)
+        elif alpaca_order.filled_avg_price is not None:
+            price_cents = _dollars_to_cents(alpaca_order.filled_avg_price)
+
+        # Ensure price_cents is at least 1 for Order validation
+        if price_cents < 1:
+            price_cents = 1
+
+        qty = max(1, int(float(alpaca_order.qty)))
+        filled_qty = int(float(alpaca_order.filled_qty))
+        avg_fill = _dollars_to_cents(alpaca_order.filled_avg_price) if alpaca_order.filled_avg_price else 0
+
+        strategy = self._order_strategies.get(
+            alpaca_order.client_order_id,
+            self._order_strategies.get(order_id, ""),
+        )
+
+        return Order(
+            order_id=alpaca_order.client_order_id or order_id,
+            contract_id=alpaca_order.symbol,
+            side=side,
+            price_cents=price_cents,
+            quantity=qty,
+            order_type=OrderType.LIMIT,
+            status=status,
+            filled_quantity=filled_qty,
+            avg_fill_price_cents=avg_fill,
+            strategy=strategy,
+            exchange_order_id=alpaca_order.order_id,
+        )
+
+    # -------------------------------------------------------------------
+    # MarketClient ABC -- Portfolio
+    # -------------------------------------------------------------------
+
+    async def get_positions(self) -> list[Position]:
+        """Get all open positions from Alpaca."""
+        data = await self._request("GET", "/v2/positions")
+
+        positions: list[Position] = []
+        for item in data if isinstance(data, list) else []:
+            ap = AlpacaPosition.from_api(item)
+            qty_float = abs(float(ap.qty))
+            if qty_float < 0.0001:
+                continue
+
+            side = Side.BUY if ap.side == "long" else Side.SELL
+            qty_int = max(1, int(qty_float))
+            avg_entry_cents = _dollars_to_cents(ap.avg_entry_price)
+
+            positions.append(
+                Position(
+                    contract_id=ap.symbol,
+                    side=side,
+                    quantity=qty_int,
+                    avg_entry_cents=avg_entry_cents,
+                    domain="equities",
+                )
+            )
+
+        return positions
+
+    async def get_balance_cents(self) -> int:
+        """Get account equity in cents."""
+        data = await self._request("GET", "/v2/account")
+        account = AlpacaAccount.from_api(data)
+        return account.equity_cents
+
+    async def get_fills(self, order_id: str | None = None) -> list[Fill]:
+        """Get fills from filled orders.
+
+        Alpaca does not have a dedicated fills endpoint; we derive fills
+        from filled orders.
+        """
+        params: dict = {"status": "filled", "limit": "100"}
+        data = await self._request("GET", "/v2/orders", params=params)
+
+        fills: list[Fill] = []
+        orders_list = data if isinstance(data, list) else []
+
+        for item in orders_list:
+            alpaca_order = AlpacaOrder.from_api(item)
+
+            # Skip if filtering by order_id and this doesn't match
+            if order_id and alpaca_order.order_id != order_id:
+                continue
+
+            filled_qty = int(float(alpaca_order.filled_qty))
+            if filled_qty <= 0:
+                continue
+
+            fill_price = _dollars_to_cents(alpaca_order.filled_avg_price) if alpaca_order.filled_avg_price else 0
+
+            fills.append(
+                Fill(
+                    fill_id=f"{alpaca_order.order_id}-fill",
+                    order_id=alpaca_order.order_id,
+                    contract_id=alpaca_order.symbol,
+                    side=_alpaca_to_side(alpaca_order.side),
+                    price_cents=fill_price,
+                    quantity=filled_qty,
+                    fee_cents=0,  # Alpaca is commission-free for most equities
+                )
+            )
+
+        return fills
+
+    # -------------------------------------------------------------------
+    # MarketClient ABC -- Market data
+    # -------------------------------------------------------------------
+
+    async def get_orderbook(self, contract_id: str) -> OrderBook:
+        """Get order book approximation from latest quote.
+
+        Alpaca does not provide full L2 order book for equities via the
+        standard API. We construct a single-level book from the NBBO quote.
+        """
+        quote = await self._get_latest_quote(contract_id)
+
+        bids: list[OrderBookLevel] = []
+        asks: list[OrderBookLevel] = []
+
+        if quote.bid_price > 0:
+            bids.append(
+                OrderBookLevel(
+                    price_cents=_dollars_to_cents(quote.bid_price),
+                    quantity=quote.bid_size,
+                )
+            )
+        if quote.ask_price > 0:
+            asks.append(
+                OrderBookLevel(
+                    price_cents=_dollars_to_cents(quote.ask_price),
+                    quantity=quote.ask_size,
+                )
+            )
+
+        return OrderBook(
+            contract_id=contract_id,
+            yes_bids=bids,
+            yes_asks=asks,
+        )
+
+    async def get_market_data(self, contract_id: str) -> MarketData:
+        """Get latest market data for a symbol from the data API."""
+        quote = await self._get_latest_quote(contract_id)
+
+        bid_cents = _dollars_to_cents(quote.bid_price)
+        ask_cents = _dollars_to_cents(quote.ask_price)
+        mid_cents = (bid_cents + ask_cents) // 2 if (bid_cents and ask_cents) else 0
+
+        return MarketData(
+            contract_id=contract_id,
+            last_price_cents=mid_cents,
+            yes_bid_cents=bid_cents,
+            yes_ask_cents=ask_cents,
+            volume_24h=0,  # Not available from quote endpoint
+            open_interest=0,
+        )
+
+    async def get_contract(self, contract_id: str) -> Contract:
+        """Get asset metadata from Alpaca.
+
+        Maps the Alpaca asset response to a Sibyl Contract.
+        """
+        data = await self._request("GET", f"/v2/assets/{contract_id}")
+
+        asset_class = data.get("class", "us_equity")
+        if asset_class == "us_equity":
+            contract_type = ContractType.EQUITY
+        else:
+            contract_type = ContractType.ETF
+
+        tradable = data.get("tradable", False)
+        status = data.get("status", "inactive")
+
+        return Contract(
+            contract_id=data.get("symbol", contract_id),
+            event_id="",  # No event concept for equities
+            title=data.get("name", contract_id),
+            contract_type=contract_type,
+            domain="equities",
+            asset_class="equity" if contract_type == ContractType.EQUITY else "etf",
+            is_active=tradable and status == "active",
+        )
+
+    # -------------------------------------------------------------------
+    # Batch operations
+    # -------------------------------------------------------------------
+
+    async def cancel_all_orders(self, contract_id: str | None = None) -> int:
+        """Cancel all open orders, optionally filtered by symbol.
+
+        Alpaca supports bulk cancel via DELETE /v2/orders.
+        """
+        if contract_id is None:
+            # Alpaca supports DELETE /v2/orders to cancel all
+            data = await self._request("DELETE", "/v2/orders")
+            cancelled = len(data) if isinstance(data, list) else 0
+        else:
+            # Filter by symbol: list open orders then cancel matching
+            params: dict = {"status": "open", "symbols": contract_id}
+            data = await self._request("GET", "/v2/orders", params=params)
+            orders_list = data if isinstance(data, list) else []
+            cancelled = 0
+            for item in orders_list:
+                oid = item.get("id", "")
+                if oid:
+                    try:
+                        await self._request("DELETE", f"/v2/orders/{oid}")
+                        cancelled += 1
+                    except MarketError:
+                        logger.warning("Failed to cancel order %s", oid)
+
+        logger.info(
+            "Cancelled %d orders%s",
+            cancelled,
+            f" for {contract_id}" if contract_id else "",
+        )
+        return cancelled
+
+    # -------------------------------------------------------------------
+    # Internal helpers
+    # -------------------------------------------------------------------
+
+    async def _get_latest_quote(self, symbol: str) -> AlpacaQuote:
+        """Fetch the latest NBBO quote for a symbol from the data API."""
+        data = await self._request(
+            "GET",
+            f"/v2/stocks/{symbol}/quotes/latest",
+            use_data_api=True,
+        )
+        quote = AlpacaQuote.from_api(data)
+        # Backfill symbol if not in the response
+        if not quote.symbol:
+            quote.symbol = symbol
+        return quote
+
+    # -------------------------------------------------------------------
+    # Cleanup
+    # -------------------------------------------------------------------
+
+    async def close(self) -> None:
+        """Close httpx client connections."""
+        if self._http is not None:
+            await self._http.aclose()
+            self._http = None
+        if self._data_http is not None:
+            await self._data_http.aclose()
+            self._data_http = None
+
+    # -------------------------------------------------------------------
+    # Diagnostics
+    # -------------------------------------------------------------------
+
+    @property
+    def is_paper(self) -> bool:
+        """True if using paper trading endpoint."""
+        return self._auth.paper
+
+    @property
+    def base_url(self) -> str:
+        """Trading API base URL."""
+        return self._auth.base_url

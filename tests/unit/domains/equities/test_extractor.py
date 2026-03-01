@@ -1,0 +1,617 @@
+"""Tests for EquitiesFeatureExtractor."""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from sibyl.domains.equities.extractor import EquitiesFeatureExtractor
+
+
+@pytest.fixture
+def extractor() -> EquitiesFeatureExtractor:
+    return EquitiesFeatureExtractor()
+
+
+def _make_ohlcv(n: int = 300, seed: int = 42) -> pd.DataFrame:
+    """Create a synthetic OHLCV DataFrame with a slight uptrend."""
+    rng = np.random.RandomState(seed)
+    dates = pd.date_range("2024-01-01", periods=n, freq="B")
+    close = 100.0 + np.cumsum(rng.randn(n) * 0.5)
+    close = np.maximum(close, 1.0)  # Avoid negatives
+
+    high = close + rng.uniform(0.5, 2.0, size=n)
+    low = close - rng.uniform(0.5, 2.0, size=n)
+    low = np.maximum(low, 0.5)
+    open_ = close + rng.uniform(-1.0, 1.0, size=n)
+    volume = rng.uniform(1e6, 5e6, size=n)
+
+    return pd.DataFrame({
+        "date": dates,
+        "open": open_,
+        "high": high,
+        "low": low,
+        "close": close,
+        "volume": volume,
+    })
+
+
+# ------------------------------------------------------------------ #
+#  Feature catalog                                                    #
+# ------------------------------------------------------------------ #
+
+
+class TestFeatureNames:
+    def test_feature_names_returns_list(self, extractor: EquitiesFeatureExtractor) -> None:
+        names = extractor.feature_names()
+        assert isinstance(names, list)
+
+    def test_feature_names_count(self, extractor: EquitiesFeatureExtractor) -> None:
+        names = extractor.feature_names()
+        assert len(names) == 90
+
+    def test_feature_names_are_strings(self, extractor: EquitiesFeatureExtractor) -> None:
+        names = extractor.feature_names()
+        assert all(isinstance(n, str) for n in names)
+
+    def test_feature_names_no_duplicates(self, extractor: EquitiesFeatureExtractor) -> None:
+        names = extractor.feature_names()
+        assert len(names) == len(set(names))
+
+
+class TestEmptyFeatures:
+    def test_all_nan(self, extractor: EquitiesFeatureExtractor) -> None:
+        features = extractor._empty_features()
+        assert all(np.isnan(v) for v in features.values())
+
+    def test_correct_count(self, extractor: EquitiesFeatureExtractor) -> None:
+        features = extractor._empty_features()
+        assert len(features) == 90
+
+
+# ------------------------------------------------------------------ #
+#  extract() with no data                                             #
+# ------------------------------------------------------------------ #
+
+
+class TestExtractNoData:
+    def test_no_args_all_nan(self, extractor: EquitiesFeatureExtractor) -> None:
+        features = extractor.extract()
+        assert len(features) == 90
+        assert all(np.isnan(v) for v in features.values())
+
+    def test_none_prices_all_nan_technical(
+        self, extractor: EquitiesFeatureExtractor
+    ) -> None:
+        features = extractor.extract(prices=None)
+        assert np.isnan(features["sma_20_ratio"])
+        assert np.isnan(features["rsi_14"])
+
+    def test_empty_prices_all_nan_technical(
+        self, extractor: EquitiesFeatureExtractor
+    ) -> None:
+        features = extractor.extract(prices=pd.DataFrame())
+        assert np.isnan(features["sma_20_ratio"])
+        assert np.isnan(features["ret_1d"])
+
+
+# ------------------------------------------------------------------ #
+#  Technical features                                                 #
+# ------------------------------------------------------------------ #
+
+
+class TestTechnicalFeatures:
+    def test_sma_ratios_computed(self, extractor: EquitiesFeatureExtractor) -> None:
+        df = _make_ohlcv(300)
+        features = extractor.extract(prices=df)
+        assert not np.isnan(features["sma_20_ratio"])
+        assert not np.isnan(features["sma_50_ratio"])
+        assert not np.isnan(features["sma_200_ratio"])
+
+    def test_sma_20_ratio_near_one(self, extractor: EquitiesFeatureExtractor) -> None:
+        df = _make_ohlcv(300)
+        features = extractor.extract(prices=df)
+        # SMA ratio should be roughly around 1.0 for a random walk
+        assert 0.5 < features["sma_20_ratio"] < 2.0
+
+    def test_rsi_in_valid_range(self, extractor: EquitiesFeatureExtractor) -> None:
+        df = _make_ohlcv(300)
+        features = extractor.extract(prices=df)
+        assert 0.0 <= features["rsi_14"] <= 100.0
+        assert 0.0 <= features["rsi_7"] <= 100.0
+
+    def test_returns_computed(self, extractor: EquitiesFeatureExtractor) -> None:
+        df = _make_ohlcv(300)
+        features = extractor.extract(prices=df)
+        assert not np.isnan(features["ret_1d"])
+        assert not np.isnan(features["ret_5d"])
+        assert not np.isnan(features["ret_21d"])
+
+    def test_ret_1d_correct(self, extractor: EquitiesFeatureExtractor) -> None:
+        df = _make_ohlcv(300)
+        close = df["close"].values
+        expected = (close[-1] - close[-2]) / close[-2]
+        features = extractor.extract(prices=df)
+        assert abs(features["ret_1d"] - expected) < 1e-10
+
+    def test_volume_zscore(self, extractor: EquitiesFeatureExtractor) -> None:
+        df = _make_ohlcv(300)
+        features = extractor.extract(prices=df)
+        assert not np.isnan(features["volume_zscore_20"])
+        # Z-score should be finite
+        assert -10 < features["volume_zscore_20"] < 10
+
+    def test_volume_ratio(self, extractor: EquitiesFeatureExtractor) -> None:
+        df = _make_ohlcv(300)
+        features = extractor.extract(prices=df)
+        assert features["volume_ratio"] > 0
+
+    def test_volatility_computed(self, extractor: EquitiesFeatureExtractor) -> None:
+        df = _make_ohlcv(300)
+        features = extractor.extract(prices=df)
+        assert not np.isnan(features["vol_21d"])
+        assert not np.isnan(features["vol_63d"])
+        assert features["vol_21d"] > 0
+        assert features["vol_63d"] > 0
+
+    def test_52w_features(self, extractor: EquitiesFeatureExtractor) -> None:
+        df = _make_ohlcv(300)
+        features = extractor.extract(prices=df)
+        # 300 bars > 252 bars, so 52-week features should exist
+        assert not np.isnan(features["high_52w_pct"])
+        assert 0 <= features["high_52w_pct"] <= 1.0
+
+    def test_drawdown_from_high_negative_or_zero(
+        self, extractor: EquitiesFeatureExtractor
+    ) -> None:
+        df = _make_ohlcv(300)
+        features = extractor.extract(prices=df)
+        assert not np.isnan(features["drawdown_from_high"])
+        assert features["drawdown_from_high"] <= 0.0
+
+    def test_bollinger_bands(self, extractor: EquitiesFeatureExtractor) -> None:
+        df = _make_ohlcv(300)
+        features = extractor.extract(prices=df)
+        assert not np.isnan(features["bb_pct_b"])
+        assert not np.isnan(features["bb_width"])
+        assert features["bb_width"] > 0
+
+    def test_atr_computed(self, extractor: EquitiesFeatureExtractor) -> None:
+        df = _make_ohlcv(300)
+        features = extractor.extract(prices=df)
+        assert not np.isnan(features["atr_14"])
+        assert features["atr_14"] > 0
+
+    def test_macd_computed(self, extractor: EquitiesFeatureExtractor) -> None:
+        df = _make_ohlcv(300)
+        features = extractor.extract(prices=df)
+        assert not np.isnan(features["macd_signal"])
+
+    def test_price_gap(self, extractor: EquitiesFeatureExtractor) -> None:
+        df = _make_ohlcv(300)
+        features = extractor.extract(prices=df)
+        assert not np.isnan(features["price_gap"])
+
+    def test_intraday_range(self, extractor: EquitiesFeatureExtractor) -> None:
+        df = _make_ohlcv(300)
+        features = extractor.extract(prices=df)
+        assert not np.isnan(features["intraday_range"])
+        assert features["intraday_range"] >= 0
+
+    def test_up_days_ratio(self, extractor: EquitiesFeatureExtractor) -> None:
+        df = _make_ohlcv(300)
+        features = extractor.extract(prices=df)
+        assert 0.0 <= features["up_days_ratio_20"] <= 1.0
+
+    def test_obv_slope(self, extractor: EquitiesFeatureExtractor) -> None:
+        df = _make_ohlcv(300)
+        features = extractor.extract(prices=df)
+        assert not np.isnan(features["obv_slope_20"])
+
+    def test_williams_r(self, extractor: EquitiesFeatureExtractor) -> None:
+        df = _make_ohlcv(300)
+        features = extractor.extract(prices=df)
+        assert -100.0 <= features["williams_r_14"] <= 0.0
+
+    def test_stochastic(self, extractor: EquitiesFeatureExtractor) -> None:
+        df = _make_ohlcv(300)
+        features = extractor.extract(prices=df)
+        assert 0.0 <= features["stochastic_k"] <= 100.0
+        assert 0.0 <= features["stochastic_d"] <= 100.0
+
+    def test_adv_20(self, extractor: EquitiesFeatureExtractor) -> None:
+        df = _make_ohlcv(300)
+        features = extractor.extract(prices=df)
+        assert features["adv_20"] > 0
+
+    def test_missing_column_returns_nan(self, extractor: EquitiesFeatureExtractor) -> None:
+        # DataFrame missing 'close' column
+        df = pd.DataFrame({"open": [100], "high": [110], "low": [90], "volume": [1000]})
+        features = extractor._technical_features(df, None)
+        assert np.isnan(features["sma_20_ratio"])
+
+    def test_single_row_returns_nan(self, extractor: EquitiesFeatureExtractor) -> None:
+        df = pd.DataFrame({
+            "open": [100.0], "high": [110.0], "low": [90.0],
+            "close": [105.0], "volume": [1e6],
+        })
+        features = extractor._technical_features(df, None)
+        # < 2 bars, most features should be NaN
+        assert np.isnan(features["sma_20_ratio"])
+
+    def test_short_series_partial_nan(self, extractor: EquitiesFeatureExtractor) -> None:
+        # Only 15 bars: SMA 20 requires 20, so should be NaN
+        df = _make_ohlcv(15)
+        features = extractor.extract(prices=df)
+        assert np.isnan(features["sma_20_ratio"])
+        # But ret_1d should be fine with 15 bars
+        assert not np.isnan(features["ret_1d"])
+
+
+# ------------------------------------------------------------------ #
+#  Fundamental features                                               #
+# ------------------------------------------------------------------ #
+
+
+class TestFundamentalFeatures:
+    def test_with_valid_fundamentals(self, extractor: EquitiesFeatureExtractor) -> None:
+        fundamentals = {
+            "peRatio": 25.0,
+            "forwardPE": 22.0,
+            "pbRatio": 5.0,
+            "psRatio": 8.0,
+            "evToEbitda": 15.0,
+            "roe": 0.35,
+            "roa": 0.15,
+            "roic": 0.20,
+            "grossProfitMargin": 0.42,
+            "operatingProfitMargin": 0.30,
+            "netProfitMargin": 0.25,
+            "revenueGrowth": 0.08,
+            "debtToEquity": 1.2,
+            "currentRatio": 1.5,
+            "dividendYield": 0.006,
+        }
+        features = extractor._fundamental_features(fundamentals)
+        assert features["pe_ratio"] == 25.0
+        assert features["pb_ratio"] == 5.0
+        assert features["roe"] == 0.35
+        assert features["gross_margin"] == 0.42
+
+    def test_negative_pe_is_nan(self, extractor: EquitiesFeatureExtractor) -> None:
+        features = extractor._fundamental_features({"peRatio": -10.0})
+        assert np.isnan(features["pe_ratio"])
+
+    def test_none_fundamentals_all_nan(self, extractor: EquitiesFeatureExtractor) -> None:
+        features = extractor._fundamental_features(None)
+        for key in ["pe_ratio", "roe", "debt_to_equity"]:
+            assert np.isnan(features[key])
+
+    def test_empty_dict_all_nan(self, extractor: EquitiesFeatureExtractor) -> None:
+        features = extractor._fundamental_features({})
+        assert np.isnan(features["pe_ratio"])
+
+    def test_earnings_surprise(self, extractor: EquitiesFeatureExtractor) -> None:
+        fundamentals = {
+            "earningsSurprises": [
+                {"actualEarningResult": 0.05, "revenueBeat": True},
+                {"actualEarningResult": 0.03, "revenueBeat": True},
+                {"actualEarningResult": -0.01, "revenueBeat": False},
+                {"actualEarningResult": 0.02, "revenueBeat": True},
+            ],
+        }
+        features = extractor._fundamental_features(fundamentals)
+        assert not np.isnan(features["earnings_surprise_avg"])
+        assert features["revenue_beat_rate"] == 0.75  # 3/4 beat
+
+    def test_earnings_surprise_streak(self, extractor: EquitiesFeatureExtractor) -> None:
+        fundamentals = {
+            "earningsSurprises": [
+                {"actualEarningResult": 0.05},
+                {"actualEarningResult": 0.03},
+                {"actualEarningResult": 0.01},
+            ],
+        }
+        features = extractor._fundamental_features(fundamentals)
+        # Three consecutive positive surprises -> streak of 3
+        assert features["earnings_surprise_streak"] == 3.0
+
+    def test_margin_expansion(self, extractor: EquitiesFeatureExtractor) -> None:
+        features = extractor._fundamental_features({"operatingMarginChange": 0.02})
+        assert features["margin_expansion"] == 0.02
+
+    def test_partial_fundamentals(self, extractor: EquitiesFeatureExtractor) -> None:
+        # Only some fields present
+        features = extractor._fundamental_features({"roe": 0.15})
+        assert features["roe"] == 0.15
+        assert np.isnan(features["pe_ratio"])
+
+    def test_invalid_value_type(self, extractor: EquitiesFeatureExtractor) -> None:
+        features = extractor._fundamental_features({"peRatio": "not_a_number"})
+        assert np.isnan(features["pe_ratio"])
+
+
+# ------------------------------------------------------------------ #
+#  LLM features                                                       #
+# ------------------------------------------------------------------ #
+
+
+class TestLLMFeatures:
+    def test_with_analysis_object(self, extractor: EquitiesFeatureExtractor) -> None:
+        from sibyl.domains.equities.analysis_cache import EquityAnalysis
+
+        now = datetime.now(timezone.utc)
+        analysis = EquityAnalysis(
+            management_quality=0.8,
+            moat_durability=0.7,
+            revenue_quality=0.6,
+            growth_trajectory=0.75,
+            risk_severity=0.2,
+            accounting_red_flags=0.1,
+            forward_guidance_confidence=0.65,
+            competitive_position_delta=0.3,
+            catalyst_present=True,
+            catalyst_type="product_launch",
+            sector_tailwind=0.6,
+            valuation_attractiveness=0.55,
+            overall_conviction=0.7,
+            used_llm=True,
+            analyzed_at=now.isoformat(),
+        )
+        features = extractor._llm_features(analysis, now)
+
+        assert features["llm_management_quality"] == 0.8
+        assert features["llm_moat_durability"] == 0.7
+        assert features["llm_catalyst_present"] == 1.0
+        assert features["llm_catalyst_type_encoded"] == 0.0  # product_launch
+        assert features["llm_used_llm"] == 1.0
+        assert features["llm_overall_conviction"] == 0.7
+
+    def test_none_analysis_all_nan(self, extractor: EquitiesFeatureExtractor) -> None:
+        features = extractor._llm_features(None, None)
+        assert np.isnan(features["llm_management_quality"])
+        assert np.isnan(features["llm_used_llm"])
+
+    def test_analysis_age_days(self, extractor: EquitiesFeatureExtractor) -> None:
+        from sibyl.domains.equities.analysis_cache import EquityAnalysis
+
+        two_days_ago = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        now = datetime(2026, 1, 3, tzinfo=timezone.utc)
+        analysis = EquityAnalysis(analyzed_at=two_days_ago.isoformat())
+        features = extractor._llm_features(analysis, now)
+        assert abs(features["llm_analysis_age_days"] - 2.0) < 0.01
+
+    def test_catalyst_type_other(self, extractor: EquitiesFeatureExtractor) -> None:
+        from sibyl.domains.equities.analysis_cache import EquityAnalysis
+
+        analysis = EquityAnalysis(catalyst_type="other")
+        features = extractor._llm_features(analysis, None)
+        assert features["llm_catalyst_type_encoded"] == 5.0
+
+    def test_catalyst_type_m_and_a(self, extractor: EquitiesFeatureExtractor) -> None:
+        from sibyl.domains.equities.analysis_cache import EquityAnalysis
+
+        analysis = EquityAnalysis(catalyst_type="M_and_A")
+        features = extractor._llm_features(analysis, None)
+        assert features["llm_catalyst_type_encoded"] == 1.0
+
+    def test_catalyst_not_present(self, extractor: EquitiesFeatureExtractor) -> None:
+        from sibyl.domains.equities.analysis_cache import EquityAnalysis
+
+        analysis = EquityAnalysis(catalyst_present=False)
+        features = extractor._llm_features(analysis, None)
+        assert features["llm_catalyst_present"] == 0.0
+
+
+# ------------------------------------------------------------------ #
+#  Insider features                                                   #
+# ------------------------------------------------------------------ #
+
+
+class TestInsiderFeatures:
+    def test_with_signals(self, extractor: EquitiesFeatureExtractor) -> None:
+        signals = {
+            "net_insider_buys_90d": 5,
+            "insider_buy_ratio": 0.8,
+            "officer_buy_count": 3,
+            "director_buy_count": 2,
+            "cluster_buy_flag": True,
+            "total_buy_value": 500_000,
+            "recency_days": 7,
+        }
+        features = extractor._insider_features(signals)
+        assert features["insider_net_buys_90d"] == 5.0
+        assert features["insider_buy_ratio"] == 0.8
+        assert features["insider_officer_buys"] == 3.0
+        assert features["insider_director_buys"] == 2.0
+        assert features["insider_cluster_buy"] == 1.0
+        assert features["insider_recency_days"] == 7.0
+
+    def test_total_value_log_transformed(self, extractor: EquitiesFeatureExtractor) -> None:
+        signals = {"total_buy_value": 1_000_000}
+        features = extractor._insider_features(signals)
+        expected = float(np.log(1_000_000.0 + 1.0))
+        assert abs(features["insider_total_value"] - expected) < 1e-6
+
+    def test_cluster_buy_false(self, extractor: EquitiesFeatureExtractor) -> None:
+        signals = {"cluster_buy_flag": False}
+        features = extractor._insider_features(signals)
+        assert features["insider_cluster_buy"] == 0.0
+
+    def test_none_signals_all_nan(self, extractor: EquitiesFeatureExtractor) -> None:
+        features = extractor._insider_features(None)
+        assert np.isnan(features["insider_net_buys_90d"])
+        assert np.isnan(features["insider_buy_ratio"])
+
+    def test_empty_dict_all_nan(self, extractor: EquitiesFeatureExtractor) -> None:
+        features = extractor._insider_features({})
+        assert np.isnan(features["insider_net_buys_90d"])
+
+
+# ------------------------------------------------------------------ #
+#  Macro features                                                     #
+# ------------------------------------------------------------------ #
+
+
+class TestMacroFeatures:
+    def test_vix_feature(self, extractor: EquitiesFeatureExtractor) -> None:
+        as_of = datetime(2026, 1, 15, tzinfo=timezone.utc)
+        vix_df = pd.DataFrame({
+            "timestamp": pd.date_range("2025-01-01", periods=300, freq="B", tz="UTC"),
+            "value": np.random.RandomState(42).uniform(12, 35, 300),
+        })
+        macro = {"VIXCLS": vix_df}
+        features = extractor._macro_features(macro, as_of, None, None)
+        assert not np.isnan(features["macro_vix"])
+        assert not np.isnan(features["macro_vix_zscore"])
+
+    def test_yield_curve(self, extractor: EquitiesFeatureExtractor) -> None:
+        as_of = datetime(2026, 1, 15, tzinfo=timezone.utc)
+        y10 = pd.DataFrame({
+            "timestamp": pd.to_datetime(["2026-01-14"], utc=True),
+            "value": [4.2],
+        })
+        y2 = pd.DataFrame({
+            "timestamp": pd.to_datetime(["2026-01-14"], utc=True),
+            "value": [4.0],
+        })
+        macro = {"DGS10": y10, "DGS2": y2}
+        features = extractor._macro_features(macro, as_of, None, None)
+        assert abs(features["macro_yield_curve"] - 0.2) < 1e-10
+
+    def test_credit_spread(self, extractor: EquitiesFeatureExtractor) -> None:
+        as_of = datetime(2026, 1, 15, tzinfo=timezone.utc)
+        baa = pd.DataFrame({
+            "timestamp": pd.to_datetime(["2026-01-14"], utc=True),
+            "value": [5.5],
+        })
+        aaa = pd.DataFrame({
+            "timestamp": pd.to_datetime(["2026-01-14"], utc=True),
+            "value": [4.8],
+        })
+        macro = {"DBAA": baa, "DAAA": aaa}
+        features = extractor._macro_features(macro, as_of, None, None)
+        assert abs(features["macro_credit_spread"] - 0.7) < 1e-10
+
+    def test_sector_relative_strength(self, extractor: EquitiesFeatureExtractor) -> None:
+        dates = pd.date_range("2025-11-01", periods=30, freq="B")
+        sector = pd.DataFrame({
+            "date": dates,
+            "close": np.linspace(100, 110, 30),  # +10% over period
+        })
+        spy = pd.DataFrame({
+            "date": dates,
+            "close": np.linspace(100, 105, 30),  # +5% over period
+        })
+        as_of = datetime(2025, 12, 15, tzinfo=timezone.utc)
+        features = extractor._macro_features(None, as_of, sector, spy)
+        assert not np.isnan(features["sector_relative_strength_21d"])
+        # Sector outperformed SPY, so relative strength should be positive
+        assert features["sector_relative_strength_21d"] > 0
+
+    def test_none_macro_all_nan(self, extractor: EquitiesFeatureExtractor) -> None:
+        features = extractor._macro_features(None, None, None, None)
+        assert np.isnan(features["macro_vix"])
+        assert np.isnan(features["macro_yield_curve"])
+
+
+# ------------------------------------------------------------------ #
+#  Full extract with all data                                         #
+# ------------------------------------------------------------------ #
+
+
+class TestFullExtract:
+    def test_with_all_data(self, extractor: EquitiesFeatureExtractor) -> None:
+        from sibyl.domains.equities.analysis_cache import EquityAnalysis
+
+        now = datetime(2026, 1, 15, tzinfo=timezone.utc)
+        prices = _make_ohlcv(300)
+        fundamentals = {
+            "peRatio": 20.0, "roe": 0.3, "grossProfitMargin": 0.4,
+        }
+        analysis = EquityAnalysis(
+            management_quality=0.7, moat_durability=0.6,
+            used_llm=True, analyzed_at=now.isoformat(),
+        )
+        insider = {
+            "net_insider_buys_90d": 3,
+            "insider_buy_ratio": 0.75,
+        }
+
+        features = extractor.extract(
+            prices=prices,
+            fundamentals=fundamentals,
+            llm_analysis=analysis,
+            insider_signals=insider,
+            as_of=now,
+        )
+        # Technical, fundamental, LLM, and insider features should be populated
+        assert not np.isnan(features["sma_20_ratio"])
+        assert not np.isnan(features["pe_ratio"])
+        assert not np.isnan(features["llm_management_quality"])
+        assert not np.isnan(features["insider_net_buys_90d"])
+
+    def test_partial_data_no_crash(self, extractor: EquitiesFeatureExtractor) -> None:
+        # Only prices, everything else missing
+        features = extractor.extract(prices=_make_ohlcv(300))
+        assert not np.isnan(features["sma_20_ratio"])
+        # Fundamental features should be NaN
+        assert np.isnan(features["pe_ratio"])
+        # LLM features should be NaN
+        assert np.isnan(features["llm_management_quality"])
+
+
+# ------------------------------------------------------------------ #
+#  Static helper methods                                              #
+# ------------------------------------------------------------------ #
+
+
+class TestHelpers:
+    def test_sma(self) -> None:
+        arr = np.array([1.0, 2.0, 3.0, 4.0, 5.0])
+        assert EquitiesFeatureExtractor._sma(arr, 5) == 3.0
+
+    def test_sma_insufficient_data(self) -> None:
+        arr = np.array([1.0, 2.0])
+        assert EquitiesFeatureExtractor._sma(arr, 5) is None
+
+    def test_rsi_all_up(self) -> None:
+        arr = np.arange(1.0, 30.0)
+        rsi = EquitiesFeatureExtractor._rsi(arr, 14)
+        assert rsi is not None
+        assert rsi == 100.0  # All gains, no losses
+
+    def test_rsi_insufficient(self) -> None:
+        arr = np.array([1.0, 2.0])
+        assert EquitiesFeatureExtractor._rsi(arr, 14) is None
+
+    def test_consecutive_direction_up(self) -> None:
+        close = np.array([1.0, 2.0, 3.0, 4.0])
+        assert EquitiesFeatureExtractor._consecutive_direction(close) == 3
+
+    def test_consecutive_direction_down(self) -> None:
+        close = np.array([4.0, 3.0, 2.0, 1.0])
+        assert EquitiesFeatureExtractor._consecutive_direction(close) == -3
+
+    def test_consecutive_direction_mixed(self) -> None:
+        close = np.array([1.0, 2.0, 1.5, 2.5, 3.0])
+        assert EquitiesFeatureExtractor._consecutive_direction(close) == 2
+
+    def test_williams_r_at_high(self) -> None:
+        high = np.array([100.0, 110.0, 120.0])
+        low = np.array([90.0, 95.0, 100.0])
+        close = np.array([95.0, 105.0, 120.0])  # Close at highest high
+        wr = EquitiesFeatureExtractor._williams_r(high, low, close, 3)
+        assert wr is not None
+        assert wr == 0.0  # Close at highest = Williams %R of 0
+
+    def test_williams_r_at_low(self) -> None:
+        high = np.array([100.0, 110.0, 120.0])
+        low = np.array([90.0, 95.0, 100.0])
+        close = np.array([95.0, 105.0, 90.0])  # Close at lowest low
+        wr = EquitiesFeatureExtractor._williams_r(high, low, close, 3)
+        assert wr is not None
+        assert wr == -100.0

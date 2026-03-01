@@ -240,8 +240,19 @@ def create_domain_plugin(
             weather_plugin.configure({"model_dir": domain_cfg.model_dir, **domain_cfg.extra})
         return weather_plugin
 
+    if domain == "equities":
+        from sibyl.domains.equities.plugin import EquitiesDomainPlugin
+
+        domain_cfg = config.domains.get("equities")
+        equities_plugin = EquitiesDomainPlugin(
+            model_dir=domain_cfg.model_dir if domain_cfg else "",
+        )
+        if domain_cfg:
+            equities_plugin.configure({"model_dir": domain_cfg.model_dir, **domain_cfg.extra})
+        return equities_plugin
+
     raise ValueError(
-        f"Unknown domain: {domain!r}. Valid: nfl, crypto, economics, mlb, nhl, weather"
+        f"Unknown domain: {domain!r}. Valid: nfl, crypto, economics, mlb, nhl, weather, equities"
     )
 
 

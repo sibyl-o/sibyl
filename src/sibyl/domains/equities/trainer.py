@@ -1,0 +1,677 @@
+"""Equities model trainer -- XGBoost with Boruta+SHAP feature selection.
+
+Training pipeline:
+1. Load price + fundamental + LLM + insider data from parquet store
+2. Build feature matrix using EquitiesFeatureExtractor
+3. Create binary target: "outperforms median next 30 days"
+4. Feature selection via BorutaSHAPSelector
+5. Train XGBoost with walk-forward validation
+6. Calibrate with VennAbers
+7. Save model artifacts
+
+Usage:
+    from sibyl.domains.equities.trainer import EquitiesModelTrainer
+    trainer = EquitiesModelTrainer(data_dir="data/equities", output_dir="models/equities_v1")
+    trainer.train()
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import time
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pandas as pd
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass
+class EquitiesTrainerConfig:
+    """Configuration for the equities model trainer."""
+
+    data_dir: str = "data/equities"
+    output_dir: str = "models/equities_v1"
+    target_horizon_days: int = 30
+    train_years: int = 3
+    val_years: int = 1
+    test_months: int = 6
+    sample_weight_halflife_days: int = 180
+    min_samples: int = 1000
+    use_boruta: bool = True
+    n_estimators: int = 500
+    early_stopping_rounds: int = 50
+    xgb_params: dict[str, Any] = field(default_factory=lambda: {
+        "max_depth": 6,
+        "learning_rate": 0.05,
+        "subsample": 0.8,
+        "colsample_bytree": 0.8,
+        "reg_alpha": 0.1,
+        "reg_lambda": 1.5,
+    })
+
+
+class EquitiesModelTrainer:
+    """Train XGBoost model for stock outperformance prediction.
+
+    Produces artifacts:
+    - model.json: XGBClassifier for outperformance probability
+    - feature_names.json: Ordered feature names used in training
+    - feature_importance.json: Sorted feature importance
+    - venn_abers.json: Venn-ABERS conformal calibrator
+    - beta_cal.json: 3-param beta calibrator
+    - metadata.json: Hyperparams, metrics, training info
+    """
+
+    MAX_WORKERS = 8
+
+    def __init__(self, config: EquitiesTrainerConfig | None = None) -> None:
+        self.config = config or EquitiesTrainerConfig()
+        self.output_dir = Path(self.config.output_dir)
+
+    def train(self, *, progress_cb: Any = None) -> dict[str, Any]:
+        """Run the full training pipeline.
+
+        Args:
+            progress_cb: Optional callback(current, total) for progress.
+
+        Returns:
+            Dictionary with evaluation metrics.
+        """
+        import xgboost as xgb
+
+        start_time = time.time()
+        cfg = self.config
+
+        # Step 1: Load data
+        logger.info("Step 1/8: Loading data from parquet store...")
+        from sibyl.domains.equities.data.store import EquityDataStore
+        from sibyl.domains.equities.data.universe import EquityUniverse
+
+        store = EquityDataStore(cfg.data_dir)
+        universe = EquityUniverse()
+
+        # Step 2: Build feature matrix + targets
+        logger.info("Step 2/8: Building feature matrix...")
+        feature_df, target_series = self._build_feature_matrix(
+            store, universe, progress_cb=progress_cb,
+        )
+
+        if len(feature_df) < cfg.min_samples:
+            raise ValueError(
+                f"Insufficient data: {len(feature_df)} samples "
+                f"(minimum {cfg.min_samples}). Ingest more data first."
+            )
+
+        logger.info(
+            "Feature matrix: %d samples x %d features",
+            len(feature_df),
+            len(feature_df.columns),
+        )
+
+        # Step 3: Walk-forward split
+        logger.info("Step 3/8: Walk-forward temporal split...")
+        X_train, X_val_es, X_val_cal, X_test, y_train, y_val_es, y_val_cal, y_test = (
+            self._walk_forward_split(feature_df, target_series)
+        )
+
+        logger.info(
+            "Split: %d train, %d val_es, %d val_cal, %d test",
+            len(X_train), len(X_val_es), len(X_val_cal), len(X_test),
+        )
+
+        # Replace inf with NaN -- XGBoost handles NaN natively
+        X_train = X_train.replace([np.inf, -np.inf], np.nan)
+        X_val_es = X_val_es.replace([np.inf, -np.inf], np.nan)
+        X_val_cal = X_val_cal.replace([np.inf, -np.inf], np.nan)
+        X_test = X_test.replace([np.inf, -np.inf], np.nan)
+
+        # Step 4: Sample weights (exponential decay)
+        logger.info("Step 4/8: Computing sample weights...")
+        sample_weights = self._exponential_weights(
+            X_train.index.get_level_values("date"),
+            cfg.sample_weight_halflife_days,
+        )
+
+        # Step 5: Feature selection via Boruta+SHAP
+        feature_names = list(X_train.columns)
+        boruta_result = None
+
+        if cfg.use_boruta:
+            logger.info("Step 5/8: Running Boruta+SHAP feature selection...")
+            try:
+                from sibyl.learning.boruta_shap import BorutaSHAPSelector
+
+                selector = BorutaSHAPSelector(n_iterations=20, percentile=100)
+                boruta_result = selector.run(
+                    X_train.values, y_train.values, feature_names=feature_names,
+                )
+                selected = boruta_result.selected
+                if len(selected) >= 10:
+                    logger.info(
+                        "Boruta selected %d/%d features (rejected %d, tentative %d)",
+                        len(selected),
+                        len(feature_names),
+                        len(boruta_result.rejected),
+                        len(boruta_result.tentative),
+                    )
+                    feature_names = selected
+                    X_train = X_train[feature_names]
+                    X_val_es = X_val_es[feature_names]
+                    X_val_cal = X_val_cal[feature_names]
+                    X_test = X_test[feature_names]
+                else:
+                    logger.warning(
+                        "Boruta selected only %d features, keeping all %d",
+                        len(selected),
+                        len(feature_names),
+                    )
+            except Exception:
+                logger.warning(
+                    "Boruta feature selection failed, using all features",
+                    exc_info=True,
+                )
+        else:
+            logger.info("Step 5/8: Skipping Boruta (disabled)...")
+
+        # Step 6: Train XGBoost
+        logger.info("Step 6/8: Training XGBoost classifier...")
+        params = {
+            **cfg.xgb_params,
+            "n_estimators": cfg.n_estimators,
+        }
+
+        classifier = xgb.XGBClassifier(
+            **params,
+            early_stopping_rounds=cfg.early_stopping_rounds,
+            random_state=42,
+            eval_metric="logloss",
+        )
+
+        self._fit_with_early_stopping(
+            classifier, X_train, y_train, X_val_es, y_val_es,
+            sample_weight=sample_weights,
+        )
+
+        # Step 7: Calibrate on val_cal
+        logger.info("Step 7/8: Calibrating predictions...")
+        val_cal_probs = classifier.predict_proba(X_val_cal)[:, 1]
+        venn_abers = self._fit_venn_abers(val_cal_probs, y_val_cal.values)
+        beta_cal = self._fit_beta_calibration(val_cal_probs, y_val_cal.values)
+
+        # Step 8: Evaluate on test set
+        logger.info("Step 8/8: Evaluating on test set...")
+        metrics = self._evaluate(classifier, X_test, y_test)
+
+        # Feature importance
+        feature_importance = {
+            f: float(v)
+            for f, v in zip(feature_names, classifier.feature_importances_)
+        }
+
+        # Save artifacts
+        self._save_artifacts(
+            classifier=classifier,
+            feature_names=feature_names,
+            feature_importance=feature_importance,
+            venn_abers=venn_abers,
+            beta_cal=beta_cal,
+            metrics=metrics,
+            boruta_result=boruta_result,
+            n_features_original=len(feature_df.columns),
+            training_time=time.time() - start_time,
+        )
+
+        logger.info(
+            "Training complete: accuracy=%.1f%%, AUC=%.3f, Brier=%.4f, "
+            "%d features, saved to %s",
+            metrics["accuracy"] * 100,
+            metrics["auc"],
+            metrics["brier"],
+            len(feature_names),
+            self.output_dir,
+        )
+
+        return metrics
+
+    def _build_feature_matrix(
+        self,
+        store: Any,
+        universe: Any,
+        *,
+        progress_cb: Any = None,
+    ) -> tuple[pd.DataFrame, pd.Series]:
+        """Build (ticker x date) feature matrix with forward-return targets.
+
+        For each ticker in the universe, loads available data from the
+        parquet store, extracts features at each date, and computes the
+        binary outperformance target: 1 if the stock's forward 30-day
+        return exceeds the cross-sectional median on that date, else 0.
+
+        Returns:
+            (feature_df, target_series) with MultiIndex (ticker, date).
+        """
+        from sibyl.domains.equities.extractor import EquitiesFeatureExtractor
+
+        extractor = EquitiesFeatureExtractor()
+        tickers = universe.get_tickers()
+        horizon = self.config.target_horizon_days
+
+        all_rows: list[dict[str, Any]] = []
+        ticker_returns: dict[str, pd.Series] = {}  # ticker -> date-indexed returns
+        total = len(tickers)
+
+        for i, ticker in enumerate(tickers):
+            if progress_cb:
+                progress_cb(i, total)
+
+            prices = store.load_prices(ticker)
+            if prices.empty or len(prices) < horizon + 30:
+                logger.debug("Skipping %s: insufficient price data (%d rows)", ticker, len(prices))
+                continue
+
+            fundamentals = store.load_fundamentals(ticker)
+            earnings = store.load_earnings(ticker)
+            insider = store.load_insider_txns(ticker)
+
+            # LLM analyses are optional
+            try:
+                analyses = store.load_analyses(ticker)
+            except Exception:
+                analyses = pd.DataFrame()
+
+            # Compute forward returns for target creation
+            prices_sorted = prices.sort_values("date").reset_index(drop=True)
+            closes = prices_sorted.set_index("date")["close"]
+            fwd_return = closes.shift(-horizon) / closes - 1.0
+            fwd_return = fwd_return.dropna()
+            ticker_returns[ticker] = fwd_return
+
+            # Sample dates: use every trading day where we have forward returns
+            sample_dates = fwd_return.index.tolist()
+
+            for dt in sample_dates:
+                # Filter data up to this date for point-in-time correctness
+                prices_pit = prices[prices["date"] <= dt]
+                fund_pit = fundamentals[fundamentals["date"] <= dt] if not fundamentals.empty else fundamentals
+                earn_pit = earnings[earnings["date"] <= dt] if not earnings.empty else earnings
+
+                # Insider: look back 90 days for activity
+                if not insider.empty:
+                    insider_pit = insider[
+                        (insider["date"] <= dt) & (insider["date"] >= dt - pd.Timedelta(days=90))
+                    ]
+                    insider_signals = self._summarize_insider(insider_pit)
+                else:
+                    insider_signals = None
+
+                # LLM analysis: most recent before this date
+                llm_analysis = None
+                if not analyses.empty:
+                    recent = analyses[analyses["date"] <= dt]
+                    if not recent.empty:
+                        latest = recent.iloc[-1]
+                        llm_analysis = {
+                            "signal": latest.get("signal"),
+                            "confidence": latest.get("confidence"),
+                        }
+
+                try:
+                    features = extractor.extract(
+                        ticker=ticker,
+                        prices=prices_pit,
+                        fundamentals=fund_pit,
+                        llm_analysis=llm_analysis,
+                        insider_signals=insider_signals,
+                        earnings=earn_pit,
+                    )
+                except Exception:
+                    logger.debug(
+                        "Feature extraction failed for %s on %s, skipping",
+                        ticker, dt, exc_info=True,
+                    )
+                    continue
+
+                features["_ticker"] = ticker
+                features["_date"] = dt
+                features["_fwd_return"] = float(fwd_return.loc[dt])
+                all_rows.append(features)
+
+        if not all_rows:
+            raise ValueError("No samples extracted. Check that data is ingested.")
+
+        # Build DataFrame
+        df = pd.DataFrame(all_rows)
+        df["date"] = pd.to_datetime(df["_date"], utc=True)
+        df["ticker"] = df["_ticker"]
+        df["fwd_return"] = df["_fwd_return"]
+
+        # Compute binary target: outperform cross-sectional median
+        # Group by date, find median return, create binary label
+        grouped = df.groupby("date")["fwd_return"].transform("median")
+        target = (df["fwd_return"] > grouped).astype(int)
+
+        # Drop internal columns
+        internal_cols = ["_ticker", "_date", "_fwd_return", "ticker", "date", "fwd_return"]
+        feature_cols = [c for c in df.columns if c not in internal_cols]
+        feature_df = df[feature_cols].copy()
+
+        # Set multi-index (ticker, date) for temporal splitting
+        feature_df.index = pd.MultiIndex.from_arrays(
+            [df["ticker"], df["date"]], names=["ticker", "date"],
+        )
+        target.index = feature_df.index
+
+        logger.info(
+            "Built feature matrix: %d samples, %d features, %d tickers, "
+            "target mean=%.3f",
+            len(feature_df), len(feature_cols), len(ticker_returns),
+            target.mean(),
+        )
+
+        return feature_df, target
+
+    def _walk_forward_split(
+        self,
+        feature_df: pd.DataFrame,
+        target: pd.Series,
+    ) -> tuple[
+        pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame,
+        pd.Series, pd.Series, pd.Series, pd.Series,
+    ]:
+        """Walk-forward temporal split: train / val_es / val_cal / test.
+
+        Split boundaries based on dates, not random:
+        - test: most recent test_months
+        - val: val_years before test
+        - train: train_years before val
+
+        The val set is further split 60/40 into val_es (early stopping)
+        and val_cal (calibration), matching the NHL/MLB pattern.
+        """
+        cfg = self.config
+        dates = feature_df.index.get_level_values("date")
+        max_date = dates.max()
+
+        test_start = max_date - pd.Timedelta(days=cfg.test_months * 30)
+        val_start = test_start - pd.Timedelta(days=cfg.val_years * 365)
+        train_start = val_start - pd.Timedelta(days=cfg.train_years * 365)
+
+        # Masks
+        train_mask = (dates >= train_start) & (dates < val_start)
+        val_mask = (dates >= val_start) & (dates < test_start)
+        test_mask = dates >= test_start
+
+        X_train = feature_df.loc[train_mask]
+        y_train = target.loc[train_mask]
+        X_val = feature_df.loc[val_mask]
+        y_val = target.loc[val_mask]
+        X_test = feature_df.loc[test_mask]
+        y_test = target.loc[test_mask]
+
+        if len(X_train) == 0:
+            raise ValueError(
+                f"Training set is empty. Need data before {val_start.date()}. "
+                f"Available dates: {dates.min().date()} to {max_date.date()}"
+            )
+        if len(X_val) == 0:
+            raise ValueError(
+                f"Validation set is empty. Need data between "
+                f"{val_start.date()} and {test_start.date()}"
+            )
+
+        # 3-way split of val: 60% for early stopping, 40% for calibration
+        val_dates = X_val.index.get_level_values("date").sort_values()
+        val_es_cutoff = int(len(val_dates) * 0.6)
+
+        if val_es_cutoff == 0 or val_es_cutoff >= len(val_dates):
+            logger.warning(
+                "Insufficient val data for 3-way split (%d samples), "
+                "using full val for both ES and calibration",
+                len(X_val),
+            )
+            X_val_es, y_val_es = X_val, y_val
+            X_val_cal, y_val_cal = X_val, y_val
+        else:
+            # Sort by date, split temporally
+            val_sorted = X_val.sort_index(level="date")
+            val_target_sorted = y_val.loc[val_sorted.index]
+
+            X_val_es = val_sorted.iloc[:val_es_cutoff]
+            y_val_es = val_target_sorted.iloc[:val_es_cutoff]
+            X_val_cal = val_sorted.iloc[val_es_cutoff:]
+            y_val_cal = val_target_sorted.iloc[val_es_cutoff:]
+
+            logger.info(
+                "Val split: %d val_es (60%%), %d val_cal (40%%)",
+                len(X_val_es), len(X_val_cal),
+            )
+
+        return X_train, X_val_es, X_val_cal, X_test, y_train, y_val_es, y_val_cal, y_test
+
+    def _exponential_weights(
+        self,
+        dates: pd.DatetimeIndex | pd.Index,
+        halflife_days: int,
+    ) -> np.ndarray:
+        """Compute exponential-decay sample weights so recent data matters more.
+
+        Args:
+            dates: Sample timestamps.
+            halflife_days: Weight halving period in days.
+
+        Returns:
+            Array of weights in [0, 1].
+        """
+        max_date = pd.Timestamp(dates.max())
+        days_ago = (max_date - pd.to_datetime(dates)).dt.total_seconds() / 86400.0
+        weights = 2.0 ** (-days_ago / halflife_days)
+        logger.info(
+            "Sample weights: min=%.4f (%.0f days ago), max=%.4f",
+            weights.min(), days_ago.max(), weights.max(),
+        )
+        return np.asarray(weights)
+
+    @staticmethod
+    def _fit_with_early_stopping(
+        model: Any,
+        X_tr: pd.DataFrame,
+        y_tr: pd.Series,
+        X_v: pd.DataFrame,
+        y_v: pd.Series,
+        *,
+        sample_weight: np.ndarray | None = None,
+    ) -> None:
+        """Try fitting with early stopping; fall back to plain fit on failure."""
+        try:
+            model.fit(
+                X_tr, y_tr,
+                eval_set=[(X_v, y_v)],
+                sample_weight=sample_weight,
+                verbose=False,
+            )
+        except Exception as e:
+            logger.warning(
+                "Early stopping failed (%s), retraining without eval_set", e,
+            )
+            model.set_params(early_stopping_rounds=None)
+            model.fit(X_tr, y_tr, sample_weight=sample_weight, verbose=False)
+
+    @staticmethod
+    def _evaluate(
+        classifier: Any,
+        X_test: pd.DataFrame,
+        y_test: pd.Series,
+    ) -> dict[str, Any]:
+        """Evaluate classifier on test set.
+
+        Returns dict with accuracy, AUC, Brier score, calibration curve.
+        """
+        from sklearn.metrics import accuracy_score, brier_score_loss, roc_auc_score
+
+        probs = classifier.predict_proba(X_test)[:, 1]
+        preds = (probs >= 0.5).astype(int)
+
+        metrics: dict[str, Any] = {
+            "accuracy": round(float(accuracy_score(y_test, preds)), 4),
+            "auc": round(float(roc_auc_score(y_test, probs)), 4),
+            "brier": round(float(brier_score_loss(y_test, probs)), 4),
+            "n_test": int(len(y_test)),
+            "test_positive_rate": round(float(y_test.mean()), 4),
+        }
+
+        # Calibration curve (5 bins)
+        try:
+            from sklearn.calibration import calibration_curve
+
+            fraction_pos, mean_pred = calibration_curve(
+                y_test, probs, n_bins=5, strategy="uniform",
+            )
+            metrics["calibration_curve"] = {
+                "fraction_positive": [round(float(x), 4) for x in fraction_pos],
+                "mean_predicted": [round(float(x), 4) for x in mean_pred],
+            }
+        except Exception:
+            logger.debug("Calibration curve computation failed", exc_info=True)
+
+        return metrics
+
+    def _fit_venn_abers(
+        self,
+        y_pred_proba: np.ndarray,
+        y_val: np.ndarray,
+    ) -> Any | None:
+        """Fit Venn-ABERS conformal calibrator on validation predictions."""
+        try:
+            from sibyl.learning.venn_abers import VennAbersCalibrator
+
+            cal = VennAbersCalibrator()
+            cal.fit(y_pred_proba.tolist(), [int(v) for v in y_val.tolist()])
+            logger.info("Venn-ABERS calibrator fitted on %d samples", len(y_val))
+            return cal
+        except Exception:
+            logger.warning("Venn-ABERS calibration failed, skipping", exc_info=True)
+            return None
+
+    def _fit_beta_calibration(
+        self,
+        y_pred_proba: np.ndarray,
+        y_val: np.ndarray,
+    ) -> Any | None:
+        """Fit 3-param beta calibration on validation predictions."""
+        try:
+            from sibyl.learning.beta_calibration import BetaCalibrator
+
+            cal = BetaCalibrator()
+            cal.fit(y_pred_proba.tolist(), [int(v) for v in y_val.tolist()])
+            logger.info("Beta calibrator fitted on %d samples", len(y_val))
+            return cal
+        except Exception:
+            logger.warning("Beta calibration failed, skipping", exc_info=True)
+            return None
+
+    def _save_artifacts(
+        self,
+        *,
+        classifier: Any,
+        feature_names: list[str],
+        feature_importance: dict[str, float],
+        venn_abers: Any | None,
+        beta_cal: Any | None,
+        metrics: dict[str, Any],
+        boruta_result: Any | None,
+        n_features_original: int,
+        training_time: float,
+    ) -> None:
+        """Save all model artifacts to output directory."""
+        self.output_dir.mkdir(parents=True, exist_ok=True)
+
+        # Model
+        classifier.save_model(str(self.output_dir / "model.json"))
+
+        # Feature names
+        with open(self.output_dir / "feature_names.json", "w") as f:
+            json.dump(feature_names, f, indent=2)
+
+        # Feature importance (sorted descending)
+        sorted_importance = dict(
+            sorted(feature_importance.items(), key=lambda x: x[1], reverse=True)
+        )
+        with open(self.output_dir / "feature_importance.json", "w") as f:
+            json.dump(sorted_importance, f, indent=2)
+
+        # Venn-ABERS calibrator
+        if venn_abers is not None:
+            venn_abers.save(self.output_dir / "venn_abers.json")
+
+        # Beta calibrator
+        if beta_cal is not None:
+            beta_cal.save(self.output_dir / "beta_cal.json")
+
+        # Metadata
+        metadata: dict[str, Any] = {
+            "domain": "equities",
+            "target": "outperformance_30d",
+            "n_features": len(feature_names),
+            "n_features_original": n_features_original,
+            "n_features_pruned": n_features_original - len(feature_names),
+            "target_horizon_days": self.config.target_horizon_days,
+            "train_years": self.config.train_years,
+            "val_years": self.config.val_years,
+            "test_months": self.config.test_months,
+            "xgb_params": self.config.xgb_params,
+            "n_estimators": self.config.n_estimators,
+            "use_boruta": self.config.use_boruta,
+            "metrics": metrics,
+            "training_time_seconds": round(training_time, 1),
+            "trained_at": datetime.now(timezone.utc).isoformat(),
+        }
+
+        if boruta_result is not None:
+            metadata["boruta"] = {
+                "n_confirmed": len(boruta_result.confirmed),
+                "n_rejected": len(boruta_result.rejected),
+                "n_tentative": len(boruta_result.tentative),
+                "shadow_threshold": boruta_result.shadow_threshold,
+                "n_iterations": boruta_result.n_iterations,
+            }
+
+        with open(self.output_dir / "metadata.json", "w") as f:
+            json.dump(metadata, f, indent=2, default=str)
+
+        logger.info("Saved %d artifacts to %s", 5 + int(venn_abers is not None) + int(beta_cal is not None), self.output_dir)
+
+    @staticmethod
+    def _summarize_insider(insider_df: pd.DataFrame) -> dict[str, Any] | None:
+        """Summarize insider transactions into signal features.
+
+        Args:
+            insider_df: Filtered insider transactions (last 90 days).
+
+        Returns:
+            Dict with insider signal features, or None if no data.
+        """
+        if insider_df.empty:
+            return None
+
+        buys = insider_df[insider_df["transaction_type"].str.contains("P", case=False, na=False)]
+        sells = insider_df[insider_df["transaction_type"].str.contains("S", case=False, na=False)]
+
+        buy_value = buys["value"].sum() if "value" in buys.columns and not buys.empty else 0.0
+        sell_value = sells["value"].sum() if "value" in sells.columns and not sells.empty else 0.0
+
+        return {
+            "n_buys": len(buys),
+            "n_sells": len(sells),
+            "buy_value": float(buy_value),
+            "sell_value": float(sell_value),
+            "net_value": float(buy_value - sell_value),
+            "n_unique_insiders": insider_df["insider_name"].nunique()
+            if "insider_name" in insider_df.columns
+            else 0,
+        }

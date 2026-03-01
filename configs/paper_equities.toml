@@ -1,0 +1,42 @@
+# Sibyl — Paper Trading Config for Equities Domain
+# Usage: uv run sibyl run --paper --config configs/paper_equities.toml
+#
+# Claude-powered equity research with XGBoost outperformance prediction.
+# Monthly rebalancing, top 20 stocks by predicted outperformance.
+
+paper_mode = true
+
+[risk]
+bankroll_cents = 1_000_000     # $10,000 paper bankroll
+max_daily_loss_pct = 0.03
+max_drawdown_pct = 0.15
+max_consecutive_errors = 10
+max_total_exposure_pct = 0.95  # Equities: nearly fully invested
+enforce_feature_health = false # Disable for paper (no live data pipeline)
+enforce_kill_switch = true
+enforce_position_limits = true
+
+[strategy.directional]
+enabled = true
+min_edge_cents = 0             # Equities use probability ranking, not edge
+max_contracts_per_signal = 1   # 1 "contract" = 1 rebalancing trade
+kelly_fraction_cap = 0.10      # Max 10% per position
+use_meta_labeling = false
+
+[monitoring]
+log_trades = true
+log_dir = ""
+
+[domains.equities]
+enabled = true
+model_dir = "models/equities_v1"
+data_dir = "data/equities"
+
+[trader]
+mode = "paper"
+domain = "equities"
+poll_interval_seconds = 3600.0  # Check hourly (equities are daily horizon)
+
+[claude_overseer]
+enabled = false  # Enable after initial paper validation
+mode = "advisory"

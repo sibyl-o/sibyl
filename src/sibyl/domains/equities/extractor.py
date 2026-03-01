@@ -1,0 +1,978 @@
+"""Equities feature extractor for prediction model.
+
+Extracts ~90 features from price data, fundamentals, LLM analysis,
+insider signals, and macro indicators for equity binary-contract
+prediction (will stock close above/below threshold, hit 52-week high, etc.).
+
+Feature groups:
+    - Technical (35): SMA ratios, RSI, MACD, Bollinger, ATR, returns,
+      volatility, volume, OBV, stochastics, Williams %R
+    - Fundamental (25): valuation, profitability, growth, leverage,
+      earnings surprise
+    - LLM-derived (15): Claude analyst scores (management, moat, risk,
+      catalysts, conviction)
+    - Insider (7): net buys, cluster, officer/director, recency
+    - Macro/Sector (8): VIX, yield curve, credit spread, DXY, FOMC,
+      sector relative strength
+
+Total: 90 features
+"""
+
+from __future__ import annotations
+
+import logging
+from datetime import datetime
+
+import numpy as np
+import pandas as pd
+
+logger = logging.getLogger(__name__)
+
+NAN = float("nan")
+
+
+class EquitiesFeatureExtractor:
+    """Extract features from price, fundamental, LLM, insider, and macro data."""
+
+    # ------------------------------------------------------------------ #
+    #  Public API                                                         #
+    # ------------------------------------------------------------------ #
+
+    def extract(
+        self,
+        prices: pd.DataFrame | None = None,
+        fundamentals: dict | None = None,
+        llm_analysis: object | None = None,
+        insider_signals: dict | None = None,
+        macro: dict[str, pd.DataFrame] | None = None,
+        as_of: datetime | None = None,
+        sector_etf_prices: pd.DataFrame | None = None,
+        spy_prices: pd.DataFrame | None = None,
+    ) -> dict[str, float]:
+        """Extract all features at a point in time.
+
+        Each data source is optional; missing sources produce NaN features
+        (XGBoost handles NaN natively).
+
+        Args:
+            prices: OHLCV DataFrame (date, open, high, low, close, volume,
+                    adj_close).  Must be sorted ascending by date.
+            fundamentals: Dict from FMP ratios/metrics endpoint.
+            llm_analysis: EquityAnalysis dataclass from Claude analyst.
+            insider_signals: Dict from InsiderFetcher.compute_insider_signals.
+            macro: Dict of FRED series_id -> DataFrame(timestamp, value).
+            as_of: Point in time for calendar/recency features.
+            sector_etf_prices: Sector ETF OHLCV DataFrame (for relative
+                               strength).
+            spy_prices: SPY OHLCV DataFrame (for relative strength).
+
+        Returns:
+            Dict of feature_name -> value.
+        """
+        features = self._empty_features()
+
+        features.update(self._technical_features(prices, as_of))
+        features.update(self._fundamental_features(fundamentals))
+        features.update(self._llm_features(llm_analysis, as_of))
+        features.update(self._insider_features(insider_signals))
+        features.update(
+            self._macro_features(macro, as_of, sector_etf_prices, spy_prices)
+        )
+
+        return features
+
+    def feature_names(self) -> list[str]:
+        """Return ordered list of all feature names."""
+        return list(self._empty_features().keys())
+
+    # ------------------------------------------------------------------ #
+    #  Feature catalog (NaN defaults)                                     #
+    # ------------------------------------------------------------------ #
+
+    def _empty_features(self) -> dict[str, float]:
+        """Return dict of all features initialised to NaN."""
+        names = [
+            # --- Technical (35) ---
+            "sma_20_ratio", "sma_50_ratio", "sma_200_ratio",
+            "sma_20_50_cross", "sma_50_200_cross",
+            "rsi_14", "rsi_7",
+            "macd_signal", "macd_histogram",
+            "bb_pct_b", "bb_width",
+            "atr_14", "atr_ratio",
+            "volume_zscore_20", "volume_ratio",
+            "ret_1d", "ret_5d", "ret_21d", "ret_63d", "ret_126d", "ret_252d",
+            "vol_21d", "vol_63d", "vol_ratio",
+            "high_52w_pct", "drawdown_from_high",
+            "adv_20",
+            "price_gap", "intraday_range",
+            "up_days_ratio_20", "consecutive_up",
+            "obv_slope_20",
+            "williams_r_14",
+            "stochastic_k", "stochastic_d",
+            # --- Fundamental (25) ---
+            "pe_ratio", "pe_forward", "pb_ratio", "ps_ratio", "ev_ebitda",
+            "roe", "roa", "roic",
+            "gross_margin", "operating_margin", "net_margin",
+            "revenue_growth_yoy", "revenue_growth_qoq", "earnings_growth_yoy",
+            "debt_to_equity", "current_ratio",
+            "fcf_yield", "dividend_yield", "payout_ratio",
+            "revenue_per_share", "book_value_per_share",
+            "earnings_surprise_avg", "earnings_surprise_streak",
+            "revenue_beat_rate", "margin_expansion",
+            # --- LLM-derived (15) ---
+            "llm_management_quality", "llm_moat_durability",
+            "llm_revenue_quality", "llm_growth_trajectory",
+            "llm_risk_severity", "llm_accounting_red_flags",
+            "llm_forward_guidance_confidence",
+            "llm_competitive_position_delta",
+            "llm_catalyst_present", "llm_catalyst_type_encoded",
+            "llm_sector_tailwind", "llm_valuation_attractiveness",
+            "llm_overall_conviction",
+            "llm_used_llm", "llm_analysis_age_days",
+            # --- Insider (7) ---
+            "insider_net_buys_90d", "insider_buy_ratio",
+            "insider_officer_buys", "insider_director_buys",
+            "insider_cluster_buy",
+            "insider_total_value", "insider_recency_days",
+            # --- Macro/Sector (8) ---
+            "macro_vix", "macro_vix_zscore",
+            "macro_yield_curve",
+            "macro_dxy_ret_21d",
+            "macro_credit_spread",
+            "macro_days_to_fomc", "macro_is_fomc_week",
+            "sector_relative_strength_21d",
+        ]
+        return {n: NAN for n in names}
+
+    # ================================================================== #
+    #  Category 1: Technical Features (35)                                #
+    # ================================================================== #
+
+    def _technical_features(
+        self,
+        prices: pd.DataFrame | None,
+        as_of: datetime | None,
+    ) -> dict[str, float]:
+        """Compute technical indicators from OHLCV data."""
+        keys = [
+            "sma_20_ratio", "sma_50_ratio", "sma_200_ratio",
+            "sma_20_50_cross", "sma_50_200_cross",
+            "rsi_14", "rsi_7",
+            "macd_signal", "macd_histogram",
+            "bb_pct_b", "bb_width",
+            "atr_14", "atr_ratio",
+            "volume_zscore_20", "volume_ratio",
+            "ret_1d", "ret_5d", "ret_21d", "ret_63d", "ret_126d", "ret_252d",
+            "vol_21d", "vol_63d", "vol_ratio",
+            "high_52w_pct", "drawdown_from_high",
+            "adv_20",
+            "price_gap", "intraday_range",
+            "up_days_ratio_20", "consecutive_up",
+            "obv_slope_20",
+            "williams_r_14",
+            "stochastic_k", "stochastic_d",
+        ]
+        out: dict[str, float] = {k: NAN for k in keys}
+
+        if prices is None or prices.empty:
+            return out
+
+        try:
+            df = prices.copy()
+
+            # Ensure we have required columns
+            for col in ("close", "high", "low", "volume"):
+                if col not in df.columns:
+                    return out
+
+            close = df["close"].values.astype(float)
+            high = df["high"].values.astype(float)
+            low = df["low"].values.astype(float)
+            volume = df["volume"].values.astype(float)
+            open_ = df["open"].values.astype(float) if "open" in df.columns else close
+
+            n = len(close)
+            if n < 2:
+                return out
+
+            c = close[-1]
+
+            # --- SMA ratios ---
+            sma20 = self._sma(close, 20)
+            sma50 = self._sma(close, 50)
+            sma200 = self._sma(close, 200)
+
+            if sma20 is not None and sma20 != 0:
+                out["sma_20_ratio"] = c / sma20
+            if sma50 is not None and sma50 != 0:
+                out["sma_50_ratio"] = c / sma50
+            if sma200 is not None and sma200 != 0:
+                out["sma_200_ratio"] = c / sma200
+            if sma20 is not None and sma50 is not None and sma50 != 0:
+                out["sma_20_50_cross"] = sma20 / sma50 - 1.0
+            if sma50 is not None and sma200 is not None and sma200 != 0:
+                out["sma_50_200_cross"] = sma50 / sma200 - 1.0
+
+            # --- RSI ---
+            rsi14 = self._rsi(close, 14)
+            if rsi14 is not None:
+                out["rsi_14"] = rsi14
+            rsi7 = self._rsi(close, 7)
+            if rsi7 is not None:
+                out["rsi_7"] = rsi7
+
+            # --- MACD ---
+            macd_line, signal_line = self._macd(close)
+            if macd_line is not None and signal_line is not None:
+                out["macd_signal"] = macd_line - signal_line
+                out["macd_histogram"] = macd_line - signal_line
+
+            # --- Bollinger Bands ---
+            bb = self._bollinger(close, 20, 2.0)
+            if bb is not None:
+                upper, middle, lower = bb
+                band_width = upper - lower
+                if band_width > 0:
+                    out["bb_pct_b"] = (c - lower) / band_width
+                if middle != 0:
+                    out["bb_width"] = band_width / middle
+
+            # --- ATR ---
+            atr14 = self._atr(high, low, close, 14)
+            atr30 = self._atr(high, low, close, 30)
+            if atr14 is not None and c != 0:
+                out["atr_14"] = atr14 / c
+            if atr14 is not None and atr30 is not None and atr30 != 0:
+                out["atr_ratio"] = atr14 / atr30
+
+            # --- Volume ---
+            if n >= 20:
+                vol_window = volume[-20:]
+                vol_mean = np.nanmean(vol_window)
+                vol_std = np.nanstd(vol_window, ddof=1)
+                if vol_std > 0:
+                    out["volume_zscore_20"] = (volume[-1] - vol_mean) / vol_std
+                if vol_mean > 0:
+                    out["volume_ratio"] = volume[-1] / vol_mean
+
+            # --- Returns ---
+            for label, lag in [
+                ("ret_1d", 1), ("ret_5d", 5), ("ret_21d", 21),
+                ("ret_63d", 63), ("ret_126d", 126), ("ret_252d", 252),
+            ]:
+                if n > lag and close[-1 - lag] != 0:
+                    out[label] = (c - close[-1 - lag]) / close[-1 - lag]
+
+            # --- Realised volatility ---
+            if n > 21:
+                log_rets = np.diff(np.log(close[-22:]))
+                out["vol_21d"] = float(np.std(log_rets, ddof=1) * np.sqrt(252))
+            if n > 63:
+                log_rets_63 = np.diff(np.log(close[-64:]))
+                out["vol_63d"] = float(np.std(log_rets_63, ddof=1) * np.sqrt(252))
+            if not np.isnan(out["vol_21d"]) and not np.isnan(out["vol_63d"]):
+                if out["vol_63d"] != 0:
+                    out["vol_ratio"] = out["vol_21d"] / out["vol_63d"]
+
+            # --- 52-week high/low ---
+            if n >= 252:
+                high_52w = np.nanmax(high[-252:])
+                low_52w = np.nanmin(low[-252:])
+                rng = high_52w - low_52w
+                if rng > 0:
+                    out["high_52w_pct"] = (c - low_52w) / rng
+                if high_52w != 0:
+                    out["drawdown_from_high"] = (c - high_52w) / high_52w
+
+            # --- Average dollar volume ---
+            if n >= 20:
+                dv = close[-20:] * volume[-20:]
+                out["adv_20"] = float(np.nanmean(dv))
+
+            # --- Price gap (open vs previous close) ---
+            if n >= 2 and close[-2] != 0:
+                out["price_gap"] = (open_[-1] - close[-2]) / close[-2]
+
+            # --- Intraday range ---
+            if open_[-1] != 0:
+                out["intraday_range"] = (high[-1] - low[-1]) / open_[-1]
+
+            # --- Up days ratio (20d) ---
+            if n > 20:
+                daily_rets = np.diff(close[-21:])
+                out["up_days_ratio_20"] = float(np.mean(daily_rets > 0))
+
+            # --- Consecutive up/down days ---
+            if n > 1:
+                out["consecutive_up"] = float(self._consecutive_direction(close))
+
+            # --- OBV slope (20d) ---
+            if n >= 20:
+                obv_slope = self._obv_slope(close, volume, 20)
+                if obv_slope is not None:
+                    out["obv_slope_20"] = obv_slope
+
+            # --- Williams %R ---
+            wr = self._williams_r(high, low, close, 14)
+            if wr is not None:
+                out["williams_r_14"] = wr
+
+            # --- Stochastic oscillator ---
+            stoch = self._stochastic(high, low, close, 14, 3)
+            if stoch is not None:
+                out["stochastic_k"] = stoch[0]
+                out["stochastic_d"] = stoch[1]
+
+        except Exception:
+            logger.warning("Technical feature extraction failed", exc_info=True)
+
+        return out
+
+    # ================================================================== #
+    #  Category 2: Fundamental Features (25)                              #
+    # ================================================================== #
+
+    def _fundamental_features(
+        self, fundamentals: dict | None
+    ) -> dict[str, float]:
+        """Extract fundamental ratios from FMP data."""
+        keys = [
+            "pe_ratio", "pe_forward", "pb_ratio", "ps_ratio", "ev_ebitda",
+            "roe", "roa", "roic",
+            "gross_margin", "operating_margin", "net_margin",
+            "revenue_growth_yoy", "revenue_growth_qoq", "earnings_growth_yoy",
+            "debt_to_equity", "current_ratio",
+            "fcf_yield", "dividend_yield", "payout_ratio",
+            "revenue_per_share", "book_value_per_share",
+            "earnings_surprise_avg", "earnings_surprise_streak",
+            "revenue_beat_rate", "margin_expansion",
+        ]
+        out: dict[str, float] = {k: NAN for k in keys}
+
+        if not fundamentals:
+            return out
+
+        try:
+            # Simple 1:1 mappings — pull value if present, else NaN
+            _map = {
+                "pe_ratio": "peRatio",
+                "pe_forward": "forwardPE",
+                "pb_ratio": "pbRatio",
+                "ps_ratio": "psRatio",
+                "ev_ebitda": "evToEbitda",
+                "roe": "roe",
+                "roa": "roa",
+                "roic": "roic",
+                "gross_margin": "grossProfitMargin",
+                "operating_margin": "operatingProfitMargin",
+                "net_margin": "netProfitMargin",
+                "revenue_growth_yoy": "revenueGrowth",
+                "revenue_growth_qoq": "revenueGrowthQuarterlyYoy",
+                "earnings_growth_yoy": "earningsGrowth",
+                "debt_to_equity": "debtToEquity",
+                "current_ratio": "currentRatio",
+                "fcf_yield": "freeCashFlowYield",
+                "dividend_yield": "dividendYield",
+                "payout_ratio": "payoutRatio",
+                "revenue_per_share": "revenuePerShare",
+                "book_value_per_share": "bookValuePerShare",
+            }
+
+            for feat, fmp_key in _map.items():
+                val = fundamentals.get(fmp_key)
+                if val is not None:
+                    try:
+                        fval = float(val)
+                        # PE ratio: NaN if negative earnings (meaningless)
+                        if feat == "pe_ratio" and fval < 0:
+                            continue
+                        out[feat] = fval
+                    except (ValueError, TypeError):
+                        pass
+
+            # --- Earnings surprise features ---
+            surprises = fundamentals.get("earningsSurprises", [])
+            if surprises and isinstance(surprises, list):
+                # Average surprise (last 4 quarters)
+                recent = surprises[:4]
+                surprise_vals = []
+                beat_count = 0
+                streak = 0
+                prev_dir = None
+                for s in recent:
+                    sv = s.get("actualEarningResult")
+                    if sv is not None:
+                        try:
+                            surprise_vals.append(float(sv))
+                        except (ValueError, TypeError):
+                            pass
+                    # Revenue beat
+                    rb = s.get("revenueBeat")
+                    if rb is True:
+                        beat_count += 1
+
+                if surprise_vals:
+                    out["earnings_surprise_avg"] = float(np.mean(surprise_vals))
+
+                # Consecutive beat/miss streak
+                for s in recent:
+                    sv = s.get("actualEarningResult")
+                    if sv is not None:
+                        try:
+                            direction = 1 if float(sv) > 0 else -1
+                        except (ValueError, TypeError):
+                            continue
+                        if prev_dir is None:
+                            prev_dir = direction
+                            streak = direction
+                        elif direction == prev_dir:
+                            streak += direction
+                        else:
+                            break
+                out["earnings_surprise_streak"] = float(streak)
+
+                if recent:
+                    out["revenue_beat_rate"] = beat_count / len(recent)
+
+            # Margin expansion: operating margin change YoY
+            margin_change = fundamentals.get("operatingMarginChange")
+            if margin_change is not None:
+                try:
+                    out["margin_expansion"] = float(margin_change)
+                except (ValueError, TypeError):
+                    pass
+
+        except Exception:
+            logger.warning("Fundamental feature extraction failed", exc_info=True)
+
+        return out
+
+    # ================================================================== #
+    #  Category 3: LLM-Derived Features (15)                              #
+    # ================================================================== #
+
+    def _llm_features(
+        self, llm_analysis: object | None, as_of: datetime | None
+    ) -> dict[str, float]:
+        """Extract features from Claude EquityAnalysis dataclass."""
+        keys = [
+            "llm_management_quality", "llm_moat_durability",
+            "llm_revenue_quality", "llm_growth_trajectory",
+            "llm_risk_severity", "llm_accounting_red_flags",
+            "llm_forward_guidance_confidence",
+            "llm_competitive_position_delta",
+            "llm_catalyst_present", "llm_catalyst_type_encoded",
+            "llm_sector_tailwind", "llm_valuation_attractiveness",
+            "llm_overall_conviction",
+            "llm_used_llm", "llm_analysis_age_days",
+        ]
+        out: dict[str, float] = {k: NAN for k in keys}
+
+        if llm_analysis is None:
+            return out
+
+        try:
+            # Direct float fields (0-1 scale)
+            _float_fields = {
+                "llm_management_quality": "management_quality",
+                "llm_moat_durability": "moat_durability",
+                "llm_revenue_quality": "revenue_quality",
+                "llm_growth_trajectory": "growth_trajectory",
+                "llm_risk_severity": "risk_severity",
+                "llm_accounting_red_flags": "accounting_red_flags",
+                "llm_forward_guidance_confidence": "forward_guidance_confidence",
+                "llm_competitive_position_delta": "competitive_position_delta",
+                "llm_sector_tailwind": "sector_tailwind",
+                "llm_valuation_attractiveness": "valuation_attractiveness",
+                "llm_overall_conviction": "overall_conviction",
+            }
+            for feat, attr in _float_fields.items():
+                val = getattr(llm_analysis, attr, None)
+                if val is not None:
+                    out[feat] = float(val)
+
+            # Catalyst present (bool -> 0/1)
+            cp = getattr(llm_analysis, "catalyst_present", None)
+            if cp is not None:
+                out["llm_catalyst_present"] = 1.0 if cp else 0.0
+
+            # Catalyst type encoded (ordinal)
+            _catalyst_encoding = {
+                "product_launch": 0.0,
+                "M_and_A": 1.0,
+                "restructuring": 2.0,
+                "regulatory": 3.0,
+                "earnings": 4.0,
+                "other": 5.0,
+            }
+            ct = getattr(llm_analysis, "catalyst_type", None)
+            if ct is not None:
+                out["llm_catalyst_type_encoded"] = _catalyst_encoding.get(
+                    ct, 5.0
+                )
+
+            # LLM usage flag
+            used = getattr(llm_analysis, "used_llm", None)
+            if used is not None:
+                out["llm_used_llm"] = 1.0 if used else 0.0
+
+            # Analysis age in days
+            analyzed_at = getattr(llm_analysis, "analyzed_at", None)
+            if analyzed_at and as_of is not None:
+                try:
+                    from datetime import timezone
+
+                    at_dt = datetime.fromisoformat(str(analyzed_at))
+                    ref = as_of
+                    # Align timezone awareness
+                    if at_dt.tzinfo is not None and ref.tzinfo is None:
+                        ref = ref.replace(tzinfo=timezone.utc)
+                    elif at_dt.tzinfo is None and ref.tzinfo is not None:
+                        at_dt = at_dt.replace(tzinfo=timezone.utc)
+                    age = (ref - at_dt).total_seconds() / 86400.0
+                    out["llm_analysis_age_days"] = max(age, 0.0)
+                except (ValueError, TypeError):
+                    pass
+
+        except Exception:
+            logger.warning("LLM feature extraction failed", exc_info=True)
+
+        return out
+
+    # ================================================================== #
+    #  Category 4: Insider Features (7)                                   #
+    # ================================================================== #
+
+    def _insider_features(
+        self, insider_signals: dict | None
+    ) -> dict[str, float]:
+        """Extract insider trading signal features."""
+        keys = [
+            "insider_net_buys_90d", "insider_buy_ratio",
+            "insider_officer_buys", "insider_director_buys",
+            "insider_cluster_buy",
+            "insider_total_value", "insider_recency_days",
+        ]
+        out: dict[str, float] = {k: NAN for k in keys}
+
+        if not insider_signals:
+            return out
+
+        try:
+            # Map from InsiderFetcher.compute_insider_signals keys
+            nb = insider_signals.get("net_insider_buys_90d")
+            if nb is not None:
+                out["insider_net_buys_90d"] = float(nb)
+
+            br = insider_signals.get("insider_buy_ratio")
+            if br is not None:
+                out["insider_buy_ratio"] = float(br)
+
+            ob = insider_signals.get("officer_buy_count")
+            if ob is not None:
+                out["insider_officer_buys"] = float(ob)
+
+            db = insider_signals.get("director_buy_count")
+            if db is not None:
+                out["insider_director_buys"] = float(db)
+
+            cb = insider_signals.get("cluster_buy_flag")
+            if cb is not None:
+                out["insider_cluster_buy"] = 1.0 if cb else 0.0
+
+            # Total buy value (log-transformed for scale)
+            tv = insider_signals.get("total_buy_value")
+            if tv is not None:
+                out["insider_total_value"] = float(np.log(float(tv) + 1.0))
+
+            # Days since last insider buy
+            rd = insider_signals.get("recency_days")
+            if rd is not None:
+                out["insider_recency_days"] = float(rd)
+
+        except Exception:
+            logger.warning("Insider feature extraction failed", exc_info=True)
+
+        return out
+
+    # ================================================================== #
+    #  Category 5: Macro / Sector Features (8)                            #
+    # ================================================================== #
+
+    def _macro_features(
+        self,
+        macro: dict[str, pd.DataFrame] | None,
+        as_of: datetime | None,
+        sector_etf_prices: pd.DataFrame | None,
+        spy_prices: pd.DataFrame | None,
+    ) -> dict[str, float]:
+        """Extract macro environment and sector features."""
+        keys = [
+            "macro_vix", "macro_vix_zscore",
+            "macro_yield_curve",
+            "macro_dxy_ret_21d",
+            "macro_credit_spread",
+            "macro_days_to_fomc", "macro_is_fomc_week",
+            "sector_relative_strength_21d",
+        ]
+        out: dict[str, float] = {k: NAN for k in keys}
+
+        # --- VIX ---
+        try:
+            vix = self._latest_value(macro, "VIXCLS", as_of)
+            if vix is not None:
+                out["macro_vix"] = vix
+
+                # VIX Z-score over 252 trading days
+                vix_hist = self._series_array(macro, "VIXCLS", as_of, 252)
+                if vix_hist is not None and len(vix_hist) >= 60:
+                    mu = np.nanmean(vix_hist)
+                    sigma = np.nanstd(vix_hist, ddof=1)
+                    if sigma > 0:
+                        out["macro_vix_zscore"] = (vix - mu) / sigma
+        except Exception:
+            logger.debug("VIX feature extraction failed", exc_info=True)
+
+        # --- Yield curve (10Y - 2Y) ---
+        try:
+            y10 = self._latest_value(macro, "DGS10", as_of)
+            y2 = self._latest_value(macro, "DGS2", as_of)
+            if y10 is not None and y2 is not None:
+                out["macro_yield_curve"] = y10 - y2
+        except Exception:
+            logger.debug("Yield curve feature extraction failed", exc_info=True)
+
+        # --- DXY 21-day return ---
+        try:
+            dxy_arr = self._series_array(macro, "DTWEXBGS", as_of, 22)
+            if dxy_arr is not None and len(dxy_arr) >= 22 and dxy_arr[-22] != 0:
+                out["macro_dxy_ret_21d"] = (
+                    (dxy_arr[-1] - dxy_arr[-22]) / dxy_arr[-22]
+                )
+        except Exception:
+            logger.debug("DXY feature extraction failed", exc_info=True)
+
+        # --- Credit spread (BAA - AAA) ---
+        try:
+            baa = self._latest_value(macro, "DBAA", as_of)
+            aaa = self._latest_value(macro, "DAAA", as_of)
+            if baa is not None and aaa is not None:
+                out["macro_credit_spread"] = baa - aaa
+        except Exception:
+            logger.debug("Credit spread feature extraction failed", exc_info=True)
+
+        # --- FOMC calendar ---
+        try:
+            if as_of is not None:
+                from sibyl.domains.shared.calendar import (
+                    days_until_next_fomc,
+                    is_fomc_week,
+                )
+
+                out["macro_days_to_fomc"] = float(days_until_next_fomc(as_of))
+                out["macro_is_fomc_week"] = 1.0 if is_fomc_week(as_of) else 0.0
+        except Exception:
+            logger.debug("FOMC feature extraction failed", exc_info=True)
+
+        # --- Sector relative strength (21d) ---
+        try:
+            if (
+                sector_etf_prices is not None
+                and spy_prices is not None
+                and not sector_etf_prices.empty
+                and not spy_prices.empty
+            ):
+                sec_close = sector_etf_prices["close"].values.astype(float)
+                spy_close = spy_prices["close"].values.astype(float)
+
+                if len(sec_close) > 21 and len(spy_close) > 21:
+                    sec_ret = (sec_close[-1] - sec_close[-22]) / sec_close[-22]
+                    spy_ret = (spy_close[-1] - spy_close[-22]) / spy_close[-22]
+                    out["sector_relative_strength_21d"] = sec_ret - spy_ret
+        except Exception:
+            logger.debug(
+                "Sector relative strength extraction failed", exc_info=True
+            )
+
+        return out
+
+    # ================================================================== #
+    #  Technical indicator helpers (no external TA library)                #
+    # ================================================================== #
+
+    @staticmethod
+    def _sma(arr: np.ndarray, period: int) -> float | None:
+        """Simple moving average of the last *period* values."""
+        if len(arr) < period:
+            return None
+        return float(np.nanmean(arr[-period:]))
+
+    @staticmethod
+    def _ema(arr: np.ndarray, period: int) -> np.ndarray | None:
+        """Exponential moving average (full array).
+
+        Uses the standard multiplier ``2 / (period + 1)`` and initialises
+        with the SMA of the first *period* values.
+        """
+        if len(arr) < period:
+            return None
+        alpha = 2.0 / (period + 1)
+        ema = np.empty_like(arr, dtype=float)
+        ema[:period] = NAN
+        ema[period - 1] = np.nanmean(arr[:period])
+        for i in range(period, len(arr)):
+            ema[i] = alpha * arr[i] + (1 - alpha) * ema[i - 1]
+        return ema
+
+    @staticmethod
+    def _rsi(close: np.ndarray, period: int) -> float | None:
+        """Relative Strength Index (Wilder's smoothing)."""
+        if len(close) < period + 1:
+            return None
+        deltas = np.diff(close)
+        gains = np.where(deltas > 0, deltas, 0.0)
+        losses = np.where(deltas < 0, -deltas, 0.0)
+
+        # Seed with SMA
+        avg_gain = np.mean(gains[:period])
+        avg_loss = np.mean(losses[:period])
+
+        # Wilder's smoothing for remaining
+        for i in range(period, len(gains)):
+            avg_gain = (avg_gain * (period - 1) + gains[i]) / period
+            avg_loss = (avg_loss * (period - 1) + losses[i]) / period
+
+        if avg_loss == 0:
+            return 100.0
+        rs = avg_gain / avg_loss
+        return float(100.0 - 100.0 / (1.0 + rs))
+
+    def _macd(
+        self, close: np.ndarray, fast: int = 12, slow: int = 26, signal: int = 9
+    ) -> tuple[float | None, float | None]:
+        """MACD line and signal line (latest values)."""
+        ema_fast = self._ema(close, fast)
+        ema_slow = self._ema(close, slow)
+        if ema_fast is None or ema_slow is None:
+            return None, None
+
+        macd_line = ema_fast - ema_slow
+        # Signal line is EMA of MACD line
+        # Find first valid index (where both EMAs exist)
+        valid_start = slow - 1  # EMA slow starts here
+        if len(macd_line) - valid_start < signal:
+            return float(macd_line[-1]), None
+
+        macd_valid = macd_line[valid_start:]
+        signal_ema = self._ema(macd_valid, signal)
+        if signal_ema is None:
+            return float(macd_line[-1]), None
+
+        return float(macd_line[-1]), float(signal_ema[-1])
+
+    @staticmethod
+    def _bollinger(
+        close: np.ndarray, period: int, num_std: float
+    ) -> tuple[float, float, float] | None:
+        """Bollinger Bands: (upper, middle, lower)."""
+        if len(close) < period:
+            return None
+        window = close[-period:]
+        middle = float(np.nanmean(window))
+        std = float(np.nanstd(window, ddof=1))
+        return (middle + num_std * std, middle, middle - num_std * std)
+
+    @staticmethod
+    def _atr(
+        high: np.ndarray,
+        low: np.ndarray,
+        close: np.ndarray,
+        period: int,
+    ) -> float | None:
+        """Average True Range (Wilder's smoothing)."""
+        n = len(close)
+        if n < period + 1:
+            return None
+
+        # True range
+        tr = np.empty(n - 1)
+        for i in range(1, n):
+            tr[i - 1] = max(
+                high[i] - low[i],
+                abs(high[i] - close[i - 1]),
+                abs(low[i] - close[i - 1]),
+            )
+
+        if len(tr) < period:
+            return None
+
+        # Wilder's smoothing
+        atr = np.mean(tr[:period])
+        for i in range(period, len(tr)):
+            atr = (atr * (period - 1) + tr[i]) / period
+
+        return float(atr)
+
+    @staticmethod
+    def _consecutive_direction(close: np.ndarray) -> int:
+        """Count consecutive up or down days at the end of the series.
+
+        Positive for up-streak, negative for down-streak.
+        """
+        if len(close) < 2:
+            return 0
+        count = 0
+        for i in range(len(close) - 1, 0, -1):
+            diff = close[i] - close[i - 1]
+            if diff > 0:
+                if count >= 0:
+                    count += 1
+                else:
+                    break
+            elif diff < 0:
+                if count <= 0:
+                    count -= 1
+                else:
+                    break
+            else:
+                break
+        return count
+
+    @staticmethod
+    def _obv_slope(
+        close: np.ndarray, volume: np.ndarray, period: int
+    ) -> float | None:
+        """On-Balance Volume slope over *period* days (normalised)."""
+        n = len(close)
+        if n < period + 1:
+            return None
+
+        # Compute OBV for the window
+        obv = np.zeros(period + 1)
+        start = n - period - 1
+        for i in range(1, period + 1):
+            idx = start + i
+            if close[idx] > close[idx - 1]:
+                obv[i] = obv[i - 1] + volume[idx]
+            elif close[idx] < close[idx - 1]:
+                obv[i] = obv[i - 1] - volume[idx]
+            else:
+                obv[i] = obv[i - 1]
+
+        # Linear regression slope (normalised by mean volume)
+        x = np.arange(len(obv), dtype=float)
+        obv_range = np.nanmax(np.abs(obv))
+        if obv_range == 0:
+            return 0.0
+
+        # Normalise OBV to [-1, 1] range for comparable slope
+        obv_norm = obv / obv_range
+        # Slope via least-squares: slope = cov(x, y) / var(x)
+        x_mean = np.mean(x)
+        y_mean = np.mean(obv_norm)
+        cov_xy = np.mean((x - x_mean) * (obv_norm - y_mean))
+        var_x = np.var(x)
+        if var_x == 0:
+            return 0.0
+        return float(cov_xy / var_x)
+
+    @staticmethod
+    def _williams_r(
+        high: np.ndarray,
+        low: np.ndarray,
+        close: np.ndarray,
+        period: int,
+    ) -> float | None:
+        """Williams %R: -100 to 0."""
+        if len(close) < period:
+            return None
+        highest = np.nanmax(high[-period:])
+        lowest = np.nanmin(low[-period:])
+        rng = highest - lowest
+        if rng == 0:
+            return -50.0  # Neutral when flat
+        return float(-100.0 * (highest - close[-1]) / rng)
+
+    @staticmethod
+    def _stochastic(
+        high: np.ndarray,
+        low: np.ndarray,
+        close: np.ndarray,
+        k_period: int,
+        d_period: int,
+    ) -> tuple[float, float] | None:
+        """Stochastic oscillator (%K, %D).  0-100."""
+        n = len(close)
+        if n < k_period + d_period - 1:
+            return None
+
+        # Compute raw %K for the last d_period values
+        k_values = []
+        for i in range(d_period):
+            idx = n - d_period + i
+            start = idx - k_period + 1
+            if start < 0:
+                return None
+            highest = np.nanmax(high[start : idx + 1])
+            lowest = np.nanmin(low[start : idx + 1])
+            rng = highest - lowest
+            if rng == 0:
+                k_values.append(50.0)
+            else:
+                k_values.append(100.0 * (close[idx] - lowest) / rng)
+
+        pct_k = k_values[-1]
+        pct_d = float(np.mean(k_values))
+        return (pct_k, pct_d)
+
+    # ================================================================== #
+    #  FRED / macro helpers (reuses economics pattern)                    #
+    # ================================================================== #
+
+    @staticmethod
+    def _latest_value(
+        macro: dict[str, pd.DataFrame] | None,
+        series_id: str,
+        as_of: datetime | None,
+    ) -> float | None:
+        """Get the latest value for a FRED series at or before as_of."""
+        if macro is None or as_of is None:
+            return None
+        df = macro.get(series_id)
+        if df is None or df.empty:
+            return None
+        ts = pd.Timestamp(as_of)
+        if hasattr(df["timestamp"].dt, "tz") and df["timestamp"].dt.tz is not None:
+            if ts.tzinfo is None:
+                ts = ts.tz_localize(df["timestamp"].dt.tz)
+        elif ts.tzinfo is not None:
+            ts = ts.tz_localize(None)
+        filtered = df[df["timestamp"] <= ts]
+        if filtered.empty:
+            return None
+        return float(filtered["value"].iloc[-1])
+
+    @staticmethod
+    def _series_array(
+        macro: dict[str, pd.DataFrame] | None,
+        series_id: str,
+        as_of: datetime | None,
+        lookback: int,
+    ) -> np.ndarray | None:
+        """Get the last *lookback* values for a FRED series up to as_of."""
+        if macro is None or as_of is None:
+            return None
+        df = macro.get(series_id)
+        if df is None or df.empty:
+            return None
+        ts = pd.Timestamp(as_of)
+        if hasattr(df["timestamp"].dt, "tz") and df["timestamp"].dt.tz is not None:
+            if ts.tzinfo is None:
+                ts = ts.tz_localize(df["timestamp"].dt.tz)
+        elif ts.tzinfo is not None:
+            ts = ts.tz_localize(None)
+        filtered = df[df["timestamp"] <= ts]
+        if filtered.empty:
+            return None
+        vals = filtered["value"].values.astype(float)
+        return vals[-lookback:] if len(vals) >= lookback else vals

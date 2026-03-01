@@ -41,10 +41,16 @@ logger = logging.getLogger(__name__)
 
 
 class Side(StrEnum):
-    """Order side. YES = event happens, NO = event doesn't happen."""
+    """Order side.
+
+    Prediction markets: YES = event happens, NO = event doesn't happen.
+    Equities/spot: BUY = purchase asset, SELL = sell asset.
+    """
 
     YES = "yes"
     NO = "no"
+    BUY = "buy"
+    SELL = "sell"
 
 
 class OrderType(StrEnum):
@@ -65,7 +71,7 @@ class OrderStatus(StrEnum):
 
 
 class ContractType(StrEnum):
-    """Types of prediction market contracts."""
+    """Types of prediction market contracts and tradeable assets."""
 
     SPREAD = "spread"
     MONEYLINE = "moneyline"
@@ -73,6 +79,8 @@ class ContractType(StrEnum):
     PLAYER_PROP = "player_prop"
     FUTURES = "futures"
     CUSTOM = "custom"
+    EQUITY = "equity"
+    ETF = "etf"
 
 
 
@@ -122,8 +130,14 @@ class Order:
         return self.cost_cents / 100.0
 
     def __post_init__(self):
-        if not 1 <= self.price_cents <= 99:
-            raise ValueError(f"price_cents must be 1-99, got {self.price_cents}")
+        if self.side in (Side.BUY, Side.SELL):
+            # Equity orders: price_cents is share price in cents (no upper bound)
+            if self.price_cents < 1:
+                raise ValueError(f"price_cents must be >= 1, got {self.price_cents}")
+        else:
+            # Prediction market orders: price_cents is probability in 1-99
+            if not 1 <= self.price_cents <= 99:
+                raise ValueError(f"price_cents must be 1-99, got {self.price_cents}")
         if self.quantity < 1:
             raise ValueError(f"quantity must be >= 1, got {self.quantity}")
 
@@ -171,13 +185,18 @@ class Position:
 
         For YES positions: profit when price rises above entry.
         For NO positions: profit when price falls below entry (i.e., NO price rises).
+        For BUY positions: profit when price rises above entry.
+        For SELL (short) positions: profit when price falls below entry.
         """
+        if self.side == Side.BUY:
+            return (current_price_cents - self.avg_entry_cents) * self.quantity
         if self.side == Side.YES:
             return (current_price_cents - self.avg_entry_cents) * self.quantity
-        else:
-            # NO position: entry is NO price paid, current is YES market price
-            # P&L = (current_NO - entry_NO) * qty = ((100 - YES_current) - entry) * qty
-            return ((100 - current_price_cents) - self.avg_entry_cents) * self.quantity
+        if self.side == Side.SELL:
+            return (self.avg_entry_cents - current_price_cents) * self.quantity
+        # NO position: entry is NO price paid, current is YES market price
+        # P&L = (current_NO - entry_NO) * qty = ((100 - YES_current) - entry) * qty
+        return ((100 - current_price_cents) - self.avg_entry_cents) * self.quantity
 
     def update_from_fill(self, fill: Fill) -> None:
         """Update position from a new fill (same side adds, opposite closes)."""
@@ -253,13 +272,18 @@ class OrderBook:
 
 @dataclass
 class Contract:
-    """A prediction market contract (e.g., 'Chiefs win Super Bowl')."""
+    """A tradeable contract — prediction market or equity.
+
+    For prediction markets: contract_id is the exchange-assigned ID (e.g., KXBTC-...).
+    For equities: contract_id is the ticker symbol (e.g., AAPL).
+    """
 
     contract_id: str
     event_id: str
     title: str
     contract_type: ContractType
-    domain: str = ""  # Domain this contract belongs to (e.g., "nfl", "crypto")
+    domain: str = ""  # Domain this contract belongs to (e.g., "nfl", "crypto", "equities")
+    asset_class: str = "prediction_market"  # "prediction_market", "equity", "etf"
     strike: float | None = None  # For spreads/totals
     expiry: datetime | None = None
     last_price_cents: int = 0

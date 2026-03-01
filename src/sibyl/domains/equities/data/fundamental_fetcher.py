@@ -1,0 +1,195 @@
+"""Fetch fundamental data from Financial Modeling Prep (FMP) API.
+
+Requires ``FMP_API_KEY`` env var.
+https://site.financialmodelingprep.com/developer/docs
+
+Usage:
+    fetcher = FundamentalFetcher()
+    ratios = await fetcher.fetch_ratios("AAPL")
+    profile = await fetcher.fetch_profile("AAPL")
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+
+import httpx
+
+logger = logging.getLogger(__name__)
+
+FMP_BASE = "https://financialmodelingprep.com/api/v3"
+
+
+class FundamentalFetcher:
+    """Fetch fundamental data from FMP."""
+
+    def __init__(
+        self,
+        api_key: str = "",
+        base_url: str = FMP_BASE,
+        *,
+        timeout: float = 30.0,
+    ) -> None:
+        self._api_key = api_key or os.environ.get("FMP_API_KEY", "")
+        self._client = httpx.AsyncClient(base_url=base_url, timeout=timeout)
+
+    async def close(self) -> None:
+        """Close the underlying HTTP client."""
+        await self._client.aclose()
+
+    def _require_key(self) -> str:
+        if not self._api_key:
+            raise ValueError(
+                "FMP_API_KEY is required. "
+                "Get a key at https://financialmodelingprep.com"
+            )
+        return self._api_key
+
+    async def _get(self, endpoint: str, params: dict | None = None) -> list | dict:
+        """Execute a GET request against FMP, returning parsed JSON."""
+        key = self._require_key()
+        all_params = {"apikey": key}
+        if params:
+            all_params.update(params)
+
+        try:
+            resp = await self._client.get(endpoint, params=all_params)
+            resp.raise_for_status()
+            return resp.json()
+        except (httpx.HTTPStatusError, httpx.ConnectError, httpx.TimeoutException) as exc:
+            logger.warning("FMP fetch failed for %s: %s", endpoint, exc)
+            return []
+
+    async def fetch_income_statement(
+        self,
+        ticker: str,
+        period: str = "annual",
+        limit: int = 5,
+    ) -> list[dict]:
+        """Fetch income statement data.
+
+        Args:
+            ticker: Stock ticker symbol.
+            period: "annual" or "quarter".
+            limit: Number of periods to fetch.
+
+        Returns:
+            List of income statement dicts (most recent first).
+        """
+        ticker = ticker.upper()
+        result = await self._get(
+            f"/income-statement/{ticker}",
+            {"period": period, "limit": str(limit)},
+        )
+        if isinstance(result, list):
+            logger.info("Fetched %d income statements for %s", len(result), ticker)
+            return result
+        return []
+
+    async def fetch_balance_sheet(
+        self,
+        ticker: str,
+        period: str = "annual",
+        limit: int = 5,
+    ) -> list[dict]:
+        """Fetch balance sheet data.
+
+        Args:
+            ticker: Stock ticker symbol.
+            period: "annual" or "quarter".
+            limit: Number of periods to fetch.
+
+        Returns:
+            List of balance sheet dicts (most recent first).
+        """
+        ticker = ticker.upper()
+        result = await self._get(
+            f"/balance-sheet-statement/{ticker}",
+            {"period": period, "limit": str(limit)},
+        )
+        if isinstance(result, list):
+            logger.info("Fetched %d balance sheets for %s", len(result), ticker)
+            return result
+        return []
+
+    async def fetch_ratios(
+        self,
+        ticker: str,
+        period: str = "annual",
+        limit: int = 5,
+    ) -> list[dict]:
+        """Fetch financial ratios (PE, PB, ROE, etc.).
+
+        Args:
+            ticker: Stock ticker symbol.
+            period: "annual" or "quarter".
+            limit: Number of periods to fetch.
+
+        Returns:
+            List of ratio dicts with keys like peRatioTTM, pbRatio, etc.
+        """
+        ticker = ticker.upper()
+        result = await self._get(
+            f"/ratios/{ticker}",
+            {"period": period, "limit": str(limit)},
+        )
+        if isinstance(result, list):
+            logger.info("Fetched %d ratio periods for %s", len(result), ticker)
+            return result
+        return []
+
+    async def fetch_key_metrics(
+        self,
+        ticker: str,
+        period: str = "annual",
+        limit: int = 5,
+    ) -> list[dict]:
+        """Fetch key metrics (EV/EBITDA, revenue per share, etc.).
+
+        Args:
+            ticker: Stock ticker symbol.
+            period: "annual" or "quarter".
+            limit: Number of periods to fetch.
+
+        Returns:
+            List of key metrics dicts.
+        """
+        ticker = ticker.upper()
+        result = await self._get(
+            f"/key-metrics/{ticker}",
+            {"period": period, "limit": str(limit)},
+        )
+        if isinstance(result, list):
+            logger.info("Fetched %d key metrics periods for %s", len(result), ticker)
+            return result
+        return []
+
+    async def fetch_earnings_estimates(self, ticker: str) -> list[dict]:
+        """Fetch analyst earnings estimates.
+
+        Returns:
+            List of estimate dicts with keys: date, estimatedRevenueLow,
+            estimatedRevenueHigh, estimatedRevenueAvg, estimatedEpsAvg, etc.
+        """
+        ticker = ticker.upper()
+        result = await self._get(f"/analyst-estimates/{ticker}")
+        if isinstance(result, list):
+            logger.info("Fetched %d earnings estimates for %s", len(result), ticker)
+            return result
+        return []
+
+    async def fetch_profile(self, ticker: str) -> dict:
+        """Fetch company profile (sector, market cap, description, etc.).
+
+        Returns:
+            Profile dict with keys: symbol, companyName, sector, industry,
+            mktCap, price, beta, volAvg, description, etc.
+            Empty dict if not found.
+        """
+        ticker = ticker.upper()
+        result = await self._get(f"/profile/{ticker}")
+        if isinstance(result, list) and result:
+            logger.info("Fetched profile for %s", ticker)
+            return result[0]
+        return {}

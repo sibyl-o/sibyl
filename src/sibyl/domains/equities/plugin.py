@@ -1,0 +1,137 @@
+"""Equities domain plugin for Sibyl.
+
+Registers the equities domain (parser + model + scanner) with the
+DomainRegistry. Uses Claude-powered analysis for stock selection
+and XGBoost for outperformance prediction.
+
+Usage:
+    from sibyl.domains.equities.plugin import EquitiesDomainPlugin
+
+    plugin = EquitiesDomainPlugin(model_dir="models/equities_v1")
+    plugin.configure({"model_dir": "models/equities_v1", "data_dir": "data/equities"})
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import Any
+
+from sibyl.domains.base import ContractMetadata, DomainPlugin, PredictionModel
+from sibyl.domains.equities.parser import EquitiesContractParser
+
+logger = logging.getLogger(__name__)
+
+
+class EquitiesDomainPlugin(DomainPlugin):
+    """Equities domain plugin — stock outperformance prediction.
+
+    Args:
+        model_dir: Path to trained model artifacts.
+        config: Optional configuration dict.
+    """
+
+    def __init__(
+        self,
+        model_dir: str = "",
+        config: dict[str, Any] | None = None,
+    ) -> None:
+        self._model_dir = model_dir
+        self._config = config or {}
+        self._parser = EquitiesContractParser()
+        self._model: PredictionModel | None = None
+
+    @property
+    def name(self) -> str:
+        return "equities"
+
+    def get_model(self) -> PredictionModel:
+        if self._model is None:
+            from sibyl.domains.equities.model import EquitiesPredictionModel
+
+            self._model = EquitiesPredictionModel(model_dir=self._model_dir)
+        return self._model
+
+    def get_parser(self) -> EquitiesContractParser:
+        return self._parser
+
+    def get_prediction_context(self, metadata: ContractMetadata) -> dict[str, Any]:
+        """Return data context for equity prediction.
+
+        Provides prices, fundamentals, LLM analysis, and insider data
+        for the ticker being predicted.
+        """
+        ctx: dict[str, Any] = {}
+        ticker = metadata.extra.get("ticker", "")
+        if not ticker:
+            return ctx
+
+        data_dir = self._config.get("data_dir", "data/equities")
+
+        try:
+            from sibyl.domains.equities.data.store import EquityDataStore
+
+            store = EquityDataStore(data_dir=data_dir)
+            prices = store.load_prices(ticker)
+            if not prices.empty:
+                ctx["prices"] = prices
+
+            fundamentals_df = store.load_fundamentals(ticker)
+            if not fundamentals_df.empty:
+                ctx["fundamentals"] = fundamentals_df.iloc[-1].to_dict()
+
+            analyses = store.load_analyses(ticker)
+            if not analyses.empty:
+                ctx["llm_analysis_raw"] = analyses.iloc[-1].to_dict()
+
+            insider_df = store.load_insider_txns(ticker)
+            if not insider_df.empty:
+                ctx["insider_txns"] = insider_df
+
+        except Exception:
+            logger.warning("Failed to load context for %s", ticker, exc_info=True)
+
+        return ctx
+
+    def configure(self, config: dict[str, Any]) -> None:
+        self._config = config
+        if "model_dir" in config:
+            self._model_dir = config["model_dir"]
+        self._model = None  # Force re-create with new config
+
+    def get_feature_groups(self) -> dict[str, dict]:
+        """Equities-specific feature groups for FeatureHealthChecker."""
+        return {
+            "technical": {
+                "prefixes": ["sma_", "rsi_", "macd_", "bb_", "ret_", "vol_"],
+                "min_count": 15,
+                "critical": True,
+                "source": "OHLCV price data (Polygon)",
+            },
+            "fundamental": {
+                "prefixes": [
+                    "pe_", "pb_", "ps_", "ev_", "roe", "roa", "roic",
+                    "margin", "revenue_", "earnings_", "debt_", "fcf_",
+                ],
+                "min_count": 10,
+                "critical": True,
+                "source": "FMP fundamental data",
+            },
+            "llm_signals": {
+                "prefixes": ["llm_"],
+                "min_count": 5,
+                "critical": False,
+                "source": "Claude equity analyst",
+            },
+            "insider": {
+                "prefixes": ["insider_"],
+                "min_count": 3,
+                "critical": False,
+                "source": "SEC EDGAR Form 4",
+            },
+            "macro": {
+                "prefixes": ["macro_", "sector_"],
+                "min_count": 3,
+                "critical": False,
+                "source": "FRED API + sector ETFs",
+            },
+        }
