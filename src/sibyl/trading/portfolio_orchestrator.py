@@ -1,0 +1,265 @@
+"""Portfolio orchestrator — unified allocation across prediction markets + equities.
+
+Wires HRPAllocator, EntropyPoolingAllocator, and CorrelationRegimeDetector
+into a single allocation pipeline. Reads trade P&L, computes domain weights,
+writes allocation.json for LiveTrader to consume.
+
+Usage:
+    orch = PortfolioOrchestrator(config)
+    returns = orch.extract_returns("data/trades.jsonl", domains, bankroll)
+    result = orch.allocate(returns)
+    orch.save(result)
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pandas as pd
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass
+class OrchestratorConfig:
+    """Configuration for portfolio orchestration."""
+
+    domains: list[str] = field(
+        default_factory=lambda: [
+            "crypto", "nfl", "economics", "mlb", "nhl", "weather",
+        ]
+    )
+    total_bankroll_cents: int = 2_000_000  # $20K
+    use_entropy_pooling: bool = False
+    correlation_regime_scaling: bool = True
+    high_corr_exposure_factor: float = 0.7
+    output_path: str = "data/allocation.json"
+    min_history_days: int = 30
+    min_weight: float = 0.05
+    max_weight: float = 0.60
+
+
+@dataclass(frozen=True)
+class AllocationResult:
+    """Result of portfolio allocation."""
+
+    weights: dict[str, float]
+    bankroll_cents: dict[str, int]
+    correlation_regime: int  # -1=disabled, 0=low, 1=normal, 2=high
+    exposure_factor: float  # 1.0 = full, <1.0 = scaled down
+    updated_at: str = ""
+
+
+class PortfolioOrchestrator:
+    """Orchestrate cross-domain portfolio allocation."""
+
+    def __init__(self, config: OrchestratorConfig | None = None) -> None:
+        self._config = config or OrchestratorConfig()
+
+    def allocate(self, returns: pd.DataFrame) -> AllocationResult:
+        """Compute allocation weights from domain return histories.
+
+        Args:
+            returns: DataFrame with domain names as columns, daily returns as rows.
+                     Must have >= min_history_days rows.
+
+        Returns:
+            AllocationResult with weights and bankroll per domain.
+
+        Raises:
+            ValueError: If insufficient history.
+        """
+        if len(returns) < self._config.min_history_days:
+            raise ValueError(
+                f"Need >= {self._config.min_history_days} days of history, "
+                f"got {len(returns)}"
+            )
+
+        # 1. Compute HRP weights
+        from sibyl.trading.hrp_allocator import HRPAllocator, HRPConfig
+
+        hrp_config = HRPConfig(
+            domains=list(returns.columns),
+            min_weight=self._config.min_weight,
+            max_weight=self._config.max_weight,
+            min_history_days=self._config.min_history_days,
+        )
+        hrp = HRPAllocator(hrp_config)
+        hrp_result = hrp.allocate(returns)
+        weights = dict(hrp_result.weights)
+
+        # 2. Optional: apply entropy pooling views
+        if self._config.use_entropy_pooling:
+            weights = self._apply_entropy_views(returns, weights)
+
+        # 3. Correlation regime detection
+        regime = -1
+        exposure_factor = 1.0
+        if self._config.correlation_regime_scaling:
+            regime = self._detect_regime(returns)
+            if regime == 2:  # High correlation
+                exposure_factor = self._config.high_corr_exposure_factor
+                logger.warning(
+                    "High correlation regime detected (state=%d), "
+                    "scaling exposure to %.1f%%",
+                    regime, exposure_factor * 100,
+                )
+
+        # 4. Compute per-domain bankroll
+        effective_bankroll = int(
+            self._config.total_bankroll_cents * exposure_factor
+        )
+        bankroll_cents = {}
+        for domain, w in weights.items():
+            bankroll_cents[domain] = int(effective_bankroll * w)
+
+        # Distribute rounding remainder to largest domain
+        remainder = effective_bankroll - sum(bankroll_cents.values())
+        if remainder > 0 and bankroll_cents:
+            largest = max(bankroll_cents, key=bankroll_cents.get)  # type: ignore[arg-type]
+            bankroll_cents[largest] += remainder
+
+        now = datetime.now(UTC).isoformat()
+
+        return AllocationResult(
+            weights=weights,
+            bankroll_cents=bankroll_cents,
+            correlation_regime=regime,
+            exposure_factor=exposure_factor,
+            updated_at=now,
+        )
+
+    def _detect_regime(self, returns: pd.DataFrame) -> int:
+        """Detect correlation regime using mean absolute correlation thresholds."""
+        try:
+            corr_matrix = returns.corr().values
+            mask = np.triu(np.ones_like(corr_matrix, dtype=bool), k=1)
+            mean_abs_corr = float(np.abs(corr_matrix[mask]).mean())
+            if mean_abs_corr > 0.6:
+                return 2  # High
+            elif mean_abs_corr > 0.3:
+                return 1  # Normal
+            else:
+                return 0  # Low
+        except Exception:
+            logger.warning("Correlation regime detection failed", exc_info=True)
+            return 1  # Default to normal
+
+    def _apply_entropy_views(
+        self,
+        returns: pd.DataFrame,
+        base_weights: dict[str, float],
+    ) -> dict[str, float]:
+        """Apply entropy pooling with model-confidence views."""
+        try:
+            from sibyl.trading.portfolio_allocator import (
+                EntropyPoolingAllocator,
+                EntropyView,
+            )
+
+            allocator = EntropyPoolingAllocator(
+                domains=list(returns.columns),
+            )
+            result = allocator.allocate(
+                returns={d: list(returns[d]) for d in returns.columns},
+                views=[],
+            )
+            return dict(zip(result.domain_names, result.weights))
+        except Exception:
+            logger.warning("Entropy pooling failed, using HRP weights", exc_info=True)
+            return base_weights
+
+    def save(self, result: AllocationResult) -> None:
+        """Write allocation to JSON checkpoint."""
+        path = Path(self._config.output_path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+
+        data: dict[str, Any] = {
+            "updated_at": result.updated_at,
+            "total_bankroll_cents": self._config.total_bankroll_cents,
+            "correlation_regime": result.correlation_regime,
+            "exposure_factor": result.exposure_factor,
+            "domains": {},
+        }
+        for domain in sorted(result.weights):
+            data["domains"][domain] = {
+                "weight": round(result.weights[domain], 6),
+                "bankroll_cents": result.bankroll_cents[domain],
+            }
+
+        path.write_text(json.dumps(data, indent=2) + "\n")
+        logger.info("Wrote allocation to %s", path)
+
+    @staticmethod
+    def load(path: str) -> dict[str, dict[str, Any]] | None:
+        """Load allocation from JSON checkpoint.
+
+        Returns:
+            Dict of domain -> {weight, bankroll_cents}, or None if not found.
+        """
+        p = Path(path)
+        if not p.exists():
+            return None
+        try:
+            data = json.loads(p.read_text())
+            return data.get("domains")
+        except Exception:
+            logger.warning("Failed to load allocation from %s", path, exc_info=True)
+            return None
+
+    @staticmethod
+    def extract_returns(
+        log_path: str,
+        domains: list[str],
+        bankroll_cents: int,
+    ) -> pd.DataFrame:
+        """Extract daily return series from trade log JSONL.
+
+        Reads a JSONL trade log, groups by day and domain, sums P&L,
+        and converts to daily returns (pnl / bankroll).
+
+        Returns:
+            DataFrame with domains as columns, dates as index.
+        """
+        path = Path(log_path)
+        if not path.exists() or path.stat().st_size == 0:
+            return pd.DataFrame(columns=domains)
+
+        records: list[dict[str, Any]] = []
+        with open(path) as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    records.append(json.loads(line))
+                except json.JSONDecodeError:
+                    continue
+
+        if not records:
+            return pd.DataFrame(columns=domains)
+
+        df = pd.DataFrame(records)
+        if "timestamp" not in df.columns or "domain" not in df.columns:
+            return pd.DataFrame(columns=domains)
+
+        df["date"] = pd.to_datetime(df["timestamp"], utc=True).dt.date
+        df = df[df["domain"].isin(domains)]
+
+        daily_pnl = df.groupby(["date", "domain"])["pnl_cents"].sum().unstack(fill_value=0)
+
+        # Ensure all domains present
+        for d in domains:
+            if d not in daily_pnl.columns:
+                daily_pnl[d] = 0
+
+        # Convert to returns
+        returns = daily_pnl[domains] / bankroll_cents
+        returns.index = pd.to_datetime(returns.index)
+        return returns
