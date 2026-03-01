@@ -645,11 +645,12 @@ class EquityIngestion:
         self, tickers: list[str],
     ) -> dict[str, int]:
         """Fetch financial scores (Altman Z, Piotroski F) from FMP."""
+        fetcher = self._get_fundamental_fetcher()
         total = 0
 
         for i, ticker in enumerate(tickers):
             try:
-                scores = await self._fundamental_fetcher.fetch_financial_score(ticker)
+                scores = await fetcher.fetch_financial_score(ticker)
                 if scores:
                     row = {
                         "date": datetime.now(UTC).strftime("%Y-%m-%d"),

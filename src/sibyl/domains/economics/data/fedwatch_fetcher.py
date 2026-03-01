@@ -146,7 +146,7 @@ class FedWatchFetcher:
             if isinstance(data, list):
                 meetings_raw = data
             elif isinstance(data, dict):
-                meetings_raw = data.get("meetings", data.get("data", []))
+                meetings_raw = data.get("meetings", data.get("data", []))  # type: ignore[assignment]
                 if not isinstance(meetings_raw, list):
                     meetings_raw = []
 

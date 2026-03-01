@@ -145,7 +145,7 @@ class NowcastFetcher:
                 )
             elif isinstance(data, dict):
                 # Single-object response
-                estimate = float(data.get("forecast", data.get("estimate", 0.0)))
+                estimate = float(data.get("forecast", data.get("estimate", 0.0)) or 0.0)
                 return NowcastData(
                     source="gdpnow",
                     estimate=estimate,
@@ -162,7 +162,7 @@ class NowcastFetcher:
             if isinstance(data, dict):
                 # Cleveland Fed returns nested structure with CPI forecasts
                 estimate = float(
-                    data.get("cpiInflation", data.get("headline", data.get("estimate", 0.0)))
+                    data.get("cpiInflation", data.get("headline", data.get("estimate", 0.0))) or 0.0
                 )
                 return NowcastData(
                     source="cpinow",

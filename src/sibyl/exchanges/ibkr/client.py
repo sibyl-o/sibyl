@@ -237,7 +237,7 @@ class IBKRClient(MarketClient):
         ib_order = LimitOrder(action, order.quantity, price)
 
         ib = self._gateway.ib
-        trade = ib.placeOrder(ib_contract, ib_order)  # type: ignore[union-attr]
+        trade = ib.placeOrder(ib_contract, ib_order)  # type: ignore[attr-defined]
 
         return Order(
             order_id=order.order_id,
@@ -256,10 +256,10 @@ class IBKRClient(MarketClient):
         ib = self._gateway.ib
 
         # Find the trade by order ID
-        open_trades = ib.openTrades()  # type: ignore[union-attr]
+        open_trades = ib.openTrades()  # type: ignore[attr-defined]
         for trade in open_trades:
             if str(trade.order.orderId) == order_id:
-                ib.cancelOrder(trade.order)  # type: ignore[union-attr]
+                ib.cancelOrder(trade.order)  # type: ignore[attr-defined]
                 return Order(
                     order_id=order_id,
                     contract_id=str(getattr(trade.contract, "symbol", "")),
@@ -277,7 +277,7 @@ class IBKRClient(MarketClient):
         await self._gateway.ensure_connected()
         ib = self._gateway.ib
 
-        open_trades = ib.openTrades()  # type: ignore[union-attr]
+        open_trades = ib.openTrades()  # type: ignore[attr-defined]
         for trade in open_trades:
             if str(trade.order.orderId) == order_id:
                 os = trade.orderStatus
@@ -306,7 +306,7 @@ class IBKRClient(MarketClient):
         await self._gateway.ensure_connected()
         ib = self._gateway.ib
 
-        positions = ib.positions()  # type: ignore[union-attr]
+        positions = ib.positions()  # type: ignore[attr-defined]
         result = []
         for pos in positions:
             contract_id = pos.contract.symbol
@@ -326,7 +326,7 @@ class IBKRClient(MarketClient):
         await self._gateway.ensure_connected()
         ib = self._gateway.ib
 
-        account_values = ib.accountSummary()  # type: ignore[union-attr]
+        account_values = ib.accountSummary()  # type: ignore[attr-defined]
         for av in account_values:
             if av.tag == "NetLiquidation" and av.currency == "USD":
                 return round(float(av.value) * 100)
@@ -347,7 +347,7 @@ class IBKRClient(MarketClient):
         ib_contract = self._to_ib_contract(spec)
 
         # Request market depth
-        tickers = await ib.reqTickersAsync(ib_contract)  # type: ignore[union-attr]
+        tickers = await ib.reqTickersAsync(ib_contract)  # type: ignore[attr-defined]
         if not tickers:
             return OrderBook(contract_id=contract_id)
 
@@ -370,7 +370,7 @@ class IBKRClient(MarketClient):
         spec = self._build_contract_spec(contract_id)
         ib_contract = self._to_ib_contract(spec)
 
-        tickers = await ib.reqTickersAsync(ib_contract)  # type: ignore[union-attr]
+        tickers = await ib.reqTickersAsync(ib_contract)  # type: ignore[attr-defined]
         if not tickers:
             raise ContractNotFoundError(f"No data for {contract_id}")
 
@@ -392,7 +392,7 @@ class IBKRClient(MarketClient):
         spec = self._build_contract_spec(contract_id)
         ib_contract = self._to_ib_contract(spec)
 
-        details_list = await ib.reqContractDetailsAsync(ib_contract)  # type: ignore[union-attr]
+        details_list = await ib.reqContractDetailsAsync(ib_contract)  # type: ignore[attr-defined]
         if not details_list:
             raise ContractNotFoundError(f"Contract {contract_id} not found on IBKR")
 
@@ -415,7 +415,7 @@ class IBKRClient(MarketClient):
         await self._gateway.ensure_connected()
         ib = self._gateway.ib
 
-        executions = ib.executions()  # type: ignore[union-attr]
+        executions = ib.executions()  # type: ignore[attr-defined]
         fills = []
         for execution in executions:
             if order_id and str(execution.execution.orderId) != order_id:
@@ -441,5 +441,5 @@ class IBKRClient(MarketClient):
         await self._gateway.ensure_connected()
         ib = self._gateway.ib
 
-        ib.reqGlobalCancel()  # type: ignore[union-attr]
+        ib.reqGlobalCancel()  # type: ignore[attr-defined]
         return 0  # IBKR global cancel doesn't return count

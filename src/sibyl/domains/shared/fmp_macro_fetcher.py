@@ -54,7 +54,7 @@ class FMPMacroFetcher:
         """
         cached = self._get_cache("sector_perf")
         if cached is not None:
-            return cached
+            return cached  # type: ignore[no-any-return]
 
         if not _HAS_HTTPX:
             return None
@@ -100,7 +100,7 @@ class FMPMacroFetcher:
         """
         cached = self._get_cache("risk_premium")
         if cached is not None:
-            return cached
+            return cached  # type: ignore[no-any-return]
 
         if not _HAS_HTTPX:
             return None

@@ -137,7 +137,7 @@ class GatewayConnection:
         """Disconnect from IB Gateway/TWS."""
         if self._ib is not None:
             try:
-                self._ib.disconnect()  # type: ignore[union-attr]
+                self._ib.disconnect()  # type: ignore[attr-defined]
             except Exception:
                 logger.debug("Error during disconnect", exc_info=True)
             self._status.connected = False

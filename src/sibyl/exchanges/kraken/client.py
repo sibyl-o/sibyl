@@ -205,7 +205,7 @@ class KrakenClient(MarketClient):
                     raise ContractNotFoundError(error_msg)
                 raise MarketError(error_msg)
 
-            return data.get("result", {})
+            return data.get("result", {})  # type: ignore[no-any-return]
 
         raise MarketError("Exhausted retries")
 
@@ -261,7 +261,7 @@ class KrakenClient(MarketClient):
                     raise OrderRejectedError(error_msg)
                 raise MarketError(error_msg)
 
-            return resp_data.get("result", {})
+            return resp_data.get("result", {})  # type: ignore[no-any-return]
 
         raise MarketError("Exhausted retries")
 

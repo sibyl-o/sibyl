@@ -204,6 +204,7 @@ class EconomicsPredictionModel(PredictionModel):
         per_ind_expert = self._per_indicator_experts.get(indicator)
         has_dist = per_ind_expert is not None and per_ind_expert.is_distributional
         if has_dist and threshold is not None:
+            assert per_ind_expert is not None
             try:
                 p = per_ind_expert.predict_bracket(
                     features, per_ind_expert.feature_names,
@@ -280,7 +281,7 @@ class EconomicsPredictionModel(PredictionModel):
         else:
             confidence = min(abs(prob - 0.5) * 2, _MAX_CONFIDENCE)
 
-        result: dict[str, Any] = {
+        result = {
             "probability": prob,
             "confidence": confidence,
             "features": features,

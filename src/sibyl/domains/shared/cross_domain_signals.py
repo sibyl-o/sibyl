@@ -58,7 +58,7 @@ class CrossDomainSignalProvider:
             expert = getattr(model, "_bayesian_expert", None)
             if expert is None:
                 return {}
-            return expert.get_regime_state()
+            return expert.get_regime_state()  # type: ignore[no-any-return]
         except Exception:
             logger.debug("Failed to get economics regime state", exc_info=True)
             return {}

@@ -147,7 +147,7 @@ class ForecastExHelper:
         Used by SmartOrderRouter to compare ForecastEx vs other venues.
         Longer holding periods make ForecastEx more attractive.
         """
-        daily_rate = APYRecord.apy_rate.fget(APYRecord(0)) / 365  # type: ignore[union-attr]
+        daily_rate = APYRecord(0).apy_rate / 365
         return round(position_value_cents * daily_rate * holding_days)
 
     @staticmethod

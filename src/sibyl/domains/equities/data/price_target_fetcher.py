@@ -77,7 +77,7 @@ class PriceTargetFetcher:
 
         if isinstance(data, list) and data:
             logger.info("Fetched price target summary for %s", ticker)
-            return data[0]
+            return data[0]  # type: ignore[no-any-return]
         if isinstance(data, dict) and data:
             logger.info("Fetched price target summary for %s", ticker)
             return data

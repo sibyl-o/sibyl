@@ -69,6 +69,7 @@ class OptionsFlowFetcher:
             Empty dict if no options data available.
         """
         await self._ensure_client()
+        assert self._client is not None
         ticker = ticker.upper()
 
         today = date.today()

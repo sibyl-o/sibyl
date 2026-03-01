@@ -92,7 +92,7 @@ def create_settlement_subscribers(
                 )
 
                 registry = DomainRegistry()
-                econ_plugin = registry.get("economics")
+                econ_plugin = registry._plugins.get("economics")
                 if econ_plugin is not None:
                     econ_model = econ_plugin.get_model()
                     econ_expert = getattr(econ_model, "_bayesian_expert", None)
