@@ -36,7 +36,6 @@ from datetime import datetime
 import numpy as np
 import pandas as pd
 
-
 # FRED series IDs consumed by the extractor.
 # Original 5:
 #   DFF, DGS10, DGS2, VIXCLS, DTWEXBGS

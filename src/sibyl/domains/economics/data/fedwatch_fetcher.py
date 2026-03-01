@@ -176,7 +176,8 @@ class FedWatchFetcher:
                     cut50 /= 100.0
                     hike25 /= 100.0
 
-                any_cut = max(0.0, min(1.0, cut25 + cut50 + float(probs.get("cut_75", probs.get("-75", 0.0)))))
+                cut75 = float(probs.get("cut_75", probs.get("-75", 0.0)))
+                any_cut = max(0.0, min(1.0, cut25 + cut50 + cut75))
 
                 if m.get("currentRate") or m.get("current_rate"):
                     current_rate = float(m.get("currentRate", m.get("current_rate", current_rate)))

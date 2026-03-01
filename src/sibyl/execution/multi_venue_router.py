@@ -32,10 +32,9 @@ import asyncio
 import logging
 import time
 from dataclasses import dataclass, field
-from typing import Any
 
 from sibyl.execution.trade_executor import DynamicCostModel, TradeExecutor
-from sibyl.markets.base import Order, OrderBook, Side
+from sibyl.markets.base import Order, OrderBook
 from sibyl.trading.signal import Signal
 
 logger = logging.getLogger(__name__)

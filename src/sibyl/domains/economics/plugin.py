@@ -214,7 +214,10 @@ class EconomicsDomainPlugin(DomainPlugin):
             try:
                 fmp_data: dict[str, Any] = {}
 
-                treasury = self._consensus_fetcher.fetch_treasury_rates() if self._consensus_fetcher else None
+                treasury = (
+                    self._consensus_fetcher.fetch_treasury_rates()
+                    if self._consensus_fetcher else None
+                )
                 if treasury:
                     fmp_data["treasury_rates"] = treasury
 
@@ -299,7 +302,10 @@ class EconomicsDomainPlugin(DomainPlugin):
                 "source": "CME FedWatch Tool",
             },
             "fed_llm": {
-                "prefixes": ["fed_hawkish_", "fed_confidence", "fed_dissent_", "fed_data_", "fed_stance_", "fed_risk_"],
+                "prefixes": [
+                    "fed_hawkish_", "fed_confidence", "fed_dissent_",
+                    "fed_data_", "fed_stance_", "fed_risk_",
+                ],
                 "min_count": 1,
                 "critical": False,
                 "source": "Claude FOMC statement analyzer",

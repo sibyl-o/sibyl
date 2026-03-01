@@ -211,7 +211,7 @@ class TestDynamicCostModelImport:
 
         assert KALSHI_COSTS.slippage_cents == 1
         assert KALSHI_COSTS.exchange_fee_cents == 1
-        assert POLYMARKET_COSTS.exchange_fee_pct == 0.02
+        assert POLYMARKET_COSTS.exchange_fee_pct == 0.001
 
 
 class TestDynamicCostModelDefaults:
@@ -239,7 +239,7 @@ class TestDynamicCostModelDefaults:
     def test_polymarket_preset_values(self):
         from sibyl.execution.trade_executor import POLYMARKET_DYNAMIC_COSTS
 
-        assert POLYMARKET_DYNAMIC_COSTS.exchange_fee_pct == 0.02
+        assert POLYMARKET_DYNAMIC_COSTS.exchange_fee_pct == 0.001
         assert POLYMARKET_DYNAMIC_COSTS.impact_coefficient == 0.3
         assert POLYMARKET_DYNAMIC_COSTS.min_depth_for_estimate == 10
 

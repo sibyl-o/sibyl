@@ -9,7 +9,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from sibyl.learning.settlement_bus import SettlementEvent, SettlementSubscriber
+from sibyl.learning.settlement_bus import SettlementEvent
 
 logger = logging.getLogger(__name__)
 

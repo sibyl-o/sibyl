@@ -1003,7 +1003,9 @@ def db(
 
 @app.command()
 def train(
-    domain: str = typer.Argument("nfl", help="Domain to train (nfl, crypto, mlb, nhl, weather, equities)"),
+    domain: str = typer.Argument(
+        "nfl", help="Domain to train (nfl, crypto, mlb, nhl, weather, equities)"
+    ),
     seasons: str = typer.Option("2022,2023,2024", help="Comma-separated training seasons (NFL)"),
     val_season: int = typer.Option(2025, help="Validation season/year (temporal holdout)"),
     output: str | None = typer.Option(None, help="Output directory for model artifacts"),
@@ -1141,7 +1143,8 @@ def train(
         return
 
     if domain != "nfl":
-        console.print(f"[red]Unknown domain: {domain}. Valid: nfl, crypto, mlb, nhl, weather, equities[/]")
+        valid = "nfl, crypto, mlb, nhl, weather, equities"
+        console.print(f"[red]Unknown domain: {domain}. Valid: {valid}[/]")
         raise typer.Exit(1)
 
     season_list = [int(s.strip()) for s in seasons.split(",")]

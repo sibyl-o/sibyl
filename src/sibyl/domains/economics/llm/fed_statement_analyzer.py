@@ -20,7 +20,6 @@ from __future__ import annotations
 import json
 import logging
 from dataclasses import dataclass
-from typing import Any
 
 from sibyl.llm_budget import LLMBudgetTracker, estimate_cost
 

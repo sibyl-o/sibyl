@@ -47,13 +47,10 @@ from sibyl.markets.base import (
     Contract,
     ContractNotFoundError,
     Fill,
-    InsufficientBalanceError,
     MarketClient,
     MarketData,
-    MarketError,
     Order,
     OrderBook,
-    OrderRejectedError,
     OrderStatus,
     Position,
     Side,
@@ -182,7 +179,7 @@ class IBKRClient(MarketClient):
         Requires ib_async to be importable.
         """
         try:
-            from ib_async import Contract as IBContract, Forex
+            from ib_async import Contract as IBContract
         except ImportError as e:
             raise MarketConnectionError(
                 "ib_async not installed. Install with: pip install ib_async"
@@ -228,8 +225,14 @@ class IBKRClient(MarketClient):
 
         action = "BUY" if side in (Side.BUY, Side.YES) else "SELL"
         is_fx = self._is_forecastex(order.contract_id)
-        from sibyl.exchanges.ibkr.schemas import _cents_to_dollars, _cents_to_forecastex
-        price = _cents_to_forecastex(order.price_cents) if is_fx else _cents_to_dollars(order.price_cents)
+        from sibyl.exchanges.ibkr.schemas import (
+            _cents_to_dollars,
+            _cents_to_forecastex,
+        )
+        price = (
+            _cents_to_forecastex(order.price_cents)
+            if is_fx else _cents_to_dollars(order.price_cents)
+        )
 
         ib_order = LimitOrder(action, order.quantity, price)
 

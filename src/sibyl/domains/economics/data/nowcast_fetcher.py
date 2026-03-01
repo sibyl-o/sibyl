@@ -231,7 +231,6 @@ class NowcastFetcher:
             return None
 
         try:
-            import pandas as pd
 
             components: list[float] = []
             weights: list[float] = []

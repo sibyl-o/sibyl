@@ -202,7 +202,8 @@ class EconomicsPredictionModel(PredictionModel):
 
         # Try per-indicator Bayesian expert first (e.g. CPI-specific model)
         per_ind_expert = self._per_indicator_experts.get(indicator)
-        if per_ind_expert is not None and per_ind_expert.is_distributional and threshold is not None:
+        has_dist = per_ind_expert is not None and per_ind_expert.is_distributional
+        if has_dist and threshold is not None:
             try:
                 p = per_ind_expert.predict_bracket(
                     features, per_ind_expert.feature_names,
