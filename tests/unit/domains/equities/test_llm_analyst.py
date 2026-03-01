@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -18,7 +18,6 @@ from sibyl.domains.equities.llm_analyst import (
     ClaudeEquityAnalystConfig,
     _clamp01,
 )
-
 
 # ------------------------------------------------------------------ #
 #  EquityAnalysis dataclass                                           #
@@ -58,7 +57,7 @@ class TestEquityAnalysisCache:
         config = EquityAnalysisCacheConfig(cache_dir=str(tmp_path / "cache"))
         cache = EquityAnalysisCache(config)
 
-        now = datetime.now(timezone.utc).isoformat()
+        now = datetime.now(UTC).isoformat()
         analysis = EquityAnalysis(
             management_quality=0.8,
             analyzed_at=now,
@@ -87,7 +86,7 @@ class TestEquityAnalysisCache:
             ttl_days=90,
         )
         cache = EquityAnalysisCache(config)
-        now = datetime.now(timezone.utc).isoformat()
+        now = datetime.now(UTC).isoformat()
         cache.set("AAPL", EquityAnalysis(analyzed_at=now))
         assert cache.is_stale("AAPL") is False
 
@@ -95,7 +94,7 @@ class TestEquityAnalysisCache:
         config = EquityAnalysisCacheConfig(cache_dir=str(tmp_path / "cache"))
         cache = EquityAnalysisCache(config)
 
-        now = datetime.now(timezone.utc).isoformat()
+        now = datetime.now(UTC).isoformat()
         cache.set("AAPL", EquityAnalysis(analyzed_at=now))
         cache.set("MSFT", EquityAnalysis(analyzed_at=now))
 
@@ -309,45 +308,48 @@ class TestClaudeAnalysis:
         mock_client = MagicMock()
         mock_anthropic.Anthropic.return_value = mock_client
 
-        with patch.dict("sys.modules", {"anthropic": mock_anthropic}):
-            with patch("sibyl.domains.equities.llm_analyst._HAS_ANTHROPIC", True):
-                analyst = ClaudeEquityAnalyst(config)
-                analyst._use_llm = True
-                analyst._client = mock_client
+        with (
+            patch.dict("sys.modules", {"anthropic": mock_anthropic}),
+            patch("sibyl.domains.equities.llm_analyst._HAS_ANTHROPIC", True),
+            patch("sibyl.domains.equities.llm_analyst.anthropic", mock_anthropic),
+        ):
+            analyst = ClaudeEquityAnalyst(config)
+            analyst._use_llm = True
+            analyst._client = mock_client
 
-                # Mock Claude responses for 3 calls (filing, news, composite)
-                composite_json = json.dumps({
-                    "management_quality": 0.75,
-                    "moat_durability": 0.8,
-                    "revenue_quality": 0.7,
-                    "growth_trajectory": 0.65,
-                    "risk_severity": 0.2,
-                    "accounting_red_flags": 0.1,
-                    "forward_guidance_confidence": 0.7,
-                    "competitive_position_delta": 0.3,
-                    "catalyst_present": True,
-                    "catalyst_type": "earnings",
-                    "sector_tailwind": 0.6,
-                    "valuation_attractiveness": 0.55,
-                    "overall_conviction": 0.72,
-                    "reasoning": "Strong fundamentals with good growth.",
-                })
+            # Mock Claude responses for 3 calls (filing, news, composite)
+            composite_json = json.dumps({
+                "management_quality": 0.75,
+                "moat_durability": 0.8,
+                "revenue_quality": 0.7,
+                "growth_trajectory": 0.65,
+                "risk_severity": 0.2,
+                "accounting_red_flags": 0.1,
+                "forward_guidance_confidence": 0.7,
+                "competitive_position_delta": 0.3,
+                "catalyst_present": True,
+                "catalyst_type": "earnings",
+                "sector_tailwind": 0.6,
+                "valuation_attractiveness": 0.55,
+                "overall_conviction": 0.72,
+                "reasoning": "Strong fundamentals with good growth.",
+            })
 
-                mock_block = MagicMock()
-                mock_block.text = composite_json
-                mock_response = MagicMock()
-                mock_response.content = [mock_block]
-                mock_client.messages.create.return_value = mock_response
+            mock_block = MagicMock()
+            mock_block.text = composite_json
+            mock_response = MagicMock()
+            mock_response.content = [mock_block]
+            mock_client.messages.create.return_value = mock_response
 
-                result = analyst._run_claude_analysis(
-                    "AAPL", "Filing text here", "News text here",
-                    {"pe_ratio": 25}, "Apple Inc.",
-                )
+            result = analyst._run_claude_analysis(
+                "AAPL", "Filing text here", "News text here",
+                {"pe_ratio": 25}, "Apple Inc.",
+            )
 
-                assert result.management_quality == 0.75
-                assert result.catalyst_present is True
-                assert result.catalyst_type == "earnings"
-                assert result.used_llm is True
+            assert result.management_quality == 0.75
+            assert result.catalyst_present is True
+            assert result.catalyst_type == "earnings"
+            assert result.used_llm is True
 
     def test_code_fenced_json_handled(self, tmp_path) -> None:
         config = ClaudeEquityAnalystConfig(

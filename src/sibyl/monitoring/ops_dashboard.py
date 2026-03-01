@@ -633,5 +633,8 @@ def create_app(project_root: Path | None = None) -> Any:
     return app
 
 
-# Module-level app for `uvicorn sibyl.monitoring.ops_dashboard:_bg_app` (background mode)
-_bg_app = create_app()
+# Lazy app factory for `uvicorn sibyl.monitoring.ops_dashboard:_bg_app_factory` (background mode)
+# Avoids calling create_app() at import time, which breaks test collection.
+def _bg_app_factory():  # noqa: ANN202
+    """Uvicorn factory callable — use with ``--factory`` flag."""
+    return create_app()

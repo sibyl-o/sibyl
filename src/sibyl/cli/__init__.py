@@ -3808,8 +3808,12 @@ def _dashboard_start_bg(host: str, port: int, open_browser: bool) -> None:
     import subprocess
     import sys
 
-    cmd = [sys.executable, "-m", "uvicorn", "sibyl.monitoring.ops_dashboard:_bg_app",
-           "--host", host, "--port", str(port), "--log-level", "warning"]
+    cmd = [
+        sys.executable, "-m", "uvicorn",
+        "sibyl.monitoring.ops_dashboard:_bg_app_factory",
+        "--factory", "--host", host, "--port", str(port),
+        "--log-level", "warning",
+    ]
     proc = subprocess.Popen(
         cmd,
         stdout=subprocess.DEVNULL,
