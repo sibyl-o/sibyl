@@ -3725,29 +3725,209 @@ def train_ppo(
         console.print(f"  {k}: {v}")
 
 
+_DASHBOARD_PID = Path("/tmp/sibyl-dashboard.pid")
+
+
 @app.command()
 def dashboard(
     port: int = typer.Option(8271, help="Server port"),
     host: str = typer.Option("127.0.0.1", help="Bind address"),
     open_browser: bool = typer.Option(True, "--open/--no-open", help="Open browser on launch"),
+    background: bool = typer.Option(False, "--bg/--fg", help="Run in background"),
+    stop: bool = typer.Option(False, "--stop", help="Stop background dashboard"),
+    status: bool = typer.Option(False, "--status", help="Check if dashboard is running"),
 ) -> None:
-    """Launch the ops dashboard web UI."""
+    """Launch the ops dashboard web UI.
+
+    Start: sibyl dashboard
+    Background: sibyl dashboard --bg
+    Stop: sibyl dashboard --stop
+    Status: sibyl dashboard --status
+    """
+    import signal
+
+    if status:
+        _dashboard_status()
+        return
+
+    if stop:
+        _dashboard_stop()
+        return
+
     try:
         import uvicorn  # noqa: F811
     except ImportError:
         console.print("[red]Install dashboard deps: uv pip install 'sibyl[dashboard]'")
         raise typer.Exit(1)
 
+    # Check if already running
+    if _dashboard_pid_alive():
+        pid = int(_DASHBOARD_PID.read_text().strip())
+        console.print(f"[yellow]Dashboard already running (PID {pid}) → http://{host}:{port}")
+        raise typer.Exit(0)
+
+    if background:
+        _dashboard_start_bg(host, port, open_browser)
+    else:
+        _dashboard_start_fg(host, port, open_browser)
+
+
+def _dashboard_pid_alive() -> bool:
+    """Check if the PID file exists and the process is alive."""
+    import signal
+
+    if not _DASHBOARD_PID.is_file():
+        return False
+    try:
+        pid = int(_DASHBOARD_PID.read_text().strip())
+        os.kill(pid, 0)  # signal 0 = check existence
+        return True
+    except (ValueError, ProcessLookupError, PermissionError, OSError):
+        _DASHBOARD_PID.unlink(missing_ok=True)
+        return False
+
+
+def _dashboard_start_fg(host: str, port: int, open_browser: bool) -> None:
+    """Start dashboard in foreground."""
+    import uvicorn
+
     from sibyl.monitoring.ops_dashboard import create_app
 
     dash_app = create_app()
+    _DASHBOARD_PID.write_text(str(os.getpid()))
     console.print(f"[green]◈ Sibyl Dashboard → http://{host}:{port}")
+    try:
+        if open_browser:
+            import threading
+            import webbrowser
+
+            threading.Timer(1.0, webbrowser.open, args=[f"http://{host}:{port}"]).start()
+        uvicorn.run(dash_app, host=host, port=port, log_level="warning")
+    finally:
+        _DASHBOARD_PID.unlink(missing_ok=True)
+
+
+def _dashboard_start_bg(host: str, port: int, open_browser: bool) -> None:
+    """Fork to background and write PID file."""
+    import subprocess
+    import sys
+
+    cmd = [sys.executable, "-m", "uvicorn", "sibyl.monitoring.ops_dashboard:_bg_app",
+           "--host", host, "--port", str(port), "--log-level", "warning"]
+    proc = subprocess.Popen(
+        cmd,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    _DASHBOARD_PID.write_text(str(proc.pid))
+    console.print(f"[green]◈ Sibyl Dashboard started (PID {proc.pid}) → http://{host}:{port}")
+
     if open_browser:
         import threading
         import webbrowser
 
-        threading.Timer(1.0, webbrowser.open, args=[f"http://{host}:{port}"]).start()
-    uvicorn.run(dash_app, host=host, port=port, log_level="warning")
+        threading.Timer(1.5, webbrowser.open, args=[f"http://{host}:{port}"]).start()
+
+
+def _dashboard_stop() -> None:
+    """Stop background dashboard."""
+    import signal
+
+    if not _dashboard_pid_alive():
+        console.print("[dim]Dashboard is not running.")
+        return
+    pid = int(_DASHBOARD_PID.read_text().strip())
+    try:
+        os.kill(pid, signal.SIGTERM)
+        console.print(f"[green]Dashboard stopped (PID {pid}).")
+    except ProcessLookupError:
+        console.print("[dim]Dashboard process already exited.")
+    _DASHBOARD_PID.unlink(missing_ok=True)
+
+
+def _dashboard_status() -> None:
+    """Print dashboard status."""
+    if _dashboard_pid_alive():
+        pid = int(_DASHBOARD_PID.read_text().strip())
+        console.print(f"[green]Dashboard running (PID {pid})")
+    else:
+        console.print("[dim]Dashboard is not running.")
+
+
+@app.command()
+def allocate(
+    total_bankroll: int = typer.Option(2_000_000, help="Total bankroll in cents"),
+    log_path: str = typer.Option("data/trades.jsonl", help="Trade log JSONL path"),
+    output: str = typer.Option("data/allocation.json", help="Output allocation JSON"),
+    domains: str = typer.Option(
+        "crypto,nfl,economics,mlb,nhl,weather",
+        help="Comma-separated domain list",
+    ),
+    entropy_views: bool = typer.Option(False, help="Apply entropy pooling views"),
+) -> None:
+    """Compute cross-domain portfolio allocation using HRP."""
+    from sibyl.trading.portfolio_orchestrator import (
+        AllocationResult,
+        OrchestratorConfig,
+        PortfolioOrchestrator,
+    )
+
+    domain_list = [d.strip() for d in domains.split(",")]
+    config = OrchestratorConfig(
+        domains=domain_list,
+        total_bankroll_cents=total_bankroll,
+        output_path=output,
+        use_entropy_pooling=entropy_views,
+    )
+    orch = PortfolioOrchestrator(config)
+
+    console.print(f"[bold]Extracting returns from[/] {log_path}")
+    returns = PortfolioOrchestrator.extract_returns(
+        log_path=log_path,
+        domains=domain_list,
+        bankroll_cents=total_bankroll,
+    )
+
+    if returns.empty or len(returns) < config.min_history_days:
+        from datetime import UTC, datetime
+
+        console.print(
+            f"[yellow]Insufficient trade history "
+            f"({len(returns)} days, need {config.min_history_days}). "
+            f"Writing equal-weight allocation.[/]"
+        )
+        n = len(domain_list)
+        weight = 1.0 / n
+        result = AllocationResult(
+            weights={d: weight for d in domain_list},
+            bankroll_cents={d: total_bankroll // n for d in domain_list},
+            correlation_regime=-1,
+            exposure_factor=1.0,
+            updated_at=datetime.now(UTC).isoformat(),
+        )
+    else:
+        console.print(f"[bold]{len(returns)} days of history across {len(domain_list)} domains[/]")
+        result = orch.allocate(returns)
+
+    orch.save(result)
+
+    console.print(f"\n[bold green]Allocation saved to {output}[/]\n")
+    table = Table(title="Domain Weights")
+    table.add_column("Domain", style="bold")
+    table.add_column("Weight", justify="right")
+    table.add_column("Bankroll", justify="right", style="green")
+    for d in sorted(result.weights):
+        w = result.weights[d]
+        b = result.bankroll_cents[d]
+        table.add_row(d, f"{w:.1%}", f"${b / 100:,.0f}")
+    console.print(table)
+
+    regime_labels = {-1: "N/A", 0: "Low", 1: "Normal", 2: "High"}
+    console.print(
+        f"Correlation regime: [bold]{regime_labels.get(result.correlation_regime, '?')}[/]  "
+        f"Exposure factor: [bold]{result.exposure_factor:.0%}[/]"
+    )
 
 
 @app.command()
