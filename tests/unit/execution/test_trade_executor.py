@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from sibyl.execution.trade_executor import (
+    ALPACA_COSTS,
     KALSHI_COSTS,
     POLYMARKET_COSTS,
     CostModel,
@@ -431,10 +432,16 @@ class TestCostModel:
         assert KALSHI_COSTS.exchange_fee_pct == 0.0
 
     def test_polymarket_preset(self):
-        """POLYMARKET_COSTS preset: 1¢ slippage, 0¢ fixed, 2% pct."""
+        """POLYMARKET_COSTS preset: 1¢ slippage, 0¢ fixed, 0.1% pct."""
         assert POLYMARKET_COSTS.slippage_cents == 1
         assert POLYMARKET_COSTS.exchange_fee_cents == 0
-        assert POLYMARKET_COSTS.exchange_fee_pct == 0.02
+        assert POLYMARKET_COSTS.exchange_fee_pct == 0.001
+
+    def test_alpaca_preset(self):
+        """ALPACA_COSTS preset: 1¢ slippage, 0¢ fee, 0% pct (zero-commission)."""
+        assert ALPACA_COSTS.slippage_cents == 1
+        assert ALPACA_COSTS.exchange_fee_cents == 0
+        assert ALPACA_COSTS.exchange_fee_pct == 0.0
 
 
 # ============================================================

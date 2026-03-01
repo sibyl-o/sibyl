@@ -172,7 +172,12 @@ class DynamicCostModel(CostModel):
 
 # Pre-configured cost models for known exchanges
 KALSHI_COSTS = CostModel(slippage_cents=1, exchange_fee_cents=1, exchange_fee_pct=0.0)
-POLYMARKET_COSTS = CostModel(slippage_cents=1, exchange_fee_cents=0, exchange_fee_pct=0.02)
+POLYMARKET_COSTS = CostModel(slippage_cents=1, exchange_fee_cents=0, exchange_fee_pct=0.001)
+ALPACA_COSTS = CostModel(slippage_cents=1, exchange_fee_cents=0, exchange_fee_pct=0.0)
+KRAKEN_COSTS = CostModel(slippage_cents=2, exchange_fee_cents=0, exchange_fee_pct=0.0026)
+IBKR_EQUITY_COSTS = CostModel(slippage_cents=1, exchange_fee_cents=1, exchange_fee_pct=0.0)
+IBKR_FUTURES_COSTS = CostModel(slippage_cents=2, exchange_fee_cents=4, exchange_fee_pct=0.0)
+FORECASTEX_COSTS = CostModel(slippage_cents=1, exchange_fee_cents=1, exchange_fee_pct=0.0)
 
 # Dynamic (order-book-aware) cost models for known exchanges
 KALSHI_DYNAMIC_COSTS = DynamicCostModel(
@@ -180,7 +185,7 @@ KALSHI_DYNAMIC_COSTS = DynamicCostModel(
     impact_coefficient=0.5, min_depth_for_estimate=5,
 )
 POLYMARKET_DYNAMIC_COSTS = DynamicCostModel(
-    slippage_cents=1, exchange_fee_cents=0, exchange_fee_pct=0.02,
+    slippage_cents=1, exchange_fee_cents=0, exchange_fee_pct=0.001,
     impact_coefficient=0.3, min_depth_for_estimate=10,
 )
 
