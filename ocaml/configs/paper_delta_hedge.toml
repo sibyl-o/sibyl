@@ -3,7 +3,7 @@
 # Usage: sibyl-dx paper -config configs/paper_delta_hedge.toml
 
 [general]
-instruments = ["BTC-PERPETUAL", "BTC-28MAR26-100000-C"]
+instruments = ["BTC-PERPETUAL", "BTC-27JUN26-100000-C"]
 checkpoint_path = "data/dx_paper_checkpoint.json"
 log_level = "info"
 log_path = "data/dx_paper.jsonl"

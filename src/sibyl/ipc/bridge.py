@@ -54,7 +54,7 @@ def _parse_iso(ts: str) -> datetime:
     # Handle OCaml's basic format (no separators) and standard format
     for fmt in ("%Y-%m-%dT%H:%M:%S.%fZ", "%Y%m%dT%H%M%S.%fZ", "%Y-%m-%dT%H:%M:%SZ"):
         try:
-            return datetime.strptime(fmt, fmt).replace(tzinfo=UTC)
+            return datetime.strptime(ts, fmt).replace(tzinfo=UTC)
         except ValueError:
             pass
     # Fallback: fromisoformat handles most ISO 8601 variants

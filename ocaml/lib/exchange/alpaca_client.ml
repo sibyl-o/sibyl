@@ -1,0 +1,256 @@
+(** Alpaca exchange client — full async EXCHANGE implementation.
+
+    Implements the EXCHANGE module type for US equity options and equities
+    via Alpaca's REST API v2.
+
+    Order dispatch:
+      - Option instrument → POST /v2/orders with class=oco, symbol=OCC
+      - Future (equity hedge) → POST /v2/orders with class=us_equity
+
+    Account requirements:
+      - Paper mode: any account
+      - Live mode: options_trading_level >= 1 for covered calls/puts *)
+
+open! Core
+open! Async
+open Sibyl_contract.Instrument
+
+type connection =
+  { rest : Alpaca_rest.t
+  ; credentials : Alpaca_auth.credentials
+  ; mutable connected : bool
+  }
+
+let exchange_id = Alpaca
+
+(** Connect to Alpaca. Validates credentials by fetching account info. *)
+let connect () =
+  match Alpaca_auth.from_env () with
+  | Error e -> return (Error (Exchange_error.tag Auth_failed e))
+  | Ok credentials ->
+    let rest = Alpaca_rest.create ~credentials in
+    let base_url = Alpaca_auth.trading_url credentials in
+    let%bind account_result = Alpaca_rest.get rest ~base_url "/v2/account" in
+    (match account_result with
+     | Error e -> return (Error e)
+     | Ok json ->
+       let open Yojson.Safe.Util in
+       let status = json |> member "status" |> to_string_option in
+       (match status with
+        | Some "ACTIVE" | Some "APPROVED" ->
+          return (Ok { rest; credentials; connected = true })
+        | Some s ->
+          return (Error (Exchange_error.tag Fatal
+            (sprintf "Alpaca account not active: %s" s)))
+        | None ->
+          (* Paper accounts may not have status field — accept *)
+          return (Ok { rest; credentials; connected = true })))
+
+let disconnect conn =
+  conn.connected <- false;
+  return ()
+
+(** Build order JSON body for Alpaca's /v2/orders endpoint. *)
+let order_body (ord : order) : Yojson.Safe.t =
+  let symbol, asset_class = match ord.instrument with
+    | Option o ->
+      (Alpaca.occ_symbol_of_option o, "us_option")
+    | Future f when equal_exchange f.exchange Alpaca ->
+      (f.underlying, "us_equity")
+    | _ ->
+      (instrument_to_string ord.instrument, "us_equity")
+  in
+  let side_str = match ord.side with Buy -> "buy" | Sell -> "sell" in
+  `Assoc
+    [ "symbol", `String symbol
+    ; "qty", `String (Int.to_string ord.quantity)
+    ; "side", `String side_str
+    ; "type", `String "limit"
+    ; "time_in_force", `String "day"
+    ; "limit_price", `String (sprintf "%.2f" (Float.of_int ord.price_cents /. 100.0))
+    ; "order_class", `String ""
+    ; "asset_class", `String asset_class
+    ]
+
+(** Parse Alpaca order status string. *)
+let parse_status = function
+  | "new" | "accepted" | "pending_new" -> Pending
+  | "partially_filled" -> Partially_filled
+  | "filled" -> Filled
+  | "done_for_day" | "canceled" | "expired" -> Cancelled
+  | "rejected" -> Rejected
+  | _ -> Pending
+
+(** Place an order on Alpaca. *)
+let place_order conn (ord : order) =
+  if not conn.connected then
+    return (Error (Exchange_error.tag Auth_failed "Not connected"))
+  else
+    let base_url = Alpaca_auth.trading_url conn.credentials in
+    let body = order_body ord in
+    let%bind result = Alpaca_rest.post conn.rest ~base_url "/v2/orders" ~body in
+    (match result with
+     | Error e -> return (Error e)
+     | Ok json ->
+       try
+         let open Yojson.Safe.Util in
+         let server_id = json |> member "id" |> to_string in
+         let status_str = json |> member "status" |> to_string in
+         let status = parse_status status_str in
+         let filled_qty =
+           json |> member "filled_qty" |> to_string |> Int.of_string
+         in
+         return (Ok { ord with id = server_id; status; filled_quantity = filled_qty })
+       with
+       | exn -> return (Error (Exchange_error.tag Fatal
+           (sprintf "Parse order response: %s" (Exn.to_string exn)))))
+
+(** Cancel an order by ID. *)
+let cancel_order conn order_id =
+  if not conn.connected then
+    return (Error (Exchange_error.tag Auth_failed "Not connected"))
+  else
+    let base_url = Alpaca_auth.trading_url conn.credentials in
+    let%bind result = Alpaca_rest.delete conn.rest ~base_url
+      (sprintf "/v2/orders/%s" order_id) in
+    (match result with
+     | Error e -> return (Error e)
+     | Ok _ -> return (Ok ()))
+
+(** Parse instrument from Alpaca position JSON. *)
+let parse_position_instrument (json : Yojson.Safe.t) : instrument option =
+  let open Yojson.Safe.Util in
+  let symbol = json |> member "symbol" |> to_string in
+  let asset_class = json |> member "asset_class" |> to_string_option in
+  match asset_class with
+  | Some "us_option" -> Alpaca.parse_occ_symbol symbol
+  | _ -> Some (Alpaca.parse_equity_ticker symbol)
+
+(** Get current positions. *)
+let get_positions conn =
+  if not conn.connected then
+    return (Error (Exchange_error.tag Auth_failed "Not connected"))
+  else
+    let base_url = Alpaca_auth.trading_url conn.credentials in
+    let%bind result = Alpaca_rest.get conn.rest ~base_url "/v2/positions" in
+    (match result with
+     | Error e -> return (Error e)
+     | Ok json ->
+       try
+         let positions =
+           Yojson.Safe.Util.to_list json
+           |> List.filter_map ~f:(fun pos_json ->
+             let open Yojson.Safe.Util in
+             match parse_position_instrument pos_json with
+             | None -> None
+             | Some inst ->
+               let qty_str = pos_json |> member "qty" |> to_string in
+               let quantity = Int.of_string qty_str in
+               let avg_price_str =
+                 pos_json |> member "avg_entry_price" |> to_string
+               in
+               let avg_price_cents =
+                 Float.iround_nearest_exn (Float.of_string avg_price_str *. 100.0)
+               in
+               let pnl_str =
+                 pos_json |> member "unrealized_pl" |> to_string
+               in
+               let unrealized_pnl_cents =
+                 Float.iround_nearest_exn (Float.of_string pnl_str *. 100.0)
+               in
+               Some { instrument = inst; quantity; avg_price_cents; unrealized_pnl_cents })
+         in
+         return (Ok positions)
+       with
+       | exn -> return (Error (Exchange_error.tag Fatal
+           (sprintf "Parse positions: %s" (Exn.to_string exn)))))
+
+(** Get orderbook snapshot from options NBBO.
+    Uses the snapshots endpoint for a single-level book. *)
+let get_orderbook conn inst =
+  if not conn.connected then
+    return (Error (Exchange_error.tag Auth_failed "Not connected"))
+  else
+    let data_url = Alpaca_auth.data_url conn.credentials in
+    let path, parse_fn = match inst with
+      | Option o ->
+        let occ = Alpaca.occ_symbol_of_option o in
+        (sprintf "/v1beta1/options/snapshots/%s" occ,
+         fun json ->
+           let open Yojson.Safe.Util in
+           let quote = json |> member "latestQuote" in
+           let bid_p = quote |> member "bp" |> to_float in
+           let ask_p = quote |> member "ap" |> to_float in
+           let bid_s = quote |> member "bs" |> to_int in
+           let ask_s = quote |> member "as" |> to_int in
+           let bid_cents = Float.iround_nearest_exn (bid_p *. 100.0) in
+           let ask_cents = Float.iround_nearest_exn (ask_p *. 100.0) in
+           Ok { instrument = inst
+              ; bids = [ { price_cents = bid_cents; quantity = bid_s } ]
+              ; asks = [ { price_cents = ask_cents; quantity = ask_s } ]
+              ; timestamp = Time_ns.now ()
+              })
+      | Future f when equal_exchange f.exchange Alpaca ->
+        (sprintf "/v2/stocks/%s/quotes/latest" f.underlying,
+         fun json ->
+           let open Yojson.Safe.Util in
+           let quote = json |> member "quote" in
+           let bid_p = quote |> member "bp" |> to_float in
+           let ask_p = quote |> member "ap" |> to_float in
+           let bid_s = quote |> member "bs" |> to_int in
+           let ask_s = quote |> member "as" |> to_int in
+           let bid_cents = Float.iround_nearest_exn (bid_p *. 100.0) in
+           let ask_cents = Float.iround_nearest_exn (ask_p *. 100.0) in
+           Ok { instrument = inst
+              ; bids = [ { price_cents = bid_cents; quantity = bid_s } ]
+              ; asks = [ { price_cents = ask_cents; quantity = ask_s } ]
+              ; timestamp = Time_ns.now ()
+              })
+      | _ ->
+        ("/v2/stocks/UNKNOWN/quotes/latest",
+         fun _ -> Error "Unsupported instrument type for Alpaca orderbook")
+    in
+    let%bind result = Alpaca_rest.get conn.rest ~base_url:data_url path in
+    (match result with
+     | Error e -> return (Error e)
+     | Ok json ->
+       (match parse_fn json with
+        | Ok ob -> return (Ok ob)
+        | Error e -> return (Error (Exchange_error.tag Fatal e))))
+
+(** Get account balance. *)
+let get_balance conn =
+  if not conn.connected then
+    return (Error (Exchange_error.tag Auth_failed "Not connected"))
+  else
+    let base_url = Alpaca_auth.trading_url conn.credentials in
+    let%bind result = Alpaca_rest.get conn.rest ~base_url "/v2/account" in
+    (match result with
+     | Error e -> return (Error e)
+     | Ok json ->
+       try
+         let open Yojson.Safe.Util in
+         let equity_str = json |> member "equity" |> to_string in
+         let equity_cents =
+           Float.iround_nearest_exn (Float.of_string equity_str *. 100.0)
+         in
+         let buying_power_str = json |> member "buying_power" |> to_string in
+         let available_cents =
+           Float.iround_nearest_exn (Float.of_string buying_power_str *. 100.0)
+         in
+         let margin_str =
+           json |> member "initial_margin" |> to_string_option
+           |> Option.value ~default:"0"
+         in
+         let margin_cents =
+           Float.iround_nearest_exn (Float.of_string margin_str *. 100.0)
+         in
+         return (Ok
+           { available_cents
+           ; total_equity_cents = equity_cents
+           ; margin_used_cents = margin_cents
+           ; currency = USD
+           })
+       with
+       | exn -> return (Error (Exchange_error.tag Fatal
+           (sprintf "Parse balance: %s" (Exn.to_string exn)))))

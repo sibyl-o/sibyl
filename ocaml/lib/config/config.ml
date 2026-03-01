@@ -76,11 +76,28 @@ let load (path : string) : Schema.t =
     else []
   in
   let find = find_entry entries in
+  (* Exchange type — must be parsed first to dispatch env var names *)
+  let exchange_type =
+    match find ~section:"exchange" ~key:"exchange" with
+    | Some "alpaca" -> Sibyl_contract.Instrument.Alpaca
+    | Some "deribit" -> Sibyl_contract.Instrument.Deribit
+    | _ -> default.exchange.exchange
+  in
   (* Exchange config *)
   let paper_mode =
-    match find ~section:"exchange" ~key:"paper_mode" with
-    | Some "false" -> false
-    | _ -> default.exchange.paper_mode
+    match exchange_type with
+    | Alpaca ->
+      (match Sys.getenv "ALPACA_PAPER" with
+       | Some "false" -> false
+       | Some _ -> true
+       | None ->
+         (match find ~section:"exchange" ~key:"paper_mode" with
+          | Some "false" -> false
+          | _ -> true (* Alpaca defaults to paper mode *)))
+    | _ ->
+      (match find ~section:"exchange" ~key:"paper_mode" with
+       | Some "false" -> false
+       | _ -> default.exchange.paper_mode)
   in
   let testnet =
     match Sys.getenv "DERIBIT_TESTNET" with
@@ -93,20 +110,38 @@ let load (path : string) : Schema.t =
        | _ -> default.exchange.testnet)
   in
   let api_key =
-    match Sys.getenv "DERIBIT_CLIENT_ID" with
-    | Some _ as k -> k
-    | None ->
-      (match find ~section:"exchange" ~key:"api_key" with
-       | Some k -> Some k
-       | None -> default.exchange.api_key)
+    match exchange_type with
+    | Alpaca ->
+      (match Sys.getenv "ALPACA_API_KEY" with
+       | Some _ as k -> k
+       | None ->
+         (match find ~section:"exchange" ~key:"api_key" with
+          | Some k -> Some k
+          | None -> default.exchange.api_key))
+    | _ ->
+      (match Sys.getenv "DERIBIT_CLIENT_ID" with
+       | Some _ as k -> k
+       | None ->
+         (match find ~section:"exchange" ~key:"api_key" with
+          | Some k -> Some k
+          | None -> default.exchange.api_key))
   in
   let api_secret =
-    match Sys.getenv "DERIBIT_CLIENT_SECRET" with
-    | Some _ as s -> s
-    | None ->
-      (match find ~section:"exchange" ~key:"api_secret" with
-       | Some s -> Some s
-       | None -> default.exchange.api_secret)
+    match exchange_type with
+    | Alpaca ->
+      (match Sys.getenv "ALPACA_API_SECRET" with
+       | Some _ as s -> s
+       | None ->
+         (match find ~section:"exchange" ~key:"api_secret" with
+          | Some s -> Some s
+          | None -> default.exchange.api_secret))
+    | _ ->
+      (match Sys.getenv "DERIBIT_CLIENT_SECRET" with
+       | Some _ as s -> s
+       | None ->
+         (match find ~section:"exchange" ~key:"api_secret" with
+          | Some s -> Some s
+          | None -> default.exchange.api_secret))
   in
   let ws_reconnect_max_s =
     match find ~section:"exchange" ~key:"ws_reconnect_max_s" with
@@ -871,7 +906,7 @@ let load (path : string) : Schema.t =
     else None
   in
   { exchange =
-      { exchange = default.exchange.exchange
+      { exchange = exchange_type
       ; paper_mode
       ; api_key
       ; api_secret

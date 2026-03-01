@@ -66,7 +66,10 @@
   test_rough_heston
   test_metrics
   test_nn_inference
-  test_deep_hedger)
+  test_deep_hedger
+  test_alpaca_parser
+  test_alpaca_client
+  test_alpaca_portfolio)
  (libraries
   alcotest
   core

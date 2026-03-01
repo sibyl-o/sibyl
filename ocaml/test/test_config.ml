@@ -119,6 +119,63 @@ let test_ipc_heartbeat_timeout_default () =
   let config = Sibyl_config.Schema.default in
   Alcotest.(check (float 0.01)) "ipc_heartbeat_timeout_s" 60.0 config.ipc_heartbeat_timeout_s
 
+(* ── Exchange dispatch ────────────────────────── *)
+
+let test_alpaca_exchange_config () =
+  let path = "/tmp/sibyl_dx_test_alpaca_config.toml" in
+  Out_channel.write_all path ~data:{|
+[exchange]
+exchange = "alpaca"
+paper_mode = true
+
+[general]
+instruments = ["AAPL250620C00150000"]
+rate = 0.045
+
+[risk]
+initial_balance_cents = 2500000
+
+[strategy]
+name = "delta_hedge"
+
+[delta_hedge]
+hedge_instrument = "AAPL"
+hedge_tolerance = 5.0
+max_hedge_lots = 200
+|};
+  let config = Sibyl_config.Config.load path in
+  Alcotest.(check bool) "exchange is Alpaca" true
+    (Sibyl_contract.Instrument.equal_exchange config.exchange.exchange
+       Sibyl_contract.Instrument.Alpaca);
+  Alcotest.(check bool) "paper" true config.exchange.paper_mode;
+  Alcotest.(check int) "balance" 2500000 config.risk.initial_balance_cents;
+  Alcotest.(check (float 0.001)) "rate" 0.045 config.rate;
+  Alcotest.(check string) "instrument" "AAPL250620C00150000"
+    (List.hd_exn config.instruments);
+  match config.strategy.delta_hedge with
+  | Some dh ->
+    Alcotest.(check string) "hedge inst" "AAPL" dh.hedge_instrument;
+    Alcotest.(check (float 0.01)) "tolerance" 5.0 dh.hedge_tolerance;
+    Alcotest.(check int) "max lots" 200 dh.max_hedge_lots
+  | None -> Alcotest.fail "expected delta_hedge config"
+
+let test_default_exchange_is_deribit () =
+  let config = Sibyl_config.Config.load "/tmp/nonexistent_exchange_99999.toml" in
+  Alcotest.(check bool) "default is Deribit" true
+    (Sibyl_contract.Instrument.equal_exchange config.exchange.exchange
+       Sibyl_contract.Instrument.Deribit)
+
+let test_explicit_deribit_exchange () =
+  let path = "/tmp/sibyl_dx_test_deribit_explicit.toml" in
+  Out_channel.write_all path ~data:{|
+[exchange]
+exchange = "deribit"
+|};
+  let config = Sibyl_config.Config.load path in
+  Alcotest.(check bool) "explicit Deribit" true
+    (Sibyl_contract.Instrument.equal_exchange config.exchange.exchange
+       Sibyl_contract.Instrument.Deribit)
+
 (* ── Runner ─────────────────────────────────── *)
 
 let () =
@@ -137,5 +194,10 @@ let () =
     ; ( "features"
       , [ Alcotest.test_case "instruments" `Quick test_instruments_list
         ; Alcotest.test_case "log_path" `Quick test_log_path
+        ] )
+    ; ( "exchange"
+      , [ Alcotest.test_case "alpaca_config" `Quick test_alpaca_exchange_config
+        ; Alcotest.test_case "default_deribit" `Quick test_default_exchange_is_deribit
+        ; Alcotest.test_case "explicit_deribit" `Quick test_explicit_deribit_exchange
         ] )
     ]

@@ -38,10 +38,12 @@ let position_greeks_of
   =
   let qty = Float.of_int pos.quantity in
   match pos.instrument with
-  | Future _ ->
-    (* Futures/perps: delta = quantity, everything else zero *)
+  | Future f ->
+    (* Futures/perps: delta = quantity * multiplier, everything else zero.
+       Deribit/equity: multiplier=1, so qty * 1.0 = qty (unchanged). *)
+    let notional_qty = qty *. Float.of_int f.multiplier in
     let greeks =
-      { Sibyl_contract.Greeks.delta = qty
+      { Sibyl_contract.Greeks.delta = notional_qty
       ; gamma = 0.0; theta = 0.0; vega = 0.0; rho = 0.0
       }
     in
@@ -67,7 +69,11 @@ let position_greeks_of
         ~instrument:(instrument_to_string pos.instrument)
         ~clamp:true
     in
-    let greeks = Sibyl_contract.Greeks.scale per_unit_greeks qty in
+    (* Scale by quantity × multiplier for notional exposure.
+       Deribit options: multiplier=1 → unchanged.
+       US equity options: multiplier=100 → 1 contract = 100 shares delta. *)
+    let notional_qty = qty *. Float.of_int o.multiplier in
+    let greeks = Sibyl_contract.Greeks.scale per_unit_greeks notional_qty in
     { position = pos; greeks }
   | Binary _ ->
     (* Binaries have no meaningful Greeks in this context *)

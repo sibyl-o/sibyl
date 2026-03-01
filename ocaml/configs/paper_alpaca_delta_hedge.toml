@@ -1,0 +1,56 @@
+# Sibyl-DX Alpaca Paper Delta Hedge Configuration
+#
+# US equity options via Alpaca paper trading API.
+# Usage: sibyl-dx paper-alpaca -config configs/paper_alpaca_delta_hedge.toml
+#
+# Requires: ALPACA_API_KEY and ALPACA_API_SECRET env vars
+# Set ALPACA_PAPER=true for paper mode (default)
+
+[general]
+instruments = ["AAPL250620C00150000"]
+checkpoint_path = "data/dx_alpaca_paper_checkpoint.json"
+log_level = "info"
+log_path = "data/dx_alpaca_paper.jsonl"
+rate = 0.045
+
+[exchange]
+exchange = "alpaca"
+paper_mode = true
+# api_key and api_secret read from ALPACA_API_KEY / ALPACA_API_SECRET env vars
+
+[risk]
+max_abs_delta = 500.0
+max_abs_gamma = 100.0
+max_abs_vega = 25000.0
+max_concentration = 0.40
+initial_balance_cents = 2500000
+max_daily_loss_pct = 0.05
+max_drawdown_pct = 0.10
+max_position_pct = 0.20
+max_exposure_pct = 0.60
+max_underlying_pct = 0.40
+min_margin_reserve_pct = 0.25
+
+[strategy]
+name = "delta_hedge"
+
+[delta_hedge]
+hedge_tolerance = 5.0
+hedge_instrument = "AAPL"
+rebalance_interval_s = 30.0
+max_hedge_lots = 200
+
+[margin_gate]
+warn_threshold = 0.60
+block_threshold = 0.80
+min_scale = 0.30
+enabled = true
+
+[signal_consumer]
+default_quantity = 1
+max_quantity = 5
+enabled = false
+
+[reconciliation]
+interval = 60
+flatten_mismatches = false

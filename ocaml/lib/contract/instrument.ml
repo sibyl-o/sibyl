@@ -35,6 +35,7 @@ type exchange =
   | Deribit
   | IBKR
   | CME
+  | Alpaca
 [@@deriving compare, equal, sexp, yojson]
 
 type option_style =

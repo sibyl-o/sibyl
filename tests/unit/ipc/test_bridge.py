@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from sibyl.ipc.bridge import DXBridge, _now_iso
+from sibyl.ipc.bridge import DXBridge, _now_iso, _parse_iso
 from sibyl.ipc.message import (
     HaltState,
     Heartbeat,
@@ -413,3 +413,50 @@ def test_read_vol_arb(bridge: DXBridge, ipc_dir: Path) -> None:
 def test_read_vol_arb_missing(bridge: DXBridge) -> None:
     """Missing vol_arb_status.json → None."""
     assert bridge.read_vol_arb() is None
+
+
+# ── _parse_iso regression tests ──────────────────────
+
+
+def test_parse_iso_standard_format() -> None:
+    """Standard ISO 8601 with microseconds."""
+    result = _parse_iso("2026-02-28T12:30:45.123456Z")
+    assert result.year == 2026
+    assert result.month == 2
+    assert result.day == 28
+    assert result.hour == 12
+    assert result.minute == 30
+    assert result.second == 45
+    assert result.tzinfo == timezone.utc
+
+
+def test_parse_iso_ocaml_basic_format() -> None:
+    """OCaml Time_float.to_string_iso8601_basic (no separators)."""
+    result = _parse_iso("20260228T123045.000000Z")
+    assert result.year == 2026
+    assert result.month == 2
+    assert result.day == 28
+    assert result.hour == 12
+
+
+def test_parse_iso_no_fractional_seconds() -> None:
+    """ISO 8601 without fractional seconds."""
+    result = _parse_iso("2026-02-28T12:30:45Z")
+    assert result.year == 2026
+    assert result.second == 45
+    assert result.tzinfo == timezone.utc
+
+
+def test_parse_iso_fromisoformat_fallback() -> None:
+    """Offset-style timestamp handled by fromisoformat fallback."""
+    result = _parse_iso("2026-02-28T12:30:45+00:00")
+    assert result.year == 2026
+    assert result.tzinfo is not None
+
+
+def test_parse_iso_roundtrip_with_now_iso() -> None:
+    """_now_iso() output parses back correctly."""
+    ts = _now_iso()
+    result = _parse_iso(ts)
+    assert result.year >= 2026
+    assert result.tzinfo == timezone.utc

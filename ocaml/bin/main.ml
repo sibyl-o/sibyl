@@ -179,6 +179,27 @@ let status_command =
           | None -> ());
          printf "\n")
 
+(** Parse instrument name based on configured exchange. *)
+let parse_instrument_for_exchange ~(exchange : exchange) name =
+  match exchange with
+  | Alpaca -> Sibyl_exchange.Alpaca.parse_instrument_name name
+  | _ -> Sibyl_exchange.Deribit.parse_instrument_name name
+
+(** Parse instrument name or return exchange-appropriate default. *)
+let parse_instrument_or_default ?(exchange = Deribit) name =
+  match parse_instrument_for_exchange ~exchange name with
+  | Some inst -> inst
+  | None ->
+    (match exchange with
+     | Alpaca ->
+       Future
+         { underlying = "AAPL"; expiry = Perpetual
+         ; multiplier = 1; tick_size_cents = 1; exchange = Alpaca }
+     | _ ->
+       Future
+         { underlying = "BTC"; expiry = Perpetual
+         ; multiplier = 1; tick_size_cents = 1; exchange = Deribit })
+
 (* ── Backtest subcommand ────────────────────── *)
 
 let backtest_command =
@@ -191,10 +212,11 @@ let backtest_command =
      in
      fun () ->
        let config = Sibyl_config.Config.load config_path in
-       (* Parse instruments *)
+       (* Parse instruments — dispatch on configured exchange *)
+       let bt_exchange = config.exchange.exchange in
        let instruments =
          List.filter_map config.instruments ~f:(fun name ->
-           match Sibyl_exchange.Deribit.parse_instrument_name name with
+           match parse_instrument_for_exchange ~exchange:bt_exchange name with
            | Some inst -> Some inst
            | None ->
              eprintf "  Warning: could not parse instrument '%s'\n" name;
@@ -232,13 +254,7 @@ let backtest_command =
             | None -> " (synthetic)");
          printf "\n";
          (* Build strategy factory — same dispatch logic as paper_command *)
-         let parse_instrument_or_default name =
-           match Sibyl_exchange.Deribit.parse_instrument_name name with
-           | Some inst -> inst
-           | None ->
-             Future { underlying = "BTC"; expiry = Perpetual
-                    ; multiplier = 1; tick_size_cents = 1; exchange = Deribit }
-         in
+         let bt_ex = config.exchange.exchange in
          let strategy_factory () =
            match config.strategy.name with
            | "vol_arb" ->
@@ -257,7 +273,7 @@ let backtest_command =
                ; exit_z = va_config.exit_z
                ; max_lots = va_config.max_lots
                ; refit_ticks = va_config.refit_ticks
-               ; instrument = parse_instrument_or_default va_config.hedge_instrument
+               ; instrument = parse_instrument_or_default ~exchange:bt_ex va_config.hedge_instrument
                ; rate = config.rate
                ; surface_model
                }
@@ -275,7 +291,7 @@ let backtest_command =
                ; max_position = mm_schema.max_position
                ; min_spread_cents = mm_schema.min_spread_cents
                ; skew_factor = mm_schema.skew_factor
-               ; instrument = parse_instrument_or_default mm_schema.mm_instrument
+               ; instrument = parse_instrument_or_default ~exchange:bt_ex mm_schema.mm_instrument
                ; refresh_threshold_pct = mm_schema.refresh_threshold_pct
                ; adverse_threshold_bps = mm_schema.adverse_threshold_bps
                ; adverse_eval_delay_s = mm_schema.adverse_eval_delay_s
@@ -289,7 +305,7 @@ let backtest_command =
                  ~default:Sibyl_config.Schema.default_deep_hedger
              in
              let dh2_strat_config : Sibyl_trading.Deep_hedger.config =
-               { hedge_instrument = parse_instrument_or_default dh2_config.hedge_instrument
+               { hedge_instrument = parse_instrument_or_default ~exchange:bt_ex dh2_config.hedge_instrument
                ; max_hedge_lots = dh2_config.max_hedge_lots
                ; rate = config.rate
                ; vol_override = None
@@ -310,7 +326,7 @@ let backtest_command =
              in
              let dh_strat_config : Sibyl_trading.Delta_hedge.config =
                { tolerance = dh_config.hedge_tolerance
-               ; hedge_instrument = parse_instrument_or_default dh_config.hedge_instrument
+               ; hedge_instrument = parse_instrument_or_default ~exchange:bt_ex dh_config.hedge_instrument
                ; max_hedge_lots = dh_config.max_hedge_lots
                ; rate = config.rate
                ; vol_override = None
@@ -396,15 +412,6 @@ type trading_context =
   ; pnl_tracker : Sibyl_trading.Pnl_tracker.t
   }
 
-(** Parse instrument name or return default BTC perpetual. *)
-let parse_instrument_or_default name =
-  match Sibyl_exchange.Deribit.parse_instrument_name name with
-  | Some inst -> inst
-  | None ->
-    Future
-      { underlying = "BTC"; expiry = Perpetual
-      ; multiplier = 1; tick_size_cents = 1; exchange = Deribit }
-
 (** Build a trading context from config, positions, and initial equity.
     Synchronous — all gate/strategy/risk construction is pure computation. *)
 let build_trading_context
@@ -424,10 +431,11 @@ let build_trading_context
       ~min_level:(Sibyl_trading.Log.level_of_string config.log_level)
       ?path:config.log_path ()
   in
-  (* Parse instruments *)
+  (* Parse instruments — dispatch on configured exchange *)
+  let exchange = config.exchange.exchange in
   let instruments =
     List.filter_map config.instruments ~f:(fun name ->
-      match Sibyl_exchange.Deribit.parse_instrument_name name with
+      match parse_instrument_for_exchange ~exchange name with
       | Some inst -> Some inst
       | None ->
         eprintf "  Warning: could not parse instrument '%s'\n" name;
@@ -452,7 +460,7 @@ let build_trading_context
         ; exit_z = va_config.exit_z
         ; max_lots = va_config.max_lots
         ; refit_ticks = va_config.refit_ticks
-        ; instrument = parse_instrument_or_default va_config.hedge_instrument
+        ; instrument = parse_instrument_or_default ~exchange va_config.hedge_instrument
         ; rate = config.rate
         ; surface_model
         }
@@ -475,7 +483,7 @@ let build_trading_context
         ; max_position = mm_schema.max_position
         ; min_spread_cents = mm_schema.min_spread_cents
         ; skew_factor = mm_schema.skew_factor
-        ; instrument = parse_instrument_or_default mm_schema.mm_instrument
+        ; instrument = parse_instrument_or_default ~exchange mm_schema.mm_instrument
         ; refresh_threshold_pct = mm_schema.refresh_threshold_pct
         ; adverse_threshold_bps = mm_schema.adverse_threshold_bps
         ; adverse_eval_delay_s = mm_schema.adverse_eval_delay_s
@@ -502,7 +510,7 @@ let build_trading_context
           ~default:Sibyl_config.Schema.default_deep_hedger
       in
       let dh2_strat_config : Sibyl_trading.Deep_hedger.config =
-        { hedge_instrument = parse_instrument_or_default dh2_config.hedge_instrument
+        { hedge_instrument = parse_instrument_or_default ~exchange dh2_config.hedge_instrument
         ; max_hedge_lots = dh2_config.max_hedge_lots
         ; rate = config.rate
         ; vol_override = None
@@ -528,7 +536,7 @@ let build_trading_context
       in
       let dh_strat_config : Sibyl_trading.Delta_hedge.config =
         { tolerance = dh_config.hedge_tolerance
-        ; hedge_instrument = parse_instrument_or_default dh_config.hedge_instrument
+        ; hedge_instrument = parse_instrument_or_default ~exchange dh_config.hedge_instrument
         ; max_hedge_lots = dh_config.max_hedge_lots
         ; rate = config.rate
         ; vol_override = None
@@ -1156,6 +1164,201 @@ let live_command =
            let%bind () = Sibyl_exchange.Deribit_client.disconnect deribit_conn in
            return (Ok ())))
 
+(* ── Paper-Alpaca subcommand (Alpaca paper trading API) ── *)
+
+let paper_alpaca_command =
+  Async.Command.async_or_error
+    ~summary:"Run paper trading via Alpaca (US equity options + equity hedging)"
+    (let%map_open.Command config_path =
+       flag "-config"
+         (optional_with_default "configs/paper_alpaca_delta_hedge.toml" string)
+         ~doc:"PATH TOML config file (default: configs/paper_alpaca_delta_hedge.toml)"
+     and checkpoint_override =
+       flag "-checkpoint" (optional string)
+         ~doc:"PATH Override checkpoint path from config"
+     and preflight =
+       flag "-preflight" no_arg
+         ~doc:" Run connectivity checks before trading"
+     in
+     fun () ->
+       let open Async in
+       (* Verify Alpaca credentials *)
+       (match Sys.getenv "ALPACA_API_KEY", Sys.getenv "ALPACA_API_SECRET" with
+        | Some _, Some _ -> ()
+        | _ ->
+          failwith "ALPACA_API_KEY and ALPACA_API_SECRET env vars required");
+       (* Connect to Alpaca paper trading *)
+       let%bind conn_result = Sibyl_exchange.Alpaca_client.connect () in
+       match conn_result with
+       | Error e -> return (Error (Error.of_string (sprintf "Alpaca connect: %s" e)))
+       | Ok alpaca_conn ->
+         (* Get initial balance and positions from exchange *)
+         let%bind bal_result = Sibyl_exchange.Alpaca_client.get_balance alpaca_conn in
+         let initial_equity_cents = match bal_result with
+           | Ok b -> b.total_equity_cents
+           | Error _ -> 0
+         in
+         let%bind pos_result = Sibyl_exchange.Alpaca_client.get_positions alpaca_conn in
+         let positions = match pos_result with Ok p -> p | Error _ -> [] in
+         (* Build shared trading context *)
+         let ctx =
+           build_trading_context ~config_path ?checkpoint_override
+             ~positions ~initial_equity_cents ~preflight ()
+         in
+         if List.is_empty ctx.instruments
+         then (
+           let%bind () = Sibyl_exchange.Alpaca_client.disconnect alpaca_conn in
+           return (Error (Error.of_string "No valid instruments configured")))
+         else (
+           Core.printf "\n";
+           Core.printf "  Sibyl-DX Alpaca Paper Trading v0.3.0\n";
+           Core.printf "  Exchange    : Alpaca (paper)\n";
+           Core.printf "  Strategy    : %s\n" ctx.config.strategy.name;
+           Core.printf "  Instruments : %s\n"
+             (String.concat ~sep:", " (List.map ctx.instruments ~f:instrument_to_string));
+           Core.printf "  Checkpoint  : %s\n" ctx.checkpoint_path;
+           Core.printf "  Balance     : $%d.%02d\n"
+             (initial_equity_cents / 100) (initial_equity_cents mod 100);
+           Core.printf "  Positions   : %d\n" (List.length positions);
+           Core.printf "\n";
+           (* Create trader with Alpaca exchange *)
+           let module AlpacaTrader =
+             Sibyl_trading.Trader.Make(Sibyl_exchange.Alpaca_client) in
+           let trader_state = AlpacaTrader.create_state alpaca_conn in
+           (* Signal handlers: SIGTERM/SIGINT → graceful shutdown *)
+           Async.Signal.handle [ Signal.term; Signal.int ] ~f:(fun signal ->
+             Core.eprintf "Received %s, shutting down...\n"
+               (Signal.to_string signal);
+             Sibyl_trading.Log.log_event ctx.logger ~level:Warn
+               ~event:"signal_received"
+               ~fields:[ "signal", `String (Signal.to_string signal) ];
+             trader_state.running <- false);
+           (* SIGUSR1 → status dump *)
+           Async.Signal.handle [ Signal.usr1 ] ~f:(fun _signal ->
+             Sibyl_trading.Log.log_event ctx.logger ~level:Info
+               ~event:"status_dump"
+               ~fields:[ "cycle", `Int trader_state.cycle_count
+                       ; "total_orders", `Int trader_state.total_orders ]);
+           (* Log startup *)
+           Sibyl_trading.Log.log_startup ctx.logger
+             ~instruments:(List.map ctx.instruments ~f:instrument_to_string)
+             ~strategy:ctx.config.strategy.name
+             ~paper_mode:true;
+           Core.printf "  Alpaca paper trading active. Press Ctrl-C to exit.\n\n";
+           let on_cycle (result : Sibyl_trading.Trader.cycle_result) =
+             let greeks = ctx.strategy.portfolio_greeks () in
+             Sibyl_trading.Log.log_cycle ctx.logger
+               ~cycle:trader_state.cycle_count
+               ~signals:result.signals_generated
+               ~orders:result.orders_placed
+               ~errors:result.errors
+               ~net_delta:greeks.delta;
+             (* Detect auth failure → trip kill switch *)
+             List.iter result.errors ~f:(fun e ->
+               match Sibyl_exchange.Exchange_error.parse_tag e with
+               | Some Sibyl_exchange.Exchange_error.Auth_failed ->
+                 Sibyl_risk.Kill_switch.trip ctx.kill_switch ~reason:e
+               | _ -> ());
+             (* P&L mark-to-market *)
+             let%bind pos_result = Sibyl_exchange.Alpaca_client.get_positions alpaca_conn in
+             let unrealized = match pos_result with
+               | Ok positions ->
+                 List.fold positions ~init:0 ~f:(fun acc p -> acc + p.unrealized_pnl_cents)
+               | Error _ -> ctx.pnl_tracker.session_unrealized_cents
+             in
+             let%bind bal_result = Sibyl_exchange.Alpaca_client.get_balance alpaca_conn in
+             let equity = match bal_result with
+               | Ok b -> b.total_equity_cents
+               | Error _ -> ctx.pnl_tracker.last_equity_cents
+             in
+             Sibyl_trading.Pnl_tracker.update_mark ctx.pnl_tracker
+               ~unrealized_cents:unrealized ~equity_cents:equity;
+             return ()
+           in
+           let on_checkpoint () =
+             let%bind bal_result = Sibyl_exchange.Alpaca_client.get_balance alpaca_conn in
+             let balance = match bal_result with
+               | Ok b -> b
+               | Error _ ->
+                 { available_cents = 0; total_equity_cents = 0
+                 ; margin_used_cents = 0; currency = USD }
+             in
+             ignore (Sibyl_risk.Kill_switch.update_equity ctx.kill_switch
+               ~current_equity_cents:balance.total_equity_cents
+               : Sibyl_risk.Kill_switch.event option);
+             let%bind pos_result = Sibyl_exchange.Alpaca_client.get_positions alpaca_conn in
+             let positions = match pos_result with Ok p -> p | Error _ -> [] in
+             let ks_snapshot = Sibyl_risk.Kill_switch.snapshot_state ctx.kill_switch in
+             let greeks_snap =
+               let g = ctx.strategy.portfolio_greeks () in
+               `Assoc
+                 [ ("delta", `Float g.delta); ("gamma", `Float g.gamma)
+                 ; ("theta", `Float g.theta); ("vega", `Float g.vega)
+                 ; ("rho", `Float g.rho) ]
+             in
+             let ckpt =
+               Sibyl_trading.Checkpoint.from_paper_state
+                 ~positions ~balance
+                 ~cycle_count:trader_state.cycle_count
+                 ~total_orders:trader_state.total_orders
+                 ~kill_switch_state:ks_snapshot
+                 ~order_tracker_state:(Sibyl_trading.Order_tracker.snapshot ctx.order_tracker)
+                 ~slippage_state:(Sibyl_trading.Slippage.snapshot ctx.slippage)
+                 ~pnl_tracker_state:(Sibyl_trading.Pnl_tracker.snapshot ctx.pnl_tracker)
+                 ~greeks_snapshot:greeks_snap
+                 ()
+             in
+             (match Sibyl_trading.Checkpoint.save ckpt ~path:ctx.checkpoint_path with
+              | Ok () ->
+                Sibyl_trading.Log.log_checkpoint ctx.logger
+                  ~path:ctx.checkpoint_path
+                  ~positions:(List.length positions)
+                  ~cycle:trader_state.cycle_count
+              | Error e ->
+                Sibyl_trading.Log.log_error ctx.logger
+                  ~message:(sprintf "checkpoint save: %s" e));
+             return ()
+           in
+           (* Run the trading loop *)
+           let%bind () =
+             AlpacaTrader.run_with_strategy trader_state
+               ~instruments:ctx.instruments ~strategy:ctx.strategy
+               ~kill_switch:ctx.kill_switch ~risk_limits:ctx.risk_limits
+               ~interval:ctx.interval ~on_cycle ~on_checkpoint ~bridge:ctx.bridge
+               ~position_limits:ctx.position_limits
+               ?vpin:ctx.vpin ?execution_config:ctx.execution_config
+               ?kyle_lambda:ctx.kyle_lambda ?propagator:ctx.propagator
+               ?feed_metrics:ctx.feed_metrics ?exec_algorithm:ctx.exec_algorithm
+               ~slippage:ctx.slippage ~order_tracker:ctx.order_tracker
+               ~margin_cache:ctx.margin_cache
+               ?liquidity_config:ctx.liquidity_config
+               ?data_quality_gate:ctx.data_quality_gate
+               ?cvar_gate:ctx.cvar_gate ?flash_crash:ctx.flash_crash
+               ?vol_regime:ctx.vol_regime ~bridge_for_regime:ctx.bridge
+               ?regime_max_stale_s:ctx.regime_max_stale_s
+               ?signal_consumer:ctx.signal_consumer
+               ?reconciliation_config:ctx.reconciliation_config
+               ?margin_gate_config:ctx.margin_gate_config
+               ~preflight:ctx.preflight ~logger:ctx.logger
+               ~pnl_tracker:ctx.pnl_tracker
+               ~cycle_timeout_s:ctx.config.cycle_timeout_s
+               ~ipc_heartbeat_timeout_s:ctx.config.ipc_heartbeat_timeout_s ()
+           in
+           (* Graceful shutdown *)
+           let%bind () =
+             AlpacaTrader.graceful_shutdown trader_state
+               ~kill_switch:ctx.kill_switch
+               ~order_tracker:(Some ctx.order_tracker)
+               ~bridge:(Some ctx.bridge)
+               ~checkpoint_path:ctx.checkpoint_path
+               ~logger:(Some ctx.logger)
+               ~reason:"user shutdown"
+               ~pnl_tracker:ctx.pnl_tracker
+               ~strategy:ctx.strategy ()
+           in
+           let%bind () = Sibyl_exchange.Alpaca_client.disconnect alpaca_conn in
+           return (Ok ())))
+
 (* ── Main ────────────────────────────────────── *)
 
 let command =
@@ -1165,6 +1368,7 @@ let command =
     ; "iv", iv_command
     ; "risk", risk_command
     ; "paper", paper_command
+    ; "paper-alpaca", paper_alpaca_command
     ; "live", live_command
     ; "status", status_command
     ; "backtest", backtest_command

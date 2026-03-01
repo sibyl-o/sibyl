@@ -1,6 +1,6 @@
 (library
  (name sibyl_exchange)
  (public_name sibyl_dx.exchange)
- (libraries core async async_ssl async_websocket conduit-async base64 uri yojson ppx_yojson_conv_lib sibyl_contract)
+ (libraries core async async_ssl async_websocket cohttp-async conduit-async base64 uri yojson ppx_yojson_conv_lib sibyl_contract)
  (preprocess
   (pps ppx_jane ppx_yojson_conv)))

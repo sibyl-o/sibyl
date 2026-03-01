@@ -32,6 +32,8 @@ import httpx
 from sibyl.exchanges.alpaca.auth import AlpacaAuth
 from sibyl.exchanges.alpaca.schemas import (
     AlpacaAccount,
+    AlpacaOptionsContract,
+    AlpacaOptionsSnapshot,
     AlpacaOrder,
     AlpacaPosition,
     AlpacaQuote,
@@ -567,6 +569,136 @@ class AlpacaClient(MarketClient):
             domain="equities",
             asset_class="equity" if contract_type == ContractType.EQUITY else "etf",
             is_active=tradable and status == "active",
+        )
+
+    # -------------------------------------------------------------------
+    # Options API
+    # -------------------------------------------------------------------
+
+    async def get_options_chain(
+        self,
+        underlying: str,
+        *,
+        expiration_date_gte: str | None = None,
+        expiration_date_lte: str | None = None,
+        option_type: str | None = None,
+        strike_price_gte: float | None = None,
+        strike_price_lte: float | None = None,
+        limit: int = 100,
+    ) -> list[AlpacaOptionsContract]:
+        """Get options chain for an underlying symbol.
+
+        Queries GET /v2/options/contracts with optional filters.
+
+        Args:
+            underlying: Underlying symbol (e.g. "AAPL")
+            expiration_date_gte: Min expiry (ISO date, e.g. "2025-06-01")
+            expiration_date_lte: Max expiry
+            option_type: "call" or "put"
+            strike_price_gte: Min strike price in dollars
+            strike_price_lte: Max strike price in dollars
+            limit: Max contracts to return (default 100)
+
+        Returns:
+            List of AlpacaOptionsContract.
+        """
+        params: dict[str, str] = {
+            "underlying_symbols": underlying,
+            "limit": str(limit),
+        }
+        if expiration_date_gte:
+            params["expiration_date_gte"] = expiration_date_gte
+        if expiration_date_lte:
+            params["expiration_date_lte"] = expiration_date_lte
+        if option_type:
+            params["type"] = option_type
+        if strike_price_gte is not None:
+            params["strike_price_gte"] = str(strike_price_gte)
+        if strike_price_lte is not None:
+            params["strike_price_lte"] = str(strike_price_lte)
+
+        data = await self._request(
+            "GET", "/v2/options/contracts", params=params,
+        )
+
+        contracts_list = data.get("option_contracts", []) if isinstance(data, dict) else []
+        return [AlpacaOptionsContract.from_api(c) for c in contracts_list]
+
+    async def get_options_snapshot(
+        self,
+        symbols: list[str],
+    ) -> dict[str, AlpacaOptionsSnapshot]:
+        """Get latest snapshots for option symbols.
+
+        Queries GET /v1beta1/options/snapshots with OCC symbols.
+
+        Args:
+            symbols: List of OCC symbols (e.g. ["AAPL250620C00150000"])
+
+        Returns:
+            Dict mapping symbol to AlpacaOptionsSnapshot.
+        """
+        params: dict[str, str] = {
+            "symbols": ",".join(symbols),
+        }
+
+        data = await self._request(
+            "GET",
+            "/v1beta1/options/snapshots",
+            params=params,
+            use_data_api=True,
+        )
+
+        snapshots: dict[str, AlpacaOptionsSnapshot] = {}
+        snap_data = data.get("snapshots", {}) if isinstance(data, dict) else {}
+        for sym, snap in snap_data.items():
+            snapshots[sym] = AlpacaOptionsSnapshot.from_api(sym, snap)
+        return snapshots
+
+    async def place_options_order(
+        self,
+        symbol: str,
+        side: Side,
+        qty: int,
+        limit_price_cents: int,
+        *,
+        order_id: str = "",
+    ) -> Order:
+        """Place an options order via Alpaca.
+
+        Args:
+            symbol: OCC symbol (e.g. "AAPL250620C00150000")
+            side: Side.BUY or Side.SELL
+            qty: Number of contracts
+            limit_price_cents: Limit price per contract in cents
+            order_id: Optional client order ID
+
+        Returns:
+            Order with exchange details populated.
+        """
+        body: dict = {
+            "symbol": symbol,
+            "side": _side_to_alpaca(side),
+            "type": "limit",
+            "time_in_force": "day",
+            "limit_price": str(limit_price_cents / 100.0),
+            "qty": str(qty),
+            "asset_class": "us_option",
+        }
+        if order_id:
+            body["client_order_id"] = order_id
+
+        data = await self._request("POST", "/v2/orders", json_body=body)
+        alpaca_order = AlpacaOrder.from_api(data)
+
+        return Order(
+            order_id=order_id or alpaca_order.client_order_id,
+            contract_id=symbol,
+            side=side,
+            price_cents=limit_price_cents,
+            quantity=qty,
+            status=_map_status(alpaca_order.status),
+            exchange_order_id=alpaca_order.order_id,
         )
 
     # -------------------------------------------------------------------

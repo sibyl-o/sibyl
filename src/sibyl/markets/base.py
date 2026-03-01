@@ -81,6 +81,7 @@ class ContractType(StrEnum):
     CUSTOM = "custom"
     EQUITY = "equity"
     ETF = "etf"
+    EQUITY_OPTION = "equity_option"
 
 
 

@@ -190,3 +190,79 @@ class AlpacaQuote:
             ask_size=int(quote.get("as", quote.get("ask_size", 0))),
             timestamp=str(quote.get("t", quote.get("timestamp", ""))),
         )
+
+
+# ---------------------------------------------------------------------------
+# Options Contract
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class AlpacaOptionsContract:
+    """Parsed Alpaca options contract (GET /v2/options/contracts).
+
+    Represents a single tradeable option contract from Alpaca's chain.
+    """
+
+    symbol: str  # OCC symbol, e.g. "AAPL250620C00150000"
+    underlying_symbol: str
+    expiration_date: str  # ISO date "2025-06-20"
+    strike_price: float
+    option_type: str  # "call" or "put"
+    status: str  # "active", "inactive"
+
+    @classmethod
+    def from_api(cls, data: dict) -> AlpacaOptionsContract:
+        """Parse Alpaca options contract JSON."""
+        return cls(
+            symbol=data.get("symbol", ""),
+            underlying_symbol=data.get("underlying_symbol", ""),
+            expiration_date=data.get("expiration_date", ""),
+            strike_price=float(data.get("strike_price", 0)),
+            option_type=data.get("type", "call"),
+            status=data.get("status", "inactive"),
+        )
+
+
+# ---------------------------------------------------------------------------
+# Options Snapshot
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class AlpacaOptionsSnapshot:
+    """Parsed Alpaca options snapshot (GET /v1beta1/options/snapshots).
+
+    Contains the latest quote for an option contract.
+    """
+
+    symbol: str
+    bid_price: float
+    ask_price: float
+    bid_size: int
+    ask_size: int
+    last_price: float
+    volume: int
+    open_interest: int
+    implied_volatility: float
+
+    @classmethod
+    def from_api(cls, symbol: str, data: dict) -> AlpacaOptionsSnapshot:
+        """Parse Alpaca options snapshot JSON.
+
+        The snapshot response nests quote data under "latestQuote".
+        """
+        quote = data.get("latestQuote", {})
+        trade = data.get("latestTrade", {})
+        greeks = data.get("greeks", {})
+        return cls(
+            symbol=symbol,
+            bid_price=float(quote.get("bp", 0)),
+            ask_price=float(quote.get("ap", 0)),
+            bid_size=int(quote.get("bs", 0)),
+            ask_size=int(quote.get("as", 0)),
+            last_price=float(trade.get("p", 0)),
+            volume=int(data.get("dailyBar", {}).get("v", 0)),
+            open_interest=int(data.get("openInterest", 0)),
+            implied_volatility=float(greeks.get("impliedVolatility", 0)),
+        )
