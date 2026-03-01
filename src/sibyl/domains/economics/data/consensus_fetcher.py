@@ -236,3 +236,56 @@ class ConsensusFetcher:
 
     def clear_cache(self) -> None:
         self._cache.clear()
+
+    # -- FMP Treasury rates -----------------------------------------------
+
+    _FMP_TREASURY_URL = "https://financialmodelingprep.com/stable/treasury-rates"
+
+    def fetch_treasury_rates(self) -> dict[str, float] | None:
+        """Fetch real-time treasury rates from FMP Premium.
+
+        Returns dict mapping maturity keys to yield values::
+
+            {"1m": 5.34, "3m": 5.31, ..., "10y": 4.28, "30y": 4.52}
+
+        Returns None if API unavailable or error.
+        """
+        cached = self._check_cache("_treasury")
+        if cached is not None:
+            # Re-use cache mechanism — store as ConsensusEstimate is awkward,
+            # so use a separate pattern via the underlying dict.
+            return getattr(cached, "_treasury_data", None)
+
+        if not _HAS_HTTPX:
+            return None
+        api_key = os.environ.get("FMP_API_KEY", "")
+        if not api_key:
+            return None
+
+        try:
+            resp = httpx.get(
+                self._FMP_TREASURY_URL,
+                params={"apikey": api_key},
+                timeout=10.0,
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            if not isinstance(data, list) or not data:
+                return None
+
+            latest = data[0]
+            result: dict[str, float] = {}
+            key_map = {
+                "month1": "1m", "month3": "3m", "month6": "6m",
+                "year1": "1y", "year2": "2y", "year5": "5y",
+                "year10": "10y", "year30": "30y",
+            }
+            for fmp_key, our_key in key_map.items():
+                val = latest.get(fmp_key)
+                if val is not None:
+                    result[our_key] = float(val)
+
+            return result if result else None
+        except Exception:
+            logger.warning("FMP treasury fetch failed", exc_info=True)
+            return None

@@ -189,6 +189,7 @@ class EconomicsPredictionModel(PredictionModel):
             consensus_data=context.get("consensus_data"),
             fedwatch_data=context.get("fedwatch_data"),
             fed_llm_data=context.get("fed_llm_data"),
+            fmp_macro_data=context.get("fmp_macro_data"),
         )
 
         indicator = metadata.extra.get("indicator", "")

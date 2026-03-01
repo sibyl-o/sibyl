@@ -62,6 +62,7 @@ class EconomicsFeatureExtractor:
         consensus_data: dict | None = None,
         fedwatch_data: dict | None = None,
         fed_llm_data: dict | None = None,
+        fmp_macro_data: dict | None = None,
     ) -> dict[str, float]:
         """Extract features at a point in time.
 
@@ -95,6 +96,7 @@ class EconomicsFeatureExtractor:
         features.update(self._prior_actuals_features(macro, as_of))
         features.update(self._fedwatch_features(fedwatch_data))
         features.update(self._fed_llm_features(fed_llm_data))
+        features.update(self._fmp_macro_features(fmp_macro_data))
 
         return features
 
@@ -137,6 +139,9 @@ class EconomicsFeatureExtractor:
             # Fed LLM (6)
             "fed_hawkish_score", "fed_confidence", "fed_dissent_count",
             "fed_data_dependent", "fed_stance_shift", "fed_risk_tilt",
+            # FMP Macro (3)
+            "treasury_10y_realtime", "sector_rotation_score",
+            "market_risk_premium",
         ]
         return {n: float("nan") for n in names}
 
@@ -588,5 +593,52 @@ class EconomicsFeatureExtractor:
                     features[key] = float(val)
                 except (TypeError, ValueError):
                     pass
+
+        return features
+
+    def _fmp_macro_features(
+        self, fmp_macro_data: dict | None,
+    ) -> dict[str, float]:
+        """FMP-sourced macro features (treasury, sector rotation, risk premium).
+
+        Parameters
+        ----------
+        fmp_macro_data:
+            Dict with optional keys: ``treasury_rates``, ``sector_rotation_score``,
+            ``market_risk_premium``.
+        """
+        features: dict[str, float] = {
+            "treasury_10y_realtime": float("nan"),
+            "sector_rotation_score": float("nan"),
+            "market_risk_premium": float("nan"),
+        }
+        if fmp_macro_data is None:
+            return features
+
+        # Real-time 10Y yield from FMP treasury endpoint
+        treasury = fmp_macro_data.get("treasury_rates")
+        if isinstance(treasury, dict):
+            y10 = treasury.get("10y")
+            if y10 is not None:
+                try:
+                    features["treasury_10y_realtime"] = float(y10)
+                except (TypeError, ValueError):
+                    pass
+
+        # Sector rotation score (hawkish/dovish template correlation)
+        rotation = fmp_macro_data.get("sector_rotation_score")
+        if rotation is not None:
+            try:
+                features["sector_rotation_score"] = float(rotation)
+            except (TypeError, ValueError):
+                pass
+
+        # Market risk premium
+        mrp = fmp_macro_data.get("market_risk_premium")
+        if mrp is not None:
+            try:
+                features["market_risk_premium"] = float(mrp)
+            except (TypeError, ValueError):
+                pass
 
         return features

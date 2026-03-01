@@ -37,6 +37,7 @@ class EconomicsDomainPlugin(DomainPlugin):
         self._fedwatch_fetcher: Any = None
         self._fed_analyzer: Any = None
         self._fed_statement_fetcher: Any = None
+        self._fmp_macro_fetcher: Any = None
         self._init_data_fetchers()
 
     def _init_data_fetchers(self) -> None:
@@ -82,6 +83,13 @@ class EconomicsDomainPlugin(DomainPlugin):
             )
         except Exception:
             logger.debug("FedStatementAnalyzer not available", exc_info=True)
+
+        try:
+            from sibyl.domains.shared.fmp_macro_fetcher import FMPMacroFetcher
+
+            self._fmp_macro_fetcher = FMPMacroFetcher()
+        except Exception:
+            logger.debug("FMPMacroFetcher not available", exc_info=True)
 
     @property
     def name(self) -> str:
@@ -185,6 +193,30 @@ class EconomicsDomainPlugin(DomainPlugin):
                     ctx["fed_llm_data"] = signals.features()
             except Exception:
                 logger.debug("Fed LLM analysis failed", exc_info=True)
+
+        # FMP macro data (treasury rates, sector performance, risk premium)
+        if self._fmp_macro_fetcher is not None:
+            try:
+                fmp_data: dict[str, Any] = {}
+
+                treasury = self._consensus_fetcher.fetch_treasury_rates() if self._consensus_fetcher else None
+                if treasury:
+                    fmp_data["treasury_rates"] = treasury
+
+                sectors = self._fmp_macro_fetcher.fetch_sector_performance()
+                if sectors:
+                    score = self._fmp_macro_fetcher.compute_sector_rotation_score(sectors)
+                    if score is not None:
+                        fmp_data["sector_rotation_score"] = score
+
+                mrp = self._fmp_macro_fetcher.fetch_market_risk_premium()
+                if mrp is not None:
+                    fmp_data["market_risk_premium"] = mrp
+
+                if fmp_data:
+                    ctx["fmp_macro_data"] = fmp_data
+            except Exception:
+                logger.debug("FMP macro fetch failed", exc_info=True)
 
         return ctx
 
