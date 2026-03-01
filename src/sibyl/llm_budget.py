@@ -220,6 +220,14 @@ class LLMBudgetTracker:
         if len(self._state.records) > 500:
             self._state.records = self._state.records[-500:]
 
+        logger.info(
+            "LLM API call: module=%s model=%s tokens=%d→%d cost=$%.4f "
+            "daily=$%.4f/$%.2f total=$%.4f/$%.2f",
+            module, model, tokens_in, tokens_out, actual_cost_usd,
+            self._state.daily_spend.get(today, 0.0), self._config.daily_limit_usd,
+            self._state.total_spend, self._config.total_budget_usd,
+        )
+
         self._save()
 
     def total_remaining(self) -> float:
