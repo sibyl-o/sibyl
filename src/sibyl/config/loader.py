@@ -60,6 +60,7 @@ from sibyl.config.schema import (
     StreamingConfig,
     TraderConfig,
 )
+from sibyl.llm_budget import LLMBudgetConfig
 
 logger = logging.getLogger(__name__)
 
@@ -227,6 +228,7 @@ def _build_config(raw: dict[str, Any]) -> SibylConfig:
     execution_timing = _build_dataclass(ExecutionTimingConfig, raw.get("execution_timing", {}))
     maker_taker = _build_dataclass(MakerTakerConfig, raw.get("maker_taker", {}))
     execution_ml = _build_dataclass(ExecutionMLConfig, raw.get("execution_ml", {}))
+    llm_budget = _build_dataclass(LLMBudgetConfig, raw.get("llm_budget", {}))
 
     # Strategies
     strat_raw = raw.get("strategy", {})
@@ -274,6 +276,7 @@ def _build_config(raw: dict[str, Any]) -> SibylConfig:
         execution_timing=execution_timing,
         maker_taker=maker_taker,
         execution_ml=execution_ml,
+        llm_budget=llm_budget,
         paper_mode=raw.get("paper_mode", True),
     )
 

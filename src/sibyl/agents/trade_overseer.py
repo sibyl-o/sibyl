@@ -16,6 +16,7 @@ import logging
 import os
 from dataclasses import dataclass, field
 
+from sibyl.llm_budget import LLMBudgetTracker, estimate_cost
 from sibyl.trading.signal import Signal
 
 logger = logging.getLogger(__name__)
@@ -74,7 +75,7 @@ class OverseerConfig:
     temperature: float = 0.0
     enabled: bool = False  # Opt-in
     mode: str = "advisory"  # "advisory" (log only) or "blocking" (can reject)
-    max_daily_cost_usd: float = 5.0
+    max_daily_cost_usd: float = 0.25
     min_edge_cents_to_review: int = 3  # Only review trades with meaningful edge
 
 
@@ -97,9 +98,11 @@ class ClaudeTradingOverseer:
         self,
         config: OverseerConfig | None = None,
         portfolio_context_fn: object = None,
+        budget: LLMBudgetTracker | None = None,
     ) -> None:
         self._config = config or OverseerConfig()
         self._portfolio_context_fn = portfolio_context_fn
+        self._budget = budget
         api_key = self._config.api_key or os.environ.get("ANTHROPIC_API_KEY", "")
         self._use_llm = (
             self._config.enabled and _HAS_ANTHROPIC and bool(api_key)
@@ -150,6 +153,11 @@ class ClaudeTradingOverseer:
                 reasoning="Edge below review threshold",
                 confidence=0.8,
             )
+
+        if self._budget and not self._budget.can_spend(0.004):
+            decision = self._evaluate_heuristic(signal, domain)
+            self._decisions.append(decision)
+            return decision
 
         if self._use_llm and self._daily_cost_usd < self._config.max_daily_cost_usd:
             try:
@@ -228,6 +236,17 @@ class ClaudeTradingOverseer:
             messages=[{"role": "user", "content": prompt}],
         )
 
+        if self._budget and hasattr(response, "usage"):
+            cost = estimate_cost(
+                self._config.model,
+                response.usage.input_tokens,
+                response.usage.output_tokens,
+            )
+            self._budget.record_spend(
+                cost, module="trade_overseer", model=self._config.model,
+                tokens_in=response.usage.input_tokens,
+                tokens_out=response.usage.output_tokens,
+            )
         self._daily_cost_usd += 0.004
 
         text = getattr(response.content[0], "text", "").strip()

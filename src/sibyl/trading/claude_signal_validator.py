@@ -34,6 +34,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
+from sibyl.llm_budget import LLMBudgetTracker, estimate_cost
 from sibyl.trading.signal import Signal
 
 logger = logging.getLogger(__name__)
@@ -53,10 +54,9 @@ class ClaudeValidatorConfig:
 
     api_key: str = ""
     enabled: bool = False
-    model: str = "claude-sonnet-4-5-20250929"
+    model: str = "claude-haiku-4-5-20251001"
     timeout_seconds: float = 10.0
-    max_thinking_tokens: int = 1024
-    max_output_tokens: int = 256
+    max_tokens: int = 256
     cache_ttl_seconds: int = 300  # 5 minutes
 
 
@@ -111,8 +111,13 @@ class ClaudeSignalValidator:
     all signals through.
     """
 
-    def __init__(self, config: ClaudeValidatorConfig | None = None) -> None:
+    def __init__(
+        self,
+        config: ClaudeValidatorConfig | None = None,
+        budget: LLMBudgetTracker | None = None,
+    ) -> None:
         self._config = config or ClaudeValidatorConfig()
+        self._budget = budget
         self._client: Any = None
         self._cache: dict[str, tuple[ClaudeValidationResult, float]] = {}
 
@@ -181,21 +186,34 @@ class ClaudeSignalValidator:
             self._record_decision(cached)
             return cached
 
+        # Budget check
+        if self._budget and not self._budget.can_spend(0.005):
+            self._approved += 1
+            return _PASSTHROUGH_DISABLED
+
         # Call Claude API
         try:
             prompt = self._build_prompt(signal, context)
             start = time.monotonic()
             response = self._client.messages.create(
                 model=self._config.model,
-                max_tokens=self._config.max_thinking_tokens + self._config.max_output_tokens,
-                thinking={
-                    "type": "enabled",
-                    "budget_tokens": self._config.max_thinking_tokens,
-                },
+                max_tokens=self._config.max_tokens,
                 messages=[{"role": "user", "content": prompt}],
             )
             latency_ms = (time.monotonic() - start) * 1000.0
             self._total_latency_ms += latency_ms
+
+            if self._budget and hasattr(response, "usage"):
+                cost = estimate_cost(
+                    self._config.model,
+                    response.usage.input_tokens,
+                    response.usage.output_tokens,
+                )
+                self._budget.record_spend(
+                    cost, module="signal_validator", model=self._config.model,
+                    tokens_in=response.usage.input_tokens,
+                    tokens_out=response.usage.output_tokens,
+                )
 
             # Extract text from response content blocks
             text = ""

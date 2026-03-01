@@ -29,6 +29,7 @@ from sibyl.domains.equities.analysis_prompts import (
     NEWS_ANALYSIS_PROMPT,
     PROMPT_VERSION,
 )
+from sibyl.llm_budget import LLMBudgetTracker, estimate_cost
 
 logger = logging.getLogger(__name__)
 
@@ -134,8 +135,13 @@ class ClaudeEquityAnalyst:
         API key, model, and limits.
     """
 
-    def __init__(self, config: ClaudeEquityAnalystConfig | None = None) -> None:
+    def __init__(
+        self,
+        config: ClaudeEquityAnalystConfig | None = None,
+        budget: LLMBudgetTracker | None = None,
+    ) -> None:
         self._config = config or ClaudeEquityAnalystConfig()
+        self._budget = budget
 
         # Resolve API key from config or environment
         api_key = self._config.api_key or os.environ.get("ANTHROPIC_API_KEY", "")
@@ -190,7 +196,12 @@ class ClaudeEquityAnalyst:
 
         # 2. Analyze
         if self._use_llm and self._client is not None:
-            if not self._cache.record_cost(self.estimated_cost_usd):
+            if self._budget and not self._budget.can_spend(self.estimated_cost_usd):
+                logger.warning("LLM budget exhausted, heuristic fallback for %s", ticker)
+                analysis = self._analyze_heuristic(
+                    ticker, filing_text, news_text, fundamentals
+                )
+            elif not self._cache.record_cost(self.estimated_cost_usd):
                 logger.warning(
                     "Daily cost budget exceeded, falling back to heuristic for %s",
                     ticker,
@@ -376,6 +387,18 @@ class ClaudeEquityAnalyst:
             system=EQUITY_ANALYSIS_SYSTEM_PROMPT,
             messages=[{"role": "user", "content": prompt}],
         )
+
+        if self._budget and hasattr(response, "usage"):
+            cost = estimate_cost(
+                self._config.model,
+                response.usage.input_tokens,
+                response.usage.output_tokens,
+            )
+            self._budget.record_spend(
+                cost, module="equity_analyst", model=self._config.model,
+                tokens_in=response.usage.input_tokens,
+                tokens_out=response.usage.output_tokens,
+            )
 
         block = response.content[0]
         text = getattr(block, "text", "").strip()

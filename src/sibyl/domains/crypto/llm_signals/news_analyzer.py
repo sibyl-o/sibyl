@@ -16,10 +16,14 @@ The ``anthropic`` package is an optional dependency.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 from dataclasses import dataclass, field
 from typing import Any
+
+from sibyl.cache import TTLCache
+from sibyl.llm_budget import LLMBudgetTracker, estimate_cost
 
 logger = logging.getLogger(__name__)
 
@@ -113,8 +117,13 @@ class ClaudeNewsAnalyzer:
         API key, model, and limits.
     """
 
-    def __init__(self, config: NewsAnalyzerConfig | None = None) -> None:
+    def __init__(
+        self,
+        config: NewsAnalyzerConfig | None = None,
+        budget: LLMBudgetTracker | None = None,
+    ) -> None:
         self._config = config or NewsAnalyzerConfig()
+        self._budget = budget
         self._use_llm = (
             self._config.enabled
             and _HAS_ANTHROPIC
@@ -123,6 +132,7 @@ class ClaudeNewsAnalyzer:
         self._client = None
         if self._use_llm:
             self._client = anthropic.Anthropic(api_key=self._config.api_key)
+        self._cache: TTLCache[str, NewsAnalysis] = TTLCache(ttl_seconds=3600.0)
 
     def analyze(
         self, headlines: list[str], asset: str = "BTC",
@@ -149,9 +159,19 @@ class ClaudeNewsAnalyzer:
 
         trimmed = headlines[: self._config.max_headlines]
 
+        # Check TTL cache before making API call
+        cache_key = self._headlines_cache_key(trimmed, asset)
+        cached = self._cache.get(cache_key)
+        if cached is not None:
+            return cached
+
         if self._use_llm and self._client is not None:
+            if self._budget and not self._budget.can_spend(self.estimated_cost_usd):
+                return self._analyze_keywords(trimmed, social_context)
             try:
-                return self._analyze_llm(trimmed, asset, social_context)
+                result = self._analyze_llm(trimmed, asset, social_context)
+                self._cache.set(cache_key, result)
+                return result
             except Exception:
                 logger.warning(
                     "Claude news analysis failed, falling back to keywords",
@@ -200,6 +220,18 @@ class ClaudeNewsAnalyzer:
             temperature=self._config.temperature,
             messages=[{"role": "user", "content": prompt}],
         )
+
+        if self._budget and hasattr(response, "usage"):
+            cost = estimate_cost(
+                self._config.model,
+                response.usage.input_tokens,
+                response.usage.output_tokens,
+            )
+            self._budget.record_spend(
+                cost, module="news_analyzer", model=self._config.model,
+                tokens_in=response.usage.input_tokens,
+                tokens_out=response.usage.output_tokens,
+            )
 
         block = response.content[0]
         text = getattr(block, "text", "").strip()
@@ -292,3 +324,9 @@ class ClaudeNewsAnalyzer:
             social_sentiment=social_sent,
             social_confidence=social_conf,
         )
+
+    @staticmethod
+    def _headlines_cache_key(headlines: list[str], asset: str) -> str:
+        """Deterministic cache key from sorted headlines + asset."""
+        content = asset + "|" + "|".join(sorted(headlines))
+        return hashlib.sha256(content.encode()).hexdigest()[:16]

@@ -17,6 +17,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from sibyl.llm_budget import LLMBudgetConfig
+
 
 @dataclass
 class KalshiExchangeConfig:
@@ -402,7 +404,7 @@ class ClaudeValidatorConfig:
 
     enabled: bool = False
     api_key: str = ""
-    model: str = "claude-sonnet-4-5-20250929"
+    model: str = "claude-haiku-4-5-20251001"
     timeout_seconds: float = 10.0
 
 
@@ -599,4 +601,5 @@ class SibylConfig:
     maker_taker: MakerTakerConfig = field(default_factory=MakerTakerConfig)
     execution_ml: ExecutionMLConfig = field(default_factory=ExecutionMLConfig)
     allocation: AllocationConfig = field(default_factory=AllocationConfig)
+    llm_budget: LLMBudgetConfig = field(default_factory=LLMBudgetConfig)
     paper_mode: bool = True  # Default to paper trading (safe)

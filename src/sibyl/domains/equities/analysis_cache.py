@@ -83,7 +83,7 @@ class EquityAnalysisCacheConfig:
 
     cache_dir: str = "data/equities/analyses"
     ttl_days: int = 90
-    max_daily_cost_usd: float = 50.0
+    max_daily_cost_usd: float = 3.0
 
 
 # ---------------------------------------------------------------------------
