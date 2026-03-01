@@ -2,7 +2,7 @@
 
 > Extracted from CLAUDE.md. Full implementation history by session.
 
-## Summary Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D9 + E1-E5 + F1-F4 + G1-G10 + H1-H8 + I1-I4 + J1-J2 + K1 + L1-L3 + M1 + N1-N2 + Phase 8 DL + Pre-v11 Bugfixes + O1-O2 + P1 + v11 Retrain + Q1 + DX11 + R1 + DX12 + S2 + Integration Testing + DX14 + DX13/15 + Live Hardening + Logging P2 + R Audit + Q2 + T1 + U1 + Post-U1 + V1 + W1 + X1 + DX16 + Weather Alpha)
+## Summary Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D9 + E1-E5 + F1-F4 + G1-G10 + H1-H8 + I1-I4 + J1-J2 + K1 + L1-L3 + M1 + N1-N2 + Phase 8 DL + Pre-v11 Bugfixes + O1-O2 + P1 + v11 Retrain + Q1 + DX11 + R1 + DX12 + S2 + Integration Testing + DX14 + DX13/15 + Live Hardening + Logging P2 + R Audit + Q2 + T1 + U1 + Post-U1 + V1 + W1 + X1 + DX16 + Weather Alpha + Econ Phase 1)
 
 - 382 source files (339 Python + 19 R + 3 SQL + 1 Stan) + 26 deploy files, ~83K LOC src, ~111K LOC tests
 - 7558 unit tests + 83 integration tests (all passing, 83 deselected)
@@ -383,3 +383,15 @@ Comprehensive weather domain improvement — fix training data gap, expand featu
 - **New files**: `data/ensemble_fetcher.py`, `data/staleness.py`, `test_ensemble_fetcher.py`, `test_staleness.py`
 - **Modified**: 13 source files + 5 test files
 - Stats: 382 source files (339 Python + 19 R + 3 SQL + 1 Stan), 7558 unit tests + 83 integration. Weather: 296 tests (was 222, +74).
+
+### Economics Phase 1: Train Bayesian Expert
+Train the 2-regime switching Stan HMM on real FRED data:
+- **R dependencies**: Installed cmdstanr (CmdStan v2.38.0), posterior, arrow (system libpackage + R binding).
+- **Stan model fixes** (`regime_switching.stan`): Moved `functions` block before `data` (Stan requires this order). Updated deprecated array syntax (`int y[N]` → `array[N] int y`, `vector[P] beta[K]` → `array[K] vector[P] beta`). Changed `array[K] real alpha` to `ordered[K] alpha` to break label switching in the 2-regime HMM.
+- **Training pipeline fixes** (`train_economics.R`): Robust script directory resolution via `commandArgs(trailingOnly=FALSE)` parsing (was using `sys.frame(1)$ofile` which is NULL in Rscript). Added feature standardization (`scale(X, center=X_means, scale=X_sds)`) for better MCMC geometry. Added weekly downsampling (2159 daily → 310 weekly rows) to eliminate autocorrelation degeneracy.
+- **Export fixes** (`export_posterior.R`): Fixed transition matrix serialization from `as.list(as.data.frame(trans_matrix))` (column-oriented dict) to `lapply(1:K, function(i) as.numeric(trans_matrix[i, ]))` (nested row-lists). Added coefficient un-standardization so Python works with raw feature values.
+- **Training iterations**: 3 runs — (1) daily data, Rhat=Inf/ESS=4 (label switching), (2) +ordered intercepts, Rhat=33/ESS=4 (autocorrelation), (3) +weekly downsample → excellent convergence.
+- **Model artifact** (`models/economics_bayesian_v1/bayesian/posterior.json`): 4000 draws, 2 regimes (hawkish/dovish), 17 features. Rhat max 1.003, ESS bulk min 1438, 0 divergences. Transition: [[0.983, 0.017], [0.030, 0.970]] (sticky regimes). Training time: 16 seconds.
+- **Python validation**: `EconomicsBayesianExpert.load()` works, `EconomicsPredictionModel` 50/50 blending confirmed.
+- **Config**: Updated `configs/paper_economics.toml` model_dir to `models/economics_bayesian_v1`.
+- All 88 economics unit tests pass. Committed: a5633e6.

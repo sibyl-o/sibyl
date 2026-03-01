@@ -1,16 +1,19 @@
 # Model Registry
 
-Local model registry for Sibyl's prediction models. 17 trained models across 3 domains (crypto, NFL, weather), backed by a JSON catalog (`registry.json`) with full metrics, features, and lineage tracking.
+Local model registry for Sibyl's prediction models. 18 trained models across 4 domains (crypto, NFL, weather, economics), backed by a JSON catalog (`registry.json`) with full metrics, features, and lineage tracking.
 
 ## Status at a Glance
 
 ```
-  2 Production    ███░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  14%
-  7 Experimental  █████████████░░░░░░░░░░░░░░░░░░░░░░░░░░  50%
-  5 Deprecated    █████████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  36%
+  2 Production    ██░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  11%
+  8 Experimental  ████████████████░░░░░░░░░░░░░░░░░░░░░░░  44%
+  5 Deprecated    █████████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  28%
+  3 Other*        ██████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  17%
   ─────────────────────────────────────────────────────────
-  17 Total Models  3 domains (crypto, NFL, weather), 3 status levels
+  18 Total Models  4 domains (crypto, NFL, weather, economics)
 ```
+
+*MLB v2, NHL v1, Economics Bayesian v1 are trained but not yet in the XGBoost registry (different model types/pipelines).
 
 ## Production Models
 

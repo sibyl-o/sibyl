@@ -45,7 +45,7 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | `src/sibyl/domains/nfl/` | NFL plugin, XGBoost model, Elo, futures (MC simulator), market scanner, backtest, R ingestion |
 | `src/sibyl/domains/crypto/` | Crypto plugin, BS+ML models, 164-feature extractor (+4 liquidity, +5 CUSUM, +5 network health, +5 exchange flow, +6 seasonality, +5 realized measures, +2 FOMC, +2 news sentiment, +12 LLM signals, +3 eSSVI, +4 logit diffusion), ChronosLite/TFT/PatchTST/Mamba/iTransformer/KAN/BayesianExpert ensemble members (up to 11 DirichletStacker experts, all with trainers), trainer, backtest, cross-exchange matching, Polymarket scanner/parser, options-implied calculator (4 methods: vertical spread, z-score, touch, BAW American), SVI+eSSVI vol surface, BAW American pricer, MAE pretrainer, contract lifecycle, settlement risk model, variance ratio test, LOB features, EmbeddingSimilarity (TF-IDF+transformer contract matching), LLM signals (ClaudeNewsAnalyzer, NarrativeRegimeDetector, LLMSignalCache, ClaudeContractParser), DeepHedgeTrainer (Heston sim, CVaR loss, NN weight export) |
 | `src/sibyl/domains/crypto/data/` | OHLCV, derivatives/IV/macro/fear-greed/on-chain/DeFi/sentiment/CoinMetrics/CryptoQuant/news-sentiment fetchers, dollar/volume/tick-imbalance bar aggregators, parquet store, price service |
-| `src/sibyl/domains/economics/` | Economics plugin, rule-based model, 17-feature extractor, FRED data, BayesianExpert (regime-switching Stan model) |
+| `src/sibyl/domains/economics/` | Economics plugin, rule-based + Bayesian hybrid model (50/50 blend), 17-feature extractor, FRED data, trained EconomicsBayesianExpert (2-regime HMM Stan, 4000 draws, Rhat 1.003) |
 | `src/sibyl/domains/mlb/` | MLB plugin, XGBoost (win/spread/total), 6 sub-extractors (~80 features), 6 DB tables, API/Statcast, market scanner |
 | `src/sibyl/domains/nhl/` | NHL plugin, XGBoost (win/puck_line/total), 7 sub-extractors (~80+ features), 5 DB tables, NHL API, market scanner |
 | `src/sibyl/domains/weather/` | Weather plugin, XGBoost+bias-corrected GFS model (42 features, 4-season bias, logistic snow gate, PAVA monotonicity), Open-Meteo + NWS + GFS Ensemble (31-member) fetchers, per-city bias correction, learned precip sigma, horizon scaling, staleness detection, BayesianExpert (conjugate normal-normal updating), 6 weather strategies (CycleSniper, HRRROverride, PairTrader, TailHarvester, PrecipTiming, WeatherMM) |
@@ -69,7 +69,7 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 - `TradingStrategy` → DirectionalStrategy, MarketMaker, HybridStrategy, ArbitrageStrategy, StatArbStrategy, CrossExchangeArbStrategy, LongshotFaderStrategy, MeanReversionStrategy, IntraMarketMicroArbStrategy
 - `MarketClient` → KalshiClient, PolymarketClient, AlpacaClient, PaperMarketClient
 - `DomainPlugin` → NFL, Crypto, Economics, MLB, NHL, Weather, Equities
-- `PredictionModel` → NFLPredictionModel (XGBoost), NFLFuturesModel (Elo+MC), CryptoPredictionModel (XGBoost+BS+Dirichlet+options+TFT), EconomicsPredictionModel (rule-based), MLBPredictionModel (XGBoost), NHLPredictionModel (XGBoost), WeatherPredictionModel (GFS+CDF), EquitiesPredictionModel (XGBoost+Claude)
+- `PredictionModel` → NFLPredictionModel (XGBoost), NFLFuturesModel (Elo+MC), CryptoPredictionModel (XGBoost+BS+Dirichlet+options+TFT), EconomicsPredictionModel (rule-based+Bayesian), MLBPredictionModel (XGBoost), NHLPredictionModel (XGBoost), WeatherPredictionModel (GFS+CDF), EquitiesPredictionModel (XGBoost+Claude)
 - `ContractParser` — maps contract IDs to domains (NFL/crypto/economics/MLB/NHL/weather patterns + Polymarket token IDs)
 - `RiskManager.check_signal()` — 6-layer hierarchy: KillSwitch → PositionLimits → LiquidityGate → FeatureHealth → CVaRGate → DriftGate
 - `LiveTrader.run()` — main async orchestration loop (systemd watchdog, SIGTERM/SIGUSR1)
@@ -160,7 +160,7 @@ Dev: pytest, ruff, mypy
 - 414 source files (384 Python + 26 R + 3 SQL + 1 Stan) + 29 deploy files, ~100K LOC src, ~115K LOC tests
 - 8293 unit tests + 83 integration tests (all passing)
 - 7 domains: NFL, Crypto, Economics, MLB, NHL, Weather, Equities
-- Trained models: NFL v3 (418 features, 61.8% acc, 0.661 AUC), Crypto v11 (31 features from 129, 87.45% acc, 0.963 AUC, PBO 0.838, +ChronosLite +NeuralRegime +HMM passthrough +liquidity features) — production; Crypto v6-v10 experimental/deprecated, Crypto v12 (32 features from 129, 76.21% acc, 0.879 AUC, PBO 0.810, all 6 DL expert artifacts) — experimental, Crypto v13 (60 features from 129, 76.4% acc, 0.883 AUC) — experimental, Weather v1 (bias-corrected GFS)
+- Trained models: NFL v3 (418 features, 61.8% acc, 0.661 AUC), Crypto v11 (31 features from 129, 87.45% acc, 0.963 AUC, PBO 0.838, +ChronosLite +NeuralRegime +HMM passthrough +liquidity features) — production; Crypto v6-v10 experimental/deprecated, Crypto v12 (32 features from 129, 76.21% acc, 0.879 AUC, PBO 0.810, all 6 DL expert artifacts) — experimental, Crypto v13 (60 features from 129, 76.4% acc, 0.883 AUC) — experimental, Weather v1 (bias-corrected GFS), Economics Bayesian v1 (2-regime HMM, 17 features, 4000 draws, Rhat 1.003)
 - Production infra: 14 systemd units, deploy hook, 3 bootstraps
 - Research registry: 193 items across 16 categories (168 implemented, 24 proposed, 1 superseded)
 

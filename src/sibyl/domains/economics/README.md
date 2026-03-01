@@ -1,6 +1,6 @@
 # Economics Domain
 
-Macro indicator contracts on Kalshi: Fed rate decisions, CPI, GDP, and payrolls. Uses a rule-based model (not ML) because economic events are too infrequent for training (8-12x/year). Primary data source: FRED API.
+Macro indicator contracts on Kalshi: Fed rate decisions, CPI, GDP, and payrolls. Uses a **hybrid rule-based + Bayesian** model because economic events are too infrequent for pure ML (8-12x/year). The Bayesian expert is a 2-regime switching Stan HMM trained on 6 years of FRED data. Primary data source: FRED API.
 
 ## Model Architecture
 
@@ -15,19 +15,20 @@ Contract ID ──▶ EconomicsContractParser
         └────────────┼────────────┴───────────────┘
                      ▼
           EconomicsPredictionModel
-          (rule-based, no ML)
+          (rule-based + Bayesian, 50/50 blend)
                      │
+            ┌────────┴────────┐
+            ▼                 ▼
+     Rule-based logic    EconomicsBayesianExpert
+     (thresholds)        (2-regime HMM Stan)
+            │                 │
+            └────────┬────────┘
                      ▼
           EconomicsFeatureExtractor
           (17 features from FRED)
-                     │
-                     ▼
-          Threshold logic:
-          - Rate regime (tightening/easing/hold)
-          - Yield curve inversion
-          - Prior release momentum
-          - VIX regime detection
 ```
+
+**Bayesian expert**: 2-regime (hawkish/dovish) switching logistic regression via Stan HMM. Trained on 310 weekly FRED observations (2020-2026). 4000 posterior draws, Rhat max 1.003, 0 divergences. Regime-marginalized: P(Y=1) = Σ_k P(regime=k) * E[sigmoid(X @ β_k)]. Online regime updating via softmax re-weighting after each observation.
 
 Max confidence capped at 0.65 -- macro events have high inherent uncertainty.
 
@@ -86,3 +87,33 @@ Direction: `T` = above, `B` = below. Generic fallback catches any unrecognized s
 | `contract_generator.py` | `generate_paper_contracts()` -- upcoming macro event IDs |
 | `bayesian_expert.py` | `EconomicsBayesianExpert` -- regime-switching Stan model, R/Stan training pipeline |
 | `bayesian/` | Stan model (`regime_switching.stan`), R scripts (`train_economics.R`, `export_posterior.R`) |
+
+## Trained Bayesian Expert (v1)
+
+| Metric | Value |
+|--------|-------|
+| Training data | 310 weekly FRED observations (2020-2026) |
+| Posterior draws | 4000 (4 chains × 1000) |
+| Regimes | 2 (hawkish, dovish) |
+| Features | 17 (matching Python extractor) |
+| Rhat max | 1.003 |
+| ESS bulk min | 1438 |
+| Divergences | 0 |
+| Transition | [[0.983, 0.017], [0.030, 0.970]] |
+| Artifact | `models/economics_bayesian_v1/bayesian/posterior.json` |
+
+### Training
+
+```bash
+# Install R deps (once)
+Rscript -e 'install.packages(c("arrow","posterior"), repos="https://cloud.r-project.org")'
+Rscript -e 'install.packages("cmdstanr", repos=c("https://stan-dev.r-universe.dev","https://cloud.r-project.org"))'
+Rscript -e 'cmdstanr::install_cmdstan(cores=8)'
+
+# Train
+Rscript src/sibyl/domains/economics/bayesian/train_economics.R \
+  --output models/economics_bayesian_v1/bayesian
+
+# Smoke test (synthetic data)
+Rscript src/sibyl/domains/economics/bayesian/train_economics.R --test --output /tmp/econ_test
+```
