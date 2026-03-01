@@ -537,6 +537,20 @@ class ExecutionMLConfig:
 
 
 @dataclass
+class AllocationConfig:
+    """Portfolio allocation parameters (maps to [allocation] in TOML)."""
+
+    enabled: bool = False
+    total_bankroll_cents: int = 2_000_000  # $20K default
+    rebalance_interval_days: int = 30
+    use_entropy_pooling: bool = False
+    correlation_regime_scaling: bool = True
+    high_corr_exposure_factor: float = 0.7  # 30% reduction in high-corr regime
+    allocation_path: str = "data/allocation.json"
+    min_history_days: int = 30
+
+
+@dataclass
 class TraderConfig:
     """Live trader runtime configuration (maps to [trader] in TOML)."""
 
@@ -554,6 +568,7 @@ class TraderConfig:
     reconciliation_auto_fix: bool = False
     reconciliation_auto_fix_max_qty: int = 1
     reconciliation_escalation_threshold: int = 3
+    allocation_path: str = ""  # Path to allocation.json for per-domain bankroll caps
 
 
 @dataclass
@@ -583,4 +598,5 @@ class SibylConfig:
     execution_timing: ExecutionTimingConfig = field(default_factory=ExecutionTimingConfig)
     maker_taker: MakerTakerConfig = field(default_factory=MakerTakerConfig)
     execution_ml: ExecutionMLConfig = field(default_factory=ExecutionMLConfig)
+    allocation: AllocationConfig = field(default_factory=AllocationConfig)
     paper_mode: bool = True  # Default to paper trading (safe)
