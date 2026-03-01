@@ -63,6 +63,7 @@ class EquitiesFeatureExtractor:
         congressional_signals: dict | None = None,
         price_target_data: dict | None = None,
         cross_domain_signals: dict | None = None,
+        financial_scores: dict | None = None,
     ) -> dict[str, float]:
         """Extract all features at a point in time.
 
@@ -109,6 +110,7 @@ class EquitiesFeatureExtractor:
         ))
         features.update(self._options_features(options_flow))
         features.update(self._price_target_features(price_target_data, prices))
+        features.update(self._financial_score_features(financial_scores))
 
         return features
 
@@ -206,6 +208,11 @@ class EquitiesFeatureExtractor:
             # --- Price Target (2) ---
             "analyst_target_upside",
             "analyst_count",
+            # --- Financial Scores (4) ---
+            "altman_z_score",
+            "piotroski_f_score",
+            "interest_coverage",
+            "financial_health_composite",
         ]
         return {n: NAN for n in names}
 
@@ -954,6 +961,56 @@ class EquitiesFeatureExtractor:
                     ) / current_price
         except Exception:
             logger.warning("Price target feature extraction failed", exc_info=True)
+
+        return out
+
+    # ================================================================== #
+    #  Category 9: Financial Score Features (4)                            #
+    # ================================================================== #
+
+    def _financial_score_features(
+        self,
+        financial_scores: dict | None,
+    ) -> dict[str, float]:
+        """Extract financial health score features (Altman Z, Piotroski F)."""
+        keys = [
+            "altman_z_score", "piotroski_f_score",
+            "interest_coverage", "financial_health_composite",
+        ]
+        out: dict[str, float] = {k: NAN for k in keys}
+
+        if not financial_scores:
+            return out
+
+        try:
+            az = financial_scores.get("altman_z")
+            if az is not None:
+                out["altman_z_score"] = float(az)
+
+            pf = financial_scores.get("piotroski_f")
+            if pf is not None:
+                out["piotroski_f_score"] = float(pf)
+
+            ic = financial_scores.get("interest_coverage")
+            if ic is not None:
+                out["interest_coverage"] = float(ic)
+
+            # Composite: normalized average of all three
+            # Altman Z: >2.99 = safe, <1.81 = distress → normalize to 0-1
+            # Piotroski F: 0-9 → normalize to 0-1
+            # Interest coverage: >3 = healthy → clip and normalize
+            components: list[float] = []
+            if az is not None:
+                components.append(max(0.0, min(1.0, (float(az) - 1.0) / 3.0)))
+            if pf is not None:
+                components.append(float(pf) / 9.0)
+            if ic is not None:
+                components.append(max(0.0, min(1.0, float(ic) / 10.0)))
+
+            if components:
+                out["financial_health_composite"] = sum(components) / len(components)
+        except Exception:
+            logger.warning("Financial score feature extraction failed", exc_info=True)
 
         return out
 

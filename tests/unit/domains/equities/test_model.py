@@ -88,6 +88,7 @@ class TestExtractFeatures:
             "congressional_signals": "cong_data",
             "price_target_data": "pt_data",
             "cross_domain_signals": "xd_data",
+            "financial_scores": "fs_data",
         }
 
         result = model._extract_features("AAPL", context)
@@ -106,6 +107,7 @@ class TestExtractFeatures:
             congressional_signals="cong_data",
             price_target_data="pt_data",
             cross_domain_signals="xd_data",
+            financial_scores="fs_data",
         )
         assert result == {"feat_a": 1.0, "feat_b": 2.0}
 

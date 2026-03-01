@@ -206,6 +206,28 @@ class FundamentalFetcher:
             return result
         return []
 
+    async def fetch_financial_score(self, ticker: str) -> dict:
+        """Fetch financial scores (Altman Z, Piotroski F, interest coverage).
+
+        Uses FMP ``/score`` endpoint (Premium tier).
+
+        Returns:
+            Dict with keys: altmanZScore, piotroskiScore, interestCoverage.
+            Empty dict if not found.
+        """
+        ticker = ticker.upper()
+        raw = await self._get("/score", {"symbol": ticker})
+        if isinstance(raw, list) and raw:
+            latest = raw[0]
+            result: dict = {}
+            for key in ("altmanZScore", "piotroskiScore", "interestCoverage"):
+                val = latest.get(key)
+                if val is not None:
+                    result[key] = float(val)
+            logger.info("Fetched financial scores for %s: %s", ticker, list(result.keys()))
+            return result
+        return {}
+
     async def fetch_profile(self, ticker: str) -> dict:
         """Fetch company profile (sector, market cap, description, etc.).
 

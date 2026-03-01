@@ -43,7 +43,7 @@ VALID_SOURCES = frozenset({
     # Tier 2
     "news", "institutional", "short", "estimates", "events", "price_targets",
     # Tier 3
-    "options", "transcripts", "congressional", "macro",
+    "options", "transcripts", "congressional", "financial_scores", "macro",
     # Orchestrator
     "all",
 })
@@ -213,6 +213,7 @@ class EquityIngestion:
             counts.update(await self._ingest_options_flow(ticker_list))
             counts.update(await self._ingest_news(ticker_list))
             counts.update(await self._ingest_price_targets(ticker_list))
+            counts.update(await self._ingest_financial_scores(ticker_list))
             counts.update(await self._ingest_macro())
         else:
             dispatch = {
@@ -230,6 +231,7 @@ class EquityIngestion:
                 "transcripts": lambda: self._ingest_transcripts(ticker_list),
                 "congressional": lambda: self._ingest_congressional(ticker_list),
                 "price_targets": lambda: self._ingest_price_targets(ticker_list),
+                "financial_scores": lambda: self._ingest_financial_scores(ticker_list),
                 "macro": lambda: self._ingest_macro(),
             }
             counts.update(await dispatch[source]())
@@ -638,6 +640,34 @@ class EquityIngestion:
             await asyncio.sleep(self._fmp_delay)
 
         return {"price_targets": total}
+
+    async def _ingest_financial_scores(
+        self, tickers: list[str],
+    ) -> dict[str, int]:
+        """Fetch financial scores (Altman Z, Piotroski F) from FMP."""
+        total = 0
+
+        for i, ticker in enumerate(tickers):
+            try:
+                scores = await self._fundamental_fetcher.fetch_financial_score(ticker)
+                if scores:
+                    row = {
+                        "date": datetime.now(UTC).strftime("%Y-%m-%d"),
+                        "altman_z": scores.get("altmanZScore"),
+                        "piotroski_f": scores.get("piotroskiScore"),
+                        "interest_coverage": scores.get("interestCoverage"),
+                    }
+                    df = pd.DataFrame([row])
+                    total += self._store.save_financial_scores(ticker, df)
+                logger.info(
+                    "financial_scores [%d/%d] %s",
+                    i + 1, len(tickers), ticker,
+                )
+            except Exception:
+                logger.warning("financial_scores failed for %s", ticker, exc_info=True)
+            await asyncio.sleep(self._fmp_delay)
+
+        return {"financial_scores": total}
 
     async def _ingest_macro(self) -> dict[str, int]:
         """Fetch FRED macro series used by the equities extractor."""

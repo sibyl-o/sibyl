@@ -164,6 +164,15 @@ class EquitiesDomainPlugin(DomainPlugin):
                     price_targets_df.sort_values("date").iloc[-1].to_dict()
                 )
 
+            financial_scores_df = store.load_financial_scores(ticker)
+            if not financial_scores_df.empty:
+                latest = financial_scores_df.sort_values("date").iloc[-1]
+                ctx["financial_scores"] = {
+                    "altman_z": latest.get("altman_z"),
+                    "piotroski_f": latest.get("piotroski_f"),
+                    "interest_coverage": latest.get("interest_coverage"),
+                }
+
             # Macro features for Bayesian expert (sector regime model)
             macro = self._load_macro_features()
             if macro:

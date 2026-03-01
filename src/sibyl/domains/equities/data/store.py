@@ -68,6 +68,9 @@ _CONGRESSIONAL_COLS = [
     "date", "representative", "chamber",
     "transaction_type", "amount_range",
 ]
+_FINANCIAL_SCORE_COLS = [
+    "date", "altman_z", "piotroski_f", "interest_coverage",
+]
 
 
 class EquityDataStore:
@@ -410,6 +413,26 @@ class EquityDataStore:
             self._price_target_path(ticker), _PRICE_TARGET_COLS, start, end,
         )
 
+    # ── Financial Scores ────────────────────────────────────
+
+    def _financial_score_path(self, ticker: str) -> Path:
+        return self._dir / "financial_scores" / f"{ticker.upper()}.parquet"
+
+    def save_financial_scores(self, ticker: str, df: pd.DataFrame) -> int:
+        """Save financial scores (Altman Z, Piotroski F, interest coverage)."""
+        return self._save_df(self._financial_score_path(ticker), df)
+
+    def load_financial_scores(
+        self,
+        ticker: str,
+        start: datetime | None = None,
+        end: datetime | None = None,
+    ) -> pd.DataFrame:
+        """Load financial scores. Columns: date, altman_z, piotroski_f, interest_coverage."""
+        return self._load_df(
+            self._financial_score_path(ticker), _FINANCIAL_SCORE_COLS, start, end,
+        )
+
     # ── Utility ────────────────────────────────────────────
 
     def has_data(self, ticker: str, data_type: str) -> bool:
@@ -438,6 +461,7 @@ class EquityDataStore:
             "options_flow": self._options_flow_path,
             "congressional": self._congressional_path,
             "price_targets": self._price_target_path,
+            "financial_scores": self._financial_score_path,
         }
         path_fn = path_map.get(data_type)
         if path_fn is None:

@@ -290,3 +290,50 @@ class TestFetchFinancialGrowth:
         )
         growth = await fetcher.fetch_financial_growth("AAPL")
         assert growth == []
+
+
+# ------------------------------------------------------------------ #
+#  Financial Scores                                                    #
+# ------------------------------------------------------------------ #
+
+
+class TestFetchFinancialScore:
+    @pytest.mark.asyncio
+    async def test_parses_scores(self, fetcher: FundamentalFetcher) -> None:
+        mock_resp = MagicMock()
+        mock_resp.json.return_value = [
+            {
+                "altmanZScore": 3.5,
+                "piotroskiScore": 7,
+                "interestCoverage": 12.3,
+                "otherField": "ignored",
+            }
+        ]
+        mock_resp.raise_for_status = MagicMock()
+        fetcher._client.get = AsyncMock(return_value=mock_resp)
+
+        result = await fetcher.fetch_financial_score("AAPL")
+        assert result["altmanZScore"] == 3.5
+        assert result["piotroskiScore"] == 7.0
+        assert result["interestCoverage"] == 12.3
+        assert "otherField" not in result
+
+    @pytest.mark.asyncio
+    async def test_empty_response(self, fetcher: FundamentalFetcher) -> None:
+        mock_resp = MagicMock()
+        mock_resp.json.return_value = []
+        mock_resp.raise_for_status = MagicMock()
+        fetcher._client.get = AsyncMock(return_value=mock_resp)
+
+        result = await fetcher.fetch_financial_score("AAPL")
+        assert result == {}
+
+    @pytest.mark.asyncio
+    async def test_api_error(self, fetcher: FundamentalFetcher) -> None:
+        import httpx
+
+        fetcher._client.get = AsyncMock(
+            side_effect=httpx.ConnectError("refused"),
+        )
+        result = await fetcher.fetch_financial_score("AAPL")
+        assert result == {}
