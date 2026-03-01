@@ -37,11 +37,13 @@ import pandas as pd
 # Original 5:
 #   DFF, DGS10, DGS2, VIXCLS, DTWEXBGS
 # New 12:
-#   ICSA, CCSA, MANEMP, NAPM, T10YIE, T5YIFR, BAMLH0A0HYM2,
+#   ICSA, CCSA, MANEMP, IPMAN, T10YIE, T5YIFR, BAMLH0A0HYM2,
 #   UNRATE, CPIAUCSL, GDPC1, PAYEMS, PCE
+# Note: NAPM (ISM PMI) was discontinued on FRED; IPMAN (Industrial
+# Production: Manufacturing) is the closest monthly proxy.
 ECONOMICS_FRED_SERIES: list[str] = [
     "DFF", "DGS10", "DGS2", "VIXCLS", "DTWEXBGS",
-    "ICSA", "CCSA", "MANEMP", "NAPM", "T10YIE", "T5YIFR",
+    "ICSA", "CCSA", "MANEMP", "IPMAN", "T10YIE", "T5YIFR",
     "BAMLH0A0HYM2", "UNRATE", "CPIAUCSL", "GDPC1", "PAYEMS", "PCE",
 ]
 
@@ -374,7 +376,7 @@ class EconomicsFeatureExtractor:
         """Leading indicators that predict macro releases 2-6 weeks ahead.
 
         Initial claims (ICSA) lead payrolls by ~4 weeks.
-        ISM PMI (NAPM) leads GDP by ~2-3 months.
+        Industrial production (IPMAN, proxy for ISM PMI) leads GDP by ~2-3 months.
         HY spreads signal recession risk.
         """
         features: dict[str, float] = {
@@ -403,12 +405,13 @@ class EconomicsFeatureExtractor:
         if ccsa is not None:
             features["ccsa_level"] = ccsa
 
-        # ISM PMI (> 50 = expansion, < 50 = contraction)
-        ism = self._latest_value(macro, "NAPM", as_of)
+        # Industrial production: manufacturing (proxy for ISM PMI)
+        # IPMAN is indexed (2017=100); higher = more activity
+        ism = self._latest_value(macro, "IPMAN", as_of)
         if ism is not None:
             features["ism_pmi"] = ism
 
-        ism_change = self._change_value(macro, "NAPM", as_of, 1)
+        ism_change = self._change_value(macro, "IPMAN", as_of, 1)
         if ism_change is not None:
             features["ism_change"] = ism_change
 

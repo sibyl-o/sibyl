@@ -36,7 +36,7 @@ log_dir = "logs/trading"
 
 [domains.economics]
 enabled = true
-model_dir = "models/economics_bayesian_v1"  # Rule-based + Bayesian expert (50/50 blend)
+model_dir = "models/economics_bayesian_v2"  # V2 distributional (15 features, constant sigma, CDF pricing)
 data_dir = "data/crypto"        # Shares FRED parquet with crypto pipeline
 
 [trader]

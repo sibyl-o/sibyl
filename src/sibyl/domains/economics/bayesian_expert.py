@@ -392,11 +392,16 @@ class EconomicsBayesianExpert(BayesianExpert):
         regime_sigma_intercept_draws: list[np.ndarray] = []
 
         if is_distributional and "sigma_regimes" in artifact:
+            sigma_constant = artifact.get("sigma_constant", False)
             for sigma_data in artifact["sigma_regimes"]:
                 intercept = np.array(sigma_data["intercept"], dtype=np.float64)
-                coefs = np.column_stack(
-                    [np.array(sigma_data[name], dtype=np.float64) for name in feature_names]
-                )
+                if sigma_constant or len(sigma_data) <= 1:
+                    # Constant sigma per regime: no feature coefficients
+                    coefs = np.zeros((len(intercept), len(feature_names)), dtype=np.float64)
+                else:
+                    coefs = np.column_stack(
+                        [np.array(sigma_data[name], dtype=np.float64) for name in feature_names]
+                    )
                 regime_sigma_intercept_draws.append(intercept)
                 regime_sigma_coef_draws.append(coefs)
 

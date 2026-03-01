@@ -43,7 +43,7 @@ def full_macro():
     macro["ICSA"] = _make_macro("ICSA", [220000 + 1000 * i for i in range(n)])
     macro["CCSA"] = _make_macro("CCSA", [1800000 - 500 * i for i in range(n)])
     macro["MANEMP"] = _make_macro("MANEMP", [12800 + 10 * i for i in range(n)])
-    macro["NAPM"] = _make_macro("NAPM", [52.0 + 0.1 * i for i in range(n)])
+    macro["IPMAN"] = _make_macro("NAPM", [52.0 + 0.1 * i for i in range(n)])
     macro["T10YIE"] = _make_macro("T10YIE", [2.3 + 0.01 * i for i in range(n)])
     macro["T5YIFR"] = _make_macro("T5YIFR", [2.1 + 0.005 * i for i in range(n)])
     macro["BAMLH0A0HYM2"] = _make_macro("BAMLH0A0HYM2", [3.5 + 0.02 * i for i in range(n)])
@@ -259,7 +259,7 @@ class TestFredSeriesConstant:
             assert s in ECONOMICS_FRED_SERIES
 
     def test_new_series_included(self):
-        for s in ["ICSA", "CCSA", "NAPM", "T10YIE", "BAMLH0A0HYM2", "UNRATE"]:
+        for s in ["ICSA", "CCSA", "IPMAN", "T10YIE", "BAMLH0A0HYM2", "UNRATE"]:
             assert s in ECONOMICS_FRED_SERIES
 
 

@@ -75,17 +75,27 @@ class TestFedStatementFetcher:
         assert result is not None
         assert result.meeting_date == "2025-12-18"
 
-    def test_get_statement_before_any_file(self, fetcher):
+    def test_get_statement_before_any_file(self, fetcher, monkeypatch):
+        # No local file before 2025 and web fetch mocked out
+        monkeypatch.setattr(
+            "sibyl.domains.economics.data.fed_statement_fetcher._HAS_HTTPX", False,
+        )
         as_of = datetime(2025, 1, 1, tzinfo=UTC)
         result = fetcher.get_latest_statement(as_of=as_of)
         assert result is None
 
-    def test_nonexistent_directory(self):
+    def test_nonexistent_directory(self, monkeypatch):
+        monkeypatch.setattr(
+            "sibyl.domains.economics.data.fed_statement_fetcher._HAS_HTTPX", False,
+        )
         fetcher = FedStatementFetcher(local_dir="/nonexistent/path")
         assert fetcher.get_latest_statement() is None
         assert fetcher.get_latest_minutes() is None
 
-    def test_empty_directory(self, tmp_path):
+    def test_empty_directory(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(
+            "sibyl.domains.economics.data.fed_statement_fetcher._HAS_HTTPX", False,
+        )
         empty = tmp_path / "empty"
         empty.mkdir()
         fetcher = FedStatementFetcher(local_dir=str(empty))
@@ -111,8 +121,10 @@ class TestFedStatementFetcher:
         assert result is not None
         assert result.meeting_date == "2026-01-29"
 
-    def test_web_fetch_not_implemented(self):
-        # With a non-existent local dir, web fetch returns None (stub)
+    def test_web_fetch_disabled_without_httpx(self, monkeypatch):
+        monkeypatch.setattr(
+            "sibyl.domains.economics.data.fed_statement_fetcher._HAS_HTTPX", False,
+        )
         fetcher = FedStatementFetcher(local_dir="/nonexistent")
         assert fetcher._fetch_latest_statement(None) is None
         assert fetcher._fetch_latest_minutes(None) is None

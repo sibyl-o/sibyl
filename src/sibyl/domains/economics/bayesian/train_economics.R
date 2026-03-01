@@ -36,13 +36,23 @@ while (i <= length(args)) {
   }
 }
 
-# --- Feature names (must match Python EconomicsFeatureExtractor) ---
+# --- Feature names (32 trainable, matching Python EconomicsFeatureExtractor v2) ---
+# V1 used 17 features. Now extended to 32 trainable features.
+# Excludes 18 runtime-only features: nowcast(4), consensus_v2(4), fedwatch(4), fed_llm(6)
 FEATURE_NAMES <- c(
+  # Original 17 (v1)
   "fed_funds_rate", "yield_10y", "yield_2y", "yield_curve", "rate_momentum",
   "vix", "vix_change_7d", "vix_level",
   "days_to_fomc", "is_fomc_week", "days_to_cpi", "post_fomc_hours",
   "dxy", "dxy_change_30d", "rate_trend_90d",
-  "prior_value", "surprise_direction"
+  "prior_value", "surprise_direction",
+  # Leading (7) — from ICSA, CCSA, IPMAN, MANEMP, BAMLH0A0HYM2
+  "icsa_4wk_avg", "icsa_change_4w", "ccsa_level", "ism_pmi",
+  "ism_change", "mfg_employment", "hy_spread",
+  # Inflation Expectations (4) — from T10YIE, T5YIFR, DGS10
+  "breakeven_10y", "breakeven_5y5y", "breakeven_change_30d", "real_rate",
+  # Prior Actuals (4) — from CPIAUCSL, GDPC1, PAYEMS, UNRATE
+  "prior_cpi_yoy", "prior_gdp_qoq", "prior_payrolls_k", "prior_unemployment"
 )
 
 # --- Data loading ---
@@ -55,16 +65,15 @@ load_economics_data <- function() {
   # Try to load from parquet files (data/crypto/macro_*.parquet has FRED series)
   data_dir <- "data/crypto"
 
-  series_map <- list(
-    DFF = "fed_funds_rate",
-    DGS10 = "yield_10y",
-    DGS2 = "yield_2y",
-    VIXCLS = "vix",
-    DTWEXBGS = "dxy"
+  # All 17 FRED series
+  series_ids <- c(
+    "DFF", "DGS10", "DGS2", "VIXCLS", "DTWEXBGS",
+    "ICSA", "CCSA", "MANEMP", "IPMAN", "T10YIE", "T5YIFR",
+    "BAMLH0A0HYM2", "UNRATE", "CPIAUCSL", "GDPC1", "PAYEMS", "PCE"
   )
 
   macro_data <- list()
-  for (series_id in names(series_map)) {
+  for (series_id in series_ids) {
     path <- file.path(data_dir, paste0("macro_", series_id, ".parquet"))
     if (file.exists(path)) {
       df <- arrow::read_parquet(path)
@@ -81,33 +90,77 @@ load_economics_data <- function() {
 }
 
 build_feature_matrix <- function(macro_data) {
-  # Build 17-feature matrix matching Python EconomicsFeatureExtractor.
-  # Merges 5 FRED series on date, computes derived features, creates
-  # binary outcome (1 = fed funds rate increased at next FOMC meeting).
+  # Build 32-feature matrix matching Python EconomicsFeatureExtractor v2.
+  # Merges 5 core daily FRED series on date, computes derived features,
+  # then adds 15 new features from the remaining 12 FRED series.
+  # Creates binary outcome (1 = fed funds rate increased at next FOMC meeting).
 
-  # --- Merge 5 FRED series on date ---
-  series_map <- list(
-    DFF = "fed_funds_rate",
-    DGS10 = "yield_10y",
-    DGS2 = "yield_2y",
-    VIXCLS = "vix",
-    DTWEXBGS = "dxy"
+  # --- Helper functions for non-daily series ---
+  latest_val <- function(df, target_date) {
+    if (is.null(df) || nrow(df) == 0) return(NA_real_)
+    cn <- tolower(colnames(df))
+    colnames(df) <- cn
+    date_col <- intersect(c("timestamp", "date"), cn)[1]
+    val_col <- intersect(c("value"), cn)[1]
+    if (is.na(date_col) || is.na(val_col)) return(NA_real_)
+    dates <- as.Date(df[[date_col]])
+    vals <- as.numeric(df[[val_col]])
+    mask <- dates <= target_date & !is.na(vals)
+    if (!any(mask)) return(NA_real_)
+    vals[max(which(mask))]
+  }
+
+  change_val <- function(df, target_date, lookback) {
+    if (is.null(df) || nrow(df) == 0) return(NA_real_)
+    cn <- tolower(colnames(df))
+    colnames(df) <- cn
+    date_col <- intersect(c("timestamp", "date"), cn)[1]
+    val_col <- intersect(c("value"), cn)[1]
+    if (is.na(date_col) || is.na(val_col)) return(NA_real_)
+    dates <- as.Date(df[[date_col]])
+    vals <- as.numeric(df[[val_col]])
+    mask <- dates <= target_date & !is.na(vals)
+    idx <- which(mask)
+    if (length(idx) < lookback + 1) return(NA_real_)
+    vals[idx[length(idx)]] - vals[idx[length(idx) - lookback]]
+  }
+
+  roll_mean <- function(df, target_date, window) {
+    if (is.null(df) || nrow(df) == 0) return(NA_real_)
+    cn <- tolower(colnames(df))
+    colnames(df) <- cn
+    date_col <- intersect(c("timestamp", "date"), cn)[1]
+    val_col <- intersect(c("value"), cn)[1]
+    if (is.na(date_col) || is.na(val_col)) return(NA_real_)
+    dates <- as.Date(df[[date_col]])
+    vals <- as.numeric(df[[val_col]])
+    mask <- dates <= target_date & !is.na(vals)
+    idx <- which(mask)
+    if (length(idx) < window) return(NA_real_)
+    mean(vals[tail(idx, window)])
+  }
+
+  # --- Merge 5 core daily FRED series on date ---
+  core_series <- list(
+    DFF = "fed_funds_rate", DGS10 = "yield_10y", DGS2 = "yield_2y",
+    VIXCLS = "vix", DTWEXBGS = "dxy"
   )
 
   merged <- NULL
-  for (series_id in names(series_map)) {
+  for (series_id in names(core_series)) {
     if (!series_id %in% names(macro_data)) next
     df <- macro_data[[series_id]]
-    # Standardise column names: expect date + value columns
     colnames(df) <- tolower(colnames(df))
     if ("date" %in% colnames(df) && "value" %in% colnames(df)) {
       df <- df[, c("date", "value")]
+    } else if ("timestamp" %in% colnames(df) && "value" %in% colnames(df)) {
+      df <- df[, c("timestamp", "value")]
+      colnames(df)[1] <- "date"
     } else {
-      # Fallback: first col is date, second is value
       df <- df[, 1:2]
       colnames(df) <- c("date", "value")
     }
-    colnames(df)[2] <- series_map[[series_id]]
+    colnames(df)[2] <- core_series[[series_id]]
     df$date <- as.Date(df$date)
     if (is.null(merged)) {
       merged <- df
@@ -129,34 +182,24 @@ build_feature_matrix <- function(macro_data) {
     }
     merged[[col]] <- vals
   }
-  merged <- merged[complete.cases(merged), ]
+  merged <- merged[complete.cases(merged[, c("fed_funds_rate", "yield_10y", "yield_2y")]), ]
 
   cat(sprintf("  Merged FRED data: %d rows, %d-%d\n",
               nrow(merged),
               as.integer(format(min(merged$date), "%Y")),
               as.integer(format(max(merged$date), "%Y"))))
 
-  # --- Derived features ---
+  # --- Original v1 derived features ---
   n <- nrow(merged)
 
-  # yield_curve = yield_10y - yield_2y
   merged$yield_curve <- merged$yield_10y - merged$yield_2y
-
-  # rate_momentum = current DFF - DFF 20 obs ago (approx 30 biz days)
   merged$rate_momentum <- c(rep(NA, 20), diff(merged$fed_funds_rate, lag = 20))
-
-  # vix_change_7d = current VIX - VIX 5 obs ago (approx 7 trading days)
   merged$vix_change_7d <- c(rep(NA, 5), diff(merged$vix, lag = 5))
-
-  # vix_level: 0=<15, 1=15-25, 2=25-35, 3=>35
   merged$vix_level <- ifelse(merged$vix < 15, 0,
                       ifelse(merged$vix < 25, 1,
                       ifelse(merged$vix < 35, 2, 3)))
-
-  # dxy_change_30d = current DXY - DXY 20 obs ago
   merged$dxy_change_30d <- c(rep(NA, 20), diff(merged$dxy, lag = 20))
 
-  # rate_trend_90d: Pearson correlation over last 60 obs
   merged$rate_trend_90d <- NA_real_
   for (i in 60:n) {
     vals <- merged$fed_funds_rate[(i - 59):i]
@@ -168,36 +211,27 @@ build_feature_matrix <- function(macro_data) {
   }
 
   # --- FOMC / CPI calendar features ---
-  # Hardcoded dates matching Python calendar.py (2024-2027)
   fomc_dates <- as.Date(c(
-    # 2024
     "2024-01-31", "2024-03-20", "2024-05-01", "2024-06-12",
     "2024-07-31", "2024-09-18", "2024-11-07", "2024-12-18",
-    # 2025
     "2025-01-29", "2025-03-19", "2025-05-07", "2025-06-18",
     "2025-07-30", "2025-09-17", "2025-10-29", "2025-12-17",
-    # 2026
     "2026-01-28", "2026-03-18", "2026-05-06", "2026-06-17",
     "2026-07-29", "2026-09-16", "2026-10-28", "2026-12-16",
-    # 2027
     "2027-01-27", "2027-03-17", "2027-05-05", "2027-06-16",
     "2027-07-28", "2027-09-15", "2027-10-27", "2027-12-15"
   ))
 
   cpi_dates <- as.Date(c(
-    # 2024
     "2024-01-11", "2024-02-13", "2024-03-12", "2024-04-10",
     "2024-05-15", "2024-06-12", "2024-07-11", "2024-08-14",
     "2024-09-11", "2024-10-10", "2024-11-13", "2024-12-11",
-    # 2025
     "2025-01-15", "2025-02-12", "2025-03-12", "2025-04-10",
     "2025-05-13", "2025-06-11", "2025-07-15", "2025-08-12",
     "2025-09-10", "2025-10-14", "2025-11-12", "2025-12-10",
-    # 2026
     "2026-01-13", "2026-02-11", "2026-03-11", "2026-04-14",
     "2026-05-12", "2026-06-10", "2026-07-14", "2026-08-12",
     "2026-09-15", "2026-10-13", "2026-11-12", "2026-12-10",
-    # 2027
     "2027-01-13", "2027-02-10", "2027-03-10", "2027-04-13",
     "2027-05-12", "2027-06-10", "2027-07-13", "2027-08-11",
     "2027-09-14", "2027-10-13", "2027-11-10", "2027-12-10"
@@ -206,52 +240,106 @@ build_feature_matrix <- function(macro_data) {
   merged$days_to_fomc <- NA_real_
   merged$is_fomc_week <- 0.0
   merged$days_to_cpi <- NA_real_
-  merged$post_fomc_hours <- 720.0  # default cap
+  merged$post_fomc_hours <- 720.0
 
   for (i in seq_len(n)) {
     d <- merged$date[i]
-
-    # days_to_fomc (capped at 30)
     future_fomc <- fomc_dates[fomc_dates >= d]
-    if (length(future_fomc) > 0) {
-      merged$days_to_fomc[i] <- min(30, as.numeric(min(future_fomc) - d))
-    } else {
-      merged$days_to_fomc[i] <- 30
-    }
-
-    # is_fomc_week: same ISO week as any FOMC date
+    merged$days_to_fomc[i] <- if (length(future_fomc) > 0) min(30, as.numeric(min(future_fomc) - d)) else 30
     d_week <- format(d, "%G-%V")
-    fomc_weeks <- format(fomc_dates, "%G-%V")
-    merged$is_fomc_week[i] <- ifelse(d_week %in% fomc_weeks, 1.0, 0.0)
-
-    # days_to_cpi (capped at 30)
+    merged$is_fomc_week[i] <- ifelse(d_week %in% format(fomc_dates, "%G-%V"), 1.0, 0.0)
     future_cpi <- cpi_dates[cpi_dates >= d]
-    if (length(future_cpi) > 0) {
-      merged$days_to_cpi[i] <- min(30, as.numeric(min(future_cpi) - d))
-    } else {
-      merged$days_to_cpi[i] <- 30
-    }
-
-    # post_fomc_hours (capped at 720)
+    merged$days_to_cpi[i] <- if (length(future_cpi) > 0) min(30, as.numeric(min(future_cpi) - d)) else 30
     past_fomc <- fomc_dates[fomc_dates <= d]
     if (length(past_fomc) > 0) {
-      hours <- as.numeric(difftime(d, max(past_fomc), units = "hours"))
-      merged$post_fomc_hours[i] <- min(720, hours)
+      merged$post_fomc_hours[i] <- min(720, as.numeric(difftime(d, max(past_fomc), units = "hours")))
     }
   }
 
-  # --- Consensus features ---
-  # prior_value = lagged fed_funds_rate (1 obs lag)
+  # Consensus (from historical DFF)
   merged$prior_value <- c(NA, merged$fed_funds_rate[-n])
-
-  # surprise_direction = sign(current - prior) fed funds rate change
   merged$surprise_direction <- sign(merged$fed_funds_rate - merged$prior_value)
 
-  # --- Drop rows with NAs from lookback features ---
+  # --- NEW: Leading indicators (per-row from non-daily series) ---
+  merged$icsa_4wk_avg <- NA_real_
+  merged$icsa_change_4w <- NA_real_
+  merged$ccsa_level <- NA_real_
+  merged$ism_pmi <- NA_real_
+  merged$ism_change <- NA_real_
+  merged$mfg_employment <- NA_real_
+  merged$hy_spread <- NA_real_
+
+  cat("  Computing leading indicator features (per-row)...\n")
+  for (i in seq_len(n)) {
+    d <- merged$date[i]
+    merged$icsa_4wk_avg[i] <- roll_mean(macro_data[["ICSA"]], d, 4)
+    merged$icsa_change_4w[i] <- change_val(macro_data[["ICSA"]], d, 4)
+    merged$ccsa_level[i] <- latest_val(macro_data[["CCSA"]], d)
+    merged$ism_pmi[i] <- latest_val(macro_data[["IPMAN"]], d)
+    merged$ism_change[i] <- change_val(macro_data[["IPMAN"]], d, 1)
+    merged$mfg_employment[i] <- latest_val(macro_data[["MANEMP"]], d)
+    merged$hy_spread[i] <- latest_val(macro_data[["BAMLH0A0HYM2"]], d)
+  }
+
+  # --- NEW: Inflation expectations ---
+  merged$breakeven_10y <- NA_real_
+  merged$breakeven_5y5y <- NA_real_
+  merged$breakeven_change_30d <- NA_real_
+  merged$real_rate <- NA_real_
+
+  cat("  Computing inflation expectation features...\n")
+  for (i in seq_len(n)) {
+    d <- merged$date[i]
+    be10 <- latest_val(macro_data[["T10YIE"]], d)
+    merged$breakeven_10y[i] <- be10
+    merged$breakeven_5y5y[i] <- latest_val(macro_data[["T5YIFR"]], d)
+    merged$breakeven_change_30d[i] <- change_val(macro_data[["T10YIE"]], d, 20)
+    if (!is.na(be10) && !is.na(merged$yield_10y[i])) {
+      merged$real_rate[i] <- merged$yield_10y[i] - be10
+    }
+  }
+
+  # --- NEW: Prior actuals ---
+  merged$prior_cpi_yoy <- NA_real_
+  merged$prior_gdp_qoq <- NA_real_
+  merged$prior_payrolls_k <- NA_real_
+  merged$prior_unemployment <- NA_real_
+
+  cat("  Computing prior actuals features...\n")
+  for (i in seq_len(n)) {
+    d <- merged$date[i]
+    cpi_now <- latest_val(macro_data[["CPIAUCSL"]], d)
+    cpi_change_12m <- change_val(macro_data[["CPIAUCSL"]], d, 12)
+    if (!is.na(cpi_now) && !is.na(cpi_change_12m) && cpi_now > 0) {
+      cpi_12m_ago <- cpi_now - cpi_change_12m
+      if (cpi_12m_ago > 0) merged$prior_cpi_yoy[i] <- (cpi_now / cpi_12m_ago - 1.0) * 100.0
+    }
+    gdp_now <- latest_val(macro_data[["GDPC1"]], d)
+    gdp_change <- change_val(macro_data[["GDPC1"]], d, 1)
+    if (!is.na(gdp_now) && !is.na(gdp_change) && (gdp_now - gdp_change) > 0) {
+      merged$prior_gdp_qoq[i] <- (gdp_change / (gdp_now - gdp_change)) * 100.0 * 4.0
+    }
+    merged$prior_payrolls_k[i] <- change_val(macro_data[["PAYEMS"]], d, 1)
+    merged$prior_unemployment[i] <- latest_val(macro_data[["UNRATE"]], d)
+  }
+
+  # --- Drop rows with too many NAs, then impute remainder ---
   feat_cols <- FEATURE_NAMES
-  complete_mask <- complete.cases(merged[, feat_cols])
-  merged <- merged[complete_mask, ]
-  cat(sprintf("  After dropping incomplete rows: %d rows\n", nrow(merged)))
+  na_counts <- rowSums(is.na(merged[, feat_cols]))
+  keep_mask <- na_counts <= 5
+  merged <- merged[keep_mask, ]
+  cat(sprintf("  After dropping rows with >5 NAs: %d rows\n", nrow(merged)))
+
+  for (col in feat_cols) {
+    na_mask <- is.na(merged[[col]])
+    if (any(na_mask)) {
+      med <- median(merged[[col]], na.rm = TRUE)
+      if (is.na(med)) med <- 0.0
+      merged[[col]][na_mask] <- med
+      cat(sprintf("    Imputed %d NAs in %s with median %.4f\n", sum(na_mask), col, med))
+    }
+  }
+  cat(sprintf("  After imputation: %d rows, %d features\n", nrow(merged), length(feat_cols)))
 
   if (nrow(merged) < 50) {
     stop("Too few complete rows (", nrow(merged), ") — need at least 50 for training")
@@ -349,9 +437,15 @@ fit_model <- function(stan_data) {
   cat(sprintf("Compiling Stan model: %s\n", stan_file))
   model <- cmdstan_model(stan_file)
 
+  # Only pass Stan-declared data variables (exclude R metadata)
+  stan_vars <- list(
+    N = stan_data$N, P = stan_data$P, K = stan_data$K,
+    X = stan_data$X, y = stan_data$y
+  )
+
   cat("Fitting model (4 chains, 2000 iterations)...\n")
   fit <- model$sample(
-    data = stan_data,
+    data = stan_vars,
     chains = 4,
     parallel_chains = 4,
     iter_warmup = 1000,
