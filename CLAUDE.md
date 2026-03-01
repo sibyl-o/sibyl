@@ -16,7 +16,7 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 
 ### Domain Plugin System
 
-Domains (NFL, crypto, economics, MLB, NHL, weather) register as plugins. The core system routes contracts to the correct domain via `ContractParser.can_handle()`:
+Domains (NFL, crypto, economics, MLB, NHL, weather, equities) register as plugins. The core system routes contracts to the correct domain via `ContractParser.can_handle()`:
 
 ```
 Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
@@ -51,7 +51,7 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | `src/sibyl/domains/mlb/` | MLB plugin, XGBoost (win/spread/total), 6 sub-extractors (~80 features), 6 DB tables, API/Statcast, market scanner |
 | `src/sibyl/domains/nhl/` | NHL plugin, XGBoost (win/puck_line/total), 7 sub-extractors (~80+ features), 5 DB tables, NHL API, market scanner |
 | `src/sibyl/domains/weather/` | Weather plugin, XGBoost+bias-corrected GFS model (42 features, 4-season bias, logistic snow gate, PAVA monotonicity), Open-Meteo + NWS + GFS Ensemble (31-member) fetchers, per-city bias correction, learned precip sigma, horizon scaling, staleness detection, BayesianExpert (conjugate normal-normal updating), 6 weather strategies (CycleSniper, HRRROverride, PairTrader, TailHarvester, PrecipTiming, WeatherMM) |
-| `src/sibyl/domains/equities/` | Equities plugin, Claude LLM analyst (15-signal structured analysis), XGBoost outperformance model, 80-120 features (technical + fundamental + LLM-derived + insider + macro), Polygon/FMP/SEC EDGAR data fetchers, universe screening, analysis cache, OptionsSignalGenerator (directional forecast → ATM option signal → IPC for OCaml sibyl-dx) |
+| `src/sibyl/domains/equities/` | Equities plugin, Claude LLM analyst (15-signal structured analysis), XGBoost outperformance model, 80-120 features (technical + fundamental + LLM-derived + insider + macro), Polygon/FMP/SEC EDGAR data fetchers, universe screening (445 S&P 500 tickers, 11 GICS sectors), analysis cache, contract generator, EquitiesBayesianExpert (sector-regime Stan model), OptionsSignalGenerator (directional forecast → ATM option signal → IPC for OCaml sibyl-dx) |
 | `src/sibyl/domains/shared/` | FOMC/CPI calendar, FOMCMinutesAnalyzer (keyword hawkish/dovish scoring), Glicko-2 ratings, Becker loader, CPCVSplitter, target permutation test, TailGAN (WGAN-GP stress scenarios), LogitDiffusionCalibrator (jump-diffusion pricing for prediction markets) |
 | `src/sibyl/models/` | Local model registry (JSON-backed catalog, lifecycle, CLI) |
 | `src/sibyl/cli/` | Typer CLI: `sibyl markets/model/research/compare/arb/calibrate/logs/monitor/execution-report/dashboard/allocate` |
@@ -62,7 +62,7 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | `src/sibyl/backtesting/` | MultiDomainBacktester (portfolio-level cross-domain backtesting, Kelly simulation, diversification ratio) |
 | `src/sibyl/cache.py` | TTLCache (monotonic-clock, lazy eviction) |
 | `src/sibyl/log_config.py` | Centralized structlog config, log_timing() context manager |
-| `deploy/` | 14 systemd units, post-receive hook, 3 bootstraps, PG tuning. Local dev: `sibyl-dashboard.service` (systemd user unit, port 8271) |
+| `deploy/` | 15 systemd units, post-receive hook, 3 bootstraps, PG tuning. Local dev: `sibyl-dashboard.service` (systemd user unit, port 8271) |
 
 ## Key ABCs & Hierarchies
 
@@ -76,7 +76,7 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 - `RiskManager.check_signal()` — 6-layer hierarchy: KillSwitch → PositionLimits → LiquidityGate → FeatureHealth → CVaRGate → DriftGate
 - `LiveTrader.run()` — main async orchestration loop (systemd watchdog, SIGTERM/SIGUSR1)
 - `SettlementBus` — pub/sub for settlement events → online learning subscribers
-- `BayesianExpert` — R/Stan posterior → Python prior integration base class; domain experts: EconomicsBayesianExpert (regime-switching Stan), WeatherBayesianExpert (conjugate normal-normal), NFLBayesianExpert, CryptoBayesianExpert, MLBBayesianExpert, NHLBayesianExpert
+- `BayesianExpert` — R/Stan posterior → Python prior integration base class; domain experts: EconomicsBayesianExpert (regime-switching Stan), WeatherBayesianExpert (conjugate normal-normal), EquitiesBayesianExpert (sector-regime Stan), NFLBayesianExpert, CryptoBayesianExpert, MLBBayesianExpert, NHLBayesianExpert
 
 ## Prices
 
@@ -169,12 +169,12 @@ Dev: pytest, ruff, mypy
 
 ## Stats
 
-- 448 source files (415 Python + 28 R + 3 SQL + 2 Stan) + 31 deploy files, ~123K LOC src, ~127K LOC tests
-- 8943 unit tests + 94 integration tests (all passing)
+- 453 source files (417 Python + 30 R + 3 SQL + 3 Stan) + 32 deploy files, ~120K LOC src, ~130K LOC tests
+- 9028 unit tests + 94 integration tests (all passing)
 - Exchanges: Kalshi (live, $100), Polymarket (waitlist), Alpaca (paper), Kraken (new), IBKR/ForecastEx (new)
 - 7 domains: NFL, Crypto, Economics, MLB, NHL, Weather, Equities
 - Trained models: NFL v3 (418 features, 61.8% acc, 0.661 AUC), Crypto v11 (31 features from 129, 87.45% acc, 0.963 AUC, PBO 0.838, +ChronosLite +NeuralRegime +HMM passthrough +liquidity features) — production; Crypto v6-v10 experimental/deprecated, Crypto v12 (32 features from 129, 76.21% acc, 0.879 AUC, PBO 0.810, all 6 DL expert artifacts) — experimental, Crypto v13 (60 features from 129, 76.4% acc, 0.883 AUC) — experimental, Weather v1 (bias-corrected GFS), Economics Bayesian v1 (2-regime HMM, 17 features, 4000 draws, Rhat 1.003)
-- Production infra: 14 systemd units, deploy hook, 3 bootstraps
+- Production infra: 15 systemd units, deploy hook, 3 bootstraps
 - Research registry: 193 items across 17 categories (168 implemented, 24 proposed, 1 superseded)
 
 > Full session-by-session changelog: `docs/SESSION_LOG.md`

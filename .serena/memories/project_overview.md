@@ -31,19 +31,19 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 - **TOML config**: Cascade: `/etc/sibyl/config.toml` → `~/.config/sibyl/` → `./sibyl.toml` → explicit path → `SIBYL_CONFIG` env var
 - **systemd ready**: LiveTrader has sd_notify watchdog, SIGTERM/SIGUSR1 signal handlers
 
-## Stats (as of DX-Alpaca session, 2026-03-01)
-- 415 source files (385 Python + 26 R + 3 SQL + 1 Stan) + 31 deploy files
-- 8329 unit tests + 83 integration tests (all passing)
+## Stats (as of Equities Gap Fill session, 2026-03-01)
+- 453 source files (417 Python + 30 R + 3 SQL + 3 Stan) + 32 deploy files
+- 9028 unit tests + 94 integration tests (all passing)
 - 7 domains: NFL, Crypto, Economics, MLB, NHL, Weather, Equities
 - Research registry: 193 items (168 implemented, 24 proposed, 1 superseded) across 17 categories
 - Crypto features: 164 (with 12 LLM signals, 4 logit diffusion, 3 eSSVI), DirichletStacker: up to 11 experts (ml, bs, options, tabpfn, tft, chronos_lite, patch_tst, mamba, itransformer, kan, bayesian)
-- Exchanges: Kalshi (live, $100), Polymarket (waitlist), Alpaca (paper mode)
+- Exchanges: Kalshi (live, $100), Polymarket (waitlist), Alpaca (paper), Kraken (new), IBKR/ForecastEx (new)
 - Production models: NFL v3 (418 features, 61.8% acc, 0.661 AUC), Crypto v11 (31 features from 129, 87.45% acc, 0.963 AUC)
 - Experimental: Crypto v12 (32/129, 0.879 AUC, PBO 0.810), v13 (60/129, 0.883 AUC, 7-expert stacker), Weather v1 (bias-corrected GFS), Weather v2 pending retrain (42 features, 4-season bias, ensemble uncertainty)
 - Portfolio: PortfolioOrchestrator (HRP + EntropyPooling + CorrelationRegime → allocation.json), BlackLitterman allocator, `sibyl allocate` CLI
 - Claude-in-the-loop: ClaudeTradeReviewer (SettlementBus), ClaudeTradingOverseer, ClaudeBriefingGenerator
 - OpsDashboard: FastAPI web UI (port 8271), 10 API endpoints, systemd user service on dev machine
-- Market scanners: NFL, Crypto, Weather, MLB, NHL (all 5 Kalshi-traded domains covered)
+- Market scanners: NFL, Crypto, Weather, MLB, NHL, Equities (6 domains with scan support; equities scans local data store)
 - Deploy: 14 systemd units, post-receive hook, 3 bootstraps
 - Execution: HawkesEstimator, ExecutionMLSelector, ExecutionTimingAnalyzer, MakerTakerOptimizer, FillProbabilityModel (7 features) — all wired into LiveTrader via opt-in config (X1 session)
 - Monitoring: ExecutionQualityTrigger (edge capture ratio retrain signal) — wired to SettlementBus via config

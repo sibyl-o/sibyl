@@ -1,6 +1,6 @@
 # Exchanges
 
-Live exchange implementations for the `MarketClient` ABC. Three exchanges supported: **Kalshi** (US-regulated, RSA-PSS auth), **Polymarket** (CLOB, HMAC-SHA256 auth), and **Alpaca** (US equities + options, API key auth). Kalshi and Polymarket each provide REST client, WebSocket client, auth module, and schema converters. Alpaca provides REST client, auth module, and schemas for equity spot + options trading.
+Live exchange implementations for the `MarketClient` ABC. Five exchanges supported: **Kalshi** (US-regulated, RSA-PSS auth), **Polymarket** (CLOB, HMAC-SHA256 auth), **Alpaca** (US equities + options, API key auth), **Kraken** (crypto spot, HMAC-SHA512 nonce auth), and **IBKR** (equities/CME futures/ForecastEx, TWS Gateway socket auth). Kalshi and Polymarket each provide REST client, WebSocket client, auth module, and schema converters. Alpaca, Kraken, and IBKR provide REST/socket clients, auth modules, and schemas.
 
 ## Architecture
 
@@ -19,10 +19,20 @@ Live exchange implementations for the `MarketClient` ABC. Three exchanges suppor
   │   ├── PolymarketWebSocket Streaming (market, book, trades)
   │   └── schemas            Polymarket JSON ↔ internal dataclasses
   │
-  └── exchanges/alpaca/
-      ├── AlpacaAuth         API key auth (2 headers)
-      ├── AlpacaClient       REST client → MarketClient (spot + options)
-      └── schemas            Alpaca JSON ↔ internal dataclasses (incl. options)
+  ├── exchanges/alpaca/
+  │   ├── AlpacaAuth         API key auth (2 headers)
+  │   ├── AlpacaClient       REST client → MarketClient (spot + options)
+  │   └── schemas            Alpaca JSON ↔ internal dataclasses (incl. options)
+  │
+  ├── exchanges/kraken/
+  │   ├── KrakenAuth         HMAC-SHA512 nonce-based signing
+  │   ├── KrakenClient       REST client → MarketClient (spot trading)
+  │   └── schemas            Kraken JSON ↔ internal dataclasses
+  │
+  └── exchanges/ibkr/
+      ├── IBKRAuth           Gateway socket auth (host/port/client_id)
+      ├── IBKRClient         TWS Gateway → MarketClient (equities/futures/ForecastEx)
+      └── schemas            IBKR ↔ internal dataclasses (BUY-only exit, APY)
 ```
 
 Schemas are the **only** modules that understand exchange-specific JSON. All other code works with generic dataclasses from `markets/base.py`.

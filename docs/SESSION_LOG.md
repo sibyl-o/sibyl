@@ -2,16 +2,16 @@
 
 > Extracted from CLAUDE.md. Full implementation history by session.
 
-## Summary Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D9 + E1-E5 + F1-F4 + G1-G10 + H1-H8 + I1-I4 + J1-J2 + K1 + L1-L3 + M1 + N1-N2 + Phase 8 DL + Pre-v11 Bugfixes + O1-O2 + P1 + v11 Retrain + Q1 + DX11 + R1 + DX12 + S2 + Integration Testing + DX14 + DX13/15 + Live Hardening + Logging P2 + R Audit + Q2 + T1 + U1 + Post-U1 + V1 + W1 + X1 + DX16 + Weather Alpha + DX17-DX20 + Econ Phase 1 + Y1 + Z1 + DX-Alpaca)
+## Summary Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D9 + E1-E5 + F1-F4 + G1-G10 + H1-H8 + I1-I4 + J1-J2 + K1 + L1-L3 + M1 + N1-N2 + Phase 8 DL + Pre-v11 Bugfixes + O1-O2 + P1 + v11 Retrain + Q1 + DX11 + R1 + DX12 + S2 + Integration Testing + DX14 + DX13/15 + Live Hardening + Logging P2 + R Audit + Q2 + T1 + U1 + Post-U1 + V1 + W1 + X1 + DX16 + Weather Alpha + DX17-DX20 + Econ Phase 1 + Y1 + Z1 + DX-Alpaca + Venue Selection + Equities P2-4 + Econ Phase 3 + Equities Gap Fill)
 
-- 415 source files (385 Python + 26 R + 3 SQL + 1 Stan) + 31 deploy files, ~118K LOC src, ~122K LOC tests
-- 8329 unit tests + 83 integration tests (all passing, 83 deselected)
+- 453 source files (417 Python + 30 R + 3 SQL + 3 Stan) + 32 deploy files, ~120K LOC src, ~130K LOC tests
+- 9028 unit tests + 94 integration tests (all passing, 94 deselected)
 - Integration tests excluded by default (`addopts`), opt-in via `uv run pytest -m integration`
 - ruff src/ tests/: 0 errors
 - 7 domains: NFL (19 DB tables + 1 view, XGBoost + 5-seed ensemble), Crypto (BS baseline + XGBoost + diverse ensemble (XGB+LGB+CB) + beta calibration + DirichletStacker + MetaLabeler + options-implied 3rd expert, parquet store, EWMA correlation tracker), Economics (rule-based + Bayesian HMM, FRED), MLB (6 DB tables, XGBoost win/spread/total + beta calibration, ~80 features), NHL (5 DB tables, XGBoost win/puck_line/total + beta calibration, ~80+ features, 7 sub-extractors), Weather (bias-corrected GFS, normal CDF, Open-Meteo + NWS + GFS Ensemble), Equities (Claude LLM analyst, XGBoost outperformance, Polygon/FMP/SEC EDGAR data, Alpaca brokerage)
 - Trained models: NFL v3 (418 features, 61.8% win acc, 0.661 AUC), Crypto v11 (31 features from 129, 87.45% acc, 0.963 AUC, PBO 0.838) — production; Crypto v6-v10 experimental/deprecated, Crypto v12 (32/129, 0.879 AUC) — experimental, Crypto v13 (60/129, 0.883 AUC, 7-expert stacker) — experimental, Weather v1 (bias-corrected GFS), Economics Bayesian v1 (2-regime HMM, Rhat 1.003)
 - Production infra: 14 systemd units, deploy hook, 3 bootstrap scripts (full + crypto-only + Debian), PG tuning, local dev dashboard service
-- Exchanges: Kalshi (live, $100), Polymarket (waitlist), Alpaca (paper mode)
+- Exchanges: Kalshi (live, $100), Polymarket (waitlist), Alpaca (paper), Kraken (new), IBKR/ForecastEx (new)
 - Strategy layer: domain-agnostic via DomainRegistry routing + domain context injection
 - Observability: signal metadata (JSONL), settlement-outcome pairing, calibration analysis (ECE), per-asset/daily P&L, OpsDashboard (FastAPI, 10 endpoints)
 - Online learning wired: SettlementBus → PerModelTracker + refit triggers + CalibrationDriftDetector → DriftGate in RiskManager; PCA drift in FeatureHealthChecker; Venn-ABERS prediction intervals in all 4 XGBoost domain models; DirichletStacker for crypto ML+BS combination; ClaudeTradeReviewer post-settlement analysis
@@ -424,3 +424,37 @@ Unified allocation pipeline, dashboard extension, persistent service:
 - **Phase 3 — Config + CLI**: Config exchange dispatch (`config.ml`: parse `exchange` field first, dispatch `ALPACA_API_KEY`/`DERIBIT_CLIENT_ID` env vars based on type). Exchange-aware instrument parsing in `main.ml` (`parse_instrument_for_exchange` dispatches OCC vs Deribit parser). `paper-alpaca` CLI subcommand using `Trader.Make(Alpaca_client)`. Paper config: `paper_alpaca_delta_hedge.toml` ($25K PDT minimum, AAPL options + equity hedge). 3 new config tests.
 - **Phase 4 — Python Signal Flow**: `AlpacaOptionsContract`/`AlpacaOptionsSnapshot` schemas. `get_options_chain`, `get_options_snapshot`, `place_options_order` on AlpacaClient. `OptionsSignalGenerator` (directional forecast → ATM option ~30 DTE → IPC JSON for OCaml signal_consumer). `EQUITY_OPTION` ContractType. IPC bridge `_parse_iso` bugfix (was passing `fmt` twice).
 - 26 files changed, +2,693 LOC. +34 OCaml tests (14 parser + 11 client + 9 portfolio), +31 Python tests (22 signals + 9 options API). OCaml: 74 lib files, 72 test files, 943 tests across 70 suites. Python: 8329 unit + 83 integration.
+
+### Econ Phase 3: Economics Domain Production-Ready Upgrade
+6-task plan to bring Phase 2's 50-feature extractor to production with trained v2 distributional model:
+- **Task 1 — FRED data**: Fetched + stored 12 new FRED series (ICSA, CCSA, MANEMP, IPMAN, T10YIE, T5YIFR, BAMLH0A0HYM2, UNRATE, CPIAUCSL, GDPC1, PAYEMS, PCE) as parquet. Fixed NAPM→IPMAN series ID throughout codebase (features.py, tests).
+- **Task 2 — FOMC texts**: Downloaded 32 FOMC statement/minutes texts (2024-2026) from federalreserve.gov. Rewrote `FedStatementFetcher` with live web scraping (optional httpx, graceful fallback to local-only). New `data/economics/fomc_texts/` directory.
+- **Task 3 — Live endpoint validation**: 11 integration tests for 4 economics fetchers (NowcastFetcher, FedWatchFetcher, ConsensusFetcher, FedStatementFetcher). Discovered: Atlanta Fed cktool API and Cleveland Fed inflnow API are offline (~2025), CME FedWatch JSON endpoint removed. 7 pass, 4 xfail (broken endpoints used as canary monitors).
+- **Task 4 — R training scripts**: Extended `train_economics.R` (v1) from 17→32 features. Created `train_economics_v2.R` (distributional model: continuous outcome in bps, 32 features, 318 weekly observations, mixed-frequency FRED data with per-row `latest_value()`/`change_value()`/`rolling_mean()` helpers, median imputation, outcome standardization). Created `export_posterior_v2.R` (un-standardizes both μ and σ coefficients, exports `sigma_regimes` for distributional CDF pricing). Fixed `regime_switching_distributional.stan` (tighter priors N(0,0.5)/N(0,0.25), fmax sigma floor, sticky Dirichlet 9:1).
+- **Task 5 — Train v2 model**: V2 distributional model trained (4 chains, adapt_delta=0.99, max_treedepth=14). Economics Bayesian v2: 32 features, 2 regimes, Normal(μ,σ) per regime for CDF bracket pricing.
+- **Task 6 — Docs**: CLAUDE.md, MEMORY.md, SESSION_LOG updated.
+- 5 new files (train_economics_v2.R, export_posterior_v2.R, test_economics_fetchers.py, 32 FOMC texts, 12 FRED parquets). Modified: train_economics.R, regime_switching_distributional.stan, features.py, fed_statement_fetcher.py. +11 integration tests.
+
+### Venue Selection: Multi-Exchange Adapters
+Multi-exchange support enabling trading across 5 venues:
+- **Alpaca wiring**: Factory.py integration, Polymarket fee fix (2%→0.10%).
+- **Kraken adapter** (`exchanges/kraken/`, 4 files): `KrakenClient(MarketClient)` (HMAC-SHA512 nonce auth, 9 ABC methods, public/private rate limiting).
+- **IBKR adapter** (`exchanges/ibkr/`, 4 files): `IBKRClient(MarketClient)` (socket auth to IB Gateway, equities/CME futures/ForecastEx, BUY-only exit conversion, 3.83% APY tracking).
+- **MultiVenueRouter** (`execution/multi_venue_router.py`): N-venue domain-aware routing with APY carry credit.
+- **Paper config**: `configs/paper_all_venues.toml` ($20K across 5 venues).
+- 26 files, +5,156 LOC. +193 tests. Stats: 448 source files, 8943 unit tests + 94 integration.
+
+### Equities Phases 2-4: Paper Trading, Bayesian Ensemble, Contract Generator
+Production readiness for the equities domain:
+- **Phase 2 — Bayesian Expert** (`domains/equities/bayesian/`): Sector-regime Stan model (`equities_sector_regime.stan`), R training pipeline (`train_equities_bayesian.R`, `export_posterior.R`), `EquitiesBayesianExpert` Python integration.
+- **Phase 3 — Contract Generator** (`domains/equities/contract_generator.py`): Generates paper trading tickers by scanning local data availability.
+- **Phase 4 — Paper Trading Wiring**: Model ensemble blend (XGBoost + LLM + Bayesian), plugin `get_bayesian_expert()`, paper config `paper_equities_alpaca.toml`, systemd service `sibyl-equities-paper.service`.
+- +3 R scripts, +1 Stan model. +85 tests.
+
+### Equities Gap Fill: CLI, Universe, Registry, Tests
+Infrastructure completeness for equities domain:
+- **CLI wiring**: `sibyl markets scan --domain equities` now works (uses sync `generate_equities_contracts()`).
+- **S&P 500 universe**: Expanded from 88→445 tickers across all 11 GICS sectors. Backward-compat sector aliases (Technology→Information Technology, etc.). Real `filter_by_market_cap()` using cached parquet fundamentals.
+- **Model registry**: `equities_v0` staging placeholder (108 features, awaiting first training run).
+- **Tests**: `test_analysis_cache.py` (15 tests), `test_backtest.py` (16 tests), `test_analysis_prompts.py` (17 tests), expanded `test_universe.py` (+11 tests), scanner test fix. +58 tests.
+- 8 files changed, +834/-84 LOC. Stats: 453 source files, 9028 unit tests + 94 integration.
