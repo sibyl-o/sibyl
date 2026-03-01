@@ -1,0 +1,442 @@
+"""
+Interactive Brokers TWS API client.
+
+Implements the MarketClient ABC for IBKR. Supports equities (SMART routing),
+CME crypto futures, and ForecastEx prediction markets through a single
+IB Gateway connection.
+
+Requires ``ib_async`` library and a running IB Gateway or TWS instance.
+
+Usage:
+    from sibyl.exchanges.ibkr.client import IBKRClient
+    from sibyl.exchanges.ibkr.auth import IBKRAuth
+
+    auth = IBKRAuth.from_env()
+    client = IBKRClient(auth=auth)
+    await client.connect()
+
+    balance = await client.get_balance_cents()
+    order = await client.place_order(order)
+"""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass
+from enum import StrEnum
+
+from sibyl.exchanges.ibkr.auth import IBKRAuth
+from sibyl.exchanges.ibkr.forecastex import ForecastExHelper
+from sibyl.exchanges.ibkr.gateway import GatewayConnection
+from sibyl.exchanges.ibkr.schemas import (
+    IBKRContractSpec,
+    equity_contract,
+    forecastex_contract,
+    futures_contract,
+    parse_contract_details,
+    parse_execution,
+    parse_order_status,
+    parse_orderbook_data,
+    parse_position_data,
+    parse_ticker_data,
+)
+from sibyl.markets.base import (
+    ConnectionError as MarketConnectionError,
+)
+from sibyl.markets.base import (
+    Contract,
+    ContractNotFoundError,
+    Fill,
+    InsufficientBalanceError,
+    MarketClient,
+    MarketData,
+    MarketError,
+    Order,
+    OrderBook,
+    OrderRejectedError,
+    OrderStatus,
+    Position,
+    Side,
+)
+
+logger = logging.getLogger(__name__)
+
+
+class IBKRProductType(StrEnum):
+    """IBKR product routing categories."""
+
+    EQUITY = "equity"
+    FUTURES = "futures"
+    FORECASTEX = "forecastex"
+
+
+@dataclass
+class IBKRClientConfig:
+    """Configuration for the IBKR client."""
+
+    default_product: IBKRProductType = IBKRProductType.EQUITY
+    max_reconnect_attempts: int = 5
+    reconnect_delay_seconds: float = 5.0
+
+
+class IBKRClient(MarketClient):
+    """IBKR TWS API client implementing the MarketClient interface.
+
+    Supports three product types through a single Gateway connection:
+      - Equities: SMART-routed US stocks (zero commission via Lite, or Pro pricing)
+      - CME Futures: Micro BTC/ETH futures (MBT, MET)
+      - ForecastEx: Prediction market contracts (BUY-only, 3.83% APY)
+
+    Product type is inferred from the contract_id format or can be
+    set explicitly via config.default_product.
+    """
+
+    def __init__(
+        self,
+        auth: IBKRAuth,
+        config: IBKRClientConfig | None = None,
+    ):
+        self._auth = auth
+        self._config = config or IBKRClientConfig()
+        self._gateway = GatewayConnection(
+            auth,
+            max_reconnect_attempts=self._config.max_reconnect_attempts,
+            reconnect_delay_seconds=self._config.reconnect_delay_seconds,
+        )
+        self._forecastex = ForecastExHelper()
+        self._order_strategies: dict[str, str] = {}
+
+        # Contract spec cache: contract_id → IBKRContractSpec
+        self._contract_cache: dict[str, IBKRContractSpec] = {}
+
+        logger.info(
+            "IBKRClient initialized (default_product=%s, paper=%s)",
+            self._config.default_product,
+            auth.paper,
+        )
+
+    async def connect(self) -> None:
+        """Connect to IB Gateway/TWS."""
+        await self._gateway.connect()
+
+    async def close(self) -> None:
+        """Disconnect from IB Gateway/TWS."""
+        await self._gateway.disconnect()
+
+    @property
+    def forecastex(self) -> ForecastExHelper:
+        """Access ForecastEx-specific helpers."""
+        return self._forecastex
+
+    # -------------------------------------------------------------------
+    # Product type inference
+    # -------------------------------------------------------------------
+
+    def _infer_product(self, contract_id: str) -> IBKRProductType:
+        """Infer product type from contract_id format.
+
+        - "MBT*", "MET*", "*FUT*": CME futures
+        - "FORECASTEX-*", "FX-*": ForecastEx prediction markets
+        - Everything else: Equity (SMART routed)
+        """
+        cid = contract_id.upper()
+        if cid.startswith(("MBT", "MET")) or "FUT" in cid:
+            return IBKRProductType.FUTURES
+        if cid.startswith(("FORECASTEX-", "FX-")):
+            return IBKRProductType.FORECASTEX
+        return IBKRProductType.EQUITY
+
+    def _is_forecastex(self, contract_id: str) -> bool:
+        return self._infer_product(contract_id) == IBKRProductType.FORECASTEX
+
+    def _build_contract_spec(self, contract_id: str) -> IBKRContractSpec:
+        """Build an IBKRContractSpec for a given contract ID."""
+        if contract_id in self._contract_cache:
+            return self._contract_cache[contract_id]
+
+        product = self._infer_product(contract_id)
+
+        if product == IBKRProductType.FORECASTEX:
+            # Strip prefix for ForecastEx
+            symbol = contract_id
+            for prefix in ("FORECASTEX-", "FX-"):
+                if contract_id.upper().startswith(prefix):
+                    symbol = contract_id[len(prefix):]
+                    break
+            spec = forecastex_contract(symbol)
+        elif product == IBKRProductType.FUTURES:
+            spec = futures_contract(contract_id, expiry="", exchange="CME")
+        else:
+            spec = equity_contract(contract_id)
+
+        self._contract_cache[contract_id] = spec
+        return spec
+
+    # -------------------------------------------------------------------
+    # ib_async contract conversion (requires connection)
+    # -------------------------------------------------------------------
+
+    def _to_ib_contract(self, spec: IBKRContractSpec) -> object:
+        """Convert IBKRContractSpec to an ib_async.Contract.
+
+        Requires ib_async to be importable.
+        """
+        try:
+            from ib_async import Contract as IBContract, Forex
+        except ImportError as e:
+            raise MarketConnectionError(
+                "ib_async not installed. Install with: pip install ib_async"
+            ) from e
+
+        contract = IBContract()
+        contract.symbol = spec.symbol
+        contract.secType = spec.sec_type
+        contract.exchange = spec.exchange
+        contract.currency = spec.currency
+        if spec.last_trade_date:
+            contract.lastTradeDateOrContractMonth = spec.last_trade_date
+        if spec.multiplier:
+            contract.multiplier = spec.multiplier
+        return contract
+
+    # -------------------------------------------------------------------
+    # MarketClient ABC — Orders
+    # -------------------------------------------------------------------
+
+    async def place_order(self, order: Order) -> Order:
+        """Submit a limit order via IBKR.
+
+        For ForecastEx: transparently converts sells into buy-opposing.
+        """
+        await self._gateway.ensure_connected()
+        self._order_strategies[order.order_id] = order.strategy
+
+        side = order.side
+        contract_id = order.contract_id
+
+        # ForecastEx BUY-only conversion
+        if self._is_forecastex(contract_id):
+            side, contract_id = self._forecastex.resolve_exit(side, contract_id)
+
+        spec = self._build_contract_spec(contract_id)
+        ib_contract = self._to_ib_contract(spec)
+
+        try:
+            from ib_async import LimitOrder
+        except ImportError as e:
+            raise MarketConnectionError("ib_async not installed") from e
+
+        action = "BUY" if side in (Side.BUY, Side.YES) else "SELL"
+        is_fx = self._is_forecastex(order.contract_id)
+        from sibyl.exchanges.ibkr.schemas import _cents_to_dollars, _cents_to_forecastex
+        price = _cents_to_forecastex(order.price_cents) if is_fx else _cents_to_dollars(order.price_cents)
+
+        ib_order = LimitOrder(action, order.quantity, price)
+
+        ib = self._gateway.ib
+        trade = ib.placeOrder(ib_contract, ib_order)  # type: ignore[union-attr]
+
+        return Order(
+            order_id=order.order_id,
+            contract_id=order.contract_id,
+            side=order.side,
+            price_cents=order.price_cents,
+            quantity=order.quantity,
+            status=OrderStatus.PENDING,
+            strategy=order.strategy,
+            exchange_order_id=str(getattr(trade, "order", ib_order).orderId),
+        )
+
+    async def cancel_order(self, order_id: str) -> Order:
+        """Cancel an open order on IBKR."""
+        await self._gateway.ensure_connected()
+        ib = self._gateway.ib
+
+        # Find the trade by order ID
+        open_trades = ib.openTrades()  # type: ignore[union-attr]
+        for trade in open_trades:
+            if str(trade.order.orderId) == order_id:
+                ib.cancelOrder(trade.order)  # type: ignore[union-attr]
+                return Order(
+                    order_id=order_id,
+                    contract_id=str(getattr(trade.contract, "symbol", "")),
+                    side=Side.BUY,
+                    price_cents=1,
+                    quantity=1,
+                    status=OrderStatus.CANCELLED,
+                    exchange_order_id=order_id,
+                )
+
+        raise ContractNotFoundError(f"Order {order_id} not found in open trades")
+
+    async def get_order(self, order_id: str) -> Order:
+        """Get current state of an order."""
+        await self._gateway.ensure_connected()
+        ib = self._gateway.ib
+
+        open_trades = ib.openTrades()  # type: ignore[union-attr]
+        for trade in open_trades:
+            if str(trade.order.orderId) == order_id:
+                os = trade.orderStatus
+                contract_id = str(trade.contract.symbol)
+                is_fx = self._is_forecastex(contract_id)
+                return parse_order_status(
+                    order_id=order_id,
+                    status_str=os.status,
+                    filled=os.filled,
+                    remaining=os.remaining,
+                    avg_fill_price=os.avgFillPrice,
+                    contract_id=contract_id,
+                    side_str=trade.order.action,
+                    limit_price=trade.order.lmtPrice,
+                    is_forecastex=is_fx,
+                )
+
+        raise ContractNotFoundError(f"Order {order_id} not found")
+
+    # -------------------------------------------------------------------
+    # MarketClient ABC — Account
+    # -------------------------------------------------------------------
+
+    async def get_positions(self) -> list[Position]:
+        """Get all open positions across all product types."""
+        await self._gateway.ensure_connected()
+        ib = self._gateway.ib
+
+        positions = ib.positions()  # type: ignore[union-attr]
+        result = []
+        for pos in positions:
+            contract_id = pos.contract.symbol
+            is_fx = (
+                getattr(pos.contract, "exchange", "") == "FORECASTEX"
+            )
+            result.append(parse_position_data(
+                contract_id=contract_id,
+                position=pos.position,
+                avg_cost=pos.avgCost,
+                is_forecastex=is_fx,
+            ))
+        return result
+
+    async def get_balance_cents(self) -> int:
+        """Get total account value in cents."""
+        await self._gateway.ensure_connected()
+        ib = self._gateway.ib
+
+        account_values = ib.accountSummary()  # type: ignore[union-attr]
+        for av in account_values:
+            if av.tag == "NetLiquidation" and av.currency == "USD":
+                return round(float(av.value) * 100)
+
+        # Fallback: read from accountValues
+        return 0
+
+    # -------------------------------------------------------------------
+    # MarketClient ABC — Market data
+    # -------------------------------------------------------------------
+
+    async def get_orderbook(self, contract_id: str) -> OrderBook:
+        """Get market depth for a contract."""
+        await self._gateway.ensure_connected()
+        ib = self._gateway.ib
+
+        spec = self._build_contract_spec(contract_id)
+        ib_contract = self._to_ib_contract(spec)
+
+        # Request market depth
+        tickers = await ib.reqTickersAsync(ib_contract)  # type: ignore[union-attr]
+        if not tickers:
+            return OrderBook(contract_id=contract_id)
+
+        ticker = tickers[0]
+        bids = [(ticker.bid, ticker.bidSize)] if ticker.bid > 0 else []
+        asks = [(ticker.ask, ticker.askSize)] if ticker.ask > 0 else []
+
+        return parse_orderbook_data(
+            contract_id=contract_id,
+            bids=bids,
+            asks=asks,
+            is_forecastex=self._is_forecastex(contract_id),
+        )
+
+    async def get_market_data(self, contract_id: str) -> MarketData:
+        """Get ticker snapshot for a contract."""
+        await self._gateway.ensure_connected()
+        ib = self._gateway.ib
+
+        spec = self._build_contract_spec(contract_id)
+        ib_contract = self._to_ib_contract(spec)
+
+        tickers = await ib.reqTickersAsync(ib_contract)  # type: ignore[union-attr]
+        if not tickers:
+            raise ContractNotFoundError(f"No data for {contract_id}")
+
+        t = tickers[0]
+        return parse_ticker_data(
+            contract_id=contract_id,
+            bid=t.bid if t.bid > 0 else 0,
+            ask=t.ask if t.ask > 0 else 0,
+            last=t.last if t.last > 0 else 0,
+            volume=int(t.volume) if t.volume > 0 else 0,
+            is_forecastex=self._is_forecastex(contract_id),
+        )
+
+    async def get_contract(self, contract_id: str) -> Contract:
+        """Get contract details from IBKR."""
+        await self._gateway.ensure_connected()
+        ib = self._gateway.ib
+
+        spec = self._build_contract_spec(contract_id)
+        ib_contract = self._to_ib_contract(spec)
+
+        details_list = await ib.reqContractDetailsAsync(ib_contract)  # type: ignore[union-attr]
+        if not details_list:
+            raise ContractNotFoundError(f"Contract {contract_id} not found on IBKR")
+
+        d = details_list[0]
+        return parse_contract_details(
+            con_id=d.contract.conId,
+            symbol=d.contract.symbol,
+            sec_type=d.contract.secType,
+            exchange=d.contract.exchange,
+            long_name=d.longName,
+            expiry=getattr(d.contract, "lastTradeDateOrContractMonth", ""),
+        )
+
+    # -------------------------------------------------------------------
+    # MarketClient ABC — Fills
+    # -------------------------------------------------------------------
+
+    async def get_fills(self, order_id: str | None = None) -> list[Fill]:
+        """Get execution reports."""
+        await self._gateway.ensure_connected()
+        ib = self._gateway.ib
+
+        executions = ib.executions()  # type: ignore[union-attr]
+        fills = []
+        for execution in executions:
+            if order_id and str(execution.execution.orderId) != order_id:
+                continue
+            contract_id = execution.contract.symbol
+            fills.append(parse_execution(
+                exec_id=execution.execution.execId,
+                order_id=execution.execution.orderId,
+                contract_id=contract_id,
+                side_str=execution.execution.side,
+                price=execution.execution.price,
+                shares=execution.execution.shares,
+                commission=getattr(execution, "commissionReport", None)
+                and execution.commissionReport.commission or 0.0,
+                exec_time=execution.execution.time.timestamp()
+                if hasattr(execution.execution.time, "timestamp") else 0,
+                is_forecastex=self._is_forecastex(contract_id),
+            ))
+        return fills
+
+    async def cancel_all_orders(self, contract_id: str | None = None) -> int:
+        """Cancel all open orders."""
+        await self._gateway.ensure_connected()
+        ib = self._gateway.ib
+
+        ib.reqGlobalCancel()  # type: ignore[union-attr]
+        return 0  # IBKR global cancel doesn't return count

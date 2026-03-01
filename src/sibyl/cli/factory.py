@@ -113,7 +113,7 @@ def create_market_client(config: SibylConfig, exchange: str, paper: bool) -> Mar
 
     Args:
         config: Sibyl configuration.
-        exchange: Exchange name ("kalshi" or "polymarket").
+        exchange: Exchange name ("kalshi", "polymarket", or "alpaca").
         paper: If True, return a PaperMarketClient.
 
     Returns:
@@ -145,7 +145,31 @@ def create_market_client(config: SibylConfig, exchange: str, paper: bool) -> Mar
         poly_auth = PolymarketAuth.from_env()
         return PolymarketClient(auth=poly_auth)
 
-    raise ValueError(f"Unknown exchange: {exchange!r}. Valid: kalshi, polymarket")
+    if exchange == "alpaca":
+        from sibyl.exchanges.alpaca.auth import AlpacaAuth
+        from sibyl.exchanges.alpaca.client import AlpacaClient
+
+        alpaca_auth = AlpacaAuth.from_env()
+        return AlpacaClient(auth=alpaca_auth)
+
+    if exchange == "kraken":
+        from sibyl.exchanges.kraken.auth import KrakenAuth
+        from sibyl.exchanges.kraken.client import KrakenClient
+
+        kraken_auth = KrakenAuth.from_env()
+        return KrakenClient(auth=kraken_auth)
+
+    if exchange == "ibkr":
+        from sibyl.exchanges.ibkr.auth import IBKRAuth
+        from sibyl.exchanges.ibkr.client import IBKRClient
+
+        ibkr_auth = IBKRAuth.from_env()
+        return IBKRClient(auth=ibkr_auth)
+
+    raise ValueError(
+        f"Unknown exchange: {exchange!r}. "
+        "Valid: kalshi, polymarket, alpaca, kraken, ibkr"
+    )
 
 
 def create_domain_plugin(
@@ -1136,10 +1160,21 @@ def create_live_trader(
 
     # Execution — wire appropriate CostModel per exchange
     from sibyl.execution.trade_executor import (
+        ALPACA_COSTS,
+        IBKR_EQUITY_COSTS,
         KALSHI_COSTS,
+        KRAKEN_COSTS,
         POLYMARKET_COSTS,
         ExecutorConfig,
     )
+
+    _EXCHANGE_COSTS = {
+        "kalshi": KALSHI_COSTS,
+        "polymarket": POLYMARKET_COSTS,
+        "alpaca": ALPACA_COSTS,
+        "kraken": KRAKEN_COSTS,
+        "ibkr": IBKR_EQUITY_COSTS,
+    }
 
     # Paper mode: no price adjustment in executor (zero-spread paper client
     # already represents ideal execution). The strategy's cost_model stays
@@ -1147,7 +1182,7 @@ def create_live_trader(
     if paper:
         exec_cost_model = None
     else:
-        exec_cost_model = POLYMARKET_COSTS if exchange == "polymarket" else KALSHI_COSTS
+        exec_cost_model = _EXCHANGE_COSTS.get(exchange, KALSHI_COSTS)
 
     # Propagator impact model: if config file exists in a domain model dir,
     # load it and create a PropagatorCostModel for the executor.

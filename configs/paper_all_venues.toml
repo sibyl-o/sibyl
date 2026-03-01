@@ -1,0 +1,141 @@
+# Sibyl — All-Venues Paper Trading Config
+# Usage: uv run sibyl run --paper --config configs/paper_all_venues.toml --domain nfl,crypto,economics,mlb,nhl,weather
+#
+# Multi-venue paper trading across Kalshi, Polymarket, Kraken, IBKR, and ForecastEx.
+# Each domain routes to its optimal venue(s) via the MultiVenueRouter.
+#
+# Venue map:
+#   NFL/MLB/NHL    → Kalshi (primary), Polymarket (arb)
+#   Crypto (spot)  → Kalshi + Kraken
+#   Crypto (derivs)→ CME via IBKR
+#   Economics      → Kalshi + ForecastEx (carry)
+#   Weather        → Kalshi + ForecastEx (carry)
+#   Equities       → Alpaca (paper mode)
+
+paper_mode = true
+
+[risk]
+bankroll_cents = 2_000_000       # $20,000 paper bankroll (matches go-live target)
+max_daily_loss_pct = 0.03
+max_drawdown_pct = 0.15
+max_consecutive_errors = 10
+max_total_exposure_pct = 0.30
+enforce_feature_health = false
+enforce_kill_switch = true
+enforce_position_limits = true
+
+[strategy.directional]
+enabled = true
+min_edge_cents = 5
+max_contracts_per_signal = 30
+kelly_fraction_cap = 0.12
+use_meta_labeling = false
+min_meta_prob = 0.40
+prediction_cache_seconds = 600
+
+[monitoring]
+log_trades = true
+log_dir = ""
+
+# ---------------------------------------------------------------------------
+# Exchanges
+# ---------------------------------------------------------------------------
+
+[exchanges.kalshi]
+enabled = true
+# Env: KALSHI_KEY_ID, KALSHI_PRIVATE_KEY
+
+[exchanges.polymarket]
+enabled = true
+# Env: POLYMARKET_API_KEY, POLYMARKET_API_SECRET, POLYMARKET_PASSPHRASE, POLYMARKET_ADDRESS
+
+[exchanges.kraken]
+enabled = true
+# Env: KRAKEN_API_KEY, KRAKEN_API_SECRET
+
+[exchanges.ibkr]
+enabled = true
+host = "127.0.0.1"
+port = 4002         # Paper Gateway
+client_id = 1
+paper = true
+
+[exchanges.alpaca]
+enabled = true
+# Env: APCA_API_KEY_ID, APCA_API_SECRET_KEY (paper mode auto-detected)
+
+# ---------------------------------------------------------------------------
+# Domains
+# ---------------------------------------------------------------------------
+
+[domains.nfl]
+enabled = true
+model_dir = "models/nfl_v3"
+venues = ["kalshi", "polymarket"]
+
+[domains.crypto]
+enabled = true
+model_dir = "models/crypto_v11"
+venues = ["kalshi", "kraken"]
+
+[domains.economics]
+enabled = true
+model_dir = ""
+venues = ["kalshi", "forecastex"]
+
+[domains.mlb]
+enabled = true
+model_dir = "models/mlb_v2"
+venues = ["kalshi"]
+
+[domains.nhl]
+enabled = true
+model_dir = "models/nhl_v1"
+venues = ["kalshi"]
+
+[domains.weather]
+enabled = true
+model_dir = "models/weather_v1"
+venues = ["kalshi", "forecastex"]
+
+# ---------------------------------------------------------------------------
+# Multi-venue routing
+# ---------------------------------------------------------------------------
+
+[routing]
+use_smart_routing = true
+min_price_advantage_cents = 1
+cache_ttl_seconds = 5.0
+default_venue = "kalshi"
+carry_holding_days = 14.0        # Assumed holding for ForecastEx APY carry
+
+[routing.forecastex]
+apy_rate = 0.0383               # 3.83% APY on collateral
+domains = ["economics", "weather"]
+
+[routing.kraken]
+domains = ["crypto"]
+
+# ---------------------------------------------------------------------------
+# Allocation (maps to Phase 5 capital allocation)
+# ---------------------------------------------------------------------------
+
+[allocation]
+enabled = true
+total_bankroll_cents = 2_000_000
+rebalance_interval_days = 30
+use_entropy_pooling = false
+correlation_regime_scaling = true
+high_corr_exposure_factor = 0.7
+
+# Per-venue allocation caps (cents)
+[allocation.venue_caps]
+kalshi = 500_000                 # $5K
+alpaca = 500_000                 # $5K
+kraken = 400_000                 # $4K
+ibkr = 400_000                   # $4K (CME futures)
+forecastex = 200_000             # $2K
+
+[trader]
+mode = "paper"
+poll_interval_seconds = 30.0
