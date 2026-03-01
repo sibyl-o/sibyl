@@ -249,7 +249,7 @@
     },
     "hyperparams": null,
     "model_size_bytes": 507764,
-    "description": "",
+    "description": "32 features from 118, first with DirichletStacker + HMM passthrough",
     "parent_version": null
   },
   "crypto_v11": {
@@ -355,7 +355,7 @@
     },
     "hyperparams": null,
     "model_size_bytes": 427526,
-    "description": "",
+    "description": "31 features from 129, production model with ChronosLite+NeuralRegime+LLM signals",
     "parent_version": null
   },
   "crypto_v12": {
@@ -463,7 +463,7 @@
     },
     "hyperparams": null,
     "model_size_bytes": 500050,
-    "description": "",
+    "description": "32 features from 129, all 6 DL expert artifacts (PatchTST+Mamba trainers)",
     "parent_version": null
   },
   "crypto_v13": {
@@ -626,7 +626,7 @@
     },
     "hyperparams": null,
     "model_size_bytes": 425882,
-    "description": "",
+    "description": "60 features from 129, 7-expert stacker with Phase 6 stacker retrain",
     "parent_version": null
   },
   "crypto_v2": {
@@ -1222,7 +1222,7 @@
       "min_child_weight": 10
     },
     "model_size_bytes": 297531,
-    "description": "",
+    "description": "88 features (added CUSUM/network/exchange), before pruning refactor",
     "parent_version": null
   },
   "crypto_v8": {
@@ -1366,7 +1366,7 @@
     },
     "hyperparams": null,
     "model_size_bytes": 553461,
-    "description": "",
+    "description": "50 features after pruning, experimental; lower accuracy than v6",
     "parent_version": null
   },
   "crypto_v9": {
@@ -1516,7 +1516,7 @@
       "min_child_weight": 10
     },
     "model_size_bytes": 492332,
-    "description": "",
+    "description": "51 features, pre-DirichletStacker refit pipeline",
     "parent_version": null
   },
   "crypto_v9_rmoe": {
@@ -1666,7 +1666,58 @@
       "min_child_weight": 10
     },
     "model_size_bytes": 492332,
-    "description": "",
+    "description": "v9 with RegimeMOE stacker variant, deprecated in favor of v10+",
+    "parent_version": null
+  },
+  "economics_bayesian_v1": {
+    "domain": "economics",
+    "version": 1,
+    "path": "models/economics_bayesian_v1",
+    "status": "production",
+    "trained_at": "2026-03-01T01:25:42.936740+00:00",
+    "registered_at": "2026-03-01T19:18:44.034616+00:00",
+    "n_features": 17,
+    "features": [
+      "fed_funds_rate",
+      "yield_10y",
+      "yield_2y",
+      "yield_curve",
+      "rate_momentum",
+      "vix",
+      "vix_change_7d",
+      "vix_level",
+      "days_to_fomc",
+      "is_fomc_week",
+      "days_to_cpi",
+      "post_fomc_hours",
+      "dxy",
+      "dxy_change_30d",
+      "rate_trend_90d",
+      "prior_value",
+      "surprise_direction"
+    ],
+    "n_features_original": null,
+    "assets": [],
+    "val_year": null,
+    "n_train": null,
+    "n_val": null,
+    "metrics": {
+      "n_draws": 4000,
+      "n_regimes": 2,
+      "rhat_max": 1.0031,
+      "rhat_mean": 1.0007,
+      "ess_bulk_min": 1438.4144,
+      "ess_bulk_median": 2847.1375,
+      "n_divergent": 0
+    },
+    "platt": null,
+    "feature_importance": null,
+    "hyperparams": {
+      "model_type": "stan_regime_switching",
+      "n_regimes": 2
+    },
+    "model_size_bytes": 1214573,
+    "description": "2-regime HMM Stan model (regime-switching), 17 FRED features, 4000 draws, Rhat 1.003",
     "parent_version": null
   },
   "mlb_v1": {
@@ -1723,7 +1774,7 @@
       "home_scoring_trend_7g",
       "away_scoring_trend_7g"
     ],
-    "n_features_original": null,
+    "n_features_original": 80,
     "assets": [],
     "val_year": 2025,
     "n_train": 4862,
@@ -1800,7 +1851,7 @@
       "reg_lambda": 1.0
     },
     "model_size_bytes": 1096318,
-    "description": "",
+    "description": "3 sub-models (spread, total, win_prob), 44 features after pruning from 80",
     "parent_version": null
   },
   "mlb_v2": {
@@ -1893,7 +1944,7 @@
       "park_handedness_lr",
       "park_altitude"
     ],
-    "n_features_original": null,
+    "n_features_original": 101,
     "assets": [],
     "val_year": 2025,
     "n_train": 4862,
@@ -2006,7 +2057,7 @@
       "reg_lambda": 1.0
     },
     "model_size_bytes": 1199636,
-    "description": "",
+    "description": "3 sub-models with Statcast batting + park + REST features, 80 from 101",
     "parent_version": null
   },
   "nfl_v3": {
@@ -2569,7 +2620,7 @@
       "res_away_coaching_rationality",
       "res_nfelo_epa_weight_diff"
     ],
-    "n_features_original": null,
+    "n_features_original": 418,
     "assets": [],
     "val_year": 2025,
     "n_train": 1349,
@@ -2699,7 +2750,7 @@
       "min_child_weight": 10
     },
     "model_size_bytes": 404815,
-    "description": "Pruned from v3 (418\u2192119 features), tuned hyperparams \u2014 underperformed v3/v4b",
+    "description": "Pruned from v3 (418\u219292 features), tuned hyperparams (depth=5, min_child_weight=10)",
     "parent_version": null
   },
   "nhl_v1": {
@@ -2766,7 +2817,7 @@
       "home_conf_win_pct",
       "away_conf_win_pct"
     ],
-    "n_features_original": null,
+    "n_features_original": 75,
     "assets": [],
     "val_year": 2026,
     "n_train": 2631,
@@ -2853,29 +2904,7 @@
       "reg_lambda": 1.5
     },
     "model_size_bytes": 708493,
-    "description": "",
-    "parent_version": null
-  },
-  "weather_v1": {
-    "domain": "weather",
-    "version": 1,
-    "path": "models/weather_v1",
-    "status": "experimental",
-    "trained_at": null,
-    "registered_at": "2026-02-27T00:00:00+00:00",
-    "n_features": 0,
-    "features": [],
-    "n_features_original": null,
-    "assets": [],
-    "val_year": null,
-    "n_train": null,
-    "n_val": null,
-    "metrics": {},
-    "platt": null,
-    "feature_importance": null,
-    "hyperparams": null,
-    "model_size_bytes": 0,
-    "description": "Weather bias-corrected GFS temperature model \u2014 no ML, statistical CDF from per-city bias corrections. Train with: sibyl train weather",
+    "description": "3 sub-models (spread, total, win_prob), 54 from 75, 3 seasons 2024-2026",
     "parent_version": null
   },
   "weather_v2": {
@@ -2967,7 +2996,7 @@
     },
     "hyperparams": null,
     "model_size_bytes": 639729,
-    "description": "",
+    "description": "XGBoost + bias-corrected GFS, 34 features, 4-season bias, logistic snow gate, PAVA monotonicity",
     "parent_version": null
   }
 }

@@ -1,39 +1,37 @@
 # Model Registry
 
-Local model registry for Sibyl's prediction models. 21 registered models across 5 domains (crypto, NFL, MLB, NHL, weather), backed by a JSON catalog (`registry.json`) with full metrics, features, and lineage tracking.
+Local model registry for Sibyl's prediction models. 21 registered models across 6 domains (crypto, economics, MLB, NFL, NHL, weather), backed by a JSON catalog (`registry.json`) with full metrics, features, and lineage tracking.
 
 ## Status at a Glance
 
 ```
-   2 Production    ██░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  10%
-  10 Experimental  ███████████████████░░░░░░░░░░░░░░░░░░░░  48%
-   9 Deprecated    █████████████████░░░░░░░░░░░░░░░░░░░░░░  43%
+   3 Production    █████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  14%
+   9 Experimental  ████████████████░░░░░░░░░░░░░░░░░░░░░░░  43%
+   9 Deprecated    ████████████████░░░░░░░░░░░░░░░░░░░░░░░  43%
   ─────────────────────────────────────────────────────────
-  21 Total Models  5 domains (crypto, NFL, MLB, NHL, weather)
+  21 Total Models  6 domains (crypto, economics, MLB, NFL, NHL, weather)
 ```
-
-Additionally, Economics Bayesian v1 (regime-switching Stan model) is trained but uses a separate pipeline (R/Stan, not XGBoost registry).
 
 ## Production Models
 
-The two models currently serving live predictions:
+The three models currently serving live predictions:
 
-| | Crypto v11 | NFL v3 |
-|---|---|---|
-| **Status** | Production | Production |
-| **Accuracy** | 87.45% | 61.76% |
-| **AUC** | 0.963 | 0.661 |
-| **Brier** | 0.106 | 0.229 |
-| **Features** | 31 (from 129) | 418 |
-| **Assets** | BTC, ETH | -- |
-| **Training set** | ~160K samples | 1,349 games |
-| **Validation** | 2025 | 272 (2025 season) |
-| **Sub-models** | 1 (binary classifier) | 3 (win_prob, spread, total) |
-| **Calibration** | Platt + Beta + Venn-ABERS | -- |
-| **Ensemble** | XGBoost x5 | 5-seed XGB |
-| **Stacking** | DirichletStacker (up to 11 experts) | -- |
-| **PBO** | 0.838 | -- |
-| **Description** | +LLM signals, iTransformer, HMM passthrough, Boruta pruning | 3 sub-models, 418 features |
+| | Crypto v11 | NFL v3 | Economics Bayesian v1 |
+|---|---|---|---|
+| **Status** | Production | Production | Production |
+| **Accuracy** | 87.45% | 61.76% | -- |
+| **AUC** | 0.963 | 0.661 | -- |
+| **Brier** | 0.106 | 0.229 | -- |
+| **Features** | 31 (from 129) | 418 | 17 (FRED) |
+| **Assets** | BTC, ETH | -- | -- |
+| **Training set** | ~160K samples | 1,349 games | 310 weekly rows |
+| **Validation** | 2025 | 272 (2025 season) | -- |
+| **Sub-models** | 1 (binary classifier) | 3 (win_prob, spread, total) | 2-regime HMM |
+| **Calibration** | Platt + Beta + Venn-ABERS | -- | -- |
+| **Ensemble** | XGBoost x5 | 5-seed XGB | -- |
+| **Stacking** | DirichletStacker (up to 11 experts) | -- | -- |
+| **PBO** | 0.838 | -- | -- |
+| **Description** | +LLM signals, iTransformer, HMM passthrough, Boruta pruning | 3 sub-models, 418 features | Regime-switching Stan, Rhat 1.003 |
 
 ## Version Evolution
 
@@ -95,7 +93,7 @@ graph LR
 ```mermaid
 graph LR
     v3["v3\n418 features\n61.8% acc"]:::prod
-    v4["v4\n119 features\n59.9% acc\n(underperformed)"]:::exp
+    v4["v4\n92 features\n62.5% acc\n(underperformed)"]:::exp
 
     classDef prod fill:#2d6a4f,stroke:#1b4332,color:#d8f3dc
     classDef exp fill:#92400e,stroke:#78350f,color:#fde68a
@@ -104,13 +102,13 @@ graph LR
 | Version | Features | Win Acc | Win AUC | Brier | Spread MAE | Total MAE | Status |
 |---------|:--------:|:-------:|:-------:|:-----:|:----------:|:---------:|--------|
 | **v3** | **418** | **61.76%** | **0.661** | **0.229** | **10.49** | **10.89** | Production |
-| v4 | 119 | 59.93% | 0.642 | 0.232 | 10.67 | 10.76 | Experimental |
+| v4 | 92 | 62.50% | 0.677 | 0.225 | 10.33 | 10.99 | Experimental |
 
 ### MLB Model Lineage
 
 | Version | Features | Win Acc | Win AUC | Brier | Status |
 |---------|:--------:|:-------:|:-------:|:-----:|--------|
-| v1 | 63 | 52.93% | 0.534 | 0.251 | Experimental |
+| v1 | 44 | 52.93% | 0.534 | 0.251 | Experimental |
 | **v2** | **80** | **56.12%** | **0.564** | **0.246** | **Experimental** |
 
 ### NHL Model Lineage
@@ -121,10 +119,15 @@ graph LR
 
 ### Weather Model Lineage
 
-| Version | Description | Status |
-|---------|-------------|--------|
-| v1 | Bias-corrected GFS (42 features, 4-season bias, normal CDF) | Experimental |
-| v2 | +GFS ensemble uncertainty, +6 strategies | Experimental |
+| Version | Features | Description | Status |
+|---------|:--------:|-------------|--------|
+| **v2** | **34** | Bias-corrected GFS + XGBoost, 4-season bias, logistic snow gate, PAVA monotonicity, GFS ensemble | Experimental |
+
+### Economics Model Lineage
+
+| Version | Features | Description | Status |
+|---------|:--------:|-------------|--------|
+| **Bayesian v1** | **17** | 2-regime HMM Stan, 4000 draws, Rhat 1.003, regime-switching on FRED macro data | Production |
 
 ## Metrics Progression
 
@@ -213,7 +216,7 @@ pie title Feature Importance by Group (Crypto v6)
   home_off_scoring_drives_pct    █                        1.3%
 ```
 
-> NFL v3 has 418 features with a flat importance distribution — no single feature dominates, reflecting the multivariate nature of NFL prediction. The nfl_v4 experiment pruned to 119 features but lost 1.8pp accuracy.
+> NFL v3 has 418 features with a flat importance distribution — no single feature dominates, reflecting the multivariate nature of NFL prediction. The nfl_v4 experiment pruned to 92 features with slightly better accuracy (62.5% vs 61.8%) and AUC (0.677 vs 0.661).
 
 ## Model Lifecycle
 
@@ -267,9 +270,11 @@ Each model version is a directory containing JSON artifacts:
   │
   ├── crypto_v1/ ... crypto_v10/ ← Deprecated/experimental crypto versions
   ├── crypto_v12/, crypto_v13/   ← Experimental crypto versions
+  ├── economics_bayesian_v1/     ← Production economics Bayesian model
+  │   └── bayesian/posterior.json← Stan regime-switching posterior
   ├── mlb_v1/, mlb_v2/           ← Experimental MLB versions
   ├── nhl_v1/                    ← Experimental NHL version
-  ├── weather_v1/, weather_v2/   ← Experimental weather versions
+  ├── weather_v2/                ← Experimental weather version
   └── nfl_v4/                    ← Experimental NFL version
 ```
 

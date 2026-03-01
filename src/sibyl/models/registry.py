@@ -202,10 +202,14 @@ def _scan_model_dir(path: Path) -> ModelEntry | None:
     metrics_file = path / "metrics.json"
     metadata_file = path / "metadata.json"
 
+    bayesian_posterior = path / "bayesian" / "posterior.json"
+
     if metrics_file.exists():
         return _scan_crypto_model(path, model_id)
     elif metadata_file.exists():
         return _scan_nfl_model(path, model_id)
+    elif bayesian_posterior.exists():
+        return _scan_bayesian_model(path, model_id)
     return None
 
 
@@ -332,6 +336,44 @@ def _scan_nfl_model(path: Path, model_id: str) -> ModelEntry:
         feature_importance=importance,
         hyperparams=metadata.get("hyperparams"),
         model_size_bytes=model_size,
+    )
+
+
+def _scan_bayesian_model(path: Path, model_id: str) -> ModelEntry:
+    """Build entry from Bayesian (Stan/R) model artifacts."""
+    posterior_file = path / "bayesian" / "posterior.json"
+    posterior = json.loads(posterior_file.read_text())
+    version = _parse_version(model_id)
+
+    # Infer domain from model_id prefix
+    domain = model_id.rsplit("_bayesian", 1)[0] if "_bayesian" in model_id else "unknown"
+
+    features = posterior.get("feature_names", [])
+    diag = posterior.get("diagnostics", {})
+
+    return ModelEntry(
+        model_id=model_id,
+        domain=domain,
+        version=version,
+        path=str(path),
+        status="experimental",
+        trained_at=_get_mtime_iso(posterior_file),
+        registered_at=datetime.now(UTC).isoformat(),
+        n_features=len(features),
+        features=features,
+        assets=[],
+        metrics={
+            "n_draws": posterior.get("n_draws"),
+            "n_regimes": posterior.get("n_regimes"),
+            "rhat_max": diag.get("rhat_max"),
+            "ess_bulk_min": diag.get("ess_bulk_min"),
+            "n_divergent": diag.get("n_divergent"),
+        },
+        hyperparams={
+            "model_type": posterior.get("model_type"),
+            "n_regimes": posterior.get("n_regimes"),
+        },
+        model_size_bytes=posterior_file.stat().st_size,
     )
 
 
