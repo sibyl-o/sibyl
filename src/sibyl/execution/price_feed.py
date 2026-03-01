@@ -1,11 +1,13 @@
-"""Paper price feed — updates PaperMarketClient prices from real market data.
+"""Paper price feeds — update PaperMarketClient prices from real market data.
 
 During paper trading, contract prices need to move based on real data rather
-than sitting static at 50¢. This service:
+than sitting static at 50¢. Each domain has a price feed that derives prices
+from a simpler model than the full prediction model:
 
-1. Fetches current spot prices from CryptoPriceService
-2. Runs Black-Scholes baseline to derive implied contract prices
-3. Updates PaperMarketClient mid prices accordingly
+- **Crypto**: Black-Scholes from spot → full model uses XGBoost+BS+Dirichlet
+- **Weather**: Raw GFS CDF (no bias correction) → full model uses bias-corrected CDF+XGBoost
+
+This creates realistic edge: the full model sees patterns the price feed doesn't.
 
 Usage:
     feed = PaperPriceFeed(paper_client, price_service, registry)
@@ -22,6 +24,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from sibyl.domains.crypto.data.price_service import CryptoPriceService
     from sibyl.domains.registry import DomainRegistry
+    from sibyl.domains.weather.data.forecast_service import WeatherForecastService
     from sibyl.markets.paper_client import PaperMarketClient
 
 logger = logging.getLogger(__name__)
@@ -150,3 +153,231 @@ class PaperPriceFeed:
 
         price_cents = max(1, min(99, round(prob * 100)))
         self._client.set_price(contract_id, price_cents)
+
+
+# ---------------------------------------------------------------------------
+# Helpers for precipitation / snow CDFs
+# ---------------------------------------------------------------------------
+
+def _lognormal_exceedance(threshold: float, mu_ln: float, sigma_ln: float) -> float:
+    """P(X > threshold) where log(X) ~ N(mu_ln, sigma_ln²)."""
+    if threshold <= 0:
+        return 0.99
+    z = (math.log(threshold) - mu_ln) / sigma_ln
+    return 1.0 - _normal_cdf(z)
+
+
+# ---------------------------------------------------------------------------
+# Weather paper price feed
+# ---------------------------------------------------------------------------
+
+class WeatherPaperPriceFeed:
+    """Set paper contract prices from raw GFS forecast + simple CDF.
+
+    Uses raw GFS forecast (NO bias correction, NO XGBoost) to derive
+    contract probabilities.  This is the "naive market" view — a market
+    participant who trusts raw NWP without corrections.
+
+    The full WeatherPredictionModel (with bias correction + XGBoost) then
+    finds edge where corrections matter, analogous to how crypto's
+    PaperPriceFeed uses simple BS while the ML model uses XGBoost+BS.
+    """
+
+    # Raw GFS uncertainty (no bias correction → wider sigma)
+    _RAW_SIGMA_F: float = 4.5  # Fahrenheit, typical 1-3 day GFS error
+    _SNOW_SIGMA_LN: float = 0.8  # Wide log-normal σ for snowfall
+    _PRECIP_SIGMA_LN: float = 0.7  # Log-normal σ for precipitation
+    _WIND_SIGMA_MPH: float = 5.0  # Wind speed forecast error in mph
+
+    def __init__(
+        self,
+        client: PaperMarketClient,
+        forecast_service: WeatherForecastService,
+        registry: DomainRegistry,
+    ) -> None:
+        self._client = client
+        self._forecast_service = forecast_service
+        self._registry = registry
+
+    def update_prices(self, contract_ids: list[str]) -> None:
+        """Update paper contract prices from raw GFS forecast."""
+        for contract_id in contract_ids:
+            try:
+                self._update_one(contract_id)
+            except Exception:
+                logger.debug("Weather price feed skip %s", contract_id, exc_info=True)
+
+    def _update_one(self, contract_id: str) -> None:
+        metadata = self._registry.parse_contract(contract_id)
+        if metadata is None or metadata.domain != "weather":
+            return
+
+        city = metadata.extra.get("city", "")
+        target_date = metadata.extra.get("target_date", "")
+        threshold = metadata.extra.get("threshold")
+        if not city or not target_date or threshold is None:
+            return
+
+        forecast = self._forecast_service.get_forecast(city, target_date)
+        if forecast is None:
+            return
+
+        prob = self._raw_probability(metadata.contract_type, float(threshold), forecast)
+        if prob is None:
+            return
+
+        price_cents = max(1, min(99, round(prob * 100)))
+        self._client.set_price(contract_id, price_cents)
+
+    def _raw_probability(
+        self, contract_type: str, threshold: float, forecast: object,
+    ) -> float | None:
+        """Raw CDF probability WITHOUT bias correction."""
+        if contract_type == "daily_high":
+            temp = getattr(forecast, "forecast_high_f", None)
+            if temp is None:
+                return None
+            z = (temp - threshold) / self._RAW_SIGMA_F
+            return _normal_cdf(z)  # P(actual > threshold)
+
+        if contract_type == "daily_low":
+            temp = getattr(forecast, "forecast_low_f", None)
+            if temp is None:
+                return None
+            z = (temp - threshold) / self._RAW_SIGMA_F
+            return _normal_cdf(z)
+
+        if contract_type == "snowfall":
+            snow = getattr(forecast, "snowfall_sum_in", None)
+            if snow is None or snow <= 0:
+                return 0.05 if threshold <= 0.5 else 0.02
+            mu_ln = math.log(max(snow, 0.01))
+            return _lognormal_exceedance(threshold, mu_ln, self._SNOW_SIGMA_LN)
+
+        if contract_type == "precipitation":
+            precip = getattr(forecast, "precip_sum_in", None)
+            if precip is None or precip <= 0:
+                return 0.05 if threshold <= 0.1 else 0.02
+            mu_ln = math.log(max(precip, 0.01))
+            return _lognormal_exceedance(threshold, mu_ln, self._PRECIP_SIGMA_LN)
+
+        if contract_type == "wind_speed":
+            wind = getattr(forecast, "wind_speed_max_mph", None)
+            if wind is None:
+                return None
+            z = (wind - threshold) / self._WIND_SIGMA_MPH
+            return _normal_cdf(z)
+
+        return None
+
+
+# ---------------------------------------------------------------------------
+# Composite price feed — delegates to multiple domain feeds
+# ---------------------------------------------------------------------------
+
+class CompositePaperPriceFeed:
+    """Combines multiple domain price feeds into one.
+
+    The crypto PaperPriceFeed and WeatherPaperPriceFeed have different
+    interfaces (async vs sync).  This composite normalizes both behind
+    a single ``update_prices`` / ``update`` surface so the factory and
+    LiveTrader can treat them uniformly.
+    """
+
+    def __init__(self, feeds: list) -> None:
+        self._feeds = feeds
+
+    def update_prices(self, contract_ids: list[str]) -> None:
+        """Sync dispatch to all child feeds."""
+        for feed in self._feeds:
+            try:
+                if hasattr(feed, "update_prices"):
+                    feed.update_prices(contract_ids)
+            except Exception:
+                logger.debug(
+                    "Composite feed: child %s failed", type(feed).__name__,
+                    exc_info=True,
+                )
+
+    async def update(self, contract_ids: list[str]) -> None:
+        """Async dispatch — calls async feeds with await, sync feeds directly."""
+        for feed in self._feeds:
+            try:
+                if hasattr(feed, "update"):
+                    await feed.update(contract_ids)
+                elif hasattr(feed, "update_prices"):
+                    feed.update_prices(contract_ids)
+            except Exception:
+                logger.debug(
+                    "Composite feed: child %s failed", type(feed).__name__,
+                    exc_info=True,
+                )
+
+    async def refresh_assets(self, assets: list[str] | None = None) -> None:
+        """Delegate refresh to feeds that support it (crypto)."""
+        for feed in self._feeds:
+            if hasattr(feed, "refresh_assets"):
+                try:
+                    await feed.refresh_assets(assets)
+                except Exception:
+                    logger.debug(
+                        "Composite feed: refresh failed for %s",
+                        type(feed).__name__, exc_info=True,
+                    )
+
+
+# ---------------------------------------------------------------------------
+# Economics base rate pricing
+# ---------------------------------------------------------------------------
+
+# Historical average probabilities for macro contract types.
+# Used instead of flat 50c when no live market data is available.
+ECONOMICS_BASE_RATES: dict[str, int] = {
+    "KXRATECUTCOUNT": 55,  # Fed rate cut count — moderate probability in easing cycle
+    "KXCPI": 52,           # CPI above/below threshold — near coin flip historically
+    "KXGDP": 58,           # GDP growth — positive growth most quarters
+    "KXPAYROLLS": 55,      # Payrolls above threshold — slight positive bias
+}
+
+
+def get_economics_init_price(contract_id: str) -> int:
+    """Return a realistic initial price for an economics contract.
+
+    Uses historical base rates for known contract types.
+    Returns 50 for unknown types.
+    """
+    upper = contract_id.upper()
+    for prefix, base_price in ECONOMICS_BASE_RATES.items():
+        if upper.startswith(prefix):
+            return base_price
+    return 50
+
+
+# ---------------------------------------------------------------------------
+# Model-based initial pricing
+# ---------------------------------------------------------------------------
+
+def model_init_price(registry: DomainRegistry, contract_id: str) -> int:
+    """Use the domain model to derive an initial price for a paper contract.
+
+    Asks the registry for the model that handles this contract, then calls
+    ``model.predict()`` to get a probability.  Falls back to 50 if the
+    model or context is unavailable.
+    """
+    try:
+        metadata = registry.parse_contract(contract_id)
+        if metadata is None:
+            return 50
+
+        model = registry.get_model_for_contract(contract_id)
+        if model is None:
+            return 50
+
+        prob = model.predict(contract_id, metadata)
+        if prob is None:
+            return 50
+
+        return max(1, min(99, round(float(prob) * 100)))
+    except Exception:
+        logger.debug("model_init_price fallback for %s", contract_id, exc_info=True)
+        return 50

@@ -1298,6 +1298,25 @@ def create_live_trader(
                 "Auto-generated %d weather paper contracts", len(wx_contracts),
             )
 
+        # Weather price feed — raw GFS CDF (no bias correction)
+        from sibyl.markets.paper_client import PaperMarketClient as _PaperClient
+
+        if wx_forecast_svc is not None and isinstance(client, _PaperClient):
+            from sibyl.execution.price_feed import WeatherPaperPriceFeed
+
+            weather_price_feed = WeatherPaperPriceFeed(
+                client, wx_forecast_svc, registry,
+            )
+
+            # Compose crypto + weather price feeds
+            from sibyl.execution.price_feed import CompositePaperPriceFeed
+
+            feeds = []
+            if price_feed is not None:
+                feeds.append(price_feed)
+            feeds.append(weather_price_feed)
+            price_feed = CompositePaperPriceFeed(feeds)
+
     trader_config = LiveTraderConfig(
         mode=mode,
         poll_interval_seconds=tc.poll_interval_seconds,
@@ -1315,8 +1334,18 @@ def create_live_trader(
         from sibyl.markets.paper_client import PaperMarketClient
 
         if isinstance(client, PaperMarketClient):
+            from sibyl.execution.price_feed import (
+                get_economics_init_price,
+                model_init_price,
+            )
+
             for cid in trader_config.contract_ids:
-                client.register_contract(cid, mid_price_cents=50)
+                # Layer 1: economics base rates (returns 50 for non-econ)
+                init_price = get_economics_init_price(cid)
+                # Layer 2: model prediction (overrides flat 50 for non-econ)
+                if init_price == 50:
+                    init_price = model_init_price(registry, cid)
+                client.register_contract(cid, mid_price_cents=init_price)
             # Let price feed set real prices immediately
             if price_feed is not None:
                 import asyncio
