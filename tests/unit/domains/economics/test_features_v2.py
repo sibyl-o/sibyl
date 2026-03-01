@@ -58,11 +58,11 @@ def full_macro():
 class TestFeatureCount:
     def test_total_features_is_53(self, extractor):
         names = extractor.feature_names()
-        assert len(names) == 53
+        assert len(names) == 57
 
     def test_empty_features_all_nan(self, extractor, as_of):
         features = extractor.extract(None, as_of)
-        assert len(features) == 53
+        assert len(features) == 57
         # Calendar features are not NaN (they come from static data)
         nan_count = sum(1 for v in features.values() if math.isnan(v))
         # At least 40 should be NaN with no macro data

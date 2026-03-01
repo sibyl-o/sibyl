@@ -63,6 +63,7 @@ class EconomicsFeatureExtractor:
         fedwatch_data: dict | None = None,
         fed_llm_data: dict | None = None,
         fmp_macro_data: dict | None = None,
+        equity_signals: dict | None = None,
     ) -> dict[str, float]:
         """Extract features at a point in time.
 
@@ -97,6 +98,7 @@ class EconomicsFeatureExtractor:
         features.update(self._fedwatch_features(fedwatch_data))
         features.update(self._fed_llm_features(fed_llm_data))
         features.update(self._fmp_macro_features(fmp_macro_data))
+        features.update(self._equity_signal_features(equity_signals))
 
         return features
 
@@ -142,6 +144,9 @@ class EconomicsFeatureExtractor:
             # FMP Macro (3)
             "treasury_10y_realtime", "sector_rotation_score",
             "market_risk_premium",
+            # Equity-derived (4)
+            "equity_sector_rotation_score", "equity_credit_spread_proxy",
+            "equity_market_breadth", "equity_vix_term_structure",
         ]
         return {n: float("nan") for n in names}
 
@@ -640,5 +645,38 @@ class EconomicsFeatureExtractor:
                 features["market_risk_premium"] = float(mrp)
             except (TypeError, ValueError):
                 pass
+
+        return features
+
+    def _equity_signal_features(
+        self, equity_signals: dict | None,
+    ) -> dict[str, float]:
+        """Equity-market-derived features for economics regime conditioning.
+
+        Parameters
+        ----------
+        equity_signals:
+            Dict from ``CrossDomainSignalProvider.get_equity_signals()`` with
+            optional keys: ``sector_rotation_score``, ``credit_spread_proxy``,
+            ``market_breadth``, ``vix_term_structure``.
+        """
+        features: dict[str, float] = {
+            "equity_sector_rotation_score": float("nan"),
+            "equity_credit_spread_proxy": float("nan"),
+            "equity_market_breadth": float("nan"),
+            "equity_vix_term_structure": float("nan"),
+        }
+        if equity_signals is None:
+            return features
+
+        for key in features:
+            # Strip the "equity_" prefix to match signal dict keys
+            signal_key = key[len("equity_"):]
+            val = equity_signals.get(signal_key)
+            if val is not None:
+                try:
+                    features[key] = float(val)
+                except (TypeError, ValueError):
+                    pass
 
         return features

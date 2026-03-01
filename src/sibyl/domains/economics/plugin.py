@@ -194,6 +194,21 @@ class EconomicsDomainPlugin(DomainPlugin):
             except Exception:
                 logger.debug("Fed LLM analysis failed", exc_info=True)
 
+        # Equity-market-derived signals (via cross-domain provider)
+        registry = getattr(self, "_registry", None)
+        if registry is not None:
+            try:
+                from sibyl.domains.shared.cross_domain_signals import (
+                    CrossDomainSignalProvider,
+                )
+
+                xd = CrossDomainSignalProvider(registry)
+                equity_signals = xd.get_equity_signals()
+                if equity_signals:
+                    ctx["equity_signals"] = equity_signals
+            except Exception:
+                logger.debug("Equity signal fetch failed", exc_info=True)
+
         # FMP macro data (treasury rates, sector performance, risk premium)
         if self._fmp_macro_fetcher is not None:
             try:

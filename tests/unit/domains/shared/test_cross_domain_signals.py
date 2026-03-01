@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock, patch
 
-import numpy as np
 import pytest
 
 from sibyl.domains.shared.cross_domain_signals import CrossDomainSignalProvider
@@ -121,3 +120,71 @@ class TestGetFedSentiment:
         provider = CrossDomainSignalProvider(registry=registry)
         result = provider.get_fed_sentiment()
         assert result == 0.65
+
+
+class TestGetEquitySignals:
+    def test_no_registry_returns_empty(self) -> None:
+        provider = CrossDomainSignalProvider(registry=None)
+        assert provider.get_equity_signals() == {}
+
+    def test_returns_sector_rotation_score(self) -> None:
+        registry = MagicMock()
+        provider = CrossDomainSignalProvider(registry=registry)
+
+        with patch(
+            "sibyl.domains.shared.fmp_macro_fetcher.FMPMacroFetcher",
+        ) as MockFetcher:
+            mock_fetcher = MockFetcher.return_value
+            mock_fetcher.fetch_sector_performance.return_value = {
+                "Technology": 0.02,
+                "Energy": -0.01,
+            }
+            mock_fetcher.compute_sector_rotation_score.return_value = 0.42
+            result = provider.get_equity_signals()
+
+        assert result["sector_rotation_score"] == 0.42
+
+    def test_fmp_exception_returns_none_score(self) -> None:
+        """If FMPMacroFetcher raises, sector_rotation_score is None."""
+        registry = MagicMock()
+        provider = CrossDomainSignalProvider(registry=registry)
+
+        with patch(
+            "sibyl.domains.shared.fmp_macro_fetcher.FMPMacroFetcher",
+            side_effect=Exception("no FMP"),
+        ):
+            result = provider.get_equity_signals()
+
+        assert result["sector_rotation_score"] is None
+
+    def test_market_breadth_is_none(self) -> None:
+        """Market breadth not yet implemented — always None."""
+        registry = MagicMock()
+        provider = CrossDomainSignalProvider(registry=registry)
+
+        with patch(
+            "sibyl.domains.shared.fmp_macro_fetcher.FMPMacroFetcher",
+        ):
+            result = provider.get_equity_signals()
+
+        assert result["market_breadth"] is None
+
+    def test_all_keys_present(self) -> None:
+        """All 4 signal keys should be present in the result."""
+        registry = MagicMock()
+        provider = CrossDomainSignalProvider(registry=registry)
+
+        with patch(
+            "sibyl.domains.shared.fmp_macro_fetcher.FMPMacroFetcher",
+        ), patch(
+            "sibyl.domains.shared.macro_provider.MacroDataProvider",
+        ):
+            result = provider.get_equity_signals()
+
+        expected_keys = {
+            "sector_rotation_score",
+            "credit_spread_proxy",
+            "market_breadth",
+            "vix_term_structure",
+        }
+        assert expected_keys <= set(result.keys())

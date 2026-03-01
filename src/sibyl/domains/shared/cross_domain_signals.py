@@ -131,3 +131,76 @@ class CrossDomainSignalProvider:
         except Exception:
             logger.debug("Failed to get Fed sentiment", exc_info=True)
             return None
+
+    # ------------------------------------------------------------------ #
+    #  Equities → Economics                                                #
+    # ------------------------------------------------------------------ #
+
+    def get_equity_signals(self) -> dict[str, float | None]:
+        """Get equity-market-derived signals for economics domain.
+
+        Returns
+        -------
+        dict with keys: sector_rotation_score, credit_spread_proxy,
+        market_breadth, vix_term_structure.  Values are None when unavailable.
+        """
+        if self._registry is None:
+            return {}
+        result: dict[str, float | None] = {}
+
+        # Sector rotation score (via FMP macro fetcher — shared module)
+        try:
+            from sibyl.domains.shared.fmp_macro_fetcher import FMPMacroFetcher
+
+            fetcher = FMPMacroFetcher()
+            sectors = fetcher.fetch_sector_performance()
+            score = fetcher.compute_sector_rotation_score(sectors)
+            result["sector_rotation_score"] = score
+        except Exception:
+            logger.debug("Sector rotation signal failed", exc_info=True)
+            result["sector_rotation_score"] = None
+
+        # Credit spread proxy: HYG/LQD ETF price ratio
+        # (would require price data; use FRED BAA-AAA as proxy)
+        try:
+            from sibyl.domains.shared.macro_provider import MacroDataProvider
+
+            provider = MacroDataProvider(data_dir="data/crypto")
+            macro = provider.load()
+
+            from datetime import UTC, datetime
+
+            as_of = datetime.now(UTC)
+            baa = MacroDataProvider.latest_value(macro, "DBAA", as_of)
+            aaa = MacroDataProvider.latest_value(macro, "DAAA", as_of)
+            if baa is not None and aaa is not None:
+                result["credit_spread_proxy"] = baa - aaa
+            else:
+                result["credit_spread_proxy"] = None
+        except Exception:
+            logger.debug("Credit spread proxy signal failed", exc_info=True)
+            result["credit_spread_proxy"] = None
+
+        # VIX term structure proxy: current VIX level relative to 63d mean
+        try:
+            vix = MacroDataProvider.latest_value(macro, "VIXCLS", as_of)
+            vix_arr = MacroDataProvider.series_array(macro, "VIXCLS", as_of, 63)
+            if vix is not None and vix_arr is not None and len(vix_arr) >= 20:
+                import numpy as np
+
+                vix_mean = float(np.nanmean(vix_arr))
+                if vix_mean > 0:
+                    result["vix_term_structure"] = vix / vix_mean
+                else:
+                    result["vix_term_structure"] = None
+            else:
+                result["vix_term_structure"] = None
+        except Exception:
+            logger.debug("VIX term structure signal failed", exc_info=True)
+            result["vix_term_structure"] = None
+
+        # Market breadth: not available without individual stock data
+        # Would require S&P 500 member prices — set to None (future expansion)
+        result["market_breadth"] = None
+
+        return result
