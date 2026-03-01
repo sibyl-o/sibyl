@@ -100,6 +100,20 @@ class EconomicsBayesianExpert(BayesianExpert):
     def regime_names(self) -> list[str]:
         return ["hawkish", "dovish"]
 
+    def get_regime_state(self) -> dict[str, Any]:
+        """Public accessor for current regime state.
+
+        Returns dict with hawkish/dovish probabilities, dominant regime label,
+        and observation count (for cross-domain signal consumers).
+        """
+        probs = self._regime_probs
+        return {
+            "hawkish_prob": float(probs[0]),
+            "dovish_prob": float(probs[1]),
+            "regime": "hawkish" if probs[0] > probs[1] else "dovish",
+            "observation_count": self._observation_count,
+        }
+
     def predict_single(
         self, features: dict[str, float], feature_names: list[str]
     ) -> float:

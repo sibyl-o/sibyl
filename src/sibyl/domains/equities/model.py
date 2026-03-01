@@ -343,6 +343,7 @@ class EquitiesPredictionModel(PredictionModel):
             options_flow=context.get("options_flow"),
             congressional_signals=context.get("congressional_signals"),
             price_target_data=context.get("price_target_data"),
+            cross_domain_signals=context.get("cross_domain_signals"),
         )
         result: dict[str, float | None] = {k: v for k, v in raw.items()}
         return result

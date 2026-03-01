@@ -169,6 +169,30 @@ class EquitiesDomainPlugin(DomainPlugin):
             if macro:
                 ctx["macro"] = macro
 
+            # Cross-domain signals (economics regime → equities features)
+            try:
+                from sibyl.domains.shared.cross_domain_signals import (
+                    CrossDomainSignalProvider,
+                )
+
+                xd_provider = CrossDomainSignalProvider(
+                    getattr(self, "_registry", None)
+                )
+                xd: dict[str, Any] = {}
+                regime = xd_provider.get_economics_regime()
+                if regime:
+                    xd["regime"] = regime
+                consensus = xd_provider.get_economics_consensus()
+                if consensus:
+                    xd["consensus"] = consensus
+                fed_sent = xd_provider.get_fed_sentiment()
+                if fed_sent is not None:
+                    xd["fed_sentiment"] = fed_sent
+                if xd:
+                    ctx["cross_domain_signals"] = xd
+            except Exception:
+                logger.debug("Cross-domain signals unavailable", exc_info=True)
+
         except Exception:
             logger.warning("Failed to load context for %s", ticker, exc_info=True)
 

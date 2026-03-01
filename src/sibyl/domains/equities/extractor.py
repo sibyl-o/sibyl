@@ -62,6 +62,7 @@ class EquitiesFeatureExtractor:
         options_flow: dict | None = None,
         congressional_signals: dict | None = None,
         price_target_data: dict | None = None,
+        cross_domain_signals: dict | None = None,
     ) -> dict[str, float]:
         """Extract all features at a point in time.
 
@@ -97,7 +98,10 @@ class EquitiesFeatureExtractor:
         features.update(self._llm_features(llm_analysis, as_of))
         features.update(self._insider_features(insider_signals))
         features.update(
-            self._macro_features(macro, as_of, sector_etf_prices, spy_prices)
+            self._macro_features(
+                macro, as_of, sector_etf_prices, spy_prices,
+                cross_domain_signals,
+            )
         )
         features.update(self._alternative_features(
             news_signals, institutional_signals, short_interest_signals,
@@ -161,13 +165,20 @@ class EquitiesFeatureExtractor:
             "insider_officer_buys", "insider_director_buys",
             "insider_cluster_buy",
             "insider_total_value", "insider_recency_days",
-            # --- Macro/Sector (8) ---
+            # --- Macro/Sector (14) ---
             "macro_vix", "macro_vix_zscore",
             "macro_yield_curve",
             "macro_dxy_ret_21d",
             "macro_credit_spread",
             "macro_days_to_fomc", "macro_is_fomc_week",
             "sector_relative_strength_21d",
+            # Cross-domain (economics regime → equities)
+            "macro_hawkish_prob",
+            "macro_regime_shift_1m",
+            "macro_cpi_surprise_z",
+            "macro_nfp_surprise_z",
+            "macro_gdp_surprise_z",
+            "macro_fed_sentiment",
             # --- News/Sentiment (3) ---
             "news_sentiment_avg_30d",
             "news_volume_zscore_30d",
@@ -674,8 +685,9 @@ class EquitiesFeatureExtractor:
         as_of: datetime | None,
         sector_etf_prices: pd.DataFrame | None,
         spy_prices: pd.DataFrame | None,
+        cross_domain_signals: dict | None = None,
     ) -> dict[str, float]:
-        """Extract macro environment and sector features."""
+        """Extract macro environment, sector, and cross-domain features."""
         keys = [
             "macro_vix", "macro_vix_zscore",
             "macro_yield_curve",
@@ -683,6 +695,13 @@ class EquitiesFeatureExtractor:
             "macro_credit_spread",
             "macro_days_to_fomc", "macro_is_fomc_week",
             "sector_relative_strength_21d",
+            # Cross-domain
+            "macro_hawkish_prob",
+            "macro_regime_shift_1m",
+            "macro_cpi_surprise_z",
+            "macro_nfp_surprise_z",
+            "macro_gdp_surprise_z",
+            "macro_fed_sentiment",
         ]
         out: dict[str, float] = {k: NAN for k in keys}
 
@@ -762,6 +781,38 @@ class EquitiesFeatureExtractor:
             logger.debug(
                 "Sector relative strength extraction failed", exc_info=True
             )
+
+        # --- Cross-domain signals (economics regime → equities) ---
+        xd = cross_domain_signals or {}
+        try:
+            regime = xd.get("regime", {})
+            if regime:
+                hp = regime.get("hawkish_prob")
+                if hp is not None:
+                    out["macro_hawkish_prob"] = float(hp)
+
+                # Regime shift approximation: we only have current prob,
+                # so use observation_count as a proxy for stability
+                obs = regime.get("observation_count", 0)
+                if hp is not None and obs > 0:
+                    # Shift from neutral (0.5) scaled by observations
+                    out["macro_regime_shift_1m"] = float(hp) - 0.5
+
+            consensus = xd.get("consensus", {})
+            for src_key, feat_key in [
+                ("cpi_surprise_z", "macro_cpi_surprise_z"),
+                ("nfp_surprise_z", "macro_nfp_surprise_z"),
+                ("gdp_surprise_z", "macro_gdp_surprise_z"),
+            ]:
+                val = consensus.get(src_key)
+                if val is not None:
+                    out[feat_key] = float(val)
+
+            fed_sent = xd.get("fed_sentiment")
+            if fed_sent is not None:
+                out["macro_fed_sentiment"] = float(fed_sent)
+        except Exception:
+            logger.debug("Cross-domain feature extraction failed", exc_info=True)
 
         return out
 
