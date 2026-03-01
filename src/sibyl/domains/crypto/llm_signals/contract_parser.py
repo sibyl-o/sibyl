@@ -18,6 +18,8 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from sibyl.llm_budget import LLMBudgetTracker, estimate_cost
+
 logger = logging.getLogger(__name__)
 
 try:
@@ -84,8 +86,13 @@ class ClaudeContractParser:
     Results are cached by contract_id (contracts don't change).
     """
 
-    def __init__(self, config: ContractParserConfig | None = None) -> None:
+    def __init__(
+        self,
+        config: ContractParserConfig | None = None,
+        budget: LLMBudgetTracker | None = None,
+    ) -> None:
         self._config = config or ContractParserConfig()
+        self._budget = budget
         self._use_llm = (
             self._config.enabled
             and _HAS_ANTHROPIC
@@ -108,15 +115,16 @@ class ClaudeContractParser:
             return self._cache[contract_id]
 
         if self._use_llm and self._client is not None:
-            try:
-                result = self._parse_llm(description, contract_id)
-                self._cache[contract_id] = result
-                return result
-            except Exception:
-                logger.warning(
-                    "Claude contract parsing failed for %s, using heuristic",
-                    contract_id, exc_info=True,
-                )
+            if not (self._budget and not self._budget.can_spend(0.005)):
+                try:
+                    result = self._parse_llm(description, contract_id)
+                    self._cache[contract_id] = result
+                    return result
+                except Exception:
+                    logger.warning(
+                        "Claude contract parsing failed for %s, using heuristic",
+                        contract_id, exc_info=True,
+                    )
 
         result = self._parse_heuristic(description, contract_id)
         self._cache[contract_id] = result
@@ -174,6 +182,17 @@ class ClaudeContractParser:
             temperature=self._config.temperature,
             messages=[{"role": "user", "content": prompt}],
         )
+        if self._budget and hasattr(response, "usage"):
+            cost = estimate_cost(
+                self._config.model,
+                response.usage.input_tokens,
+                response.usage.output_tokens,
+            )
+            self._budget.record_spend(
+                cost, module="contract_parser", model=self._config.model,
+                tokens_in=response.usage.input_tokens,
+                tokens_out=response.usage.output_tokens,
+            )
         block = response.content[0]
         text = getattr(block, "text", "").strip()
         if text.startswith("```"):

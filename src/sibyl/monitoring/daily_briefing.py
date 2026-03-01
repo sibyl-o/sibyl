@@ -19,6 +19,8 @@ import os
 from dataclasses import dataclass, field
 from datetime import datetime
 
+from sibyl.llm_budget import LLMBudgetTracker, estimate_cost
+
 logger = logging.getLogger(__name__)
 
 try:
@@ -85,8 +87,13 @@ class ClaudeBriefingGenerator:
         API key and model settings.
     """
 
-    def __init__(self, config: BriefingConfig | None = None) -> None:
+    def __init__(
+        self,
+        config: BriefingConfig | None = None,
+        budget: LLMBudgetTracker | None = None,
+    ) -> None:
         self._config = config or BriefingConfig()
+        self._budget = budget
         api_key = self._config.api_key or os.environ.get("ANTHROPIC_API_KEY", "")
         self._use_llm = (
             self._config.enabled and _HAS_ANTHROPIC and bool(api_key)
@@ -117,6 +124,9 @@ class ClaudeBriefingGenerator:
         DailyBriefing
             Structured briefing.
         """
+        if self._budget and not self._budget.can_spend(0.008):
+            return self._generate_heuristic(portfolio_data)
+
         if self._use_llm and self._client is not None:
             try:
                 return self._generate_llm(portfolio_data, recent_trades, market_context)
@@ -188,6 +198,18 @@ class ClaudeBriefingGenerator:
             temperature=self._config.temperature,
             messages=[{"role": "user", "content": prompt}],
         )
+
+        if self._budget and hasattr(response, "usage"):
+            cost = estimate_cost(
+                self._config.model,
+                response.usage.input_tokens,
+                response.usage.output_tokens,
+            )
+            self._budget.record_spend(
+                cost, module="daily_briefing", model=self._config.model,
+                tokens_in=response.usage.input_tokens,
+                tokens_out=response.usage.output_tokens,
+            )
 
         text = getattr(response.content[0], "text", "").strip()
         if text.startswith("```"):

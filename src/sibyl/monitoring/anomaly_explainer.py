@@ -28,6 +28,8 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any
 
+from sibyl.llm_budget import LLMBudgetTracker, estimate_cost
+
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
@@ -131,10 +133,12 @@ class AnomalyExplainer:
         api_key: str | None = None,
         model: str = "claude-haiku-4-5-20251001",
         max_tokens: int = 200,
+        budget: LLMBudgetTracker | None = None,
     ) -> None:
         self._use_llm = use_llm and _HAS_ANTHROPIC and api_key is not None
         self._model = model
         self._max_tokens = max_tokens
+        self._budget = budget
         self._client: Any = None
 
         if self._use_llm:
@@ -151,6 +155,9 @@ class AnomalyExplainer:
         template_text = self._template_explain(context)
 
         if not self._use_llm:
+            return template_text
+
+        if self._budget and not self._budget.can_spend(0.002):
             return template_text
 
         return self._llm_explain(context, template_text)
@@ -214,6 +221,17 @@ class AnomalyExplainer:
                 max_tokens=self._max_tokens,
                 messages=[{"role": "user", "content": prompt}],
             )
+            if self._budget and hasattr(response, "usage"):
+                cost = estimate_cost(
+                    self._model,
+                    response.usage.input_tokens,
+                    response.usage.output_tokens,
+                )
+                self._budget.record_spend(
+                    cost, module="anomaly_explainer", model=self._model,
+                    tokens_in=response.usage.input_tokens,
+                    tokens_out=response.usage.output_tokens,
+                )
             text = response.content[0].text
             return text.strip() if text else template
         except Exception:

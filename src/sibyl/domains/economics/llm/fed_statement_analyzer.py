@@ -22,6 +22,8 @@ import logging
 from dataclasses import dataclass
 from typing import Any
 
+from sibyl.llm_budget import LLMBudgetTracker, estimate_cost
+
 logger = logging.getLogger(__name__)
 
 try:
@@ -96,8 +98,13 @@ class FedStatementAnalyzer:
         API key, model, and limits.
     """
 
-    def __init__(self, config: FedAnalyzerConfig | None = None) -> None:
+    def __init__(
+        self,
+        config: FedAnalyzerConfig | None = None,
+        budget: LLMBudgetTracker | None = None,
+    ) -> None:
         self._config = config or FedAnalyzerConfig()
+        self._budget = budget
         self._use_llm = (
             self._config.enabled
             and _HAS_ANTHROPIC
@@ -131,6 +138,8 @@ class FedStatementAnalyzer:
             return FedStatementSignals()
 
         if self._use_llm and self._client is not None:
+            if self._budget and not self._budget.can_spend(self.estimated_cost_usd):
+                return self._analyze_keywords(text, previous_score)
             try:
                 return self._analyze_llm(text, previous_score)
             except Exception:
@@ -183,6 +192,18 @@ class FedStatementAnalyzer:
             temperature=self._config.temperature,
             messages=[{"role": "user", "content": prompt}],
         )
+
+        if self._budget and hasattr(response, "usage"):
+            cost = estimate_cost(
+                self._config.model,
+                response.usage.input_tokens,
+                response.usage.output_tokens,
+            )
+            self._budget.record_spend(
+                cost, module="fed_statement", model=self._config.model,
+                tokens_in=response.usage.input_tokens,
+                tokens_out=response.usage.output_tokens,
+            )
 
         block = response.content[0]
         raw = getattr(block, "text", "").strip()

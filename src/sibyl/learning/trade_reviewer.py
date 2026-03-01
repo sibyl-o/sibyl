@@ -21,6 +21,7 @@ from pathlib import Path
 import pandas as pd
 
 from sibyl.learning.settlement_bus import SettlementEvent
+from sibyl.llm_budget import LLMBudgetTracker, estimate_cost
 
 logger = logging.getLogger(__name__)
 
@@ -80,7 +81,7 @@ class TradeReviewerConfig:
     temperature: float = 0.0
     enabled: bool = True
     log_dir: str = "data/trade_reviews"
-    max_daily_cost_usd: float = 5.0
+    max_daily_cost_usd: float = 0.25
     min_pnl_cents_to_review: int = 100  # Only review trades with |PnL| > $1
 
 
@@ -103,9 +104,11 @@ class ClaudeTradeReviewer:
         self,
         config: TradeReviewerConfig | None = None,
         context_fn: object = None,
+        budget: LLMBudgetTracker | None = None,
     ) -> None:
         self._config = config or TradeReviewerConfig()
         self._context_fn = context_fn
+        self._budget = budget
         api_key = self._config.api_key or os.environ.get("ANTHROPIC_API_KEY", "")
         self._use_llm = (
             self._config.enabled and _HAS_ANTHROPIC and bool(api_key)
@@ -139,6 +142,9 @@ class ClaudeTradeReviewer:
         TradeReview
             Structured review output.
         """
+        if self._budget and not self._budget.can_spend(0.005):
+            return self._review_heuristic(event)
+
         if self._use_llm and self._daily_cost_usd < self._config.max_daily_cost_usd:
             try:
                 return self._review_llm(event)
@@ -195,6 +201,17 @@ class ClaudeTradeReviewer:
             messages=[{"role": "user", "content": prompt}],
         )
 
+        if self._budget and hasattr(response, "usage"):
+            cost = estimate_cost(
+                self._config.model,
+                response.usage.input_tokens,
+                response.usage.output_tokens,
+            )
+            self._budget.record_spend(
+                cost, module="trade_reviewer", model=self._config.model,
+                tokens_in=response.usage.input_tokens,
+                tokens_out=response.usage.output_tokens,
+            )
         self._daily_cost_usd += 0.005  # ~$0.005 per review at Haiku pricing
 
         text = getattr(response.content[0], "text", "").strip()
