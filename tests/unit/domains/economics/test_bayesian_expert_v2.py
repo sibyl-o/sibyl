@@ -189,7 +189,8 @@ class TestOnObservation:
     def test_regime_probs_update(self):
         expert = _make_expert()
         initial = expert.regime_probs.copy()
-        expert.on_observation(observed=1.0, predicted=0.5)
+        # Use predicted=0.7 so fallback proxy differentiates regimes
+        expert.on_observation(observed=1.0, predicted=0.7)
         updated = expert.regime_probs
         # Should have shifted (hawkish gets more weight with Y=1)
         assert not np.allclose(initial, updated)
@@ -197,7 +198,7 @@ class TestOnObservation:
     def test_multiple_observations(self):
         expert = _make_expert()
         for _ in range(5):
-            expert.on_observation(observed=1.0, predicted=0.5)
+            expert.on_observation(observed=1.0, predicted=0.7)
         # Hawkish regime should dominate after observing all 1s
         assert expert.regime_probs[0] > expert.regime_probs[1]
 

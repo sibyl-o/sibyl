@@ -84,6 +84,31 @@ def create_settlement_subscribers(
             econ_trigger = EconomicsRefitTrigger()
             bus.subscribe(econ_trigger)
             subscribers.append(econ_trigger)
+
+            # Wire Bayesian expert online updates via settlement bus
+            try:
+                from sibyl.domains.economics.bayesian_update_subscriber import (
+                    BayesianUpdateSubscriber,
+                )
+
+                registry = DomainRegistry()
+                econ_plugin = registry.get("economics")
+                if econ_plugin is not None:
+                    econ_model = econ_plugin.get_model()
+                    econ_expert = getattr(econ_model, "_bayesian_expert", None)
+                    if econ_expert is not None:
+                        update_sub = BayesianUpdateSubscriber(
+                            plugin=econ_plugin,
+                            model=econ_model,
+                            expert=econ_expert,
+                        )
+                        bus.subscribe(update_sub)
+                        subscribers.append(update_sub)
+            except Exception:
+                logger.debug(
+                    "Economics Bayesian update subscriber not wired",
+                    exc_info=True,
+                )
         else:
             # Generic refit trigger for other domains (crypto, etc.)
             from sibyl.learning.refit_trigger import BayesianRefitTrigger

@@ -246,3 +246,68 @@ class FedWatchFetcher:
 
     def clear_cache(self) -> None:
         self._cache = None
+
+    @staticmethod
+    def from_kalshi_prices(prices: dict[str, int]) -> FedWatchData | None:
+        """Derive FedWatch-equivalent data from Kalshi KXRATECUTCOUNT prices.
+
+        Kalshi rate-cut-count contracts price the market-implied probability
+        of N or more rate cuts by year-end — a direct substitute for CME
+        FedWatch which has been unreliable since ~2025.
+
+        Parameters
+        ----------
+        prices:
+            Mapping of contract_id → last_price (cents, 1-99).
+            Expected IDs like KXRATECUTCOUNT-26DEC31-T1, -T2, -T3, etc.
+
+        Returns
+        -------
+        FedWatchData with hold/cut probabilities derived from Kalshi prices,
+        or None if no usable prices found.
+        """
+        if not prices:
+            return None
+
+        # Extract threshold → price mapping from contract IDs
+        threshold_prices: dict[int, float] = {}
+        for cid, price_cents in prices.items():
+            upper = cid.upper()
+            # Match -T{n} suffix for threshold
+            if "-T" not in upper:
+                continue
+            try:
+                t_str = upper.split("-T")[-1]
+                t = int(float(t_str))
+                # Price in cents → probability
+                threshold_prices[t] = max(0.01, min(0.99, price_cents / 100.0))
+            except (ValueError, IndexError):
+                continue
+
+        if not threshold_prices:
+            return None
+
+        # P(≥1 cut) from the T1 contract (or lowest threshold)
+        sorted_thresholds = sorted(threshold_prices.keys())
+        any_cut_prob = threshold_prices.get(1, 0.5)
+        hold_prob = 1.0 - any_cut_prob
+
+        # Expected cuts: E[cuts] = Σ P(≥k) for k=1,2,3,...
+        # Since P(≥k) is the price of the T{k} contract
+        expected_cuts = sum(threshold_prices.get(k, 0.0) for k in sorted_thresholds)
+
+        meeting = MeetingProbabilities(
+            meeting_date="kalshi_implied",
+            hold_prob=hold_prob,
+            cut_25_prob=any_cut_prob * 0.6,  # Rough split (most cuts are 25bp)
+            cut_50_prob=any_cut_prob * 0.3,
+            hike_25_prob=max(0.0, 1.0 - hold_prob - any_cut_prob),
+            any_cut_prob=any_cut_prob,
+            current_rate=0.0,  # Not available from Kalshi
+        )
+
+        return FedWatchData(
+            meetings=[meeting],
+            year_end_expected_cuts=expected_cuts,
+            as_of="kalshi",
+        )

@@ -208,3 +208,159 @@ class NowcastFetcher:
     def clear_cache(self) -> None:
         """Clear all cached nowcast data."""
         self._cache.clear()
+
+    # -- FRED-based fallbacks -------------------------------------------------
+    # The Atlanta Fed GDPNow and Cleveland Fed CPI Nowcast APIs have been
+    # unreliable since ~2025. These fallbacks derive equivalent signals from
+    # locally-available FRED parquet data.
+
+    def get_gdpnow_from_fred(
+        self, macro: dict | None,
+    ) -> NowcastData | None:
+        """Derive a GDP momentum proxy from FRED data.
+
+        Uses a weighted combination of:
+        - Industrial Production: Manufacturing (IPMAN) month-over-month change
+        - Initial Claims (ICSA) 4-week trend (inverted — rising claims = weaker GDP)
+        - Yield curve (DGS10 − DGS2) as recession/growth signal
+
+        This isn't as accurate as the Atlanta Fed's full factor model, but
+        captures the major forces and is always available.
+        """
+        if macro is None:
+            return None
+
+        try:
+            import pandas as pd
+
+            components: list[float] = []
+            weights: list[float] = []
+
+            # IPMAN: industrial production momentum
+            ipman_df = macro.get("IPMAN")
+            if ipman_df is not None and len(ipman_df) >= 3:
+                vals = ipman_df["value"].dropna().values.astype(float)
+                if len(vals) >= 3:
+                    # MoM change, annualized as rough GDP contribution
+                    mom = (vals[-1] / vals[-2] - 1.0) * 12 * 100
+                    components.append(mom * 0.3)  # IP is ~30% of GDP proxy
+                    weights.append(0.4)
+
+            # ICSA: initial claims trend (inverted)
+            icsa_df = macro.get("ICSA")
+            if icsa_df is not None and len(icsa_df) >= 8:
+                vals = icsa_df["value"].dropna().values.astype(float)
+                if len(vals) >= 8:
+                    recent_avg = float(vals[-4:].mean())
+                    prior_avg = float(vals[-8:-4].mean())
+                    if prior_avg > 0:
+                        # Rising claims → negative GDP signal
+                        claims_signal = -(recent_avg / prior_avg - 1.0) * 100
+                        components.append(claims_signal)
+                        weights.append(0.3)
+
+            # Yield curve level
+            dgs10 = macro.get("DGS10")
+            dgs2 = macro.get("DGS2")
+            if dgs10 is not None and dgs2 is not None:
+                y10_vals = dgs10["value"].dropna().values.astype(float)
+                y2_vals = dgs2["value"].dropna().values.astype(float)
+                if len(y10_vals) > 0 and len(y2_vals) > 0:
+                    curve = float(y10_vals[-1] - y2_vals[-1])
+                    # Positive curve → growth; deeply negative → recession
+                    components.append(curve * 0.8)
+                    weights.append(0.3)
+
+            if not components:
+                return None
+
+            # Weighted estimate
+            total_w = sum(weights)
+            estimate = sum(c * w for c, w in zip(components, weights)) / total_w
+            # Anchor around 2% baseline
+            estimate = 2.0 + estimate
+
+            result = NowcastData(
+                source="gdpnow_fred_proxy",
+                estimate=round(estimate, 2),
+                as_of_date="fred_derived",
+            )
+            self._set_cache("gdpnow", result)
+            return result
+        except Exception:
+            logger.warning("FRED GDP nowcast proxy failed", exc_info=True)
+            return None
+
+    def get_cpinow_from_fred(
+        self, macro: dict | None,
+    ) -> NowcastData | None:
+        """Derive a CPI nowcast from FRED CPIAUCSL data.
+
+        Uses the formula:
+            cpinow ≈ prior_cpi_yoy + 0.5 × (cpi_3m_annualized − cpi_12m_annualized)
+
+        The 3m-12m spread captures acceleration/deceleration in inflation,
+        and the 0.5 dampening prevents overshooting.
+        """
+        if macro is None:
+            return None
+
+        try:
+            cpi_df = macro.get("CPIAUCSL")
+            if cpi_df is None or len(cpi_df) < 13:
+                return None
+
+            vals = cpi_df["value"].dropna().values.astype(float)
+            if len(vals) < 13:
+                return None
+
+            # 12-month YoY
+            cpi_now = float(vals[-1])
+            cpi_12m_ago = float(vals[-13]) if len(vals) >= 13 else cpi_now
+            if cpi_12m_ago <= 0:
+                return None
+            cpi_yoy = (cpi_now / cpi_12m_ago - 1.0) * 100.0
+
+            # 3-month annualized
+            if len(vals) >= 4:
+                cpi_3m_ago = float(vals[-4])
+                if cpi_3m_ago > 0:
+                    cpi_3m_ann = ((cpi_now / cpi_3m_ago) ** 4 - 1.0) * 100.0
+                else:
+                    cpi_3m_ann = cpi_yoy
+            else:
+                cpi_3m_ann = cpi_yoy
+
+            # Nowcast = prior YoY + half of the 3m-12m acceleration
+            estimate = cpi_yoy + 0.5 * (cpi_3m_ann - cpi_yoy)
+
+            result = NowcastData(
+                source="cpinow_fred_proxy",
+                estimate=round(estimate, 2),
+                previous=round(cpi_yoy, 2),
+                as_of_date="fred_derived",
+            )
+            self._set_cache("cpinow", result)
+            return result
+        except Exception:
+            logger.warning("FRED CPI nowcast proxy failed", exc_info=True)
+            return None
+
+    def get_all_with_fallback(
+        self, macro: dict | None = None,
+    ) -> dict[str, NowcastData]:
+        """Fetch all nowcasts, falling back to FRED proxies if APIs fail."""
+        results = self.get_all()
+
+        # Fill in FRED fallbacks for missing sources
+        if "gdpnow" not in results and macro is not None:
+            gdp = self.get_gdpnow_from_fred(macro)
+            if gdp is not None:
+                results["gdpnow"] = gdp
+
+        if "cpinow" not in results and macro is not None:
+            cpi = self.get_cpinow_from_fred(macro)
+            if cpi is not None:
+                results["cpinow"] = cpi
+
+        return results

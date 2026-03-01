@@ -41,6 +41,7 @@ class TestSourceValidation:
         assert "prices" in VALID_SOURCES
         assert "news" in VALID_SOURCES
         assert "congressional" in VALID_SOURCES
+        assert "price_targets" in VALID_SOURCES
 
     @pytest.mark.asyncio
     async def test_invalid_source_raises(self, ingestion):
@@ -94,12 +95,15 @@ class TestFundamentalsIngestion:
     async def test_ingest_fundamentals(self, ingestion, store):
         mock_fetcher = AsyncMock()
         mock_fetcher.fetch_ratios = AsyncMock(return_value=[
-            {"date": "2025-12-31", "priceEarningsRatio": 25.0, "returnOnEquity": 0.3},
+            {"date": "2025-12-31", "priceToEarningsRatio": 25.0, "returnOnEquity": 0.3},
         ])
         mock_fetcher.fetch_key_metrics = AsyncMock(return_value=[
-            {"date": "2025-12-31", "enterpriseValueOverEBITDA": 18.5},
+            {"date": "2025-12-31", "evToEBITDA": 18.5},
         ])
         mock_fetcher.fetch_profile = AsyncMock(return_value={"pe": 25.0})
+        mock_fetcher.fetch_financial_growth = AsyncMock(return_value=[
+            {"date": "2025-12-31", "revenueGrowth": 0.08, "epsgrowth": 0.12},
+        ])
         ingestion._fundamental_fetcher = mock_fetcher
 
         counts = await ingestion._ingest_fundamentals(["AAPL"])
@@ -181,10 +185,10 @@ class TestInsiderIngestion:
 class TestMergeFundamentals:
     def test_merge_ratios_and_metrics(self):
         ratios = [
-            {"date": "2025-12-31", "priceEarningsRatio": 25.0, "returnOnEquity": 0.3},
+            {"date": "2025-12-31", "priceToEarningsRatio": 25.0, "returnOnEquity": 0.3},
         ]
         metrics = [
-            {"date": "2025-12-31", "enterpriseValueOverEBITDA": 18.5},
+            {"date": "2025-12-31", "evToEBITDA": 18.5},
         ]
         profile = {"pe": 24.0}
 
@@ -201,6 +205,57 @@ class TestMergeFundamentals:
         ratios = [{"date": "2025-12-31"}]
         rows = EquityIngestion._merge_fundamentals(ratios, [], {"pe": 30.0})
         assert rows[0]["pe"] == 30.0
+
+    def test_merge_with_growth_data(self):
+        ratios = [
+            {"date": "2025-12-31", "priceToEarningsRatio": 25.0},
+        ]
+        metrics = [{"date": "2025-12-31"}]
+        growth = [
+            {"date": "2025-12-31", "revenueGrowth": 0.08, "epsgrowth": 0.12},
+        ]
+
+        rows = EquityIngestion._merge_fundamentals(ratios, metrics, {}, growth=growth)
+        assert len(rows) == 1
+        assert rows[0]["revenue_growth_yoy"] == 0.08
+        assert rows[0]["earnings_growth_yoy"] == 0.12
+
+    def test_merge_expanded_ratios_fields(self):
+        ratios = [
+            {
+                "date": "2025-12-31",
+                "forwardPriceToEarningsGrowthRatio": 22.0,
+                "revenuePerShare": 24.5,
+                "bookValuePerShare": 4.0,
+            },
+        ]
+        rows = EquityIngestion._merge_fundamentals(ratios, [], {})
+        assert rows[0]["forward_pe"] == 22.0
+        assert rows[0]["revenue_per_share"] == 24.5
+        assert rows[0]["book_value_per_share"] == 4.0
+
+    def test_merge_expanded_key_metrics(self):
+        metrics = [
+            {
+                "date": "2025-12-31",
+                "returnOnInvestedCapital": 0.25,
+                "freeCashFlowYield": 0.04,
+            },
+        ]
+        rows = EquityIngestion._merge_fundamentals([], metrics, {})
+        assert len(rows) == 1
+        assert rows[0]["roic"] == 0.25
+        assert rows[0]["fcf_yield"] == 0.04
+
+    def test_margin_expansion_computed(self):
+        ratios = [
+            {"date": "2025-09-30", "operatingProfitMargin": 0.28},
+            {"date": "2025-12-31", "operatingProfitMargin": 0.30},
+        ]
+        rows = EquityIngestion._merge_fundamentals(ratios, [], {})
+        # Second period should have margin_expansion = 0.30 - 0.28 = 0.02
+        by_date = {r["date"]: r for r in rows}
+        assert abs(by_date["2025-12-31"].get("margin_expansion", 0) - 0.02) < 1e-10
 
 
 # ------------------------------------------------------------------ #
@@ -222,6 +277,42 @@ class TestEPSRevision:
         estimates = [{"estimatedEpsAvg": 2.0}]
         result = EquityIngestion._compute_eps_revision(estimates, 0)
         assert result is None
+
+
+# ------------------------------------------------------------------ #
+#  Close                                                               #
+# ------------------------------------------------------------------ #
+
+
+# ------------------------------------------------------------------ #
+#  Price target ingestion                                              #
+# ------------------------------------------------------------------ #
+
+
+class TestPriceTargetIngestion:
+    @pytest.mark.asyncio
+    async def test_ingest_price_targets(self, ingestion, store):
+        mock_fetcher = AsyncMock()
+        mock_fetcher.fetch_price_target_summary = AsyncMock(return_value={
+            "lastQuarterAvgPriceTarget": 200.0,
+            "lastYearHighEstimate": 250.0,
+            "lastYearLowEstimate": 150.0,
+            "lastQuarterCount": 15,
+        })
+        ingestion._price_target_fetcher = mock_fetcher
+
+        counts = await ingestion._ingest_price_targets(["AAPL"])
+        assert counts["price_targets"] > 0
+        assert store.has_data("AAPL", "price_targets")
+
+    @pytest.mark.asyncio
+    async def test_ingest_price_targets_empty(self, ingestion, store):
+        mock_fetcher = AsyncMock()
+        mock_fetcher.fetch_price_target_summary = AsyncMock(return_value={})
+        ingestion._price_target_fetcher = mock_fetcher
+
+        counts = await ingestion._ingest_price_targets(["AAPL"])
+        assert counts["price_targets"] == 0
 
 
 # ------------------------------------------------------------------ #

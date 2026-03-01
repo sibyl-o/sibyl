@@ -32,9 +32,22 @@ class TestForecastErrorStd:
             assert ind in _FORECAST_ERROR_STD
             assert _FORECAST_ERROR_STD[ind] > 0
 
+    def test_expanded_indicators_present(self):
+        for ind in ["PPI", "ISM_MFG", "ISM_SVC", "HOUSING",
+                     "CONSUMER_CONF", "JOBLESS", "DURABLE"]:
+            assert ind in _FORECAST_ERROR_STD
+            assert _FORECAST_ERROR_STD[ind] > 0
+
     def test_std_reasonable_ranges(self):
         assert _FORECAST_ERROR_STD["CPI"] < 1.0  # CPI error < 100bp
         assert _FORECAST_ERROR_STD["PAYROLLS"] > 10.0  # NFP error > 10K
+        assert _FORECAST_ERROR_STD["PPI"] < 1.0  # PPI error < 100bp
+        assert _FORECAST_ERROR_STD["ISM_MFG"] > 0.5  # PMI error > 0.5pt
+        assert _FORECAST_ERROR_STD["HOUSING"] > 10.0  # Housing starts > 10K
+        assert _FORECAST_ERROR_STD["JOBLESS"] > 5.0  # Claims > 5K
+
+    def test_total_indicator_count(self):
+        assert len(_FORECAST_ERROR_STD) == 14
 
 
 class TestConsensusFetcher:
@@ -54,8 +67,9 @@ class TestConsensusFetcher:
         assert result is not None
         assert result.prior_actual == 0.0  # Default when config_prior is None
 
-    def test_returns_none_without_api_key(self, fetcher):
+    def test_returns_none_without_api_key(self, fetcher, monkeypatch):
         # No FMP_API_KEY set, no cache → should return None
+        monkeypatch.delenv("FMP_API_KEY", raising=False)
         result = fetcher.get_consensus("CPI")
         assert result is None
 
@@ -179,3 +193,63 @@ class TestParseFmpEvents:
         result = ConsensusFetcher._parse_fmp_events("CPI", events, ["CPI"])
         assert result is not None
         assert result.prior_actual == 0.0
+
+    def test_parse_ppi_event(self):
+        events = [
+            {"event": "Producer Price Index (PPI)", "country": "US",
+             "estimate": 2.5, "previous": 2.3},
+        ]
+        result = ConsensusFetcher._parse_fmp_events(
+            "PPI", events, ["PPI", "Producer Price Index"],
+        )
+        assert result is not None
+        assert result.estimate == 2.5
+        assert result.indicator == "PPI"
+
+    def test_parse_ism_manufacturing(self):
+        events = [
+            {"event": "ISM Manufacturing PMI", "country": "US",
+             "estimate": 52.0, "previous": 51.5},
+        ]
+        result = ConsensusFetcher._parse_fmp_events(
+            "ISM_MFG", events, ["ISM Manufacturing", "ISM Manufacturing PMI"],
+        )
+        assert result is not None
+        assert result.estimate == 52.0
+
+    def test_parse_jobless_claims(self):
+        events = [
+            {"event": "Initial Jobless Claims", "country": "US",
+             "estimate": 220.0, "previous": 215.0},
+        ]
+        result = ConsensusFetcher._parse_fmp_events(
+            "JOBLESS", events, ["Initial Jobless Claims", "Jobless Claims"],
+        )
+        assert result is not None
+        assert result.estimate == 220.0
+
+
+class TestNewIndicatorSurpriseZ:
+    @pytest.fixture
+    def fetcher(self):
+        return ConsensusFetcher()
+
+    def test_ppi_surprise(self, fetcher):
+        # PPI: std=0.15, miss by 0.30 → z=2.0
+        z = fetcher.compute_surprise_z("PPI", actual=2.8, consensus=2.5)
+        assert abs(z - 2.0) < 0.01
+
+    def test_ism_surprise(self, fetcher):
+        # ISM_MFG: std=1.5, miss by 3.0 → z=2.0
+        z = fetcher.compute_surprise_z("ISM_MFG", actual=55.0, consensus=52.0)
+        assert abs(z - 2.0) < 0.01
+
+    def test_jobless_surprise(self, fetcher):
+        # JOBLESS: std=15K, miss by 30K → z=2.0
+        z = fetcher.compute_surprise_z("JOBLESS", actual=250.0, consensus=220.0)
+        assert abs(z - 2.0) < 0.01
+
+    def test_housing_surprise(self, fetcher):
+        # HOUSING: std=50K, miss by 100K → z=2.0
+        z = fetcher.compute_surprise_z("HOUSING", actual=1500.0, consensus=1400.0)
+        assert abs(z - 2.0) < 0.01

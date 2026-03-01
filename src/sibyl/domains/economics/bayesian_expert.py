@@ -241,19 +241,37 @@ class EconomicsBayesianExpert(BayesianExpert):
             return 1.0 if x >= mu else 0.0
         return 0.5 * math.erfc(-(x - mu) / (sigma * math.sqrt(2)))
 
-    def on_observation(self, observed: float, predicted: float) -> None:
+    def on_observation(
+        self,
+        observed: float,
+        predicted: float,
+        *,
+        features: dict[str, float] | None = None,
+        indicator: str = "",
+        threshold: float | None = None,
+        direction: str | None = None,
+    ) -> None:
         """Update regime probabilities after observing an outcome.
 
-        Uses softmax re-weighting: regimes that predicted closer to the
-        observed outcome get upweighted. The transition matrix propagates
-        regime beliefs forward in time.
+        When *features* are provided and the model is distributional, computes
+        proper per-regime Normal likelihoods at the threshold for a true Bayes
+        update.  Falls back to a prediction-confidence proxy when features are
+        unavailable (backward compat with the base-class signature).
 
         Parameters
         ----------
         observed:
-            Actual outcome (0 or 1).
+            Actual outcome (1.0 = contract resolved YES, 0.0 = NO).
         predicted:
-            Our predicted probability (for logging only).
+            Our predicted probability (for logging / fallback likelihood).
+        features:
+            Feature vector at prediction time (cached by the model).
+        indicator:
+            Contract indicator type (CPI, GDP, RATE_CUTS, PAYROLLS, …).
+        threshold:
+            Bracket threshold value, if applicable.
+        direction:
+            "above" or "below" for bracket contracts.
         """
         if not self.is_fitted:
             return
@@ -264,19 +282,9 @@ class EconomicsBayesianExpert(BayesianExpert):
         if self._transition_matrix is not None:
             self._regime_probs = self._transition_matrix.T @ self._regime_probs
 
-        # Compute per-regime likelihood of the observation
-        # Using a simplified likelihood: P(obs | regime_k)
-        # For binary outcomes: obs * p_k + (1 - obs) * (1 - p_k)
-        # where p_k is the regime's average prediction
-        likelihoods = np.ones(_N_REGIMES)
-        for k in range(_N_REGIMES):
-            # Use the mean prediction across draws for this regime
-            # (we don't have features here, so use a prior-informed heuristic)
-            # Hawkish regime (k=0) predicts higher rates → higher P(Y=1) for rate hikes
-            # Dovish regime (k=1) predicts lower rates → lower P(Y=1) for rate hikes
-            regime_bias = 0.6 if k == 0 else 0.4
-            lk = observed * regime_bias + (1.0 - observed) * (1.0 - regime_bias)
-            likelihoods[k] = max(lk, 1e-6)
+        likelihoods = self._compute_regime_likelihoods(
+            observed, predicted, features, threshold, direction,
+        )
 
         # Bayes update: posterior ∝ prior × likelihood
         posterior = self._regime_probs * likelihoods
@@ -287,10 +295,75 @@ class EconomicsBayesianExpert(BayesianExpert):
             self._regime_probs = np.ones(_N_REGIMES) / _N_REGIMES
 
         logger.debug(
-            "Economics regime update #%d: obs=%.1f pred=%.3f → probs=%s",
-            self._observation_count, observed, predicted,
+            "Economics regime update #%d: obs=%.1f pred=%.3f ind=%s → probs=%s",
+            self._observation_count, observed, predicted, indicator,
             np.round(self._regime_probs, 3).tolist(),
         )
+
+    def _compute_regime_likelihoods(
+        self,
+        observed: float,
+        predicted: float,
+        features: dict[str, float] | None,
+        threshold: float | None,
+        direction: str | None,
+    ) -> np.ndarray:
+        """Compute per-regime likelihood of the observed outcome.
+
+        Strategy:
+        1. If distributional + features + threshold → Normal CDF likelihood
+           per regime (proper Bayes).
+        2. Otherwise → use model's own predicted probability as a proxy
+           for the observation likelihood.
+        """
+        likelihoods = np.ones(_N_REGIMES)
+
+        # Strategy 1: distributional model with features at threshold
+        if (
+            self._is_distributional
+            and features is not None
+            and threshold is not None
+            and self._regime_sigma_coef_draws
+        ):
+            X = self._build_feature_vector(features)
+            for k in range(_N_REGIMES):
+                mu_draws = (
+                    self._regime_coef_draws[k] @ X
+                    + self._regime_intercept_draws[k]
+                )
+                mu_k = float(np.mean(mu_draws))
+
+                log_sigma_draws = (
+                    self._regime_sigma_coef_draws[k] @ X
+                    + self._regime_sigma_intercept_draws[k]
+                )
+                sigma_k = float(
+                    np.mean(np.exp(np.clip(log_sigma_draws, -10, 10)))
+                )
+                sigma_k = max(sigma_k, 1e-6)
+
+                # P(above threshold | regime k)
+                p_above = 1.0 - self._normal_cdf(threshold, mu_k, sigma_k)
+                if direction == "below":
+                    p_k = 1.0 - p_above
+                else:
+                    p_k = p_above
+
+                # Likelihood of observed binary outcome given regime's prob
+                p_k = max(min(p_k, 0.999), 0.001)
+                lk = observed * p_k + (1.0 - observed) * (1.0 - p_k)
+                likelihoods[k] = max(lk, 1e-6)
+            return likelihoods
+
+        # Strategy 2: use model's predicted probability as proxy
+        p_clamp = max(min(predicted, 0.999), 0.001)
+        for k in range(_N_REGIMES):
+            # Regime 0 (hawkish) aligns with predicted; regime 1 inverses
+            p_k = p_clamp if k == 0 else (1.0 - p_clamp)
+            lk = observed * p_k + (1.0 - observed) * (1.0 - p_k)
+            likelihoods[k] = max(lk, 1e-6)
+
+        return likelihoods
 
     # -- Persistence ------------------------------------------------------------
 

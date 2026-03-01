@@ -31,7 +31,7 @@ logger = logging.getLogger(__name__)
 
 # Rate-limit delays (seconds between requests per API).
 _POLYGON_DELAY = 12.5  # 5 calls/min free tier
-_FMP_DELAY = 0.5  # ~250/day free tier
+_FMP_DELAY = 0.08  # 750 calls/min Premium tier
 _EDGAR_DELAY = 0.15  # 10 req/sec
 _ALPACA_DELAY = 0.3  # 200 req/min
 _FRED_DELAY = 0.5  # 120 req/min
@@ -41,7 +41,7 @@ VALID_SOURCES = frozenset({
     # Tier 1
     "prices", "fundamentals", "filings", "insider", "earnings",
     # Tier 2
-    "news", "institutional", "short", "estimates", "events",
+    "news", "institutional", "short", "estimates", "events", "price_targets",
     # Tier 3
     "options", "transcripts", "congressional", "macro",
     # Orchestrator
@@ -93,6 +93,7 @@ class EquityIngestion:
         self._options_flow_fetcher = None
         self._transcript_fetcher = None
         self._congressional_fetcher = None
+        self._price_target_fetcher = None
 
     # ── Fetcher access (lazy init) ────────────────────────────
 
@@ -162,6 +163,12 @@ class EquityIngestion:
             self._congressional_fetcher = CongressionalFetcher()
         return self._congressional_fetcher
 
+    def _get_price_target_fetcher(self):
+        if self._price_target_fetcher is None:
+            from sibyl.domains.equities.data.price_target_fetcher import PriceTargetFetcher
+            self._price_target_fetcher = PriceTargetFetcher()
+        return self._price_target_fetcher
+
     # ── Public API ────────────────────────────────────────────
 
     async def ingest(
@@ -205,6 +212,7 @@ class EquityIngestion:
             counts.update(await self._ingest_congressional(ticker_list))
             counts.update(await self._ingest_options_flow(ticker_list))
             counts.update(await self._ingest_news(ticker_list))
+            counts.update(await self._ingest_price_targets(ticker_list))
             counts.update(await self._ingest_macro())
         else:
             dispatch = {
@@ -221,6 +229,7 @@ class EquityIngestion:
                 "options": lambda: self._ingest_options_flow(ticker_list),
                 "transcripts": lambda: self._ingest_transcripts(ticker_list),
                 "congressional": lambda: self._ingest_congressional(ticker_list),
+                "price_targets": lambda: self._ingest_price_targets(ticker_list),
                 "macro": lambda: self._ingest_macro(),
             }
             counts.update(await dispatch[source]())
@@ -235,7 +244,7 @@ class EquityIngestion:
             self._insider_fetcher, self._news_fetcher,
             self._institutional_fetcher, self._short_interest_fetcher,
             self._options_flow_fetcher, self._transcript_fetcher,
-            self._congressional_fetcher,
+            self._congressional_fetcher, self._price_target_fetcher,
         ]
         for fetcher in closeable:
             if fetcher is not None and hasattr(fetcher, "close"):
@@ -276,16 +285,19 @@ class EquityIngestion:
 
         for i, ticker in enumerate(tickers):
             try:
-                ratios = await fetcher.fetch_ratios(ticker, period="quarter", limit=8)
+                ratios = await fetcher.fetch_ratios(ticker, period="quarter", limit=20)
                 await asyncio.sleep(self._fmp_delay)
 
-                key_metrics = await fetcher.fetch_key_metrics(ticker, period="quarter", limit=8)
+                key_metrics = await fetcher.fetch_key_metrics(ticker, period="quarter", limit=20)
                 await asyncio.sleep(self._fmp_delay)
 
                 profile = await fetcher.fetch_profile(ticker)
                 await asyncio.sleep(self._fmp_delay)
 
-                rows = self._merge_fundamentals(ratios, key_metrics, profile)
+                growth = await fetcher.fetch_financial_growth(ticker, period="quarter", limit=20)
+                await asyncio.sleep(self._fmp_delay)
+
+                rows = self._merge_fundamentals(ratios, key_metrics, profile, growth)
                 if rows:
                     df = pd.DataFrame(rows)
                     total += self._store.save_fundamentals(ticker, df)
@@ -597,6 +609,36 @@ class EquityIngestion:
 
         return {"congressional": total}
 
+    async def _ingest_price_targets(
+        self, tickers: list[str],
+    ) -> dict[str, int]:
+        """Fetch analyst price target consensus from FMP."""
+        fetcher = self._get_price_target_fetcher()
+        total = 0
+
+        for i, ticker in enumerate(tickers):
+            try:
+                summary = await fetcher.fetch_price_target_summary(ticker)
+                if summary:
+                    row = {
+                        "date": datetime.now(UTC).strftime("%Y-%m-%d"),
+                        "avg_target": summary.get("lastQuarterAvgPriceTarget"),
+                        "high_target": summary.get("lastYearHighEstimate"),
+                        "low_target": summary.get("lastYearLowEstimate"),
+                        "analyst_count": summary.get("lastQuarterCount"),
+                    }
+                    df = pd.DataFrame([row])
+                    total += self._store.save_price_targets(ticker, df)
+                logger.info(
+                    "price_targets [%d/%d] %s",
+                    i + 1, len(tickers), ticker,
+                )
+            except Exception:
+                logger.warning("price_targets failed for %s", ticker, exc_info=True)
+            await asyncio.sleep(self._fmp_delay)
+
+        return {"price_targets": total}
+
     async def _ingest_macro(self) -> dict[str, int]:
         """Fetch FRED macro series used by the equities extractor."""
         total = 0
@@ -660,8 +702,9 @@ class EquityIngestion:
         ratios: list[dict],
         key_metrics: list[dict],
         profile: dict,
+        growth: list[dict] | None = None,
     ) -> list[dict]:
-        """Merge FMP ratios + key metrics + profile into _FUNDAMENTAL_COLS schema."""
+        """Merge FMP ratios + key metrics + profile + growth into _FUNDAMENTAL_COLS schema."""
         # Build rows keyed by date from ratios.
         by_date: dict[str, dict] = {}
 
@@ -670,25 +713,60 @@ class EquityIngestion:
             if not d:
                 continue
             row = by_date.setdefault(d, {"date": d})
-            row["pe"] = r.get("priceEarningsRatio")
-            row["pb"] = r.get("priceBookValueRatio")
+            row["pe"] = r.get("priceToEarningsRatio")
+            row["pb"] = r.get("priceToBookRatio")
             row["ps"] = r.get("priceToSalesRatio")
             row["roe"] = r.get("returnOnEquity")
             row["roa"] = r.get("returnOnAssets")
-            row["debt_to_equity"] = r.get("debtEquityRatio")
+            row["debt_to_equity"] = r.get("debtToEquityRatio")
             row["current_ratio"] = r.get("currentRatio")
             row["gross_margin"] = r.get("grossProfitMargin")
             row["operating_margin"] = r.get("operatingProfitMargin")
             row["net_margin"] = r.get("netProfitMargin")
             row["dividend_yield"] = r.get("dividendYield")
-            row["payout_ratio"] = r.get("payoutRatio")
+            row["payout_ratio"] = r.get("dividendPayoutRatio")
+            # Phase 2 additions from ratios:
+            row["forward_pe"] = r.get("forwardPriceToEarningsGrowthRatio")
+            row["revenue_per_share"] = r.get("revenuePerShare")
+            row["book_value_per_share"] = r.get("bookValuePerShare")
 
         for km in key_metrics:
             d = km.get("date", "")
             if not d:
                 continue
             row = by_date.setdefault(d, {"date": d})
-            row["ev_ebitda"] = km.get("enterpriseValueOverEBITDA")
+            row["ev_ebitda"] = km.get("evToEBITDA")
+            # ROE/ROA moved to key_metrics in Stable API.
+            if row.get("roe") is None:
+                row["roe"] = km.get("returnOnEquity")
+            if row.get("roa") is None:
+                row["roa"] = km.get("returnOnAssets")
+            # Phase 2 additions from key_metrics:
+            row["roic"] = km.get("returnOnInvestedCapital")
+            row["fcf_yield"] = km.get("freeCashFlowYield")
+
+        # Merge financial growth data by date.
+        if growth:
+            for g in growth:
+                d = g.get("date", "")
+                if not d:
+                    continue
+                row = by_date.setdefault(d, {"date": d})
+                row["revenue_growth_yoy"] = g.get("revenueGrowth")
+                row["earnings_growth_yoy"] = g.get("epsgrowth")
+
+        # Compute margin_expansion (operating margin QoQ change).
+        sorted_dates = sorted(by_date.keys())
+        for i, d in enumerate(sorted_dates):
+            if i > 0:
+                prev = by_date[sorted_dates[i - 1]]
+                curr_margin = by_date[d].get("operating_margin")
+                prev_margin = prev.get("operating_margin")
+                if curr_margin is not None and prev_margin is not None:
+                    try:
+                        by_date[d]["margin_expansion"] = float(curr_margin) - float(prev_margin)
+                    except (ValueError, TypeError):
+                        pass
 
         # Profile is a snapshot — fill missing values in most recent period.
         if profile and by_date:

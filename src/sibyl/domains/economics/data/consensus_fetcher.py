@@ -42,6 +42,13 @@ _FORECAST_ERROR_STD: dict[str, float] = {
     "UNEMPLOYMENT": 0.10,  # Unemployment rate — ~10bp typical miss
     "PCE": 0.08,        # PCE YoY% — ~8bp typical miss
     "RETAIL": 0.30,     # Retail sales MoM% — ~30bp typical miss
+    "PPI": 0.15,        # PPI YoY% — ~15bp typical miss
+    "ISM_MFG": 1.5,     # ISM Manufacturing PMI — ~1.5pt typical miss
+    "ISM_SVC": 1.5,     # ISM Services PMI — ~1.5pt typical miss
+    "HOUSING": 50.0,    # Housing starts thousands — ~50K typical miss
+    "CONSUMER_CONF": 3.0,  # Consumer confidence index — ~3pt typical miss
+    "JOBLESS": 15.0,    # Initial jobless claims thousands — ~15K typical miss
+    "DURABLE": 1.0,     # Durable goods orders MoM% — ~1pp typical miss
 }
 
 
@@ -55,7 +62,7 @@ class ConsensusEstimate:
     source: str = ""     # "fmp", "fred", "config"
 
 
-_FMP_CALENDAR_URL = "https://financialmodelingprep.com/api/v3/economic_calendar"
+_FMP_CALENDAR_URL = "https://financialmodelingprep.com/stable/economic-calendar"
 
 # Indicator → FMP event name mapping
 _FMP_EVENT_MAP: dict[str, list[str]] = {
@@ -65,6 +72,13 @@ _FMP_EVENT_MAP: dict[str, list[str]] = {
     "UNEMPLOYMENT": ["Unemployment Rate"],
     "PCE": ["PCE", "Personal Consumption Expenditures"],
     "RETAIL": ["Retail Sales"],
+    "PPI": ["PPI", "Producer Price Index"],
+    "ISM_MFG": ["ISM Manufacturing", "ISM Manufacturing PMI"],
+    "ISM_SVC": ["ISM Services", "ISM Non-Manufacturing"],
+    "HOUSING": ["Housing Starts", "Building Permits"],
+    "CONSUMER_CONF": ["Consumer Confidence", "Consumer Sentiment"],
+    "JOBLESS": ["Initial Jobless Claims", "Jobless Claims"],
+    "DURABLE": ["Durable Goods Orders"],
 }
 
 
@@ -96,7 +110,8 @@ class ConsensusFetcher:
         Parameters
         ----------
         indicator:
-            One of CPI, GDP, PAYROLLS, RATE_CUTS, UNEMPLOYMENT, PCE, RETAIL.
+            One of CPI, GDP, PAYROLLS, RATE_CUTS, UNEMPLOYMENT, PCE, RETAIL,
+            PPI, ISM_MFG, ISM_SVC, HOUSING, CONSUMER_CONF, JOBLESS, DURABLE.
         config_estimate:
             Override from TOML config (takes priority over API).
         config_prior:

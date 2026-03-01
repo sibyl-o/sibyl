@@ -51,7 +51,7 @@ class TestFeatureNames:
 
     def test_feature_names_count(self, extractor: EquitiesFeatureExtractor) -> None:
         names = extractor.feature_names()
-        assert len(names) == 108
+        assert len(names) == 110
 
     def test_feature_names_are_strings(self, extractor: EquitiesFeatureExtractor) -> None:
         names = extractor.feature_names()
@@ -69,7 +69,7 @@ class TestEmptyFeatures:
 
     def test_correct_count(self, extractor: EquitiesFeatureExtractor) -> None:
         features = extractor._empty_features()
-        assert len(features) == 108
+        assert len(features) == 110
 
 
 # ------------------------------------------------------------------ #
@@ -80,7 +80,7 @@ class TestEmptyFeatures:
 class TestExtractNoData:
     def test_no_args_all_nan(self, extractor: EquitiesFeatureExtractor) -> None:
         features = extractor.extract()
-        assert len(features) == 108
+        assert len(features) == 110
         assert all(np.isnan(v) for v in features.values())
 
     def test_none_prices_all_nan_technical(
@@ -259,21 +259,21 @@ class TestTechnicalFeatures:
 class TestFundamentalFeatures:
     def test_with_valid_fundamentals(self, extractor: EquitiesFeatureExtractor) -> None:
         fundamentals = {
-            "peRatio": 25.0,
-            "forwardPE": 22.0,
-            "pbRatio": 5.0,
-            "psRatio": 8.0,
-            "evToEbitda": 15.0,
+            "pe": 25.0,
+            "forward_pe": 22.0,
+            "pb": 5.0,
+            "ps": 8.0,
+            "ev_ebitda": 15.0,
             "roe": 0.35,
             "roa": 0.15,
             "roic": 0.20,
-            "grossProfitMargin": 0.42,
-            "operatingProfitMargin": 0.30,
-            "netProfitMargin": 0.25,
-            "revenueGrowth": 0.08,
-            "debtToEquity": 1.2,
-            "currentRatio": 1.5,
-            "dividendYield": 0.006,
+            "gross_margin": 0.42,
+            "operating_margin": 0.30,
+            "net_margin": 0.25,
+            "revenue_growth_yoy": 0.08,
+            "debt_to_equity": 1.2,
+            "current_ratio": 1.5,
+            "dividend_yield": 0.006,
         }
         features = extractor._fundamental_features(fundamentals)
         assert features["pe_ratio"] == 25.0
@@ -282,7 +282,7 @@ class TestFundamentalFeatures:
         assert features["gross_margin"] == 0.42
 
     def test_negative_pe_is_nan(self, extractor: EquitiesFeatureExtractor) -> None:
-        features = extractor._fundamental_features({"peRatio": -10.0})
+        features = extractor._fundamental_features({"pe": -10.0})
         assert np.isnan(features["pe_ratio"])
 
     def test_none_fundamentals_all_nan(self, extractor: EquitiesFeatureExtractor) -> None:
@@ -320,7 +320,7 @@ class TestFundamentalFeatures:
         assert features["earnings_surprise_streak"] == 3.0
 
     def test_margin_expansion(self, extractor: EquitiesFeatureExtractor) -> None:
-        features = extractor._fundamental_features({"operatingMarginChange": 0.02})
+        features = extractor._fundamental_features({"margin_expansion": 0.02})
         assert features["margin_expansion"] == 0.02
 
     def test_partial_fundamentals(self, extractor: EquitiesFeatureExtractor) -> None:
@@ -330,7 +330,7 @@ class TestFundamentalFeatures:
         assert np.isnan(features["pe_ratio"])
 
     def test_invalid_value_type(self, extractor: EquitiesFeatureExtractor) -> None:
-        features = extractor._fundamental_features({"peRatio": "not_a_number"})
+        features = extractor._fundamental_features({"pe": "not_a_number"})
         assert np.isnan(features["pe_ratio"])
 
 
@@ -654,7 +654,7 @@ class TestFullExtract:
         now = datetime(2026, 1, 15, tzinfo=timezone.utc)
         prices = _make_ohlcv(300)
         fundamentals = {
-            "peRatio": 20.0, "roe": 0.3, "grossProfitMargin": 0.4,
+            "pe": 20.0, "roe": 0.3, "gross_margin": 0.4,
         }
         analysis = EquityAnalysis(
             management_quality=0.7, moat_durability=0.6,
@@ -758,3 +758,101 @@ class TestHelpers:
         wr = EquitiesFeatureExtractor._williams_r(high, low, close, 3)
         assert wr is not None
         assert wr == -100.0
+
+
+# ------------------------------------------------------------------ #
+#  Price target features                                              #
+# ------------------------------------------------------------------ #
+
+
+class TestPriceTargetFeatures:
+    def test_none_data_all_nan(self, extractor: EquitiesFeatureExtractor) -> None:
+        features = extractor._price_target_features(None)
+        assert np.isnan(features["analyst_target_upside"])
+        assert np.isnan(features["analyst_count"])
+
+    def test_empty_data_all_nan(self, extractor: EquitiesFeatureExtractor) -> None:
+        features = extractor._price_target_features({})
+        assert np.isnan(features["analyst_target_upside"])
+        assert np.isnan(features["analyst_count"])
+
+    def test_analyst_count(self, extractor: EquitiesFeatureExtractor) -> None:
+        data = {"analyst_count": 15}
+        features = extractor._price_target_features(data)
+        assert features["analyst_count"] == 15.0
+        assert np.isnan(features["analyst_target_upside"])  # No prices
+
+    def test_upside_with_prices(self, extractor: EquitiesFeatureExtractor) -> None:
+        data = {"avg_target": 200.0, "analyst_count": 10}
+        prices = _make_ohlcv(50)
+        # Get the last close price to compute expected upside
+        last_close = float(prices.sort_values("date")["close"].iloc[-1])
+        expected_upside = (200.0 - last_close) / last_close
+
+        features = extractor._price_target_features(data, prices=prices)
+        assert features["analyst_count"] == 10.0
+        assert abs(features["analyst_target_upside"] - expected_upside) < 1e-10
+
+    def test_upside_without_prices(self, extractor: EquitiesFeatureExtractor) -> None:
+        data = {"avg_target": 200.0, "analyst_count": 10}
+        features = extractor._price_target_features(data)
+        assert np.isnan(features["analyst_target_upside"])  # No prices to compute
+
+    def test_correct_count(self, extractor: EquitiesFeatureExtractor) -> None:
+        features = extractor._price_target_features(None)
+        assert len(features) == 2
+
+    def test_extract_includes_price_targets(
+        self, extractor: EquitiesFeatureExtractor
+    ) -> None:
+        prices = _make_ohlcv(50)
+        pt_data = {"avg_target": 200.0, "analyst_count": 12}
+        features = extractor.extract(prices=prices, price_target_data=pt_data)
+        assert features["analyst_count"] == 12.0
+        assert not np.isnan(features["analyst_target_upside"])
+
+
+# ------------------------------------------------------------------ #
+#  Fundamental features with snake_case keys (training pipeline)      #
+# ------------------------------------------------------------------ #
+
+
+class TestFundamentalSnakeCaseKeys:
+    """Verify the extractor works with snake_case keys from ingestion store."""
+
+    def test_all_snake_case_keys(self, extractor: EquitiesFeatureExtractor) -> None:
+        fund = {
+            "pe": 28.5, "forward_pe": 24.0, "pb": 4.2, "ps": 7.1,
+            "ev_ebitda": 16.5, "roe": 0.30, "roa": 0.12, "roic": 0.25,
+            "gross_margin": 0.45, "operating_margin": 0.32, "net_margin": 0.26,
+            "revenue_growth_yoy": 0.08, "earnings_growth_yoy": 0.12,
+            "debt_to_equity": 1.1, "current_ratio": 1.4, "fcf_yield": 0.04,
+            "dividend_yield": 0.006, "payout_ratio": 0.15,
+            "revenue_per_share": 24.5, "book_value_per_share": 4.0,
+            "margin_expansion": 0.02,
+        }
+        features = extractor._fundamental_features(fund)
+        assert features["pe_ratio"] == 28.5
+        assert features["pe_forward"] == 24.0
+        assert features["pb_ratio"] == 4.2
+        assert features["ps_ratio"] == 7.1
+        assert features["ev_ebitda"] == 16.5
+        assert features["roic"] == 0.25
+        assert features["gross_margin"] == 0.45
+        assert features["revenue_growth_yoy"] == 0.08
+        assert features["fcf_yield"] == 0.04
+        assert features["revenue_per_share"] == 24.5
+        assert features["book_value_per_share"] == 4.0
+        assert features["margin_expansion"] == 0.02
+
+    def test_direct_earnings_signals(self, extractor: EquitiesFeatureExtractor) -> None:
+        """Test direct keys from EarningsFetcher.compute_earnings_signals()."""
+        fund = {
+            "earnings_surprise_avg": 0.05,
+            "earnings_surprise_streak": 3.0,
+            "revenue_beat_rate": 0.75,
+        }
+        features = extractor._fundamental_features(fund)
+        assert features["earnings_surprise_avg"] == 0.05
+        assert features["earnings_surprise_streak"] == 3.0
+        assert features["revenue_beat_rate"] == 0.75

@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import logging
 import math
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -48,17 +49,27 @@ class EconomicsPredictionModel(PredictionModel):
     FRED data trends and economic calendar proximity.
     """
 
+    # TTL for cached prediction features (48 hours — macro data is slow-moving)
+    _CACHE_TTL_SECONDS = 48 * 3600
+
     def __init__(self, model_dir: str = "") -> None:
         self._model_dir = model_dir
         self._extractor = EconomicsFeatureExtractor()
         self.calibration_tracker: BayesianCalibrationTracker | None = None
         self._bayesian_expert: Any = None
         self._distribution_model: Any = None
+        self._per_indicator_experts: dict[str, Any] = {}
+        # Cache features at prediction time for settlement-time Bayes updates
+        self._prediction_cache: dict[str, tuple[float, dict[str, float]]] = {}
         self._load_bayesian_expert()
         self._load_distribution_model()
 
     def _load_bayesian_expert(self) -> None:
-        """Load Bayesian expert from model_dir/bayesian/ if available."""
+        """Load Bayesian expert from model_dir/bayesian/ if available.
+
+        Also loads per-indicator experts from model_dir/bayesian/per_indicator/{indicator}/
+        which take priority over the global expert for their specific indicator.
+        """
         if not self._model_dir:
             return
         bayesian_dir = Path(self._model_dir) / "bayesian"
@@ -73,6 +84,32 @@ class EconomicsPredictionModel(PredictionModel):
             logger.info("Loaded economics Bayesian expert from %s", bayesian_dir)
         except Exception:
             logger.warning("Failed to load economics Bayesian expert", exc_info=True)
+
+        # Load per-indicator experts
+        per_ind_dir = bayesian_dir / "per_indicator"
+        if per_ind_dir.is_dir():
+            from sibyl.domains.economics.bayesian_expert import (
+                EconomicsBayesianExpert,
+            )
+
+            for ind_dir in per_ind_dir.iterdir():
+                if not ind_dir.is_dir():
+                    continue
+                if not (ind_dir / "posterior.json").exists():
+                    continue
+                indicator = ind_dir.name.upper()
+                try:
+                    expert = EconomicsBayesianExpert.load(ind_dir)
+                    self._per_indicator_experts[indicator] = expert
+                    logger.info(
+                        "Loaded per-indicator Bayesian expert for %s from %s",
+                        indicator, ind_dir,
+                    )
+                except Exception:
+                    logger.warning(
+                        "Failed to load per-indicator expert for %s",
+                        indicator, exc_info=True,
+                    )
 
     def _load_distribution_model(self) -> None:
         """Initialize the distribution model for CDF-based bracket pricing."""
@@ -113,6 +150,21 @@ class EconomicsPredictionModel(PredictionModel):
             # No direction specified — default to "above" for bracket contracts
             return dm.price_above(indicator, threshold)
 
+    def cache_features(self, contract_id: str, features: dict[str, float]) -> None:
+        """Cache features for settlement-time Bayes updates."""
+        self._prediction_cache[contract_id] = (time.monotonic(), features)
+
+    def get_cached_features(self, contract_id: str) -> dict[str, float] | None:
+        """Retrieve cached features if still within TTL."""
+        entry = self._prediction_cache.get(contract_id)
+        if entry is None:
+            return None
+        ts, features = entry
+        if time.monotonic() - ts > self._CACHE_TTL_SECONDS:
+            del self._prediction_cache[contract_id]
+            return None
+        return features
+
     def predict(
         self, contract_id: str, metadata: ContractMetadata, **context: Any,
     ) -> float:
@@ -142,6 +194,32 @@ class EconomicsPredictionModel(PredictionModel):
         indicator = metadata.extra.get("indicator", "")
         threshold = metadata.extra.get("threshold")
         direction = metadata.extra.get("direction")
+
+        # Cache features for settlement-time Bayes updates
+        self.cache_features(contract_id, features)
+
+        # Try per-indicator Bayesian expert first (e.g. CPI-specific model)
+        per_ind_expert = self._per_indicator_experts.get(indicator)
+        if per_ind_expert is not None and per_ind_expert.is_distributional and threshold is not None:
+            try:
+                p = per_ind_expert.predict_bracket(
+                    features, per_ind_expert.feature_names,
+                    lower=threshold if direction != "below" else None,
+                    upper=threshold if direction == "below" else None,
+                )
+                result: dict[str, Any] = {
+                    "probability": max(0.02, min(0.98, p)),
+                    "confidence": min(abs(p - 0.5) * 2, _MAX_CONFIDENCE),
+                    "features": features,
+                    "indicator": indicator,
+                    "model_type": f"per_indicator_bayesian_{indicator.lower()}",
+                }
+                return result
+            except Exception:
+                logger.warning(
+                    "Per-indicator expert failed for %s, falling back",
+                    indicator, exc_info=True,
+                )
 
         # Try distribution-based pricing first (for bracket contracts)
         dist_prob = self._predict_distribution(

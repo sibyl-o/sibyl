@@ -397,10 +397,38 @@ class EquitiesModelTrainer:
                             cong_pit.to_dict("records")
                         )
 
+                # Convert fundamentals DataFrame to most-recent-row dict.
+                # The extractor expects a flat dict with snake_case keys
+                # matching the ingestion store columns (pe, pb, roe, etc.).
+                fund_dict = (
+                    fund_pit.sort_values("date").iloc[-1].to_dict()
+                    if not fund_pit.empty
+                    else None
+                )
+
+                # Merge earnings signals into the fundamentals dict
+                if fund_dict is not None and not _earn_pit.empty:
+                    from sibyl.domains.equities.data.earnings_fetcher import (
+                        EarningsFetcher,
+                    )
+
+                    earn_signals = EarningsFetcher.compute_earnings_signals(
+                        _earn_pit.to_dict("records"),
+                    )
+                    fund_dict["earnings_surprise_avg"] = earn_signals[
+                        "avg_surprise_pct"
+                    ]
+                    fund_dict["earnings_surprise_streak"] = earn_signals[
+                        "surprise_streak"
+                    ]
+                    fund_dict["revenue_beat_rate"] = earn_signals[
+                        "revenue_beat_rate"
+                    ]
+
                 try:
                     features = extractor.extract(
                         prices=prices_pit,
-                        fundamentals=fund_pit,
+                        fundamentals=fund_dict,
                         llm_analysis=llm_analysis,
                         insider_signals=insider_signals,
                         news_signals=news_signals,

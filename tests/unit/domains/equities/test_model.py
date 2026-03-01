@@ -66,7 +66,7 @@ class TestModelInit:
 
 
 class TestExtractFeatures:
-    def test_passes_all_11_params_to_extractor(self) -> None:
+    def test_passes_all_12_params_to_extractor(self) -> None:
         """Verify _extract_features passes all context keys to the extractor."""
         model = EquitiesPredictionModel()
 
@@ -86,6 +86,7 @@ class TestExtractFeatures:
             "estimates_data": "est_data",
             "options_flow": "opt_data",
             "congressional_signals": "cong_data",
+            "price_target_data": "pt_data",
         }
 
         result = model._extract_features("AAPL", context)
@@ -102,6 +103,7 @@ class TestExtractFeatures:
             estimates_data="est_data",
             options_flow="opt_data",
             congressional_signals="cong_data",
+            price_target_data="pt_data",
         )
         assert result == {"feat_a": 1.0, "feat_b": 2.0}
 

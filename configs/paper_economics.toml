@@ -36,7 +36,7 @@ log_dir = "logs/trading"
 
 [domains.economics]
 enabled = true
-model_dir = "models/economics_bayesian_v2"  # V2 distributional (15 features, constant sigma, CDF pricing)
+model_dir = "models/economics_bayesian_v3"  # V3 distributional (improved MCMC: treedepth=14, adapt_delta=0.97)
 data_dir = "data/crypto"        # Shares FRED parquet with crypto pipeline
 
 [trader]
@@ -47,10 +47,23 @@ empty_cycle_warn_threshold = 20
 
 # Economics contract IDs — typical Kalshi macro contracts
 # These are manually specified since economics doesn't auto-generate contracts
+# Non-bracket contracts use rule-based + global Bayesian
+# Bracket contracts (-T suffix) exercise CDF pricing + per-indicator experts
 contract_ids = [
+    # Rate cuts (non-bracket — global Bayesian)
     "KXRATECUTCOUNT-26DEC31",
+    # CPI bracket contracts — routed to per-indicator CPI expert
+    "KXCPI-26MAR-T3.3",
+    "KXCPI-26APR-T3.1",
+    "KXCPI-26MAY-T3.0",
+    # GDP bracket
+    "KXGDP-26Q1-T2.0",
+    "KXGDP-26Q2-T1.5",
+    # Payrolls bracket
+    "KXPAYROLLS-26MAR-T150",
+    "KXPAYROLLS-26APR-T200",
+    # Non-bracket (fallback to rule-based)
     "KXCPI-26MAR",
-    "KXCPI-26APR",
     "KXGDP-26Q1",
     "KXPAYROLLS-26MAR",
 ]

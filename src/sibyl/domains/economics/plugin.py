@@ -119,10 +119,12 @@ class EconomicsDomainPlugin(DomainPlugin):
         if surprise_key in self._config:
             ctx["prior_surprise"] = self._config[surprise_key]
 
-        # Nowcast data (GDPNow + CPI Nowcast)
+        # Nowcast data (GDPNow + CPI Nowcast) with FRED fallback
         if self._nowcast_fetcher is not None:
             try:
-                ctx["nowcast_data"] = self._nowcast_fetcher.get_all()
+                ctx["nowcast_data"] = self._nowcast_fetcher.get_all_with_fallback(
+                    macro=self._macro_data,
+                )
             except Exception:
                 logger.debug("Nowcast fetch failed", exc_info=True)
 
@@ -149,14 +151,30 @@ class EconomicsDomainPlugin(DomainPlugin):
             except Exception:
                 logger.debug("Consensus fetch failed", exc_info=True)
 
-        # FedWatch data (CME rate probabilities)
+        # FedWatch data (CME rate probabilities, Kalshi fallback)
         if self._fedwatch_fetcher is not None:
             try:
                 fedwatch = self._fedwatch_fetcher.get_fedwatch()
                 if fedwatch is not None:
                     ctx["fedwatch_data"] = fedwatch.features()
             except Exception:
-                logger.debug("FedWatch fetch failed", exc_info=True)
+                logger.debug("FedWatch CME fetch failed", exc_info=True)
+
+            # Kalshi-derived fallback when CME endpoint fails
+            if "fedwatch_data" not in ctx:
+                scanner_prices = getattr(self, "_last_scanner_prices", None)
+                if scanner_prices:
+                    try:
+                        from sibyl.domains.economics.data.fedwatch_fetcher import (
+                            FedWatchFetcher,
+                        )
+
+                        kalshi_fw = FedWatchFetcher.from_kalshi_prices(scanner_prices)
+                        if kalshi_fw is not None:
+                            ctx["fedwatch_data"] = kalshi_fw.features()
+                            logger.debug("Using Kalshi-derived FedWatch data")
+                    except Exception:
+                        logger.debug("Kalshi FedWatch derivation failed", exc_info=True)
 
         # LLM-analyzed Fed statement signals
         if self._fed_analyzer is not None and self._fed_statement_fetcher is not None:
@@ -244,3 +262,12 @@ class EconomicsDomainPlugin(DomainPlugin):
     def set_macro_data(self, macro: dict[str, Any]) -> None:
         """Update macro data (called by factory after FRED fetch)."""
         self._macro_data = macro
+
+    def set_scanner_prices(self, prices: dict[str, int]) -> None:
+        """Cache the latest scanner prices for FedWatch derivation.
+
+        Called by the trader loop after each scanner poll. The prices
+        are used as a FedWatch substitute when the CME endpoint is
+        unavailable.
+        """
+        self._last_scanner_prices = prices

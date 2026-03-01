@@ -227,3 +227,66 @@ class TestFetchBalanceSheet:
         )
         sheets = await fetcher.fetch_balance_sheet("AAPL")
         assert sheets == []
+
+
+# ------------------------------------------------------------------ #
+#  fetch_financial_growth                                             #
+# ------------------------------------------------------------------ #
+
+
+class TestFetchFinancialGrowth:
+    @pytest.mark.asyncio
+    async def test_successful(self, fetcher: FundamentalFetcher) -> None:
+        mock_response = MagicMock()
+        mock_response.raise_for_status = MagicMock()
+        mock_response.json.return_value = [
+            {"date": "2025-12-31", "revenueGrowth": 0.08, "epsgrowth": 0.12},
+        ]
+        fetcher._client.get = AsyncMock(return_value=mock_response)
+
+        growth = await fetcher.fetch_financial_growth("AAPL")
+        assert len(growth) == 1
+        assert growth[0]["revenueGrowth"] == 0.08
+        assert growth[0]["epsgrowth"] == 0.12
+
+    @pytest.mark.asyncio
+    async def test_empty_response(self, fetcher: FundamentalFetcher) -> None:
+        mock_response = MagicMock()
+        mock_response.raise_for_status = MagicMock()
+        mock_response.json.return_value = []
+        fetcher._client.get = AsyncMock(return_value=mock_response)
+
+        growth = await fetcher.fetch_financial_growth("AAPL")
+        assert growth == []
+
+    @pytest.mark.asyncio
+    async def test_non_list_returns_empty(self, fetcher: FundamentalFetcher) -> None:
+        mock_response = MagicMock()
+        mock_response.raise_for_status = MagicMock()
+        mock_response.json.return_value = {"error": "not found"}
+        fetcher._client.get = AsyncMock(return_value=mock_response)
+
+        growth = await fetcher.fetch_financial_growth("AAPL")
+        assert growth == []
+
+    @pytest.mark.asyncio
+    async def test_custom_period_and_limit(self, fetcher: FundamentalFetcher) -> None:
+        mock_response = MagicMock()
+        mock_response.raise_for_status = MagicMock()
+        mock_response.json.return_value = [{"date": "2025-12-31"}]
+        fetcher._client.get = AsyncMock(return_value=mock_response)
+
+        await fetcher.fetch_financial_growth("AAPL", period="annual", limit=3)
+        call_params = fetcher._client.get.call_args[1].get("params", {})
+        assert call_params.get("period") == "annual"
+        assert call_params.get("limit") == "3"
+
+    @pytest.mark.asyncio
+    async def test_api_error(self, fetcher: FundamentalFetcher) -> None:
+        import httpx
+
+        fetcher._client.get = AsyncMock(
+            side_effect=httpx.ConnectError("refused"),
+        )
+        growth = await fetcher.fetch_financial_growth("AAPL")
+        assert growth == []

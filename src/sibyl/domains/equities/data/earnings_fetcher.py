@@ -18,7 +18,7 @@ import httpx
 
 logger = logging.getLogger(__name__)
 
-FMP_BASE = "https://financialmodelingprep.com/api/v3"
+FMP_BASE = "https://financialmodelingprep.com/stable"
 
 
 class EarningsFetcher:
@@ -67,8 +67,8 @@ class EarningsFetcher:
 
         try:
             resp = await self._client.get(
-                f"/historical/earning_calendar/{ticker}",
-                params={"limit": str(limit), "apikey": key},
+                "/earnings",
+                params={"symbol": ticker, "limit": str(limit), "apikey": key},
             )
             resp.raise_for_status()
             data = resp.json()
@@ -82,9 +82,9 @@ class EarningsFetcher:
         results = []
         for entry in data:
             eps_est = entry.get("epsEstimated")
-            eps_act = entry.get("eps")
+            eps_act = entry.get("epsActual")
             rev_est = entry.get("revenueEstimated")
-            rev_act = entry.get("revenue")
+            rev_act = entry.get("revenueActual")
 
             # Compute surprise percentage.
             surprise_pct = 0.0
@@ -125,7 +125,7 @@ class EarningsFetcher:
 
         try:
             resp = await self._client.get(
-                "/earning_calendar",
+                "/earnings-calendar",
                 params={
                     "from": today.isoformat(),
                     "to": end.isoformat(),

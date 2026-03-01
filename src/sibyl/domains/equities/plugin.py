@@ -158,6 +158,12 @@ class EquitiesDomainPlugin(DomainPlugin):
                     )
                 )
 
+            price_targets_df = store.load_price_targets(ticker)
+            if not price_targets_df.empty:
+                ctx["price_target_data"] = (
+                    price_targets_df.sort_values("date").iloc[-1].to_dict()
+                )
+
             # Macro features for Bayesian expert (sector regime model)
             macro = self._load_macro_features()
             if macro:

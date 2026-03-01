@@ -27,6 +27,12 @@ _FUNDAMENTAL_COLS = [
     "date", "pe", "pb", "ps", "ev_ebitda", "roe", "roa",
     "debt_to_equity", "current_ratio", "gross_margin", "operating_margin",
     "net_margin", "dividend_yield", "payout_ratio",
+    # Phase 2 additions:
+    "forward_pe", "roic", "revenue_growth_yoy", "earnings_growth_yoy",
+    "fcf_yield", "revenue_per_share", "book_value_per_share", "margin_expansion",
+]
+_PRICE_TARGET_COLS = [
+    "date", "avg_target", "high_target", "low_target", "analyst_count",
 ]
 _ANALYSIS_COLS = ["date", "ticker", "analysis_type", "signal", "confidence", "text"]
 _INSIDER_COLS = [
@@ -384,6 +390,26 @@ class EquityDataStore:
             self._congressional_path(ticker), _CONGRESSIONAL_COLS, start, end,
         )
 
+    # ── Price Targets ─────────────────────────────────────
+
+    def _price_target_path(self, ticker: str) -> Path:
+        return self._dir / "price_targets" / f"{ticker.upper()}.parquet"
+
+    def save_price_targets(self, ticker: str, df: pd.DataFrame) -> int:
+        """Save analyst price target consensus, returns total rows."""
+        return self._save_df(self._price_target_path(ticker), df)
+
+    def load_price_targets(
+        self,
+        ticker: str,
+        start: datetime | None = None,
+        end: datetime | None = None,
+    ) -> pd.DataFrame:
+        """Load price targets. Columns: date, avg_target, high_target, low_target, analyst_count."""
+        return self._load_df(
+            self._price_target_path(ticker), _PRICE_TARGET_COLS, start, end,
+        )
+
     # ── Utility ────────────────────────────────────────────
 
     def has_data(self, ticker: str, data_type: str) -> bool:
@@ -394,7 +420,8 @@ class EquityDataStore:
             data_type: One of "prices", "fundamentals", "analyses",
                        "insider", "earnings", "news", "institutional",
                        "short_interest", "estimates", "filings",
-                       "transcripts", "options_flow", "congressional".
+                       "transcripts", "options_flow", "congressional",
+                       "price_targets".
         """
         path_map = {
             "prices": self._price_path,
@@ -410,6 +437,7 @@ class EquityDataStore:
             "transcripts": self._transcript_path,
             "options_flow": self._options_flow_path,
             "congressional": self._congressional_path,
+            "price_targets": self._price_target_path,
         }
         path_fn = path_map.get(data_type)
         if path_fn is None:

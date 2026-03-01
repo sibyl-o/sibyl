@@ -1,8 +1,8 @@
 """Equities feature extractor for prediction model.
 
-Extracts ~108 features from price data, fundamentals, LLM analysis,
-insider signals, macro indicators, alternative data, and options flow
-for equity binary-contract prediction.
+Extracts ~110 features from price data, fundamentals, LLM analysis,
+insider signals, macro indicators, alternative data, options flow,
+and analyst price targets for equity binary-contract prediction.
 
 Feature groups:
     - Technical (35): SMA ratios, RSI, MACD, Bollinger, ATR, returns,
@@ -19,8 +19,9 @@ Feature groups:
     - Options Flow (4): put/call ratio, IV percentile, unusual volume,
       volume ratio
     - Congressional (3): net buys, buyer count, bipartisan flag
+    - Price Target (2): analyst target upside, analyst count
 
-Total: 108 features
+Total: 110 features
 """
 
 from __future__ import annotations
@@ -60,6 +61,7 @@ class EquitiesFeatureExtractor:
         estimates_data: dict | None = None,
         options_flow: dict | None = None,
         congressional_signals: dict | None = None,
+        price_target_data: dict | None = None,
     ) -> dict[str, float]:
         """Extract all features at a point in time.
 
@@ -69,7 +71,7 @@ class EquitiesFeatureExtractor:
         Args:
             prices: OHLCV DataFrame (date, open, high, low, close, volume,
                     adj_close).  Must be sorted ascending by date.
-            fundamentals: Dict from FMP ratios/metrics endpoint.
+            fundamentals: Dict from ingestion store (snake_case keys).
             llm_analysis: EquityAnalysis dataclass from Claude analyst.
             insider_signals: Dict from InsiderFetcher.compute_insider_signals.
             macro: Dict of FRED series_id -> DataFrame(timestamp, value).
@@ -83,6 +85,7 @@ class EquitiesFeatureExtractor:
             estimates_data: Dict with eps_revision_pct key.
             options_flow: Dict from OptionsFlowFetcher.compute_options_signals.
             congressional_signals: Dict from CongressionalFetcher.compute_congressional_signals.
+            price_target_data: Dict with avg_target, analyst_count keys.
 
         Returns:
             Dict of feature_name -> value.
@@ -101,6 +104,7 @@ class EquitiesFeatureExtractor:
             estimates_data, congressional_signals,
         ))
         features.update(self._options_features(options_flow))
+        features.update(self._price_target_features(price_target_data, prices))
 
         return features
 
@@ -188,6 +192,9 @@ class EquitiesFeatureExtractor:
             "congress_net_buys_90d",
             "congress_buyer_count",
             "congress_bipartisan_flag",
+            # --- Price Target (2) ---
+            "analyst_target_upside",
+            "analyst_count",
         ]
         return {n: NAN for n in names}
 
@@ -400,33 +407,35 @@ class EquitiesFeatureExtractor:
             return out
 
         try:
-            # Simple 1:1 mappings — pull value if present, else NaN
+            # Simple 1:1 mappings using ingestion store snake_case keys.
+            # The trainer converts the fundamentals DataFrame to a dict
+            # with these column names before passing to extract().
             _map = {
-                "pe_ratio": "peRatio",
-                "pe_forward": "forwardPE",
-                "pb_ratio": "pbRatio",
-                "ps_ratio": "psRatio",
-                "ev_ebitda": "evToEbitda",
+                "pe_ratio": "pe",
+                "pe_forward": "forward_pe",
+                "pb_ratio": "pb",
+                "ps_ratio": "ps",
+                "ev_ebitda": "ev_ebitda",
                 "roe": "roe",
                 "roa": "roa",
                 "roic": "roic",
-                "gross_margin": "grossProfitMargin",
-                "operating_margin": "operatingProfitMargin",
-                "net_margin": "netProfitMargin",
-                "revenue_growth_yoy": "revenueGrowth",
-                "revenue_growth_qoq": "revenueGrowthQuarterlyYoy",
-                "earnings_growth_yoy": "earningsGrowth",
-                "debt_to_equity": "debtToEquity",
-                "current_ratio": "currentRatio",
-                "fcf_yield": "freeCashFlowYield",
-                "dividend_yield": "dividendYield",
-                "payout_ratio": "payoutRatio",
-                "revenue_per_share": "revenuePerShare",
-                "book_value_per_share": "bookValuePerShare",
+                "gross_margin": "gross_margin",
+                "operating_margin": "operating_margin",
+                "net_margin": "net_margin",
+                "revenue_growth_yoy": "revenue_growth_yoy",
+                "revenue_growth_qoq": "revenue_growth_qoq",
+                "earnings_growth_yoy": "earnings_growth_yoy",
+                "debt_to_equity": "debt_to_equity",
+                "current_ratio": "current_ratio",
+                "fcf_yield": "fcf_yield",
+                "dividend_yield": "dividend_yield",
+                "payout_ratio": "payout_ratio",
+                "revenue_per_share": "revenue_per_share",
+                "book_value_per_share": "book_value_per_share",
             }
 
-            for feat, fmp_key in _map.items():
-                val = fundamentals.get(fmp_key)
+            for feat, store_key in _map.items():
+                val = fundamentals.get(store_key)
                 if val is not None:
                     try:
                         fval = float(val)
@@ -438,51 +447,65 @@ class EquitiesFeatureExtractor:
                         pass
 
             # --- Earnings surprise features ---
-            surprises = fundamentals.get("earningsSurprises", [])
-            if surprises and isinstance(surprises, list):
-                # Average surprise (last 4 quarters)
-                recent = surprises[:4]
-                surprise_vals = []
-                beat_count = 0
-                streak = 0
-                prev_dir = None
-                for s in recent:
-                    sv = s.get("actualEarningResult")
-                    if sv is not None:
-                        try:
-                            surprise_vals.append(float(sv))
-                        except (ValueError, TypeError):
-                            pass
-                    # Revenue beat
-                    rb = s.get("revenueBeat")
-                    if rb is True:
-                        beat_count += 1
+            # These can come from two paths:
+            # 1. Trainer: merged into dict from EarningsFetcher.compute_earnings_signals()
+            # 2. Live: earningsSurprises list from FMP profile (legacy)
+            for direct_key in (
+                "earnings_surprise_avg",
+                "earnings_surprise_streak",
+                "revenue_beat_rate",
+            ):
+                val = fundamentals.get(direct_key)
+                if val is not None:
+                    try:
+                        out[direct_key] = float(val)
+                    except (ValueError, TypeError):
+                        pass
 
-                if surprise_vals:
-                    out["earnings_surprise_avg"] = float(np.mean(surprise_vals))
+            # Legacy path: earningsSurprises list (from FMP profile)
+            if np.isnan(out["earnings_surprise_avg"]):
+                surprises = fundamentals.get("earningsSurprises", [])
+                if surprises and isinstance(surprises, list):
+                    recent = surprises[:4]
+                    surprise_vals = []
+                    beat_count = 0
+                    streak = 0
+                    prev_dir = None
+                    for s in recent:
+                        sv = s.get("actualEarningResult")
+                        if sv is not None:
+                            try:
+                                surprise_vals.append(float(sv))
+                            except (ValueError, TypeError):
+                                pass
+                        rb = s.get("revenueBeat")
+                        if rb is True:
+                            beat_count += 1
 
-                # Consecutive beat/miss streak
-                for s in recent:
-                    sv = s.get("actualEarningResult")
-                    if sv is not None:
-                        try:
-                            direction = 1 if float(sv) > 0 else -1
-                        except (ValueError, TypeError):
-                            continue
-                        if prev_dir is None:
-                            prev_dir = direction
-                            streak = direction
-                        elif direction == prev_dir:
-                            streak += direction
-                        else:
-                            break
-                out["earnings_surprise_streak"] = float(streak)
+                    if surprise_vals:
+                        out["earnings_surprise_avg"] = float(np.mean(surprise_vals))
 
-                if recent:
-                    out["revenue_beat_rate"] = beat_count / len(recent)
+                    for s in recent:
+                        sv = s.get("actualEarningResult")
+                        if sv is not None:
+                            try:
+                                direction = 1 if float(sv) > 0 else -1
+                            except (ValueError, TypeError):
+                                continue
+                            if prev_dir is None:
+                                prev_dir = direction
+                                streak = direction
+                            elif direction == prev_dir:
+                                streak += direction
+                            else:
+                                break
+                    out["earnings_surprise_streak"] = float(streak)
 
-            # Margin expansion: operating margin change YoY
-            margin_change = fundamentals.get("operatingMarginChange")
+                    if recent:
+                        out["revenue_beat_rate"] = beat_count / len(recent)
+
+            # Margin expansion: operating margin change QoQ
+            margin_change = fundamentals.get("margin_expansion")
             if margin_change is not None:
                 try:
                     out["margin_expansion"] = float(margin_change)
@@ -847,6 +870,39 @@ class EquitiesFeatureExtractor:
             val = options_flow.get(sig_key)
             if val is not None:
                 out[feat] = float(val)
+
+        return out
+
+    # ================================================================== #
+    #  Category 8: Price Target Features (2)                               #
+    # ================================================================== #
+
+    def _price_target_features(
+        self,
+        price_target_data: dict | None,
+        prices: pd.DataFrame | None = None,
+    ) -> dict[str, float]:
+        """Extract analyst price target features."""
+        keys = ["analyst_target_upside", "analyst_count"]
+        out: dict[str, float] = {k: NAN for k in keys}
+
+        if not price_target_data:
+            return out
+
+        try:
+            count = price_target_data.get("analyst_count")
+            if count is not None:
+                out["analyst_count"] = float(count)
+
+            avg_target = price_target_data.get("avg_target")
+            if avg_target is not None and prices is not None and not prices.empty:
+                current_price = float(prices.sort_values("date")["close"].iloc[-1])
+                if current_price > 0:
+                    out["analyst_target_upside"] = (
+                        float(avg_target) - current_price
+                    ) / current_price
+        except Exception:
+            logger.warning("Price target feature extraction failed", exc_info=True)
 
         return out
 

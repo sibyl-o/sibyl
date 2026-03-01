@@ -18,7 +18,7 @@ import httpx
 
 logger = logging.getLogger(__name__)
 
-FMP_BASE = "https://financialmodelingprep.com/api/v3"
+FMP_BASE = "https://financialmodelingprep.com/stable"
 
 
 class FundamentalFetcher:
@@ -80,8 +80,8 @@ class FundamentalFetcher:
         """
         ticker = ticker.upper()
         result = await self._get(
-            f"/income-statement/{ticker}",
-            {"period": period, "limit": str(limit)},
+            "/income-statement",
+            {"symbol": ticker, "period": period, "limit": str(limit)},
         )
         if isinstance(result, list):
             logger.info("Fetched %d income statements for %s", len(result), ticker)
@@ -106,8 +106,8 @@ class FundamentalFetcher:
         """
         ticker = ticker.upper()
         result = await self._get(
-            f"/balance-sheet-statement/{ticker}",
-            {"period": period, "limit": str(limit)},
+            "/balance-sheet-statement",
+            {"symbol": ticker, "period": period, "limit": str(limit)},
         )
         if isinstance(result, list):
             logger.info("Fetched %d balance sheets for %s", len(result), ticker)
@@ -132,8 +132,8 @@ class FundamentalFetcher:
         """
         ticker = ticker.upper()
         result = await self._get(
-            f"/ratios/{ticker}",
-            {"period": period, "limit": str(limit)},
+            "/ratios",
+            {"symbol": ticker, "period": period, "limit": str(limit)},
         )
         if isinstance(result, list):
             logger.info("Fetched %d ratio periods for %s", len(result), ticker)
@@ -158,8 +158,8 @@ class FundamentalFetcher:
         """
         ticker = ticker.upper()
         result = await self._get(
-            f"/key-metrics/{ticker}",
-            {"period": period, "limit": str(limit)},
+            "/key-metrics",
+            {"symbol": ticker, "period": period, "limit": str(limit)},
         )
         if isinstance(result, list):
             logger.info("Fetched %d key metrics periods for %s", len(result), ticker)
@@ -174,9 +174,35 @@ class FundamentalFetcher:
             estimatedRevenueHigh, estimatedRevenueAvg, estimatedEpsAvg, etc.
         """
         ticker = ticker.upper()
-        result = await self._get(f"/analyst-estimates/{ticker}")
+        result = await self._get("/analyst-estimates", {"symbol": ticker})
         if isinstance(result, list):
             logger.info("Fetched %d earnings estimates for %s", len(result), ticker)
+            return result
+        return []
+
+    async def fetch_financial_growth(
+        self,
+        ticker: str,
+        period: str = "quarter",
+        limit: int = 8,
+    ) -> list[dict]:
+        """Fetch financial growth metrics (revenue growth, EPS growth, etc.).
+
+        Args:
+            ticker: Stock ticker symbol.
+            period: "annual" or "quarter".
+            limit: Number of periods to fetch.
+
+        Returns:
+            List of growth dicts with keys like revenueGrowth, epsgrowth, etc.
+        """
+        ticker = ticker.upper()
+        result = await self._get(
+            "/financial-growth",
+            {"symbol": ticker, "period": period, "limit": str(limit)},
+        )
+        if isinstance(result, list):
+            logger.info("Fetched %d financial growth periods for %s", len(result), ticker)
             return result
         return []
 
@@ -189,7 +215,7 @@ class FundamentalFetcher:
             Empty dict if not found.
         """
         ticker = ticker.upper()
-        raw = await self._get(f"/profile/{ticker}")
+        raw = await self._get("/profile", {"symbol": ticker})
         if isinstance(raw, list) and raw:
             logger.info("Fetched profile for %s", ticker)
             profile: dict = raw[0]
