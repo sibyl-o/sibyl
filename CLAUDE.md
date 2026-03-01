@@ -29,6 +29,7 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 - `markets/` — ABCs (`MarketClient`, `Order`, `Position`, etc.)
 - `exchanges/kalshi/` — Kalshi implementation (RSA-PSS auth, REST client, schemas, websocket)
 - `exchanges/polymarket/` — Polymarket implementation (HMAC-SHA256 auth, CLOB REST client, schemas, websocket)
+- `exchanges/alpaca/` — Alpaca implementation (API key auth, REST client, fractional shares, paper mode)
 - `markets/paper_client.py` — Paper trading (exchange-agnostic)
 
 ## Module Map
@@ -36,10 +37,10 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | Module | Purpose |
 |--------|---------|
 | `src/sibyl/markets/` | MarketClient ABC, Order, Position, OrderBook, paper client |
-| `src/sibyl/trading/` | Strategies (directional, market maker, hybrid, arb, stat arb, cross-exchange arb, longshot fader, microarb, mean reversion), SignalEnsemble, Thompson/Contextual strategy selectors, BlackLitterman allocator, HRPAllocator (Hierarchical Risk Parity, Lopez de Prado 2016), Marchenko-Pastur covariance denoising, PPOStrategyTuner (RL parameter tuning), AvellanedaStoikov (optimal market making), RegimeExecutionTactics (regime-conditional min_edge/Kelly), VolatilityTracker (EWMA vol Kelly scaling), EntropyPoolingAllocator (Meucci 2008 KL-divergence portfolio optimizer) |
+| `src/sibyl/trading/` | Strategies (directional, market maker, hybrid, arb, stat arb, cross-exchange arb, longshot fader, microarb, mean reversion), SignalEnsemble, Thompson/Contextual strategy selectors, BlackLitterman allocator, HRPAllocator (Hierarchical Risk Parity, Lopez de Prado 2016), Marchenko-Pastur covariance denoising, PPOStrategyTuner (RL parameter tuning), AvellanedaStoikov (optimal market making), RegimeExecutionTactics (regime-conditional min_edge/Kelly), VolatilityTracker (EWMA vol Kelly scaling), EntropyPoolingAllocator (Meucci 2008 KL-divergence portfolio optimizer), PortfolioOrchestrator (unified HRP+entropy+regime allocation pipeline → allocation.json) |
 | `src/sibyl/risk/` | 6-layer risk hierarchy: KillSwitch → PositionLimits → (VPIN) → LiquidityGate → FeatureHealth → CVaRGate → DriftGate, ExpiryGammaScaler, DrawdownPredictor |
 | `src/sibyl/execution/` | TradeExecutor (CostModel/DynamicCostModel/PropagatorCostModel, maker positioning, stale sweep), LiveTrader, StreamingTrader (WS+REST dual-mode), DualExchangeExecutor, SmartOrderRouter (price-comparison cross-exchange routing), ArbOrchestrator, PropagatorModel, KyleLambda, AlmgrenChrissScheduler, LatencyTracker, AdaptiveAggression, AlgoExecution (TWAP/VWAP), PINModel (Easley-O'Hara), PriceDiscovery (Hasbrouck), SpreadDecomposition (Huang-Stoll), TradeClassifier (Lee-Ready), FillProbabilityModel (logistic fill prediction, 7 features incl. hawkes_intensity), QueuePositionModel (book depth queue estimation), HawkesEstimator (self-exciting point process), ExecutionMLSelector (XGBoost order type prediction), ExecutionTimingAnalyzer (liquidity profiling), MakerTakerOptimizer (limit vs market decision), reconciliation, price feed, microprice |
-| `src/sibyl/monitoring/` | PnL tracker, trade logger, alert manager, calibration audit, performance report, LogQueryEngine (DuckDB), PaperMonitorEngine, ConfigAdjuster, FeaturePSIMonitor, SHAPMonitor, AdverseSelectionAnalyzer (DuckDB multi-horizon), AlphaDecayAnalyzer, CUSUMDetector, ImplementationShortfallTracker, DataQualityMonitor, PnLAttributor, TransactionCostAnalyzer, TCA (4-way cost decomposition), AnomalyExplainer (template+LLM anomaly explanations), FlashCrashDetector (composite CUSUM+VPIN+spread), SignalCorrelationMonitor (rolling pred-vs-outcome correlation alerting), ExecutionQualityTrigger (edge capture ratio retrain signal), OpsDashboard (FastAPI read-only web UI, port 8271) |
+| `src/sibyl/monitoring/` | PnL tracker, trade logger, alert manager, calibration audit, performance report, LogQueryEngine (DuckDB), PaperMonitorEngine, ConfigAdjuster, FeaturePSIMonitor, SHAPMonitor, AdverseSelectionAnalyzer (DuckDB multi-horizon), AlphaDecayAnalyzer, CUSUMDetector, ImplementationShortfallTracker, DataQualityMonitor, PnLAttributor, TransactionCostAnalyzer, TCA (4-way cost decomposition), AnomalyExplainer (template+LLM anomaly explanations), FlashCrashDetector (composite CUSUM+VPIN+spread), SignalCorrelationMonitor (rolling pred-vs-outcome correlation alerting), ExecutionQualityTrigger (edge capture ratio retrain signal), OpsDashboard (FastAPI read-only web UI, port 8271, 10 endpoints incl. equity/allocation) |
 | `src/sibyl/learning/` | SettlementBus, BayesianCalibrationTracker, CalibrationDriftDetector, PerModelTracker, refit triggers, VennAbers, conformal predictors (Split/Adaptive/RegimeConformal), PCA/AE drift, DirichletStacker, CatBoostMetaStacker, RegimeMOEStacker, NeuralStacker (MLP ensemble combiner), BetaCalibrator, MetaLabeler, BaseLearner, HMMRegimeDetector, NeuralRegimeDetector (LSTM), BorutaSHAPSelector, sample uniqueness weights, LaSCalRecalibrator, TabPFNExpert, TemperatureScaler+FocalLoss (neural calibration), UncertaintyDecomposer (epistemic vs aleatoric), CorrelationRegimeDetector (3-state HMM on cross-asset |rho|), OnlineFeatureSelector (ADWIN per-feature importance drift), BayesianExpert (R/Stan posterior → Python prior integration), MaskedAutoencoderNetwork (self-supervised pretraining) |
 | `src/sibyl/domains/nfl/` | NFL plugin, XGBoost model, Elo, futures (MC simulator), market scanner, backtest, R ingestion |
 | `src/sibyl/domains/crypto/` | Crypto plugin, BS+ML models, 164-feature extractor (+4 liquidity, +5 CUSUM, +5 network health, +5 exchange flow, +6 seasonality, +5 realized measures, +2 FOMC, +2 news sentiment, +12 LLM signals, +3 eSSVI, +4 logit diffusion), ChronosLite/TFT/PatchTST/Mamba/iTransformer/KAN/BayesianExpert ensemble members (up to 11 DirichletStacker experts, all with trainers), trainer, backtest, cross-exchange matching, Polymarket scanner/parser, options-implied calculator (4 methods: vertical spread, z-score, touch, BAW American), SVI+eSSVI vol surface, BAW American pricer, MAE pretrainer, contract lifecycle, settlement risk model, variance ratio test, LOB features, EmbeddingSimilarity (TF-IDF+transformer contract matching), LLM signals (ClaudeNewsAnalyzer, NarrativeRegimeDetector, LLMSignalCache, ClaudeContractParser), DeepHedgeTrainer (Heston sim, CVaR loss, NN weight export) |
@@ -48,6 +49,7 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | `src/sibyl/domains/mlb/` | MLB plugin, XGBoost (win/spread/total), 6 sub-extractors (~80 features), 6 DB tables, API/Statcast, market scanner |
 | `src/sibyl/domains/nhl/` | NHL plugin, XGBoost (win/puck_line/total), 7 sub-extractors (~80+ features), 5 DB tables, NHL API, market scanner |
 | `src/sibyl/domains/weather/` | Weather plugin, XGBoost+bias-corrected GFS model (42 features, 4-season bias, logistic snow gate, PAVA monotonicity), Open-Meteo + NWS + GFS Ensemble (31-member) fetchers, per-city bias correction, learned precip sigma, horizon scaling, staleness detection, BayesianExpert (conjugate normal-normal updating), 6 weather strategies (CycleSniper, HRRROverride, PairTrader, TailHarvester, PrecipTiming, WeatherMM) |
+| `src/sibyl/domains/equities/` | Equities plugin, Claude LLM analyst (15-signal structured analysis), XGBoost outperformance model, 80-120 features (technical + fundamental + LLM-derived + insider + macro), Polygon/FMP/SEC EDGAR data fetchers, universe screening, analysis cache |
 | `src/sibyl/domains/shared/` | FOMC/CPI calendar, FOMCMinutesAnalyzer (keyword hawkish/dovish scoring), Glicko-2 ratings, Becker loader, CPCVSplitter, target permutation test, TailGAN (WGAN-GP stress scenarios), LogitDiffusionCalibrator (jump-diffusion pricing for prediction markets) |
 | `src/sibyl/models/` | Local model registry (JSON-backed catalog, lifecycle, CLI) |
 | `src/sibyl/cli/` | Typer CLI: `sibyl markets/model/research/compare/arb/calibrate/logs/monitor/execution-report/dashboard` |
@@ -65,9 +67,9 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 > Full class catalog with descriptions: `docs/KEY_CLASSES.md`
 
 - `TradingStrategy` → DirectionalStrategy, MarketMaker, HybridStrategy, ArbitrageStrategy, StatArbStrategy, CrossExchangeArbStrategy, LongshotFaderStrategy, MeanReversionStrategy, IntraMarketMicroArbStrategy
-- `MarketClient` → KalshiClient, PolymarketClient, PaperMarketClient
-- `DomainPlugin` → NFL, Crypto, Economics, MLB, NHL, Weather
-- `PredictionModel` → NFLPredictionModel (XGBoost), NFLFuturesModel (Elo+MC), CryptoPredictionModel (XGBoost+BS+Dirichlet+options+TFT), EconomicsPredictionModel (rule-based), MLBPredictionModel (XGBoost), NHLPredictionModel (XGBoost), WeatherPredictionModel (GFS+CDF)
+- `MarketClient` → KalshiClient, PolymarketClient, AlpacaClient, PaperMarketClient
+- `DomainPlugin` → NFL, Crypto, Economics, MLB, NHL, Weather, Equities
+- `PredictionModel` → NFLPredictionModel (XGBoost), NFLFuturesModel (Elo+MC), CryptoPredictionModel (XGBoost+BS+Dirichlet+options+TFT), EconomicsPredictionModel (rule-based), MLBPredictionModel (XGBoost), NHLPredictionModel (XGBoost), WeatherPredictionModel (GFS+CDF), EquitiesPredictionModel (XGBoost+Claude)
 - `ContractParser` — maps contract IDs to domains (NFL/crypto/economics/MLB/NHL/weather patterns + Polymarket token IDs)
 - `RiskManager.check_signal()` — 6-layer hierarchy: KillSwitch → PositionLimits → LiquidityGate → FeatureHealth → CVaRGate → DriftGate
 - `LiveTrader.run()` — main async orchestration loop (systemd watchdog, SIGTERM/SIGUSR1)
@@ -155,9 +157,9 @@ Dev: pytest, ruff, mypy
 
 ## Stats
 
-- 387 source files (357 Python + 26 R + 3 SQL + 1 Stan) + 29 deploy files, ~100K LOC src, ~115K LOC tests
-- 7897 unit tests + 83 integration tests (all passing)
-- 6 domains: NFL, Crypto, Economics, MLB, NHL, Weather
+- 414 source files (384 Python + 26 R + 3 SQL + 1 Stan) + 29 deploy files, ~100K LOC src, ~115K LOC tests
+- 8293 unit tests + 83 integration tests (all passing)
+- 7 domains: NFL, Crypto, Economics, MLB, NHL, Weather, Equities
 - Trained models: NFL v3 (418 features, 61.8% acc, 0.661 AUC), Crypto v11 (31 features from 129, 87.45% acc, 0.963 AUC, PBO 0.838, +ChronosLite +NeuralRegime +HMM passthrough +liquidity features) — production; Crypto v6-v10 experimental/deprecated, Crypto v12 (32 features from 129, 76.21% acc, 0.879 AUC, PBO 0.810, all 6 DL expert artifacts) — experimental, Crypto v13 (60 features from 129, 76.4% acc, 0.883 AUC) — experimental, Weather v1 (bias-corrected GFS)
 - Production infra: 14 systemd units, deploy hook, 3 bootstraps
 - Research registry: 193 items across 16 categories (168 implemented, 24 proposed, 1 superseded)
