@@ -177,3 +177,19 @@ cat /opt/sibyl/deploy.log
 # Check active release
 readlink /opt/sibyl/current
 ```
+
+## Local Development Services
+
+On the dev machine, the Ops Dashboard runs as a **systemd user service** (not a production deploy unit):
+
+| Service | Location | Port | Command |
+|---------|----------|------|---------|
+| `sibyl-dashboard` | `~/.config/systemd/user/sibyl-dashboard.service` | 8271 | `uvicorn sibyl.monitoring.ops_dashboard:_bg_app_factory --factory` |
+
+```bash
+systemctl --user status sibyl-dashboard    # Check status
+systemctl --user restart sibyl-dashboard   # Restart after code changes
+journalctl --user -u sibyl-dashboard -f    # Tail logs
+```
+
+Enabled at login (`WantedBy=default.target`), auto-restarts on failure. Access at `http://127.0.0.1:8271`.

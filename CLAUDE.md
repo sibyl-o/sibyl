@@ -52,15 +52,15 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | `src/sibyl/domains/equities/` | Equities plugin, Claude LLM analyst (15-signal structured analysis), XGBoost outperformance model, 80-120 features (technical + fundamental + LLM-derived + insider + macro), Polygon/FMP/SEC EDGAR data fetchers, universe screening, analysis cache |
 | `src/sibyl/domains/shared/` | FOMC/CPI calendar, FOMCMinutesAnalyzer (keyword hawkish/dovish scoring), Glicko-2 ratings, Becker loader, CPCVSplitter, target permutation test, TailGAN (WGAN-GP stress scenarios), LogitDiffusionCalibrator (jump-diffusion pricing for prediction markets) |
 | `src/sibyl/models/` | Local model registry (JSON-backed catalog, lifecycle, CLI) |
-| `src/sibyl/cli/` | Typer CLI: `sibyl markets/model/research/compare/arb/calibrate/logs/monitor/execution-report/dashboard` |
+| `src/sibyl/cli/` | Typer CLI: `sibyl markets/model/research/compare/arb/calibrate/logs/monitor/execution-report/dashboard/allocate` |
 | `src/sibyl/research/` | Research registry (193 items, 16 per-category files, CLI with --phase filter) |
-| `src/sibyl/config/` | TOML config loader, schema (TraderConfig, MonitorConfig, PPOTunerConfig) |
+| `src/sibyl/config/` | TOML config loader, schema (TraderConfig, MonitorConfig, PPOTunerConfig, AllocationConfig) |
 | `src/sibyl/agents/` | Trading validator, portfolio monitor, execution auditor |
 | `src/sibyl/integrations/` | Optional: MLflow, DuckDB analytics, Prefect workflows |
 | `src/sibyl/backtesting/` | MultiDomainBacktester (portfolio-level cross-domain backtesting, Kelly simulation, diversification ratio) |
 | `src/sibyl/cache.py` | TTLCache (monotonic-clock, lazy eviction) |
 | `src/sibyl/log_config.py` | Centralized structlog config, log_timing() context manager |
-| `deploy/` | 14 systemd units, post-receive hook, 3 bootstraps, PG tuning |
+| `deploy/` | 14 systemd units, post-receive hook, 3 bootstraps, PG tuning. Local dev: `sibyl-dashboard.service` (systemd user unit, port 8271) |
 
 ## Key ABCs & Hierarchies
 
@@ -180,6 +180,26 @@ Located in `ocaml/` — runs alongside Python via file-based IPC (`/tmp/sibyl-dx
 - **Regime**: Two-axis regime state (direction from Python HMM via IPC × volatility from native rolling percentile), 3×3 multiplier adapter, IPC-primary with native fallback
 - **Flash crash**: Composite CUSUM+VPIN+spread blow-out detector, auto-trips kill switch with 600s cooldown
 - **Build**: `cd ocaml && eval $(opam env) && dune build && dune test`
+
+## Local Development Services
+
+The Ops Dashboard runs as a systemd user service on the dev machine:
+
+| Service | Unit | Port | Status |
+|---------|------|------|--------|
+| Ops Dashboard | `~/.config/systemd/user/sibyl-dashboard.service` | 8271 | `systemctl --user status sibyl-dashboard` |
+
+```bash
+# Management
+systemctl --user start sibyl-dashboard     # Start
+systemctl --user stop sibyl-dashboard      # Stop
+systemctl --user restart sibyl-dashboard   # Restart after code changes
+journalctl --user -u sibyl-dashboard -f    # Tail logs
+
+# Enabled at login (WantedBy=default.target)
+# Auto-restarts on failure (RestartSec=5)
+# Runs: uvicorn sibyl.monitoring.ops_dashboard:_bg_app_factory --factory --host 127.0.0.1 --port 8271
+```
 
 ## Subagent Patterns
 
