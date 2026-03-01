@@ -4,8 +4,8 @@ HRRR is 3km resolution (vs GFS 25km), updated hourly, max 18h lead time.
 Best for convective events (thunderstorms, wind gusts, precipitation).
 US CONUS only — not available for international cities.
 
-Available via Open-Meteo: models=hrrr_conus (historical) or
-https://api.open-meteo.com/v1/forecast with models=hrrr_conus.
+Available via Open-Meteo: models=ncep_hrrr_conus (historical) or
+https://api.open-meteo.com/v1/forecast with models=ncep_hrrr_conus.
 
 Usage:
     fetcher = HRRRFetcher()
@@ -117,7 +117,7 @@ class HRRRFetcher:
                 "latitude": lat,
                 "longitude": lon,
                 "daily": _HRRR_DAILY_VARS,
-                "models": "hrrr_conus",
+                "models": "ncep_hrrr_conus",
                 "temperature_unit": "fahrenheit",
                 "wind_speed_unit": "mph",
                 "precipitation_unit": "inch",
@@ -162,7 +162,7 @@ class HRRRFetcher:
                 "latitude": lat,
                 "longitude": lon,
                 "daily": _HRRR_DAILY_VARS,
-                "models": "hrrr_conus",
+                "models": "ncep_hrrr_conus",
                 "temperature_unit": "fahrenheit",
                 "wind_speed_unit": "mph",
                 "precipitation_unit": "inch",
