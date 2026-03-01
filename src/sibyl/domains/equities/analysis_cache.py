@@ -14,8 +14,8 @@ from __future__ import annotations
 
 import logging
 import time
-from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pandas as pd
@@ -174,7 +174,7 @@ class EquityAnalysisCache:
 
         try:
             analyzed_at = datetime.fromisoformat(analyzed_at_str)
-            age_days = (datetime.now(timezone.utc) - analyzed_at).days
+            age_days = (datetime.now(UTC) - analyzed_at).days
             return age_days >= self._config.ttl_days
         except (ValueError, TypeError):
             return True
@@ -218,7 +218,7 @@ class EquityAnalysisCache:
             return True
         try:
             analyzed_at = datetime.fromisoformat(analysis.analyzed_at)
-            age_days = (datetime.now(timezone.utc) - analyzed_at).days
+            age_days = (datetime.now(UTC) - analyzed_at).days
             return age_days >= self._config.ttl_days
         except (ValueError, TypeError):
             return True

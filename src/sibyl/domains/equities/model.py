@@ -130,7 +130,10 @@ class EquitiesPredictionModel(PredictionModel):
                 with open(cal_path) as f:
                     cal_state = json.load(f)
                 self.calibration_tracker = BayesianCalibrationTracker()
-                self.calibration_tracker.load_state(cal_state)
+                self.calibration_tracker.buckets = {
+                    int(k): v for k, v in cal_state.get("buckets", {}).items()
+                }
+                self.calibration_tracker.n_updates = cal_state.get("n_updates", 0)
                 logger.info("Calibration tracker loaded from %s", cal_path)
 
             self._loaded = True
@@ -288,15 +291,15 @@ class EquitiesPredictionModel(PredictionModel):
 
             self._feature_extractor = EquitiesFeatureExtractor()
 
-        return self._feature_extractor.extract(
-            ticker=ticker,
+        raw = self._feature_extractor.extract(
             prices=context.get("prices"),
             fundamentals=context.get("fundamentals"),
             llm_analysis=context.get("llm_analysis"),
             insider_signals=context.get("insider_signals"),
             macro=context.get("macro"),
-            earnings=context.get("earnings"),
         )
+        result: dict[str, float | None] = {k: v for k, v in raw.items()}
+        return result
 
     @property
     def is_loaded(self) -> bool:

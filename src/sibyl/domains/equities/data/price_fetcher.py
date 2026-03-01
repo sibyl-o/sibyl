@@ -69,7 +69,7 @@ class EquityPriceFetcher:
         ticker = ticker.upper()
 
         url = f"/v2/aggs/ticker/{ticker}/range/1/day/{start.isoformat()}/{end.isoformat()}"
-        params = {
+        params: dict[str, str | int] = {
             "adjusted": "true",
             "sort": "asc",
             "limit": _MAX_RESULTS,

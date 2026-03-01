@@ -21,7 +21,7 @@ import json
 import logging
 import time
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -147,7 +147,7 @@ class EquitiesModelTrainer:
             try:
                 from sibyl.learning.boruta_shap import BorutaSHAPSelector
 
-                selector = BorutaSHAPSelector(n_iterations=20, percentile=100)
+                selector = BorutaSHAPSelector(n_iterations=20)
                 boruta_result = selector.run(
                     X_train.values, y_train.values, feature_names=feature_names,
                 )
@@ -298,8 +298,11 @@ class EquitiesModelTrainer:
             for dt in sample_dates:
                 # Filter data up to this date for point-in-time correctness
                 prices_pit = prices[prices["date"] <= dt]
-                fund_pit = fundamentals[fundamentals["date"] <= dt] if not fundamentals.empty else fundamentals
-                earn_pit = earnings[earnings["date"] <= dt] if not earnings.empty else earnings
+                fund_pit = (
+                    fundamentals[fundamentals["date"] <= dt]
+                    if not fundamentals.empty else fundamentals
+                )
+                _earn_pit = earnings[earnings["date"] <= dt] if not earnings.empty else earnings
 
                 # Insider: look back 90 days for activity
                 if not insider.empty:
@@ -323,12 +326,10 @@ class EquitiesModelTrainer:
 
                 try:
                     features = extractor.extract(
-                        ticker=ticker,
                         prices=prices_pit,
                         fundamentals=fund_pit,
                         llm_analysis=llm_analysis,
                         insider_signals=insider_signals,
-                        earnings=earn_pit,
                     )
                 except Exception:
                     logger.debug(
@@ -629,7 +630,7 @@ class EquitiesModelTrainer:
             "use_boruta": self.config.use_boruta,
             "metrics": metrics,
             "training_time_seconds": round(training_time, 1),
-            "trained_at": datetime.now(timezone.utc).isoformat(),
+            "trained_at": datetime.now(UTC).isoformat(),
         }
 
         if boruta_result is not None:
@@ -644,7 +645,8 @@ class EquitiesModelTrainer:
         with open(self.output_dir / "metadata.json", "w") as f:
             json.dump(metadata, f, indent=2, default=str)
 
-        logger.info("Saved %d artifacts to %s", 5 + int(venn_abers is not None) + int(beta_cal is not None), self.output_dir)
+        n_artifacts = 5 + int(venn_abers is not None) + int(beta_cal is not None)
+        logger.info("Saved %d artifacts to %s", n_artifacts, self.output_dir)
 
     @staticmethod
     def _summarize_insider(insider_df: pd.DataFrame) -> dict[str, Any] | None:

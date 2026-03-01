@@ -182,7 +182,11 @@ class PrecipTimingScanner(TradingStrategy):
             metadata={
                 "concentration_ratio": round(concentration, 3),
                 "daily_precip_in": round(daily_total, 3),
-                "pattern": "thunderstorm" if concentration > self._config.concentration_threshold else "steady",
+                "pattern": (
+                    "thunderstorm"
+                    if concentration > self._config.concentration_threshold
+                    else "steady"
+                ),
                 "city": city,
             },
         )]

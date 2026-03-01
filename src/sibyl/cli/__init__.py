@@ -3744,8 +3744,6 @@ def dashboard(
     Stop: sibyl dashboard --stop
     Status: sibyl dashboard --status
     """
-    import signal
-
     if status:
         _dashboard_status()
         return
@@ -3755,7 +3753,7 @@ def dashboard(
         return
 
     try:
-        import uvicorn  # noqa: F811
+        import uvicorn  # noqa: F401
     except ImportError:
         console.print("[red]Install dashboard deps: uv pip install 'sibyl[dashboard]'")
         raise typer.Exit(1)
@@ -3774,8 +3772,6 @@ def dashboard(
 
 def _dashboard_pid_alive() -> bool:
     """Check if the PID file exists and the process is alive."""
-    import signal
-
     if not _DASHBOARD_PID.is_file():
         return False
     try:

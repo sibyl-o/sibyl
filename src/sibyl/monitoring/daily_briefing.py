@@ -219,7 +219,10 @@ class ClaudeBriefingGenerator:
         """Basic briefing when Claude unavailable."""
         return DailyBriefing(
             date=datetime.now().strftime("%Y-%m-%d"),
-            summary="Daily briefing generated without LLM — portfolio data available for manual review.",
+            summary=(
+                "Daily briefing generated without LLM"
+                " — portfolio data available for manual review."
+            ),
             action_items=["Review portfolio data manually", "Check for upcoming catalysts"],
             confidence=0.2,
             used_llm=False,

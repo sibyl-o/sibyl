@@ -21,7 +21,7 @@ Total: 90 features
 from __future__ import annotations
 
 import logging
-from datetime import datetime
+from datetime import UTC, datetime
 
 import numpy as np
 import pandas as pd
@@ -520,15 +520,14 @@ class EquitiesFeatureExtractor:
             analyzed_at = getattr(llm_analysis, "analyzed_at", None)
             if analyzed_at and as_of is not None:
                 try:
-                    from datetime import timezone
 
                     at_dt = datetime.fromisoformat(str(analyzed_at))
                     ref = as_of
                     # Align timezone awareness
                     if at_dt.tzinfo is not None and ref.tzinfo is None:
-                        ref = ref.replace(tzinfo=timezone.utc)
+                        ref = ref.replace(tzinfo=UTC)
                     elif at_dt.tzinfo is None and ref.tzinfo is not None:
-                        at_dt = at_dt.replace(tzinfo=timezone.utc)
+                        at_dt = at_dt.replace(tzinfo=UTC)
                     age = (ref - at_dt).total_seconds() / 86400.0
                     out["llm_analysis_age_days"] = max(age, 0.0)
                 except (ValueError, TypeError):
@@ -974,5 +973,5 @@ class EquitiesFeatureExtractor:
         filtered = df[df["timestamp"] <= ts]
         if filtered.empty:
             return None
-        vals = filtered["value"].values.astype(float)
+        vals: np.ndarray = filtered["value"].values.astype(float)
         return vals[-lookback:] if len(vals) >= lookback else vals

@@ -14,7 +14,21 @@ import json
 import logging
 import os
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
+
+from sibyl.domains.equities.analysis_cache import (
+    CATALYST_TYPES,
+    EquityAnalysis,
+    EquityAnalysisCache,
+    EquityAnalysisCacheConfig,
+)
+from sibyl.domains.equities.analysis_prompts import (
+    COMPOSITE_PROMPT,
+    EQUITY_ANALYSIS_SYSTEM_PROMPT,
+    FILING_ANALYSIS_PROMPT,
+    NEWS_ANALYSIS_PROMPT,
+    PROMPT_VERSION,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -25,20 +39,6 @@ try:
 except ImportError:
     anthropic = None  # type: ignore[assignment]
     _HAS_ANTHROPIC = False
-
-from sibyl.domains.equities.analysis_prompts import (
-    COMPOSITE_PROMPT,
-    EQUITY_ANALYSIS_SYSTEM_PROMPT,
-    FILING_ANALYSIS_PROMPT,
-    NEWS_ANALYSIS_PROMPT,
-    PROMPT_VERSION,
-)
-from sibyl.domains.equities.analysis_cache import (
-    CATALYST_TYPES,
-    EquityAnalysis,
-    EquityAnalysisCache,
-    EquityAnalysisCacheConfig,
-)
 
 # ---------------------------------------------------------------------------
 # Keyword dictionaries for heuristic fallback
@@ -329,7 +329,7 @@ class ClaudeEquityAnalyst:
         composite_text = self._call_claude(composite_prompt)
         data = json.loads(composite_text)
 
-        now = datetime.now(timezone.utc).isoformat()
+        now = datetime.now(UTC).isoformat()
 
         return EquityAnalysis(
             management_quality=_clamp01(data.get("management_quality", 0.5)),
@@ -486,7 +486,7 @@ class ClaudeEquityAnalyst:
         ]
         overall_conviction = _clamp01(sum(scores) / len(scores))
 
-        now = datetime.now(timezone.utc).isoformat()
+        now = datetime.now(UTC).isoformat()
 
         return EquityAnalysis(
             management_quality=management_quality,

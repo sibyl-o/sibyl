@@ -120,7 +120,7 @@ class FilingFetcher:
         accessions = recent.get("accessionNumber", [])
         primary_docs = recent.get("primaryDocument", [])
 
-        filings = []
+        filings: list[dict[str, str]] = []
         for i, form in enumerate(forms):
             if form != form_type:
                 continue

@@ -56,7 +56,8 @@ class FundamentalFetcher:
         try:
             resp = await self._client.get(endpoint, params=all_params)
             resp.raise_for_status()
-            return resp.json()
+            result: list | dict = resp.json()
+            return result
         except (httpx.HTTPStatusError, httpx.ConnectError, httpx.TimeoutException) as exc:
             logger.warning("FMP fetch failed for %s: %s", endpoint, exc)
             return []
@@ -188,8 +189,9 @@ class FundamentalFetcher:
             Empty dict if not found.
         """
         ticker = ticker.upper()
-        result = await self._get(f"/profile/{ticker}")
-        if isinstance(result, list) and result:
+        raw = await self._get(f"/profile/{ticker}")
+        if isinstance(raw, list) and raw:
             logger.info("Fetched profile for %s", ticker)
-            return result[0]
+            profile: dict = raw[0]
+            return profile
         return {}

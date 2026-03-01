@@ -26,7 +26,6 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-import uuid
 
 import httpx
 
@@ -302,7 +301,8 @@ class AlpacaClient(MarketClient):
             if response.status_code in (200, 201, 204):
                 if response.status_code == 204 or not response.content:
                     return {}
-                return response.json()
+                result: dict = response.json()
+                return result
 
             raise MarketError(
                 f"Unexpected status {response.status_code}: {response.text}"
@@ -386,7 +386,10 @@ class AlpacaClient(MarketClient):
 
         qty = max(1, int(float(alpaca_order.qty)))
         filled_qty = int(float(alpaca_order.filled_qty))
-        avg_fill = _dollars_to_cents(alpaca_order.filled_avg_price) if alpaca_order.filled_avg_price else 0
+        avg_fill = (
+            _dollars_to_cents(alpaca_order.filled_avg_price)
+            if alpaca_order.filled_avg_price else 0
+        )
 
         strategy = self._order_strategies.get(
             alpaca_order.client_order_id,
@@ -416,7 +419,8 @@ class AlpacaClient(MarketClient):
         data = await self._request("GET", "/v2/positions")
 
         positions: list[Position] = []
-        for item in data if isinstance(data, list) else []:
+        items: list[dict] = data if isinstance(data, list) else []
+        for item in items:
             ap = AlpacaPosition.from_api(item)
             qty_float = abs(float(ap.qty))
             if qty_float < 0.0001:
@@ -450,11 +454,11 @@ class AlpacaClient(MarketClient):
         Alpaca does not have a dedicated fills endpoint; we derive fills
         from filled orders.
         """
-        params: dict = {"status": "filled", "limit": "100"}
+        params: dict[str, str] = {"status": "filled", "limit": "100"}
         data = await self._request("GET", "/v2/orders", params=params)
 
         fills: list[Fill] = []
-        orders_list = data if isinstance(data, list) else []
+        orders_list: list[dict] = data if isinstance(data, list) else []
 
         for item in orders_list:
             alpaca_order = AlpacaOrder.from_api(item)
@@ -467,7 +471,10 @@ class AlpacaClient(MarketClient):
             if filled_qty <= 0:
                 continue
 
-            fill_price = _dollars_to_cents(alpaca_order.filled_avg_price) if alpaca_order.filled_avg_price else 0
+            fill_price = (
+                _dollars_to_cents(alpaca_order.filled_avg_price)
+                if alpaca_order.filled_avg_price else 0
+            )
 
             fills.append(
                 Fill(
@@ -577,9 +584,9 @@ class AlpacaClient(MarketClient):
             cancelled = len(data) if isinstance(data, list) else 0
         else:
             # Filter by symbol: list open orders then cancel matching
-            params: dict = {"status": "open", "symbols": contract_id}
+            params: dict[str, str] = {"status": "open", "symbols": contract_id}
             data = await self._request("GET", "/v2/orders", params=params)
-            orders_list = data if isinstance(data, list) else []
+            orders_list: list[dict] = data if isinstance(data, list) else []
             cancelled = 0
             for item in orders_list:
                 oid = item.get("id", "")

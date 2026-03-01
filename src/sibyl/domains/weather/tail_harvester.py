@@ -277,7 +277,7 @@ class EnsembleTailHarvester(TradingStrategy):
             plugin = self._registry.get_plugin(contract_id)  # type: ignore[union-attr]
             if plugin is None:
                 return None
-            ctx = plugin.get_prediction_context(contract_id)
+            ctx = plugin.get_prediction_context(metadata)
             if ctx is None:
                 return None
             return ctx.get("ensemble")

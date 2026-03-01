@@ -160,17 +160,14 @@ class PortfolioOrchestrator:
         try:
             from sibyl.trading.portfolio_allocator import (
                 EntropyPoolingAllocator,
-                EntropyView,
             )
 
-            allocator = EntropyPoolingAllocator(
-                domains=list(returns.columns),
-            )
+            allocator = EntropyPoolingAllocator()
             result = allocator.allocate(
                 returns={d: list(returns[d]) for d in returns.columns},
                 views=[],
             )
-            return dict(zip(result.domain_names, result.weights))
+            return dict(result.weights)
         except Exception:
             logger.warning("Entropy pooling failed, using HRP weights", exc_info=True)
             return base_weights
@@ -208,7 +205,8 @@ class PortfolioOrchestrator:
             return None
         try:
             data = json.loads(p.read_text())
-            return data.get("domains")
+            result: dict[str, dict[str, Any]] | None = data.get("domains")
+            return result
         except Exception:
             logger.warning("Failed to load allocation from %s", path, exc_info=True)
             return None

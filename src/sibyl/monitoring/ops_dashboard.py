@@ -404,7 +404,8 @@ class DashboardDataReader:
         if path is None or not path.is_file():
             return {}
         try:
-            return json.loads(path.read_text())
+            data: dict[str, Any] = json.loads(path.read_text())
+            return data
         except (json.JSONDecodeError, OSError):
             return {}
 
@@ -416,7 +417,10 @@ class DashboardDataReader:
         if not alloc_path.exists():
             return {"configured": False}
         try:
-            return self._cached_read(alloc_path, self._parse_allocation, "allocation")
+            result: dict[str, Any] = self._cached_read(
+                alloc_path, self._parse_allocation, "allocation",
+            )
+            return result
         except Exception:
             return {"configured": False}
 
@@ -425,7 +429,7 @@ class DashboardDataReader:
         if path is None or not path.is_file():
             return {"configured": False}
         try:
-            data = json.loads(path.read_text())
+            data: dict[str, Any] = json.loads(path.read_text())
             data["configured"] = True
             return data
         except (json.JSONDecodeError, OSError):

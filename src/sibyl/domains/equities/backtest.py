@@ -14,8 +14,6 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
-from datetime import date, timedelta
-from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -231,7 +229,10 @@ class EquityBacktester:
             prices = self._store.load_prices(ticker, buffer_start, end)
             if not prices.empty and len(prices) >= 20:
                 price_data[ticker] = prices
-        logger.info("Loaded price data for %d/%d tickers", len(price_data), len(self._universe.get_tickers()))
+        logger.info(
+            "Loaded price data for %d/%d tickers",
+            len(price_data), len(self._universe.get_tickers()),
+        )
         return price_data
 
     def _generate_rebalance_dates(
@@ -258,7 +259,7 @@ class EquityBacktester:
         Returns dict of ticker -> predicted outperformance probability.
         """
         scores: dict[str, float] = {}
-        meta = ContractMetadata(
+        _meta = ContractMetadata(
             domain="equities",
             contract_type="outperformance",
             raw_id="",

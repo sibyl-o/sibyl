@@ -15,7 +15,6 @@ import json
 import logging
 import os
 from dataclasses import dataclass, field
-from datetime import datetime
 
 from sibyl.trading.signal import Signal
 
@@ -215,7 +214,7 @@ class ClaudeTradingOverseer:
             domain=domain,
             side=signal.side,
             model_prob=signal.model_prob,
-            market_price_cents=signal.market_price_cents,
+            market_price_cents=signal.price_cents,
             edge_cents=signal.edge_cents,
             quantity=signal.quantity,
             strategy=signal.strategy,
