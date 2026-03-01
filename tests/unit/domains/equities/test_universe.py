@@ -2,9 +2,16 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
+import pandas as pd
 import pytest
 
-from sibyl.domains.equities.data.universe import EquityUniverse
+from sibyl.domains.equities.data.universe import (
+    EquityUniverse,
+    _DEFAULT_TICKERS,
+    _SECTOR_MAP,
+)
 
 
 @pytest.fixture
@@ -18,6 +25,10 @@ def universe() -> EquityUniverse:
 
 
 class TestDefaultUniverse:
+    def test_ticker_count_above_400(self, universe: EquityUniverse) -> None:
+        """Full S&P 500 universe should have > 400 tickers."""
+        assert len(universe.get_tickers()) > 400
+
     def test_get_tickers_non_empty(self, universe: EquityUniverse) -> None:
         tickers = universe.get_tickers()
         assert len(tickers) > 0
@@ -105,6 +116,82 @@ class TestFromConfig:
         assert u.get_tickers() == ["AAPL"]
 
     def test_min_market_cap(self) -> None:
-        # Placeholder implementation returns all tickers
         u = EquityUniverse.from_config({"min_market_cap_millions": 100_000})
         assert len(u.get_tickers()) > 0
+
+
+# ------------------------------------------------------------------ #
+#  Sector coverage                                                    #
+# ------------------------------------------------------------------ #
+
+
+class TestSectorCoverage:
+    def test_every_ticker_has_sector(self) -> None:
+        """Every ticker in _DEFAULT_TICKERS must appear in _SECTOR_MAP."""
+        unmapped = [t for t in _DEFAULT_TICKERS if t not in _SECTOR_MAP]
+        assert unmapped == [], f"Unmapped tickers: {unmapped}"
+
+    def test_all_11_gics_sectors(self, universe: EquityUniverse) -> None:
+        sectors = set(universe.sector_map.values())
+        expected = {
+            "Information Technology", "Financials", "Health Care",
+            "Consumer Discretionary", "Communication Services",
+            "Industrials", "Consumer Staples", "Energy",
+            "Utilities", "Real Estate", "Materials",
+        }
+        assert sectors == expected
+
+    def test_gics_name_with_alias(self, universe: EquityUniverse) -> None:
+        """Legacy 'Technology' alias resolves to 'Information Technology'."""
+        old_style = universe.filter_by_sector(["Technology"])
+        new_style = universe.filter_by_sector(["Information Technology"])
+        assert old_style == new_style
+        assert len(old_style) > 0
+
+
+# ------------------------------------------------------------------ #
+#  filter_by_market_cap (real implementation)                         #
+# ------------------------------------------------------------------ #
+
+
+class TestFilterByMarketCap:
+    def test_no_data_dir_returns_full_universe(self, universe: EquityUniverse) -> None:
+        """Missing data_dir falls back to full universe."""
+        result = universe.filter_by_market_cap(
+            100_000, data_dir="/nonexistent/path",
+        )
+        assert result == universe.get_tickers()
+
+    def test_filters_based_on_parquet(self, tmp_path: Path) -> None:
+        """Tickers below the cap threshold are excluded."""
+        fundamentals_dir = tmp_path / "fundamentals"
+        fundamentals_dir.mkdir()
+
+        # AAPL: 3T market cap → above 1T threshold
+        pd.DataFrame({"mktCap": [3_000_000_000_000]}).to_parquet(
+            fundamentals_dir / "AAPL.parquet", index=False,
+        )
+        # TINY: 500M market cap → below 1T threshold
+        pd.DataFrame({"mktCap": [500_000_000]}).to_parquet(
+            fundamentals_dir / "TINY.parquet", index=False,
+        )
+
+        u = EquityUniverse(tickers=["AAPL", "TINY", "NODATA"])
+        result = u.filter_by_market_cap(1_000_000, data_dir=str(tmp_path))
+
+        assert "AAPL" in result
+        assert "TINY" not in result
+        # NODATA has no parquet — fail-open, included
+        assert "NODATA" in result
+
+    def test_empty_parquet_included(self, tmp_path: Path) -> None:
+        """Empty parquet file → ticker is included (fail-open)."""
+        fundamentals_dir = tmp_path / "fundamentals"
+        fundamentals_dir.mkdir()
+        pd.DataFrame({"mktCap": pd.Series([], dtype=float)}).to_parquet(
+            fundamentals_dir / "EMPT.parquet", index=False,
+        )
+
+        u = EquityUniverse(tickers=["EMPT"])
+        result = u.filter_by_market_cap(100, data_dir=str(tmp_path))
+        assert "EMPT" in result

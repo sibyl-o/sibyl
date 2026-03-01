@@ -127,9 +127,11 @@ class TestScanner:
         scanner = EquitiesMarketScanner(config=config)
 
         summary = scanner.scan()
-        # Only energy tickers
+        # Only energy tickers (full S&P 500 energy sector)
+        from sibyl.domains.equities.data.universe import EquityUniverse
+        energy_tickers = set(EquityUniverse().filter_by_sector(["Energy"]))
         for result in summary.results:
-            assert result.ticker in ["XOM", "CVX", "COP", "SLB", "EOG", "MPC", "PSX", "VLO", "OXY"]
+            assert result.ticker in energy_tickers
 
     def test_ready_for_prediction_requires_both(self, tmp_path) -> None:
         data_dir = tmp_path / "data"

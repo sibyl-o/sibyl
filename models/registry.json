@@ -2998,5 +2998,30 @@
     "model_size_bytes": 639729,
     "description": "XGBoost + bias-corrected GFS, 34 features, 4-season bias, logistic snow gate, PAVA monotonicity",
     "parent_version": null
+  },
+  "equities_v0": {
+    "domain": "equities",
+    "version": 0,
+    "path": "models/equities_v0",
+    "status": "staging",
+    "trained_at": null,
+    "registered_at": "2026-03-01T22:00:00.000000+00:00",
+    "n_features": 108,
+    "features": [],
+    "n_features_original": null,
+    "assets": [],
+    "val_year": null,
+    "n_train": null,
+    "n_val": null,
+    "metrics": {},
+    "platt": null,
+    "feature_importance": null,
+    "hyperparams": {
+      "model_type": "xgboost_outperformance",
+      "notes": "Awaiting first training run — data ingestion pipeline active"
+    },
+    "model_size_bytes": null,
+    "description": "XGBoost outperformance model (staging), ~108 features (technical + fundamental + LLM-derived), awaiting first training run",
+    "parent_version": null
   }
 }

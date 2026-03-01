@@ -2356,10 +2356,23 @@ def markets(
                         " | sibyl markets event --domain economics --event KXCPI-26MAR[/]",
                     )
                     raise typer.Exit(1)
+            elif domain == "equities":
+                from sibyl.domains.equities.contract_generator import (
+                    generate_equities_contracts,
+                )
+
+                data_dir = "data/equities"
+                console.print("[bold green]Scanning[/] local equities data store...")
+                tickers = generate_equities_contracts(data_dir=data_dir)
+                console.print(
+                    f"  [cyan]{len(tickers)}[/] prediction-ready tickers"
+                )
+                for t in tickers:
+                    console.print(f"    {t}")
             else:
                 console.print(
                     f"[red]Unknown domain: {domain}."
-                    " Valid: nfl, crypto, weather, mlb, nhl, economics[/]",
+                    " Valid: nfl, crypto, weather, mlb, nhl, economics, equities[/]",
                 )
                 raise typer.Exit(1)
         finally:
