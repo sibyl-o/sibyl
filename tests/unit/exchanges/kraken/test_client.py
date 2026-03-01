@@ -430,6 +430,4 @@ class TestClientLifecycle:
         client._http.post = AsyncMock(return_value=mock_response)
 
         with pytest.raises(ContractNotFoundError):
-            asyncio.get_event_loop().run_until_complete(
-                client.get_order("NONEXISTENT"),
-            )
+            asyncio.run(client.get_order("NONEXISTENT"))
