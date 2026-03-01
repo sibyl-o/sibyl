@@ -380,17 +380,78 @@ class DashboardDataReader:
             "active_versions": [s["version"] for s in states if s.get("open_positions", 0) > 0],
         }
 
+    # -- equities ------------------------------------------------------------
+
+    def read_equities(self) -> dict[str, Any]:
+        """Read equity portfolio state from paper state and analysis cache."""
+        result: dict[str, Any] = {"holdings": [], "total_value_cents": 0, "pnl_cents": 0}
+        paper_dir = self.project_root / "data" / "equities" / "paper"
+        if not paper_dir.exists():
+            return result
+
+        state_file = paper_dir / "state.json"
+        if state_file.exists():
+            data = self._cached_read(state_file, self._parse_equities_state, "equities_state")
+            if isinstance(data, dict):
+                result["holdings"] = data.get("positions", [])
+                result["total_value_cents"] = data.get("total_value_cents", 0)
+                result["pnl_cents"] = data.get("pnl_cents", 0)
+
+        return result
+
+    @staticmethod
+    def _parse_equities_state(path: Path | None) -> dict[str, Any]:
+        if path is None or not path.is_file():
+            return {}
+        try:
+            return json.loads(path.read_text())
+        except (json.JSONDecodeError, OSError):
+            return {}
+
+    # -- allocation ----------------------------------------------------------
+
+    def read_allocation(self) -> dict[str, Any]:
+        """Read portfolio allocation state from allocation.json."""
+        alloc_path = self.project_root / "data" / "allocation.json"
+        if not alloc_path.exists():
+            return {"configured": False}
+        try:
+            return self._cached_read(alloc_path, self._parse_allocation, "allocation")
+        except Exception:
+            return {"configured": False}
+
+    @staticmethod
+    def _parse_allocation(path: Path | None) -> dict[str, Any]:
+        if path is None or not path.is_file():
+            return {"configured": False}
+        try:
+            data = json.loads(path.read_text())
+            data["configured"] = True
+            return data
+        except (json.JSONDecodeError, OSError):
+            return {"configured": False}
+
     # -- overall status ------------------------------------------------------
 
     def read_status(self) -> dict[str, Any]:
-        """Top-level system health summary."""
+        """Top-level system health summary (excludes deprecated versions)."""
         states = self.read_paper_states()
         ipc = self.read_ipc_status()
         models = self.read_model_registry()
 
-        total_pnl = sum(s.get("total_pnl_cents", 0) for s in states)
-        total_trades = sum(s.get("trade_count", 0) for s in states)
-        total_positions = sum(s.get("open_positions", 0) for s in states)
+        # Build deprecated set from model registry
+        deprecated: set[str] = set()
+        for m in models:
+            if m.get("status") == "deprecated":
+                mid = m.get("model_id", "")
+                ver = mid.split("_", 1)[-1] if "_" in mid else ""
+                if ver:
+                    deprecated.add(ver)
+
+        active = [s for s in states if s["version"] not in deprecated]
+        total_pnl = sum(s.get("total_pnl_cents", 0) for s in active)
+        total_trades = sum(s.get("trade_count", 0) for s in active)
+        total_positions = sum(s.get("open_positions", 0) for s in active)
         production_models = [m for m in models if m.get("status") == "production"]
 
         return {
@@ -517,7 +578,19 @@ def create_app(project_root: Path | None = None) -> Any:
 
     @app.get("/api/trading")
     async def api_trading() -> list[dict[str, Any]]:
-        return reader.read_paper_states()
+        states = reader.read_paper_states()
+        # Cross-reference with model registry for status badges
+        models = reader.read_model_registry()
+        model_status: dict[str, str] = {}
+        for m in models:
+            mid = m.get("model_id", "")
+            # crypto_v11 → v11
+            version_key = mid.split("_", 1)[-1] if "_" in mid else ""
+            if version_key:
+                model_status[version_key] = m.get("status", "")
+        for s in states:
+            s["model_status"] = model_status.get(s["version"], "unknown")
+        return states
 
     @app.get("/api/models")
     async def api_models() -> list[dict[str, Any]]:
@@ -545,4 +618,16 @@ def create_app(project_root: Path | None = None) -> Any:
     async def api_research() -> dict[str, Any]:
         return reader.read_research()
 
+    @app.get("/api/equities")
+    async def api_equities() -> dict[str, Any]:
+        return reader.read_equities()
+
+    @app.get("/api/allocation")
+    async def api_allocation() -> dict[str, Any]:
+        return reader.read_allocation()
+
     return app
+
+
+# Module-level app for `uvicorn sibyl.monitoring.ops_dashboard:_bg_app` (background mode)
+_bg_app = create_app()
