@@ -128,6 +128,8 @@ uv run sibyl train-ppo --log-dir logs/trading --output models/ppo_tuner.zip --ti
 uv run sibyl allocate --total-bankroll 500000 --domains nfl,crypto,economics,mlb,nhl,weather  # Portfolio allocation
 uv run sibyl allocate --entropy-views --output data/allocation.json  # Allocation with entropy pooling
 uv run sibyl dashboard                                               # Launch OpsDashboard (port 8271)
+uv run sibyl train equities                                          # Train equities model
+uv run sibyl ingest equities all                                     # Ingest equities data
 uv run sibyl markets scan --domain equities                          # Scan equities universe
 uv run sibyl version
 ```
@@ -157,7 +159,7 @@ git diff
 ```bash
 # Build + test (must be in ocaml/ dir with opam env)
 cd ocaml && eval $(opam env) && dune build
-dune test                                    # 906 tests across 67 suites
+dune test                                    # 943 tests across 70 suites
 dune test --force                            # Force re-run (no cache)
 
 # Paper trading

@@ -1,14 +1,14 @@
 # Tests
 
-Test suite for Sibyl. 380+ unit test files + 15 integration test files, covering 8298 unit tests and 83 integration tests.
+Test suite for Sibyl. 400+ unit test files + 15 integration test files, covering 9151 unit tests and 94 integration tests.
 
 ## Stats
 
 ```
-  8298 Unit Tests       ████████████████████████████████████████  99%
-    83 Integration      █░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   1%
+  9151 Unit Tests       ████████████████████████████████████████  99%
+    94 Integration      █░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   1%
   ─────────────────────────────────────────────────────────────────
-  8381 Total Tests       380+ unit files, 15 integration files
+  9245 Total Tests       400+ unit files, 15 integration files
                          All passing, 0 ruff errors
 ```
 
@@ -35,7 +35,7 @@ Test suite for Sibyl. 380+ unit test files + 15 integration test files, covering
       ├── agents/                     Trading validator, portfolio monitor, auditor
       ├── cli/                        Factory, CLI commands, soak tests
       ├── config/                     TOML config loader
-      ├── domains/                    All 6 domain plugins
+      ├── domains/                    All 7 domain plugins
       │   ├── crypto/                 59 files (model, parser, features, data, cross-exchange)
       │   │   └── data/               Fetcher tests (derivatives, IV, macro, fear & greed)
       │   ├── economics/              5 files (model, parser, features, plugin, bayesian)
@@ -46,11 +46,15 @@ Test suite for Sibyl. 380+ unit test files + 15 integration test files, covering
       │   │   └── ingestion/          R ingestion pipeline
       │   ├── nhl/                    10 files + features/
       │   │   └── features/           8 sub-extractor tests
+      │   ├── equities/               12 files (model, trainer, plugin, features, data, backtest)
       │   ├── shared/                 CPCV, Glicko-2, target permutation, TailGAN
       │   └── weather/                5 files (model, parser, fetcher, plugin, bayesian)
-      ├── exchanges/                  Kalshi + Polymarket client tests
+      ├── exchanges/                  Kalshi + Polymarket + Alpaca + Kraken + IBKR client tests
       │   ├── kalshi/
-      │   └── polymarket/
+      │   ├── polymarket/
+      │   ├── alpaca/
+      │   ├── kraken/
+      │   └── ibkr/
       ├── execution/                  27 files (live trader, executor, arb, microprice, robustness)
       ├── integrations/               MLflow, DuckDB, Prefect
       ├── learning/                   28 files (calibration, drift, stacking, ensemble, bayesian)
@@ -166,9 +170,12 @@ The factory functions require no external services and are used across all 4 new
 | domains/nfl | 23 | ~474 |
 | domains/nhl | 17 | ~489 |
 | domains/mlb | 17 | ~352 |
+| domains/equities | 12 | ~370 |
+| domains/economics | 8 | ~180 |
+| domains/weather | 6 | ~296 |
 | trading | 28 | ~884 |
 | risk | 16 | ~461 |
 | execution | 20 | ~675 |
 | learning | 25 | ~580 |
 | monitoring | 21 | ~587 |
-| Other (cli, agents, markets, etc.) | ~45 | ~1004 |
+| Other (cli, agents, markets, exchanges, etc.) | ~55 | ~1200 |

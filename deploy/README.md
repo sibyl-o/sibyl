@@ -1,6 +1,6 @@
 # Deploy
 
-Production deployment infrastructure for Sibyl. 3 bootstrap strategies, 14 systemd units, PostgreSQL tuning, and a git-based deploy pipeline with atomic symlink swaps and rollback.
+Production deployment infrastructure for Sibyl. 3 bootstrap strategies, 20 systemd units (15 services + 5 timers), PostgreSQL tuning, and a git-based deploy pipeline with atomic symlink swaps and rollback.
 
 ## Deployment Architecture
 
@@ -78,24 +78,35 @@ All bootstraps:
 
 ## Systemd Units
 
-13 units across 4 categories:
+20 units (15 services + 5 timers) across 5 categories:
 
 | Unit | Type | Schedule | Purpose |
 |------|------|----------|---------|
+| **Trading** | | | |
 | `sibyl-trader.service` | notify | always-on | Main trading loop (Arch, watchdog=60s) |
 | `sibyl-trader-debian.service` | notify | always-on | Main trading loop (Debian variant) |
 | `sibyl-paper-crypto.service` | notify | always-on | Crypto paper trading (v6 default) |
 | `sibyl-paper-crypto-v7.service` | notify | always-on | Crypto paper trading (v7 A/B experiment) |
 | `sibyl-paper-crypto-v9.service` | notify | always-on | Crypto paper trading (v9: CUSUM+uniqueness+denoise) |
+| `sibyl-paper-mlb.service` | notify | always-on | MLB paper trading |
+| `sibyl-equities-paper.service` | notify | always-on | Equities paper trading (XGBoost+Claude+Bayesian) |
+| **Derivatives (OCaml)** | | | |
+| `sibyl-dx-live.service` | notify | always-on | OCaml derivatives engine (live) |
+| `sibyl-dx-paper.service` | notify | always-on | OCaml derivatives engine (paper) |
+| **Monitoring** | | | |
 | `sibyl-monitor.service` | oneshot | timer-triggered | Paper trading monitor (collect→evaluate→execute) |
 | `sibyl-monitor.timer` | timer | `*:0/30` | Every 30 minutes (autonomous parameter tuning) |
+| **Training** | | | |
 | `sibyl-train.service` | oneshot | timer-triggered | NFL model retraining |
 | `sibyl-train.timer` | timer | `Tue 04:00` | Weekly Tuesday retrain trigger |
+| **Ingestion** | | | |
 | `sibyl-ingest-odds.service` | oneshot | timer-triggered | NFL odds ingestion |
 | `sibyl-ingest-odds.timer` | timer | `*:0/15` | Every 15 minutes (smart gating in script) |
 | `sibyl-ingest-news.service` | oneshot | timer-triggered | NFL news/injury ingestion |
 | `sibyl-ingest-news.timer` | timer | periodic | News feed pull |
 | `sibyl-ingest-bulk.service` | oneshot | manual | Bulk NFL data ingestion |
+| `sibyl-mlb-ingest.service` | oneshot | timer-triggered | MLB data ingestion |
+| `sibyl-mlb-ingest.timer` | timer | periodic | MLB ingestion schedule |
 
 ### Trader Service Hardening
 

@@ -1,15 +1,16 @@
 # Model Registry
 
-Local model registry for Sibyl's prediction models. 21 registered models across 6 domains (crypto, economics, MLB, NFL, NHL, weather), backed by a JSON catalog (`registry.json`) with full metrics, features, and lineage tracking.
+Local model registry for Sibyl's prediction models. 24 registered models across 7 domains (crypto, economics, equities, MLB, NFL, NHL, weather), backed by a JSON catalog (`registry.json`) with full metrics, features, and lineage tracking.
 
 ## Status at a Glance
 
 ```
-   3 Production    █████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  14%
-   9 Experimental  ████████████████░░░░░░░░░░░░░░░░░░░░░░░  43%
-   9 Deprecated    ████████████████░░░░░░░░░░░░░░░░░░░░░░░  43%
+   3 Production    ████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  13%
+   9 Experimental  ██████████████░░░░░░░░░░░░░░░░░░░░░░░░░  38%
+   2 Staging       ███░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   8%
+  10 Deprecated    ████████████████░░░░░░░░░░░░░░░░░░░░░░░  42%
   ─────────────────────────────────────────────────────────
-  21 Total Models  6 domains (crypto, economics, MLB, NFL, NHL, weather)
+  24 Total Models  7 domains (crypto, economics, equities, MLB, NFL, NHL, weather)
 ```
 
 ## Production Models
@@ -46,8 +47,8 @@ graph LR
     v5 --> v6["v6\n36 features\n80.8% acc"]:::dep
     v6 --> v7["v7\n44 features\n76.7% acc\n(A/B testing)"]:::exp
     v6 --> v8["v8\n50 features\n74.8% acc\n(CUSUM enabled)"]:::exp
-    v8 --> v9["v9\n51 features\n77.5% acc"]:::prod
-    v9 --> v9r["v9_rmoe\n51 features\n77.5% acc\n(regime-MOE)"]:::exp
+    v8 --> v9["v9\n51 features\n77.5% acc"]:::exp
+    v9 --> v9r["v9_rmoe\n51 features\n77.5% acc\n(regime-MOE)"]:::dep
     v9 --> v10["v10\n32 features\n77.0% acc\n(Phase 1-6, 118→32)"]:::exp
     v10 --> v11["v11\n31 features\n87.5% acc"]:::prod
     v11 --> v12["v12\n32 features\n76.2% acc\n(all 6 DL artifacts)"]:::exp
@@ -123,11 +124,19 @@ graph LR
 |---------|:--------:|-------------|--------|
 | **v2** | **34** | Bias-corrected GFS + XGBoost, 4-season bias, logistic snow gate, PAVA monotonicity, GFS ensemble | Experimental |
 
+### Equities Model Lineage
+
+| Version | Features | Description | Status |
+|---------|:--------:|-------------|--------|
+| **v0** | **108** | XGBoost outperformance + Claude LLM analyst + Bayesian sector-regime blend, awaiting first training run | Staging |
+
 ### Economics Model Lineage
 
 | Version | Features | Description | Status |
 |---------|:--------:|-------------|--------|
 | **Bayesian v1** | **17** | 2-regime HMM Stan, 4000 draws, Rhat 1.003, regime-switching on FRED macro data | Production |
+| Bayesian v2 | 15 | Distributional model, constant sigma, Rhat 1.008, 0 divergences | Deprecated |
+| **Bayesian v3** | **57** | v2 + improved MCMC (treedepth=14, adapt_delta=0.97) + per-indicator CPI K=1 model | Staging |
 
 ## Metrics Progression
 
@@ -252,7 +261,7 @@ Each model version is a directory containing JSON artifacts:
 
 ```
   models/
-  ├── registry.json              ← Master catalog (21 models)
+  ├── registry.json              ← Master catalog (24 models)
   │
   ├── crypto_v11/                ← Production crypto model
   │   ├── model.json             ← XGBoost model (JSON dump)
@@ -272,6 +281,9 @@ Each model version is a directory containing JSON artifacts:
   ├── crypto_v12/, crypto_v13/   ← Experimental crypto versions
   ├── economics_bayesian_v1/     ← Production economics Bayesian model
   │   └── bayesian/posterior.json← Stan regime-switching posterior
+  ├── economics_bayesian_v2/     ← Deprecated distributional model
+  ├── economics_bayesian_v3/     ← Staging: v2 + improved MCMC + CPI model
+  ├── equities_v0/               ← Staging: awaiting first training run
   ├── mlb_v1/, mlb_v2/           ← Experimental MLB versions
   ├── nhl_v1/                    ← Experimental NHL version
   ├── weather_v2/                ← Experimental weather version

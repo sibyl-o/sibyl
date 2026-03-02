@@ -62,7 +62,7 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | `src/sibyl/backtesting/` | MultiDomainBacktester (portfolio-level cross-domain backtesting, Kelly simulation, diversification ratio) |
 | `src/sibyl/cache.py` | TTLCache (monotonic-clock, lazy eviction) |
 | `src/sibyl/log_config.py` | Centralized structlog config, log_timing() context manager |
-| `deploy/` | 15 systemd units, post-receive hook, 3 bootstraps, PG tuning. Local dev: `sibyl-dashboard.service` (systemd user unit, port 8271) |
+| `deploy/` | 20 systemd units (15 services + 5 timers), post-receive hook, 3 bootstraps, PG tuning. Local dev: `sibyl-dashboard.service` (systemd user unit, port 8271) |
 
 ## Key ABCs & Hierarchies
 
@@ -174,7 +174,7 @@ Dev: pytest, ruff, mypy
 - Exchanges: Kalshi (live, $100), Polymarket (waitlist), Alpaca (paper), Kraken (new), IBKR/ForecastEx (new)
 - 7 domains: NFL, Crypto, Economics, MLB, NHL, Weather, Equities
 - Trained models: NFL v3 (418 features, 61.8% acc, 0.661 AUC), Crypto v11 (31 features from 129, 87.45% acc, 0.963 AUC, PBO 0.838, +ChronosLite +NeuralRegime +HMM passthrough +liquidity features) — production; Crypto v6-v10 experimental/deprecated, Crypto v12 (32 features from 129, 76.21% acc, 0.879 AUC, PBO 0.810, all 6 DL expert artifacts) — experimental, Crypto v13 (60 features from 129, 76.4% acc, 0.883 AUC) — experimental, Weather v1 (bias-corrected GFS), Economics Bayesian v1 (2-regime HMM, 17 features, 4000 draws, Rhat 1.003), Economics Bayesian v2 (distributional, 15 features, constant sigma, Rhat 1.008, 0 divergences), Economics Bayesian v3 (v2 + improved MCMC: treedepth=14, adapt_delta=0.97 + per-indicator CPI model)
-- Production infra: 15 systemd units, deploy hook, 3 bootstraps
+- Production infra: 20 systemd units (15 services + 5 timers), deploy hook, 3 bootstraps
 - Research registry: 193 items across 17 categories (168 implemented, 24 proposed, 1 superseded)
 
 > Full session-by-session changelog: `docs/SESSION_LOG.md`

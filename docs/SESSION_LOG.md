@@ -2,15 +2,15 @@
 
 > Extracted from CLAUDE.md. Full implementation history by session.
 
-## Summary Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D9 + E1-E5 + F1-F4 + G1-G10 + H1-H8 + I1-I4 + J1-J2 + K1 + L1-L3 + M1 + N1-N2 + Phase 8 DL + Pre-v11 Bugfixes + O1-O2 + P1 + v11 Retrain + Q1 + DX11 + R1 + DX12 + S2 + Integration Testing + DX14 + DX13/15 + Live Hardening + Logging P2 + R Audit + Q2 + T1 + U1 + Post-U1 + V1 + W1 + X1 + DX16 + Weather Alpha + DX17-DX20 + Econ Phase 1 + Y1 + Z1 + DX-Alpaca + Venue Selection + Equities P2-4 + Econ Phase 3 + Equities Gap Fill)
+## Summary Stats (Sessions 1-35 + B1-B10 + C1-C10 + D1-D9 + E1-E5 + F1-F4 + G1-G10 + H1-H8 + I1-I4 + J1-J2 + K1 + L1-L3 + M1 + N1-N2 + Phase 8 DL + Pre-v11 Bugfixes + O1-O2 + P1 + v11 Retrain + Q1 + DX11 + R1 + DX12 + S2 + Integration Testing + DX14 + DX13/15 + Live Hardening + Logging P2 + R Audit + Q2 + T1 + U1 + Post-U1 + V1 + W1 + X1 + DX16 + Weather Alpha + DX17-DX20 + Econ Phase 1 + Y1 + Z1 + DX-Alpaca + Venue Selection + Equities P2-4 + Econ Phase 3 + Equities Gap Fill + Econ Phase 4 + Phase 5)
 
-- 453 source files (417 Python + 30 R + 3 SQL + 3 Stan) + 32 deploy files, ~120K LOC src, ~130K LOC tests
-- 9028 unit tests + 94 integration tests (all passing, 94 deselected)
+- 464 source files (423 Python + 34 R + 3 SQL + 4 Stan) + 32 deploy files, ~120K LOC src, ~130K LOC tests
+- 9151 unit tests + 94 integration tests (all passing, 94 deselected)
 - Integration tests excluded by default (`addopts`), opt-in via `uv run pytest -m integration`
 - ruff src/ tests/: 0 errors
 - 7 domains: NFL (19 DB tables + 1 view, XGBoost + 5-seed ensemble), Crypto (BS baseline + XGBoost + diverse ensemble (XGB+LGB+CB) + beta calibration + DirichletStacker + MetaLabeler + options-implied 3rd expert, parquet store, EWMA correlation tracker), Economics (rule-based + Bayesian HMM, FRED), MLB (6 DB tables, XGBoost win/spread/total + beta calibration, ~80 features), NHL (5 DB tables, XGBoost win/puck_line/total + beta calibration, ~80+ features, 7 sub-extractors), Weather (bias-corrected GFS, normal CDF, Open-Meteo + NWS + GFS Ensemble), Equities (Claude LLM analyst, XGBoost outperformance, Polygon/FMP/SEC EDGAR data, Alpaca brokerage)
-- Trained models: NFL v3 (418 features, 61.8% win acc, 0.661 AUC), Crypto v11 (31 features from 129, 87.45% acc, 0.963 AUC, PBO 0.838) — production; Crypto v6-v10 experimental/deprecated, Crypto v12 (32/129, 0.879 AUC) — experimental, Crypto v13 (60/129, 0.883 AUC, 7-expert stacker) — experimental, Weather v1 (bias-corrected GFS), Economics Bayesian v1 (2-regime HMM, 17 features, Rhat 1.003), Economics Bayesian v2 (distributional, 15 features, constant sigma, Rhat 1.008, 0 divergences)
-- Production infra: 14 systemd units, deploy hook, 3 bootstrap scripts (full + crypto-only + Debian), PG tuning, local dev dashboard service
+- Trained models: NFL v3 (418 features, 61.8% win acc, 0.661 AUC), Crypto v11 (31 features from 129, 87.45% acc, 0.963 AUC, PBO 0.838) — production; Crypto v6-v10 experimental/deprecated, Crypto v12 (32/129, 0.879 AUC) — experimental, Crypto v13 (60/129, 0.883 AUC, 7-expert stacker) — experimental, Weather v2 (bias-corrected GFS, 4-season bias, ensemble), Economics Bayesian v1 (2-regime HMM, 17 features, Rhat 1.003) — production, Economics Bayesian v2 (distributional, 15 features, constant sigma, Rhat 1.008) — deprecated, Economics Bayesian v3 (v2 + improved MCMC + per-indicator CPI model) — staging, Equities v0 (staging placeholder, 108 features)
+- Production infra: 20 systemd units (15 services + 5 timers), deploy hook, 3 bootstrap scripts (full + crypto-only + Debian), PG tuning, local dev dashboard service
 - Exchanges: Kalshi (live, $100), Polymarket (waitlist), Alpaca (paper), Kraken (new), IBKR/ForecastEx (new)
 - Strategy layer: domain-agnostic via DomainRegistry routing + domain context injection
 - Observability: signal metadata (JSONL), settlement-outcome pairing, calibration analysis (ECE), per-asset/daily P&L, OpsDashboard (FastAPI, 10 endpoints)
@@ -458,3 +458,22 @@ Infrastructure completeness for equities domain:
 - **Model registry**: `equities_v0` staging placeholder (108 features, awaiting first training run).
 - **Tests**: `test_analysis_cache.py` (15 tests), `test_backtest.py` (16 tests), `test_analysis_prompts.py` (17 tests), expanded `test_universe.py` (+11 tests), scanner test fix. +58 tests.
 - 8 files changed, +834/-84 LOC. Stats: 453 source files, 9028 unit tests + 94 integration.
+
+### Econ Phase 4: Online Bayesian Learning + Dead API Recovery
+Online Bayesian updating, API fallbacks, v3 training, per-indicator CPI model:
+- **Online Bayesian learning**: `on_observation()` wired to SettlementBus, CDF regime likelihoods, `BayesianUpdateSubscriber` for live posterior updating.
+- **Dead API recovery**: FedWatch probabilities from Kalshi prices (CME endpoint removed), GDPNow/CPI nowcast from FRED proxies (Atlanta Fed cktool + Cleveland Fed inflnow offline ~2025).
+- **v3 training scripts**: `train_economics_v3.R` with treedepth=14, adapt_delta=0.97. Per-indicator CPI model (`train_cpi_model.R`, K=1 Stan, 6 features, padded K=2 artifact).
+- **Prediction feature cache**: 48h TTL cache for expensive model features, avoids redundant FRED/API calls.
+- **Paper config**: `paper_economics_v3.toml` with bracket contract support.
+- 5 new Python files + 4 new R scripts + 1 Stan model. +35 tests. Stats: 459→464 source files, 9028→9063 unit tests + 94 integration.
+
+### Phase 5: FMP Expansion + Cross-Domain Synergy
+Shared macro data infrastructure and bidirectional cross-domain signal sharing:
+- **MacroDataProvider** (`domains/shared/macro_provider.py`): Unified FRED parquet reader across economics + equities, 19 series, TTL-cached 4hr.
+- **CrossDomainSignalProvider** (`domains/shared/cross_domain_signals.py`): Bidirectional: economics→equities (regime/consensus/fed sentiment, +6 features) and equities→economics (sector rotation/credit spread/VIX term structure, +4 features).
+- **FMPMacroFetcher** (`domains/shared/fmp_macro_fetcher.py`): Sector performance, treasury rates, market risk premium from FMP API.
+- **TechnicalFetcher** (`domains/equities/data/technical_fetcher.py`): ADX, CCI from FMP technical indicators endpoint.
+- **FMP financial scores**: Altman Z, Piotroski F, interest coverage → equities (+4 features).
+- Economics features: 50→57 (+3 FMP macro, +4 equity-derived). Equities features: 110→123 (+6 cross-domain, +4 financial scores, +3 FMP technical).
+- 5 new modules, 3 new test files. +88 tests. Stats: 464 source files, 9151 unit tests + 94 integration.

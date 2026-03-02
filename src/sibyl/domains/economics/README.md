@@ -1,6 +1,6 @@
 # Economics Domain
 
-Macro indicator contracts on Kalshi: Fed rate decisions, CPI, GDP, and payrolls. Uses a **hybrid rule-based + Bayesian** model because economic events are too infrequent for pure ML (8-12x/year). The Bayesian expert is a 2-regime switching Stan HMM trained on 6 years of FRED data. Primary data source: FRED API.
+Macro indicator contracts on Kalshi: Fed rate decisions, CPI, GDP, and payrolls. Uses a **hybrid rule-based + Bayesian** model because economic events are too infrequent for pure ML (8-12x/year). Three Bayesian expert versions: v1 (2-regime HMM, production), v2 (distributional, deprecated), v3 (improved MCMC + per-indicator CPI, staging). Online Bayesian updating via SettlementBus. Primary data sources: FRED API, FMP, Kalshi (FedWatch fallback).
 
 ## Model Architecture
 
@@ -25,14 +25,19 @@ Contract ID ──▶ EconomicsContractParser
             └────────┬────────┘
                      ▼
           EconomicsFeatureExtractor
-          (17 features from FRED)
+          (57 features, 12 groups)
+                     │
+    ┌────────────────┼────────────────┐
+    ▼                ▼                ▼
+  FRED API      FMP API      CrossDomainSignalProvider
+  (17 series)   (macro)      (equity-derived signals)
 ```
 
 **Bayesian expert**: 2-regime (hawkish/dovish) switching logistic regression via Stan HMM. Trained on 310 weekly FRED observations (2020-2026). 4000 posterior draws, Rhat max 1.003, 0 divergences. Regime-marginalized: P(Y=1) = Σ_k P(regime=k) * E[sigmoid(X @ β_k)]. Online regime updating via softmax re-weighting after each observation.
 
 Max confidence capped at 0.65 -- macro events have high inherent uncertainty.
 
-## Feature Extractor (17 features, 5 groups)
+## Feature Extractor (57 features, 12 groups)
 
 | Group | Count | Features |
 |-------|-------|----------|
@@ -41,8 +46,17 @@ Max confidence capped at 0.65 -- macro events have high inherent uncertainty.
 | Calendar | 4 | days_to_fomc, is_fomc_week, days_to_cpi, post_fomc_hours |
 | Trend | 3 | dxy, dxy_change_30d, rate_trend_90d |
 | Consensus | 2 | prior_value, surprise_direction |
+| Leading | 7 | icsa_4wk_avg, icsa_change_4w, ccsa_level, ism_pmi, ism_change, mfg_employment, hy_spread |
+| Inflation Expectations | 4 | breakeven_10y, breakeven_5y5y, breakeven_change_30d, real_rate |
+| Nowcast | 4 | gdpnow_estimate, gdpnow_change, cpinow_estimate, cpinow_change |
+| Consensus V2 | 4 | consensus_estimate, consensus_surprise_z, revision_direction, actual_vs_prior |
+| Prior Actuals | 4 | prior_cpi_yoy, prior_gdp_qoq, prior_payrolls_k, prior_unemployment |
+| FedWatch | 4 | fedwatch_hold_prob, fedwatch_cut_prob, fedwatch_year_end_cuts, fedwatch_vs_model_divergence |
+| Fed LLM | 6 | fed_hawkish_score, fed_confidence, fed_dissent_count, fed_data_dependent, fed_stance_shift, fed_risk_tilt |
+| FMP Macro | 3 | treasury_10y_realtime, sector_rotation_score, market_risk_premium |
+| Equity-derived | 4 | equity_sector_rotation_score, equity_credit_spread_proxy, equity_market_breadth, equity_vix_term_structure |
 
-FRED series used: DFF, DGS10, DGS2, VIXCLS, DTWEXBGS
+FRED series used (17): DFF, DGS10, DGS2, VIXCLS, DTWEXBGS, ICSA, CCSA, MANEMP, IPMAN, T10YIE, T5YIFR, BAMLH0A0HYM2, UNRATE, CPIAUCSL, GDPC1, PAYEMS, PCE
 
 ## Contract Parser Patterns (4 + generic fallback)
 
@@ -68,39 +82,98 @@ Direction: `T` = above, `B` = below. Generic fallback catches any unrecognized s
 
 ## Data Sources
 
-| Source | Series | Usage |
-|--------|--------|-------|
+| Source | Series / Endpoint | Usage |
+|--------|-------------------|-------|
 | FRED API | DFF (fed funds rate) | Current rate, regime detection |
 | FRED API | DGS10, DGS2 | Yield curve, term spread |
 | FRED API | VIXCLS | Volatility regime |
 | FRED API | DTWEXBGS | Dollar index, trend |
+| FRED API | ICSA, CCSA | Weekly claims (leading indicators) |
+| FRED API | IPMAN, MANEMP | Manufacturing PMI, employment |
+| FRED API | T10YIE, T5YIFR | Inflation expectations (breakeven) |
+| FRED API | BAMLH0A0HYM2 | High-yield spread |
+| FRED API | UNRATE, CPIAUCSL, GDPC1, PAYEMS, PCE | Prior actuals |
+| FMP API | Treasury rates, sector performance | Real-time macro |
+| CrossDomainSignalProvider | Equities signals | Sector rotation, credit spread proxy |
 | Shared calendar | FOMC/CPI dates | Event proximity features |
+
+### Data Fetchers
+
+| Fetcher | Source | Fallback |
+|---------|--------|----------|
+| `NowcastFetcher` | Atlanta Fed GDPNow, Cleveland Fed CPI nowcast | FRED proxy series (GDPC1, CPIAUCSL) |
+| `FedWatchFetcher` | CME FedWatch | Kalshi rate cut contract prices |
+| `ConsensusFetcher` | Consensus economics API | Cached prior values |
+| `FedStatementFetcher` | federalreserve.gov (live scraping) | Local FOMC text files |
 
 ## Component Table
 
 | File | Purpose |
 |------|---------|
-| `plugin.py` | `EconomicsDomainPlugin` -- 4 feature health groups, macro data injection |
+| `plugin.py` | `EconomicsDomainPlugin` -- feature health groups, macro data injection |
 | `parser.py` | `EconomicsContractParser` -- 4 indicator patterns + generic fallback |
-| `model.py` | `EconomicsPredictionModel` -- rule-based, FRED-driven threshold logic |
-| `features.py` | `EconomicsFeatureExtractor` -- 17 features across 5 groups |
+| `model.py` | `EconomicsPredictionModel` -- rule-based + Bayesian blend, distribution model |
+| `features.py` | `EconomicsFeatureExtractor` -- 57 features across 12 groups |
 | `contract_generator.py` | `generate_paper_contracts()` -- upcoming macro event IDs |
-| `bayesian_expert.py` | `EconomicsBayesianExpert` -- regime-switching Stan model, R/Stan training pipeline |
-| `bayesian/` | Stan model (`regime_switching.stan`), R scripts (`train_economics.R`, `export_posterior.R`) |
+| `bayesian_expert.py` | `EconomicsBayesianExpert` -- regime-switching Stan model, online updating |
+| `bayesian_update_subscriber.py` | `BayesianUpdateSubscriber` -- SettlementBus subscriber for online regime learning |
+| `prediction_cache.py` | Feature cache with 48h TTL for expensive API calls |
+| `data/nowcast_fetcher.py` | GDPNow + CPI nowcast with FRED fallbacks |
+| `data/fedwatch_fetcher.py` | FedWatch probabilities with Kalshi fallback |
+| `data/consensus_fetcher.py` | Consensus estimates for macro indicators |
+| `data/fed_statement_fetcher.py` | FOMC statement text scraping + local cache |
+| `bayesian/` | Stan models + R training scripts (see below) |
 
-## Trained Bayesian Expert (v1)
+### Bayesian Training Artifacts
+
+| File | Purpose |
+|------|---------|
+| `bayesian/regime_switching.stan` | v1: 2-regime HMM logistic regression |
+| `bayesian/regime_switching_distributional.stan` | v2/v3: distributional model with constant sigma per regime |
+| `bayesian/train_economics.R` | v1 training (17 features, 310 weekly observations) |
+| `bayesian/export_posterior.R` | v1 posterior export |
+| `bayesian/train_economics_v2.R` | v2/v3 training (32→15 features, distributional outcome) |
+| `bayesian/export_posterior_v2.R` | v2/v3 export (un-standardizes coefficients, sigma_regimes) |
+| `bayesian/train_economics_v3.R` | v3 training (treedepth=14, adapt_delta=0.97) |
+| `bayesian/train_cpi_model.R` | Per-indicator CPI model (K=1, 6 features) |
+
+## Trained Bayesian Experts
+
+### v1 (Production)
 
 | Metric | Value |
 |--------|-------|
 | Training data | 310 weekly FRED observations (2020-2026) |
 | Posterior draws | 4000 (4 chains × 1000) |
 | Regimes | 2 (hawkish, dovish) |
-| Features | 17 (matching Python extractor) |
+| Features | 17 (matching Python extractor groups 1-5) |
 | Rhat max | 1.003 |
 | ESS bulk min | 1438 |
 | Divergences | 0 |
 | Transition | [[0.983, 0.017], [0.030, 0.970]] |
 | Artifact | `models/economics_bayesian_v1/bayesian/posterior.json` |
+
+### v2 (Deprecated — superseded by v3)
+
+| Metric | Value |
+|--------|-------|
+| Training data | 318 weekly observations |
+| Features | 15 (reduced from 32 for parameter-to-observation ratio) |
+| Model type | Distributional: continuous outcome in bps, constant sigma per regime |
+| Rhat max | 1.008 |
+| ESS bulk min | 720 |
+| Divergences | 0 |
+| Sigma | Regime 1: 6.15 (high var) vs Regime 2: 1.63 (low var) |
+| Transition | [[0.987, 0.013], [0.008, 0.992]] |
+
+### v3 (Staging)
+
+| Metric | Value |
+|--------|-------|
+| Features | Expanded to match 57-feature Python extractor |
+| MCMC | treedepth=14, adapt_delta=0.97 (improved convergence) |
+| Per-indicator | Additional CPI-specific K=1 Stan model (6 features) |
+| Artifact | `models/economics_bayesian_v3/bayesian/posterior.json` |
 
 ### Training
 
@@ -110,9 +183,13 @@ Rscript -e 'install.packages(c("arrow","posterior"), repos="https://cloud.r-proj
 Rscript -e 'install.packages("cmdstanr", repos=c("https://stan-dev.r-universe.dev","https://cloud.r-project.org"))'
 Rscript -e 'cmdstanr::install_cmdstan(cores=8)'
 
-# Train
+# Train v1
 Rscript src/sibyl/domains/economics/bayesian/train_economics.R \
   --output models/economics_bayesian_v1/bayesian
+
+# Train v3
+Rscript src/sibyl/domains/economics/bayesian/train_economics_v3.R \
+  --output models/economics_bayesian_v3/bayesian
 
 # Smoke test (synthetic data)
 Rscript src/sibyl/domains/economics/bayesian/train_economics.R --test --output /tmp/econ_test

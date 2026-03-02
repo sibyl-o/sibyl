@@ -1,18 +1,23 @@
 # Shared Domain Utilities
 
-Cross-domain utilities used by multiple domain plugins. No domain-specific logic -- these are general-purpose tools for event calendars, rating systems, cross-validation, and feature testing.
+Cross-domain utilities used by multiple domain plugins. 12 shared modules: event calendars, rating systems, cross-validation, feature testing, macro data infrastructure, and cross-domain signal sharing.
 
 ## Components
 
 ```
 shared/
-├── calendar.py        ◀── crypto, economics (event proximity features, FOMC/CPI/JOBS/GDP)
-├── event_engine.py    ◀── LiveTrader, DirectionalStrategy (event triggers + surprise detection)
-├── glicko2.py         ◀── any sport domain (dynamic ratings with uncertainty)
-├── cpcv.py            ◀── crypto trainer (backtest overfit detection)
-├── becker_loader.py   ◀── longshot fader (historical trade analysis)
-├── feature_testing.py ◀── crypto trainer (feature significance testing)
-└── tail_gan.py        ◀── crypto trainer (synthetic tail-risk augmentation)
+├── calendar.py             ◀── crypto, economics (event proximity features, FOMC/CPI/JOBS/GDP)
+├── event_engine.py         ◀── LiveTrader, DirectionalStrategy (event triggers + surprise detection)
+├── glicko2.py              ◀── any sport domain (dynamic ratings with uncertainty)
+├── cpcv.py                 ◀── crypto trainer (backtest overfit detection)
+├── becker_loader.py        ◀── longshot fader (historical trade analysis)
+├── feature_testing.py      ◀── crypto trainer (feature significance testing)
+├── tail_gan.py             ◀── crypto trainer (synthetic tail-risk augmentation)
+├── fomc_analysis.py        ◀── economics, crypto (FOMC text keyword scoring)
+├── logit_diffusion.py      ◀── crypto (jump-diffusion pricing for prediction markets)
+├── macro_provider.py       ◀── economics, equities (shared FRED parquet reader, 19 series)
+├── cross_domain_signals.py ◀── economics, equities (bidirectional regime/consensus/sector signals)
+└── fmp_macro_fetcher.py    ◀── economics, equities (sector perf, treasury rates, risk premium)
 ```
 
 ## FOMC/CPI/JOBS/GDP Calendar (calendar.py)
@@ -118,4 +123,7 @@ Simpler and faster than BorutaSHAPSelector. No SHAP dependency. Wired into crypt
 | `tail_gan.py` | `TailGAN` -- WGAN-GP for synthetic tail-risk training samples (extreme-quantile augmentation) |
 | `fomc_analysis.py` | `FOMCMinutesAnalyzer` -- keyword hawkish/dovish scoring of local FOMC text files (2 features) |
 | `logit_diffusion.py` | `LogitDiffusionCalibrator` (EM jump/diffusion separation), `implied_belief_vol()`, `first_passage_prob()`, `is_post_jump()` -- logit jump-diffusion pricing for prediction markets |
+| `macro_provider.py` | `MacroDataProvider` -- shared FRED parquet reader across economics + equities, 19 series, TTL-cached 4hr |
+| `cross_domain_signals.py` | `CrossDomainSignalProvider` -- bidirectional economics↔equities signals via DomainRegistry (regime/consensus/fed → equities; sector rotation/credit spread/VIX → economics) |
+| `fmp_macro_fetcher.py` | `FMPMacroFetcher` -- sector performance, treasury rates, market risk premium from FMP API |
 | `__init__.py` | Package init |
