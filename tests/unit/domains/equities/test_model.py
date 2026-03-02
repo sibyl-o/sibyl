@@ -66,7 +66,7 @@ class TestModelInit:
 
 
 class TestExtractFeatures:
-    def test_passes_all_13_params_to_extractor(self) -> None:
+    def test_passes_all_params_to_extractor(self) -> None:
         """Verify _extract_features passes all context keys to the extractor."""
         model = EquitiesPredictionModel()
 
@@ -80,6 +80,7 @@ class TestExtractFeatures:
             "llm_analysis": "llm_data",
             "insider_signals": "insider_data",
             "macro": "macro_data",
+            "as_of": "as_of_data",
             "news_signals": "news_data",
             "institutional_signals": "inst_data",
             "short_interest_signals": "short_data",
@@ -100,6 +101,7 @@ class TestExtractFeatures:
             llm_analysis="llm_data",
             insider_signals="insider_data",
             macro="macro_data",
+            as_of="as_of_data",
             news_signals="news_data",
             institutional_signals="inst_data",
             short_interest_signals="short_data",
@@ -127,12 +129,28 @@ class TestExtractFeatures:
         call_kwargs = mock_extractor.extract.call_args.kwargs
         assert call_kwargs["prices"] == "some_data"
         assert call_kwargs["fundamentals"] is None
+        assert call_kwargs["as_of"] is None
         assert call_kwargs["news_signals"] is None
         assert call_kwargs["institutional_signals"] is None
         assert call_kwargs["short_interest_signals"] is None
         assert call_kwargs["estimates_data"] is None
         assert call_kwargs["options_flow"] is None
         assert call_kwargs["congressional_signals"] is None
+
+    def test_as_of_forwarded_to_extractor(self) -> None:
+        """as_of from context should be forwarded to extractor.extract()."""
+        from datetime import datetime, timezone
+
+        model = EquitiesPredictionModel()
+        mock_extractor = MagicMock()
+        mock_extractor.extract.return_value = {}
+        model._feature_extractor = mock_extractor
+
+        now = datetime(2026, 1, 15, tzinfo=timezone.utc)
+        model._extract_features("AAPL", {"as_of": now})
+
+        call_kwargs = mock_extractor.extract.call_args.kwargs
+        assert call_kwargs["as_of"] is now
 
     def test_lazy_creates_extractor(self) -> None:
         """Feature extractor should be lazily created on first call."""
@@ -223,7 +241,7 @@ class TestBayesianBlending:
             raw_id="AAPL", extra={"ticker": "AAPL"},
         )
 
-        result = model.predict_full("AAPL", meta, macro={"vix": 20.0})
+        result = model.predict_full("AAPL", meta, macro_bayesian={"vix": 20.0})
 
         # XGBoost returns 0.7, Bayesian returns 0.4 → blend = 0.55
         expected = 0.5 * 0.7 + 0.5 * 0.4
@@ -263,6 +281,32 @@ class TestBayesianBlending:
 
         # Should fall back to XGBoost-only: 0.7
         assert abs(result["probability"] - 0.7) < 1e-6
+
+    def test_bayesian_reads_macro_bayesian_not_macro(self) -> None:
+        """Bayesian expert should read context['macro_bayesian'], not 'macro'."""
+        model = self._make_loaded_model()
+
+        mock_bayesian = MagicMock()
+        mock_bayesian.is_fitted = True
+        mock_bayesian.feature_names = ["vix"]
+        mock_bayesian.predict_single.return_value = 0.5
+        model._bayesian_expert = mock_bayesian
+
+        meta = ContractMetadata(
+            domain="equities", contract_type="outperformance",
+            raw_id="AAPL", extra={"ticker": "AAPL"},
+        )
+
+        # Pass macro as DataFrames (XGBoost format) and macro_bayesian as flat dict
+        model.predict_full(
+            "AAPL", meta,
+            macro={"DGS10": "some_dataframe"},  # Should NOT be used by Bayesian
+            macro_bayesian={"vix": 25.0},         # Should be used by Bayesian
+        )
+
+        # Bayesian expert should have been called with the flat dict
+        call_args = mock_bayesian.predict_single.call_args
+        assert call_args[0][0] == {"vix": 25.0}
 
     def test_bayesian_expert_unfitted_skipped(self) -> None:
         """If Bayesian expert exists but is_fitted=False, skip blending."""

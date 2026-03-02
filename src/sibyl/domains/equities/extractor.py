@@ -1,6 +1,6 @@
 """Equities feature extractor for prediction model.
 
-Extracts ~110 features from price data, fundamentals, LLM analysis,
+Extracts ~131 features from price data, fundamentals, LLM analysis,
 insider signals, macro indicators, alternative data, options flow,
 and analyst price targets for equity binary-contract prediction.
 
@@ -12,16 +12,19 @@ Feature groups:
     - LLM-derived (15): Claude analyst scores (management, moat, risk,
       catalysts, conviction)
     - Insider (7): net buys, cluster, officer/director, recency
-    - Macro/Sector (8): VIX, yield curve, credit spread, DXY, FOMC,
-      sector relative strength
+    - Macro/Sector (22): VIX, yield curve, credit spread, DXY, FOMC,
+      sector relative strength, cross-domain regime, real rate,
+      breakeven, fed funds, HY spread, ICSA
     - Alternative (11): news sentiment, institutional, short interest,
       analyst estimates, congressional trading
     - Options Flow (4): put/call ratio, IV percentile, unusual volume,
       volume ratio
     - Congressional (3): net buys, buyer count, bipartisan flag
     - Price Target (2): analyst target upside, analyst count
+    - Financial Scores (4): Altman Z, Piotroski F, interest coverage
+    - FMP Technical (3): ADX, CCI, sector perf relative
 
-Total: 110 features
+Total: 131 features
 """
 
 from __future__ import annotations
@@ -169,7 +172,7 @@ class EquitiesFeatureExtractor:
             "insider_officer_buys", "insider_director_buys",
             "insider_cluster_buy",
             "insider_total_value", "insider_recency_days",
-            # --- Macro/Sector (14) ---
+            # --- Macro/Sector (22) ---
             "macro_vix", "macro_vix_zscore",
             "macro_yield_curve",
             "macro_dxy_ret_21d",
@@ -183,6 +186,15 @@ class EquitiesFeatureExtractor:
             "macro_nfp_surprise_z",
             "macro_gdp_surprise_z",
             "macro_fed_sentiment",
+            # FRED macro expansion
+            "macro_real_rate",
+            "macro_breakeven_10y",
+            "macro_breakeven_change",
+            "macro_fed_funds",
+            "macro_rate_momentum",
+            "macro_hy_spread",
+            "macro_icsa_4wk_avg",
+            "macro_icsa_change",
             # --- News/Sentiment (3) ---
             "news_sentiment_avg_30d",
             "news_volume_zscore_30d",
@@ -715,6 +727,15 @@ class EquitiesFeatureExtractor:
             "macro_nfp_surprise_z",
             "macro_gdp_surprise_z",
             "macro_fed_sentiment",
+            # FRED macro expansion
+            "macro_real_rate",
+            "macro_breakeven_10y",
+            "macro_breakeven_change",
+            "macro_fed_funds",
+            "macro_rate_momentum",
+            "macro_hy_spread",
+            "macro_icsa_4wk_avg",
+            "macro_icsa_change",
         ]
         out: dict[str, float] = {k: NAN for k in keys}
 
@@ -826,6 +847,50 @@ class EquitiesFeatureExtractor:
                 out["macro_fed_sentiment"] = float(fed_sent)
         except Exception:
             logger.debug("Cross-domain feature extraction failed", exc_info=True)
+
+        # --- Real rate (10Y - breakeven) ---
+        try:
+            y10 = self._latest_value(macro, "DGS10", as_of)
+            bie = self._latest_value(macro, "T10YIE", as_of)
+            if y10 is not None and bie is not None:
+                out["macro_real_rate"] = y10 - bie
+            if bie is not None:
+                out["macro_breakeven_10y"] = bie
+                bie_chg = self._change_value(macro, "T10YIE", as_of, 21)
+                if bie_chg is not None:
+                    out["macro_breakeven_change"] = bie_chg
+        except Exception:
+            logger.debug("Breakeven feature extraction failed", exc_info=True)
+
+        # --- Fed funds ---
+        try:
+            ff = self._latest_value(macro, "DFF", as_of)
+            if ff is not None:
+                out["macro_fed_funds"] = ff
+            ff_chg = self._change_value(macro, "DFF", as_of, 63)
+            if ff_chg is not None:
+                out["macro_rate_momentum"] = ff_chg
+        except Exception:
+            logger.debug("Fed funds feature extraction failed", exc_info=True)
+
+        # --- HY spread (BAMLH0A0HYM2 directly, not BAA-AAA) ---
+        try:
+            hy = self._latest_value(macro, "BAMLH0A0HYM2", as_of)
+            if hy is not None:
+                out["macro_hy_spread"] = hy
+        except Exception:
+            logger.debug("HY spread feature extraction failed", exc_info=True)
+
+        # --- Initial jobless claims ---
+        try:
+            icsa_avg = self._rolling_mean(macro, "ICSA", as_of, 4)
+            if icsa_avg is not None:
+                out["macro_icsa_4wk_avg"] = icsa_avg
+            icsa_chg = self._change_value(macro, "ICSA", as_of, 4)
+            if icsa_chg is not None:
+                out["macro_icsa_change"] = icsa_chg
+        except Exception:
+            logger.debug("ICSA feature extraction failed", exc_info=True)
 
         return out
 
@@ -1305,3 +1370,25 @@ class EquitiesFeatureExtractor:
         """Get the last *lookback* values for a FRED series up to as_of."""
         from sibyl.domains.shared.macro_provider import MacroDataProvider
         return MacroDataProvider.series_array(macro, series_id, as_of, lookback)
+
+    @staticmethod
+    def _change_value(
+        macro: dict[str, pd.DataFrame] | None,
+        series_id: str,
+        as_of: datetime | None,
+        lookback: int,
+    ) -> float | None:
+        """Get the change in a FRED series over *lookback* observations."""
+        from sibyl.domains.shared.macro_provider import MacroDataProvider
+        return MacroDataProvider.change_value(macro, series_id, as_of, lookback)
+
+    @staticmethod
+    def _rolling_mean(
+        macro: dict[str, pd.DataFrame] | None,
+        series_id: str,
+        as_of: datetime | None,
+        window: int,
+    ) -> float | None:
+        """Compute rolling mean over the last *window* observations."""
+        from sibyl.domains.shared.macro_provider import MacroDataProvider
+        return MacroDataProvider.rolling_mean(macro, series_id, as_of, window)

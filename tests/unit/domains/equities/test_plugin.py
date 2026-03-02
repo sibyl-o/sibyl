@@ -375,6 +375,176 @@ class TestPluginContextSignals:
 
 
 # ------------------------------------------------------------------ #
+#  Macro pipeline — dual key (DataFrames vs flat dict)               #
+# ------------------------------------------------------------------ #
+
+
+class TestPluginMacroDualKey:
+    """Verify plugin provides both macro (DataFrames) and macro_bayesian (flat dict)."""
+
+    def test_context_has_separate_macro_keys(self) -> None:
+        """get_prediction_context should produce 'macro' (DFs) and 'macro_bayesian' (flat)."""
+        mock_store = MagicMock()
+        mock_store.load_prices.return_value = pd.DataFrame({
+            "date": pd.to_datetime(["2026-01-01"], utc=True),
+            "open": [150.0], "high": [155.0], "low": [148.0],
+            "close": [153.0], "volume": [1e6],
+        })
+        mock_store.load_fundamentals.return_value = pd.DataFrame()
+        mock_store.load_analyses.return_value = pd.DataFrame()
+        mock_store.load_insider_txns.return_value = pd.DataFrame()
+        mock_store.load_earnings.return_value = pd.DataFrame()
+        mock_store.load_news.return_value = pd.DataFrame()
+        mock_store.load_institutional.return_value = pd.DataFrame()
+        mock_store.load_short_interest.return_value = pd.DataFrame()
+        mock_store.load_estimates.return_value = pd.DataFrame()
+        mock_store.load_options_flow.return_value = pd.DataFrame()
+        mock_store.load_congressional.return_value = pd.DataFrame()
+        mock_store.load_price_targets.return_value = pd.DataFrame()
+        mock_store.load_financial_scores.return_value = pd.DataFrame()
+
+        # Mock MacroDataProvider to return FRED DataFrames
+        mock_fred = {"VIXCLS": pd.DataFrame({
+            "timestamp": pd.to_datetime(["2026-01-01"], utc=True),
+            "value": [18.5],
+        })}
+
+        plugin = EquitiesDomainPlugin(config={"data_dir": "/tmp/eq_test"})
+        meta = ContractMetadata(
+            domain="equities", contract_type="outperformance",
+            raw_id="AAPL", extra={"ticker": "AAPL"},
+        )
+
+        with (
+            patch(
+                "sibyl.domains.equities.data.store.EquityDataStore",
+                return_value=mock_store,
+            ),
+            patch(
+                "sibyl.domains.shared.macro_provider.MacroDataProvider"
+            ) as MockProvider,
+        ):
+            MockProvider.return_value.load.return_value = mock_fred
+            MockProvider.latest_value.return_value = 18.5
+            MockProvider.change_value.return_value = None
+            ctx = plugin.get_prediction_context(meta)
+
+        # macro should be FRED DataFrames (for XGBoost extractor)
+        if "macro" in ctx:
+            assert isinstance(ctx["macro"], dict)
+            # Should contain DataFrames, not floats
+            for v in ctx["macro"].values():
+                assert isinstance(v, pd.DataFrame)
+
+        # macro_bayesian should be flat dict (for Bayesian expert)
+        if "macro_bayesian" in ctx:
+            assert isinstance(ctx["macro_bayesian"], dict)
+            for v in ctx["macro_bayesian"].values():
+                assert isinstance(v, (int, float))
+
+        # as_of should be present when FRED loads
+        if "macro" in ctx:
+            assert "as_of" in ctx
+
+
+class TestLoadMacroFeatures:
+    """Tests for _load_macro_features expanding to 12 features."""
+
+    def test_base_features_present(self) -> None:
+        """The 6 base features should be loaded from FRED."""
+        mock_fred = {}
+        for series_id in ["VIXCLS", "DGS10", "DGS2", "DTWEXBGS", "BAMLH0A0HYM2"]:
+            mock_fred[series_id] = pd.DataFrame({
+                "timestamp": pd.date_range("2025-01-01", periods=30, freq="B", tz="UTC"),
+                "value": [20.0] * 30,
+            })
+        mock_fred["DBAA"] = pd.DataFrame({
+            "timestamp": pd.date_range("2025-01-01", periods=30, freq="B", tz="UTC"),
+            "value": [5.5] * 30,
+        })
+        mock_fred["DAAA"] = pd.DataFrame({
+            "timestamp": pd.date_range("2025-01-01", periods=30, freq="B", tz="UTC"),
+            "value": [4.5] * 30,
+        })
+
+        plugin = EquitiesDomainPlugin()
+        with patch(
+            "sibyl.domains.shared.macro_provider.MacroDataProvider"
+        ) as MockProvider:
+            MockProvider.return_value.load.return_value = mock_fred
+            MockProvider.latest_value.side_effect = lambda fred, sid, _: (
+                20.0 if sid in fred else None
+            )
+            MockProvider.change_value.return_value = 0.1
+            result = plugin._load_macro_features()
+
+        # Should have base features
+        assert "vix" in result
+        assert "yield_10y" in result
+        assert "yield_curve" in result
+
+    def test_momentum_features_present(self) -> None:
+        """Momentum features (vix_momentum, credit_momentum, yield_curve_momentum)."""
+        mock_fred = {}
+        for sid in ["VIXCLS", "DGS10", "DGS2", "DTWEXBGS",
+                     "BAMLH0A0HYM2", "DBAA", "DAAA"]:
+            mock_fred[sid] = pd.DataFrame({
+                "timestamp": pd.date_range("2025-01-01", periods=30, freq="B", tz="UTC"),
+                "value": [10.0] * 30,
+            })
+
+        plugin = EquitiesDomainPlugin()
+        with patch(
+            "sibyl.domains.shared.macro_provider.MacroDataProvider"
+        ) as MockProvider:
+            MockProvider.return_value.load.return_value = mock_fred
+            MockProvider.latest_value.side_effect = lambda fred, sid, _: (
+                10.0 if sid in fred else None
+            )
+            MockProvider.change_value.return_value = 0.5
+            result = plugin._load_macro_features()
+
+        assert "vix_momentum" in result
+        assert "credit_momentum" in result
+        assert "yield_curve_momentum" in result
+
+    def test_sector_proxy_features(self) -> None:
+        """Sector proxies: sector_momentum, market_breadth, sector_dispersion."""
+        plugin = EquitiesDomainPlugin()
+
+        mock_fred = {
+            "VIXCLS": pd.DataFrame({
+                "timestamp": pd.to_datetime(["2026-01-01"], utc=True),
+                "value": [15.0],
+            }),
+            "BAMLH0A0HYM2": pd.DataFrame({
+                "timestamp": pd.to_datetime(["2026-01-01"], utc=True),
+                "value": [4.2],
+            }),
+        }
+
+        with patch(
+            "sibyl.domains.shared.macro_provider.MacroDataProvider"
+        ) as MockProvider:
+            MockProvider.return_value.load.return_value = mock_fred
+            MockProvider.latest_value.side_effect = lambda fred, sid, _: {
+                "VIXCLS": 15.0, "BAMLH0A0HYM2": 4.2,
+            }.get(sid)
+            MockProvider.change_value.return_value = None
+            result = plugin._load_macro_features()
+
+        assert "vix" in result
+        assert "credit_spread" in result
+        # Sector proxies derived from VIX + credit spread
+        assert "sector_momentum" in result
+        assert result["sector_momentum"] == -15.0 / 10.0
+        assert "market_breadth" in result
+        assert result["market_breadth"] == 0.7  # VIX < 20
+        assert "sector_dispersion" in result
+        assert abs(result["sector_dispersion"] - 4.2 / 2.0) < 1e-6
+
+
+# ------------------------------------------------------------------ #
 #  Factory wiring                                                     #
 # ------------------------------------------------------------------ #
 

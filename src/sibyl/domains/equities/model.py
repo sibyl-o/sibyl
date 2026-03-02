@@ -266,7 +266,7 @@ class EquitiesPredictionModel(PredictionModel):
 
         # Blend with Bayesian expert (50/50) if available
         if self._bayesian_expert is not None and self._bayesian_expert.is_fitted:
-            macro_features = context.get("macro") or {}
+            macro_features = context.get("macro_bayesian") or {}
             bayesian_feature_names = self._bayesian_expert.feature_names
             try:
                 bayesian_prob = self._bayesian_expert.predict_single(
@@ -336,6 +336,7 @@ class EquitiesPredictionModel(PredictionModel):
             llm_analysis=context.get("llm_analysis"),
             insider_signals=context.get("insider_signals"),
             macro=context.get("macro"),
+            as_of=context.get("as_of"),
             news_signals=context.get("news_signals"),
             institutional_signals=context.get("institutional_signals"),
             short_interest_signals=context.get("short_interest_signals"),

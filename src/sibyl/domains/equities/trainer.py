@@ -275,6 +275,16 @@ class EquitiesModelTrainer:
         tickers = universe.get_tickers()
         horizon = self.config.target_horizon_days
 
+        # Load FRED macro DataFrames once (shared across all tickers).
+        # The extractor's _latest_value() handles point-in-time filtering.
+        fred_macro: dict[str, pd.DataFrame] | None = None
+        try:
+            from sibyl.domains.shared.macro_provider import MacroDataProvider
+            macro_provider = MacroDataProvider(data_dir="data/crypto")
+            fred_macro = macro_provider.load() or None
+        except Exception:
+            logger.debug("FRED macro data unavailable for training", exc_info=True)
+
         all_rows: list[dict[str, Any]] = []
         ticker_returns: dict[str, pd.Series] = {}  # ticker -> date-indexed returns
         total = len(tickers)
@@ -305,6 +315,16 @@ class EquitiesModelTrainer:
             estimates_df = store.load_estimates(ticker)
             options_df = store.load_options_flow(ticker)
             congressional_df = store.load_congressional(ticker)
+
+            # Price targets and financial scores (per-ticker)
+            try:
+                price_targets_df = store.load_price_targets(ticker)
+            except Exception:
+                price_targets_df = pd.DataFrame()
+            try:
+                financial_scores_df = store.load_financial_scores(ticker)
+            except Exception:
+                financial_scores_df = pd.DataFrame()
 
             # Compute forward returns for target creation
             prices_sorted = prices.sort_values("date").reset_index(drop=True)
@@ -397,6 +417,25 @@ class EquitiesModelTrainer:
                             cong_pit.to_dict("records")
                         )
 
+                # Price target (point-in-time)
+                pt_data = None
+                if not price_targets_df.empty:
+                    pt_pit = price_targets_df[price_targets_df["date"] <= dt]
+                    if not pt_pit.empty:
+                        pt_data = pt_pit.sort_values("date").iloc[-1].to_dict()
+
+                # Financial scores (point-in-time)
+                fs_data = None
+                if not financial_scores_df.empty:
+                    fs_pit = financial_scores_df[financial_scores_df["date"] <= dt]
+                    if not fs_pit.empty:
+                        latest_fs = fs_pit.sort_values("date").iloc[-1]
+                        fs_data = {
+                            "altman_z": latest_fs.get("altman_z"),
+                            "piotroski_f": latest_fs.get("piotroski_f"),
+                            "interest_coverage": latest_fs.get("interest_coverage"),
+                        }
+
                 # Convert fundamentals DataFrame to most-recent-row dict.
                 # The extractor expects a flat dict with snake_case keys
                 # matching the ingestion store columns (pe, pb, roe, etc.).
@@ -431,12 +470,16 @@ class EquitiesModelTrainer:
                         fundamentals=fund_dict,
                         llm_analysis=llm_analysis,
                         insider_signals=insider_signals,
+                        macro=fred_macro,
+                        as_of=dt,
                         news_signals=news_signals,
                         institutional_signals=inst_signals,
                         short_interest_signals=short_signals,
                         estimates_data=estimates_data,
                         options_flow=options_flow,
                         congressional_signals=cong_signals,
+                        price_target_data=pt_data,
+                        financial_scores=fs_data,
                     )
                 except Exception:
                     logger.debug(

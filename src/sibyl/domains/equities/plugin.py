@@ -173,10 +173,25 @@ class EquitiesDomainPlugin(DomainPlugin):
                     "interest_coverage": latest.get("interest_coverage"),
                 }
 
-            # Macro features for Bayesian expert (sector regime model)
-            macro = self._load_macro_features()
-            if macro:
-                ctx["macro"] = macro
+            # FRED DataFrames for XGBoost extractor (dict[str, pd.DataFrame])
+            try:
+                from sibyl.domains.shared.macro_provider import MacroDataProvider
+
+                provider = MacroDataProvider(data_dir="data/crypto")
+                fred = provider.load()
+                if fred:
+                    ctx["macro"] = fred
+                    from datetime import UTC
+                    from datetime import datetime as _dt
+
+                    ctx["as_of"] = _dt.now(UTC)
+            except Exception:
+                logger.debug("Failed to load FRED DataFrames", exc_info=True)
+
+            # Flat macro dict for Bayesian expert (separate key)
+            macro_bayesian = self._load_macro_features()
+            if macro_bayesian:
+                ctx["macro_bayesian"] = macro_bayesian
 
             # Cross-domain signals (economics regime → equities features)
             try:
@@ -242,6 +257,28 @@ class EquitiesDomainPlugin(DomainPlugin):
             # Derived features
             if "yield_10y" in macro and "yield_2y" in macro:
                 macro["yield_curve"] = macro["yield_10y"] - macro["yield_2y"]
+
+            # Momentum features (20d changes matching R training script)
+            vix_chg = MacroDataProvider.change_value(fred, "VIXCLS", as_of, 20)
+            if vix_chg is not None:
+                macro["vix_momentum"] = vix_chg
+
+            baa_chg = MacroDataProvider.change_value(fred, "DBAA", as_of, 20)
+            aaa_chg = MacroDataProvider.change_value(fred, "DAAA", as_of, 20)
+            if baa_chg is not None and aaa_chg is not None:
+                macro["credit_momentum"] = baa_chg - aaa_chg
+
+            y10_chg = MacroDataProvider.change_value(fred, "DGS10", as_of, 20)
+            y2_chg = MacroDataProvider.change_value(fred, "DGS2", as_of, 20)
+            if y10_chg is not None and y2_chg is not None:
+                macro["yield_curve_momentum"] = y10_chg - y2_chg
+
+            # Sector proxies (match R fallback: train_equities_bayesian.R:254-256)
+            if "vix" in macro:
+                macro.setdefault("sector_momentum", -macro["vix"] / 10.0)
+                macro.setdefault("market_breadth", 0.7 if macro["vix"] < 20 else 0.3)
+            if "credit_spread" in macro:
+                macro.setdefault("sector_dispersion", macro["credit_spread"] / 2.0)
 
         except Exception:
             logger.debug("Failed to load macro features for Bayesian expert", exc_info=True)

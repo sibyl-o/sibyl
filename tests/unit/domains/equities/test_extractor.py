@@ -51,7 +51,7 @@ class TestFeatureNames:
 
     def test_feature_names_count(self, extractor: EquitiesFeatureExtractor) -> None:
         names = extractor.feature_names()
-        assert len(names) == 123
+        assert len(names) == 131
 
     def test_feature_names_are_strings(self, extractor: EquitiesFeatureExtractor) -> None:
         names = extractor.feature_names()
@@ -69,7 +69,7 @@ class TestEmptyFeatures:
 
     def test_correct_count(self, extractor: EquitiesFeatureExtractor) -> None:
         features = extractor._empty_features()
-        assert len(features) == 123
+        assert len(features) == 131
 
 
 # ------------------------------------------------------------------ #
@@ -80,7 +80,7 @@ class TestEmptyFeatures:
 class TestExtractNoData:
     def test_no_args_all_nan(self, extractor: EquitiesFeatureExtractor) -> None:
         features = extractor.extract()
-        assert len(features) == 123
+        assert len(features) == 131
         assert all(np.isnan(v) for v in features.values())
 
     def test_none_prices_all_nan_technical(
@@ -516,6 +516,128 @@ class TestMacroFeatures:
         features = extractor._macro_features(None, None, None, None)
         assert np.isnan(features["macro_vix"])
         assert np.isnan(features["macro_yield_curve"])
+
+    def test_new_macro_features_count(self, extractor: EquitiesFeatureExtractor) -> None:
+        """Macro keys list should have 22 entries (14 original + 8 new)."""
+        features = extractor._macro_features(None, None, None, None)
+        assert len(features) == 22
+
+
+# ------------------------------------------------------------------ #
+#  New FRED macro features (8)                                       #
+# ------------------------------------------------------------------ #
+
+
+def _make_fred_series(values: list[float], n: int = 100) -> pd.DataFrame:
+    """Build a synthetic FRED series DataFrame."""
+    dates = pd.date_range("2025-01-01", periods=n, freq="B", tz="UTC")
+    if len(values) == 1:
+        vals = [values[0]] * n
+    else:
+        vals = list(values) + [values[-1]] * max(0, n - len(values))
+    return pd.DataFrame({
+        "timestamp": dates[:len(vals)],
+        "value": vals[:len(dates)],
+    })
+
+
+class TestNewMacroFREDFeatures:
+    """Test the 8 new FRED-based macro features."""
+
+    def test_real_rate(self, extractor: EquitiesFeatureExtractor) -> None:
+        as_of = datetime(2026, 1, 15, tzinfo=timezone.utc)
+        macro = {
+            "DGS10": _make_fred_series([4.2]),
+            "T10YIE": _make_fred_series([2.3]),
+        }
+        features = extractor._macro_features(macro, as_of, None, None)
+        assert abs(features["macro_real_rate"] - 1.9) < 1e-6
+
+    def test_breakeven_10y(self, extractor: EquitiesFeatureExtractor) -> None:
+        as_of = datetime(2026, 1, 15, tzinfo=timezone.utc)
+        macro = {"T10YIE": _make_fred_series([2.5])}
+        features = extractor._macro_features(macro, as_of, None, None)
+        assert abs(features["macro_breakeven_10y"] - 2.5) < 1e-6
+
+    def test_breakeven_change(self, extractor: EquitiesFeatureExtractor) -> None:
+        as_of = datetime(2026, 1, 15, tzinfo=timezone.utc)
+        # 100 values: first 78 at 2.0, then 22 at 2.5 → change = 0.5
+        vals = [2.0] * 78 + [2.5] * 22
+        macro = {"T10YIE": _make_fred_series(vals)}
+        features = extractor._macro_features(macro, as_of, None, None)
+        assert not np.isnan(features["macro_breakeven_change"])
+
+    def test_fed_funds(self, extractor: EquitiesFeatureExtractor) -> None:
+        as_of = datetime(2026, 1, 15, tzinfo=timezone.utc)
+        macro = {"DFF": _make_fred_series([5.33])}
+        features = extractor._macro_features(macro, as_of, None, None)
+        assert abs(features["macro_fed_funds"] - 5.33) < 1e-6
+
+    def test_rate_momentum(self, extractor: EquitiesFeatureExtractor) -> None:
+        as_of = datetime(2026, 1, 15, tzinfo=timezone.utc)
+        # 100 values: first 36 at 5.0, then 64 at 5.5 → change over 63 lookback
+        vals = [5.0] * 36 + [5.5] * 64
+        macro = {"DFF": _make_fred_series(vals)}
+        features = extractor._macro_features(macro, as_of, None, None)
+        assert not np.isnan(features["macro_rate_momentum"])
+
+    def test_hy_spread(self, extractor: EquitiesFeatureExtractor) -> None:
+        as_of = datetime(2026, 1, 15, tzinfo=timezone.utc)
+        macro = {"BAMLH0A0HYM2": _make_fred_series([3.5])}
+        features = extractor._macro_features(macro, as_of, None, None)
+        assert abs(features["macro_hy_spread"] - 3.5) < 1e-6
+
+    def test_icsa_4wk_avg(self, extractor: EquitiesFeatureExtractor) -> None:
+        as_of = datetime(2026, 1, 15, tzinfo=timezone.utc)
+        vals = [220000] * 96 + [230000, 240000, 250000, 260000]
+        macro = {"ICSA": _make_fred_series(vals)}
+        features = extractor._macro_features(macro, as_of, None, None)
+        expected_avg = (230000 + 240000 + 250000 + 260000) / 4
+        assert abs(features["macro_icsa_4wk_avg"] - expected_avg) < 1.0
+
+    def test_icsa_change(self, extractor: EquitiesFeatureExtractor) -> None:
+        as_of = datetime(2026, 1, 15, tzinfo=timezone.utc)
+        vals = [220000] * 95 + [230000, 235000, 240000, 245000, 250000]
+        macro = {"ICSA": _make_fred_series(vals)}
+        features = extractor._macro_features(macro, as_of, None, None)
+        assert not np.isnan(features["macro_icsa_change"])
+
+    def test_all_new_nan_when_no_macro(self, extractor: EquitiesFeatureExtractor) -> None:
+        features = extractor._macro_features(None, None, None, None)
+        for key in [
+            "macro_real_rate", "macro_breakeven_10y", "macro_breakeven_change",
+            "macro_fed_funds", "macro_rate_momentum", "macro_hy_spread",
+            "macro_icsa_4wk_avg", "macro_icsa_change",
+        ]:
+            assert np.isnan(features[key]), f"{key} should be NaN with no macro data"
+
+
+class TestMacroHelperDelegates:
+    """Test that _change_value and _rolling_mean delegate to MacroDataProvider."""
+
+    def test_change_value_delegates(self) -> None:
+        as_of = datetime(2026, 1, 15, tzinfo=timezone.utc)
+        vals = [1.0] * 90 + [2.0] * 10
+        macro = {"TEST": _make_fred_series(vals)}
+        result = EquitiesFeatureExtractor._change_value(macro, "TEST", as_of, 10)
+        assert result is not None
+        assert abs(result - 1.0) < 1e-6
+
+    def test_rolling_mean_delegates(self) -> None:
+        as_of = datetime(2026, 1, 15, tzinfo=timezone.utc)
+        vals = [10.0, 20.0, 30.0, 40.0]
+        macro = {"TEST": _make_fred_series(vals, n=4)}
+        result = EquitiesFeatureExtractor._rolling_mean(macro, "TEST", as_of, 4)
+        assert result is not None
+        assert abs(result - 25.0) < 1e-6
+
+    def test_change_value_none_on_missing(self) -> None:
+        result = EquitiesFeatureExtractor._change_value(None, "X", None, 10)
+        assert result is None
+
+    def test_rolling_mean_none_on_missing(self) -> None:
+        result = EquitiesFeatureExtractor._rolling_mean(None, "X", None, 4)
+        assert result is None
 
 
 # ------------------------------------------------------------------ #

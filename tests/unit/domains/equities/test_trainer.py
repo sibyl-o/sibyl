@@ -210,7 +210,7 @@ class TestBuildFeatureMatrixNewData:
             except (ValueError, Exception):
                 pass  # May fail on insufficient samples
 
-            # If extract was called, check that news_signals was passed
+            # If extract was called, check that all params were passed
             if mock_ext_instance.extract.call_count > 0:
                 call_kwargs = mock_ext_instance.extract.call_args.kwargs
                 assert "news_signals" in call_kwargs
@@ -219,6 +219,10 @@ class TestBuildFeatureMatrixNewData:
                 assert "estimates_data" in call_kwargs
                 assert "options_flow" in call_kwargs
                 assert "congressional_signals" in call_kwargs
+                assert "macro" in call_kwargs
+                assert "as_of" in call_kwargs
+                assert "price_target_data" in call_kwargs
+                assert "financial_scores" in call_kwargs
 
 
 # ------------------------------------------------------------------ #
@@ -241,3 +245,52 @@ class TestEvaluate:
         assert "brier" in metrics
         assert "n_test" in metrics
         assert metrics["n_test"] == 4
+
+
+# ------------------------------------------------------------------ #
+#  Trainer loads price_targets + financial_scores per ticker          #
+# ------------------------------------------------------------------ #
+
+
+class TestTrainerNewDataLoading:
+    """Verify trainer loads price_targets and financial_scores."""
+
+    def test_loads_price_targets_and_financial_scores(self) -> None:
+        trainer = EquitiesModelTrainer()
+
+        mock_store = MagicMock()
+        n = 100
+        dates = pd.date_range("2024-01-01", periods=n, freq="B", tz="UTC")
+        rng = np.random.default_rng(42)
+        prices_df = pd.DataFrame({
+            "date": dates,
+            "open": rng.uniform(90, 110, n),
+            "high": rng.uniform(100, 120, n),
+            "low": rng.uniform(80, 100, n),
+            "close": 100.0 + np.cumsum(rng.standard_normal(n) * 0.5),
+            "volume": rng.uniform(1e6, 5e6, n),
+        })
+        mock_store.load_prices.return_value = prices_df
+        mock_store.load_fundamentals.return_value = pd.DataFrame()
+        mock_store.load_earnings.return_value = pd.DataFrame()
+        mock_store.load_insider_txns.return_value = pd.DataFrame()
+        mock_store.load_analyses.return_value = pd.DataFrame()
+        mock_store.load_news.return_value = pd.DataFrame()
+        mock_store.load_institutional.return_value = pd.DataFrame()
+        mock_store.load_short_interest.return_value = pd.DataFrame()
+        mock_store.load_estimates.return_value = pd.DataFrame()
+        mock_store.load_options_flow.return_value = pd.DataFrame()
+        mock_store.load_congressional.return_value = pd.DataFrame()
+        mock_store.load_price_targets.return_value = pd.DataFrame()
+        mock_store.load_financial_scores.return_value = pd.DataFrame()
+
+        mock_universe = MagicMock()
+        mock_universe.get_tickers.return_value = ["AAPL"]
+
+        try:
+            trainer._build_feature_matrix(mock_store, mock_universe)
+        except ValueError:
+            pass  # May fail on "No samples"
+
+        mock_store.load_price_targets.assert_called_once_with("AAPL")
+        mock_store.load_financial_scores.assert_called_once_with("AAPL")
