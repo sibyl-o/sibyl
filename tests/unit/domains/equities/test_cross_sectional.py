@@ -1,0 +1,355 @@
+"""Tests for cross-sectional ranking utilities (Gu, Kelly & Xiu 2020)."""
+
+from __future__ import annotations
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from sibyl.domains.equities.cross_sectional import (
+    RankICResult,
+    build_quintile_targets,
+    build_regression_target,
+    compute_rank_ic,
+    portfolio_weights_from_predictions,
+)
+
+
+# ------------------------------------------------------------------ #
+#  Fixtures                                                           #
+# ------------------------------------------------------------------ #
+
+
+@pytest.fixture()
+def returns_df_large() -> pd.DataFrame:
+    """25 stocks × 3 dates — enough to form quintiles on every date."""
+    rng = np.random.default_rng(42)
+    dates = pd.to_datetime(["2024-01-01", "2024-01-02", "2024-01-03"])
+    tickers = [f"T{i:02d}" for i in range(25)]
+    rows = [
+        {"date": d, "ticker": t, "fwd_return": rng.normal(0.0, 0.02)}
+        for d in dates
+        for t in tickers
+    ]
+    return pd.DataFrame(rows)
+
+
+@pytest.fixture()
+def returns_df_few() -> pd.DataFrame:
+    """3 stocks × 2 dates — fewer stocks than default n_quantiles (5)."""
+    rows = [
+        {"date": pd.Timestamp("2024-01-01"), "ticker": "A", "fwd_return": 0.01},
+        {"date": pd.Timestamp("2024-01-01"), "ticker": "B", "fwd_return": -0.01},
+        {"date": pd.Timestamp("2024-01-01"), "ticker": "C", "fwd_return": 0.02},
+        {"date": pd.Timestamp("2024-01-02"), "ticker": "A", "fwd_return": 0.03},
+        {"date": pd.Timestamp("2024-01-02"), "ticker": "B", "fwd_return": -0.02},
+        {"date": pd.Timestamp("2024-01-02"), "ticker": "C", "fwd_return": 0.00},
+    ]
+    return pd.DataFrame(rows)
+
+
+@pytest.fixture()
+def perfect_predictions() -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Predictions that perfectly rank 20 stocks across 5 dates."""
+    scipy = pytest.importorskip("scipy")  # noqa: F841
+    rng = np.random.default_rng(0)
+    n_stocks = 20
+    n_dates = 5
+    dates = np.repeat(np.arange(n_dates), n_stocks)
+    # actual returns are linearly spaced; predictions are the same ordering
+    actual = np.tile(np.linspace(-0.05, 0.05, n_stocks), n_dates) + rng.normal(0, 1e-6, n_dates * n_stocks)
+    predicted = actual.copy()  # perfect oracle
+    return predicted, actual, dates
+
+
+@pytest.fixture()
+def inverted_predictions() -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Predictions that are the exact inverse of actual returns."""
+    pytest.importorskip("scipy")
+    n_stocks = 20
+    n_dates = 5
+    dates = np.repeat(np.arange(n_dates), n_stocks)
+    actual = np.tile(np.linspace(-0.05, 0.05, n_stocks), n_dates)
+    predicted = -actual  # perfect inverse
+    return predicted, actual, dates
+
+
+# ------------------------------------------------------------------ #
+#  build_quintile_targets                                             #
+# ------------------------------------------------------------------ #
+
+
+def test_build_quintile_targets_normal(returns_df_large: pd.DataFrame) -> None:
+    """Quintile labels cover 0..4 for 25 stocks."""
+    labels = build_quintile_targets(returns_df_large)
+    assert len(labels) == len(returns_df_large)
+    assert set(labels.unique()).issubset({0, 1, 2, 3, 4})
+    assert labels.dtype == int
+
+
+def test_build_quintile_targets_count_per_bin(returns_df_large: pd.DataFrame) -> None:
+    """Each quintile should have ~equal membership per date."""
+    labels = build_quintile_targets(returns_df_large)
+    merged = returns_df_large.copy()
+    merged["quintile"] = labels.values
+    for _, grp in merged.groupby("date"):
+        counts = grp["quintile"].value_counts()
+        # 25 stocks / 5 bins = 5 each; allow ±1 for tie-breaking
+        assert all(abs(c - 5) <= 1 for c in counts)
+
+
+def test_build_quintile_targets_too_few_stocks(returns_df_few: pd.DataFrame) -> None:
+    """Fewer stocks than n_quantiles → all assigned to middle quintile (2)."""
+    labels = build_quintile_targets(returns_df_few)
+    assert len(labels) == len(returns_df_few)
+    assert (labels == 2).all()
+
+
+def test_build_quintile_targets_empty() -> None:
+    """Empty input returns empty Series."""
+    empty = pd.DataFrame(columns=["date", "ticker", "fwd_return"])
+    labels = build_quintile_targets(empty)
+    assert isinstance(labels, pd.Series)
+    assert len(labels) == 0
+
+
+@pytest.mark.parametrize("n_quantiles", [3, 4, 10])
+def test_build_quintile_targets_n_quantiles(
+    returns_df_large: pd.DataFrame, n_quantiles: int
+) -> None:
+    """Labels range from 0 to n_quantiles-1."""
+    labels = build_quintile_targets(returns_df_large, n_quantiles=n_quantiles)
+    assert set(labels.unique()).issubset(set(range(n_quantiles)))
+
+
+# ------------------------------------------------------------------ #
+#  build_regression_target                                            #
+# ------------------------------------------------------------------ #
+
+
+def test_build_regression_target_normal(returns_df_large: pd.DataFrame) -> None:
+    """Output is float Series in [0, 1], same length as input."""
+    targets = build_regression_target(returns_df_large)
+    assert len(targets) == len(returns_df_large)
+    assert targets.dtype == float
+    assert targets.min() >= 0.0 - 1e-9
+    assert targets.max() <= 1.0 + 1e-9
+
+
+def test_build_regression_target_in_range(returns_df_large: pd.DataFrame) -> None:
+    """Every value is strictly in [0, 1]."""
+    targets = build_regression_target(returns_df_large)
+    assert (targets >= 0.0).all()
+    assert (targets <= 1.0).all()
+
+
+def test_build_regression_target_single_stock_per_date() -> None:
+    """Single stock per date → all values should be 0.5."""
+    rows = [
+        {"date": pd.Timestamp("2024-01-01"), "ticker": "A", "fwd_return": 0.10},
+        {"date": pd.Timestamp("2024-01-02"), "ticker": "B", "fwd_return": -0.05},
+    ]
+    df = pd.DataFrame(rows)
+    targets = build_regression_target(df)
+    assert len(targets) == 2
+    assert (targets == 0.5).all()
+
+
+def test_build_regression_target_empty() -> None:
+    """Empty input returns empty float Series."""
+    empty = pd.DataFrame(columns=["date", "ticker", "fwd_return"])
+    targets = build_regression_target(empty)
+    assert isinstance(targets, pd.Series)
+    assert len(targets) == 0
+
+
+# ------------------------------------------------------------------ #
+#  compute_rank_ic                                                    #
+# ------------------------------------------------------------------ #
+
+
+def test_compute_rank_ic_perfect_prediction(
+    perfect_predictions: tuple[np.ndarray, np.ndarray, np.ndarray],
+) -> None:
+    """Perfect rank ordering → IC should be close to 1.0."""
+    pytest.importorskip("scipy")
+    predicted, actual, dates = perfect_predictions
+    result = compute_rank_ic(predicted, actual, dates)
+    assert result.rank_ic > 0.95
+
+
+def test_compute_rank_ic_inverted_prediction(
+    inverted_predictions: tuple[np.ndarray, np.ndarray, np.ndarray],
+) -> None:
+    """Perfectly inverted rank ordering → IC should be close to -1.0."""
+    pytest.importorskip("scipy")
+    predicted, actual, dates = inverted_predictions
+    result = compute_rank_ic(predicted, actual, dates)
+    assert result.rank_ic < -0.95
+
+
+def test_compute_rank_ic_random_prediction() -> None:
+    """Random predictions → IC should be near zero."""
+    pytest.importorskip("scipy")
+    rng = np.random.default_rng(123)
+    n_stocks = 50
+    n_dates = 20
+    dates = np.repeat(np.arange(n_dates), n_stocks)
+    actual = rng.normal(0, 0.02, n_dates * n_stocks)
+    predicted = rng.normal(0, 1.0, n_dates * n_stocks)
+    result = compute_rank_ic(predicted, actual, dates)
+    assert abs(result.rank_ic) < 0.5  # loose bound; random shouldn't be large
+
+
+def test_compute_rank_ic_result_fields_populated(
+    perfect_predictions: tuple[np.ndarray, np.ndarray, np.ndarray],
+) -> None:
+    """All RankICResult fields are populated and have correct types."""
+    pytest.importorskip("scipy")
+    predicted, actual, dates = perfect_predictions
+    result = compute_rank_ic(predicted, actual, dates)
+    assert isinstance(result, RankICResult)
+    assert isinstance(result.rank_ic, float)
+    assert isinstance(result.rank_ic_std, float)
+    assert isinstance(result.rank_ic_ir, float)
+    assert isinstance(result.n_periods, int)
+    assert isinstance(result.hit_rate, float)
+    assert isinstance(result.long_short_return, float)
+    assert isinstance(result.long_return, float)
+    assert isinstance(result.short_return, float)
+    assert isinstance(result.monotonicity, float)
+
+
+def test_compute_rank_ic_n_periods(
+    perfect_predictions: tuple[np.ndarray, np.ndarray, np.ndarray],
+) -> None:
+    """n_periods matches the number of unique dates provided."""
+    pytest.importorskip("scipy")
+    predicted, actual, dates = perfect_predictions
+    result = compute_rank_ic(predicted, actual, dates)
+    assert result.n_periods == len(np.unique(dates))
+
+
+def test_compute_rank_ic_hit_rate_range(
+    perfect_predictions: tuple[np.ndarray, np.ndarray, np.ndarray],
+) -> None:
+    """Hit rate is in [0, 1]."""
+    pytest.importorskip("scipy")
+    predicted, actual, dates = perfect_predictions
+    result = compute_rank_ic(predicted, actual, dates)
+    assert 0.0 <= result.hit_rate <= 1.0
+
+
+def test_compute_rank_ic_too_few_stocks_per_period() -> None:
+    """Periods with fewer than 10 stocks are skipped; returns zero-IC result."""
+    pytest.importorskip("scipy")
+    dates = np.array([0, 0, 0, 1, 1, 1])
+    predicted = np.array([1.0, 2.0, 3.0, 3.0, 2.0, 1.0])
+    actual = np.array([0.01, 0.02, 0.03, 0.03, 0.02, 0.01])
+    result = compute_rank_ic(predicted, actual, dates)
+    assert result.n_periods == 0
+    assert result.rank_ic == 0.0
+
+
+def test_compute_rank_ic_empty_input() -> None:
+    """Empty arrays return zero-IC RankICResult."""
+    pytest.importorskip("scipy")
+    result = compute_rank_ic(
+        np.array([]),
+        np.array([]),
+        np.array([]),
+    )
+    assert isinstance(result, RankICResult)
+    assert result.rank_ic == 0.0
+    assert result.n_periods == 0
+
+
+def test_compute_rank_ic_monotonicity_near_1_for_perfect(
+    perfect_predictions: tuple[np.ndarray, np.ndarray, np.ndarray],
+) -> None:
+    """Perfect predictions should produce near-1 monotonicity."""
+    pytest.importorskip("scipy")
+    predicted, actual, dates = perfect_predictions
+    result = compute_rank_ic(predicted, actual, dates)
+    assert result.monotonicity > 0.8
+
+
+# ------------------------------------------------------------------ #
+#  portfolio_weights_from_predictions                                 #
+# ------------------------------------------------------------------ #
+
+
+@pytest.fixture()
+def twenty_predictions() -> dict[str, float]:
+    """20 tickers with scores 1..20 (higher = better)."""
+    return {f"T{i:02d}": float(i) for i in range(1, 21)}
+
+
+def test_portfolio_weights_normal(twenty_predictions: dict[str, float]) -> None:
+    """Top-10 selected for the long portfolio."""
+    weights = portfolio_weights_from_predictions(twenty_predictions, n_long=10)
+    long_tickers = [t for t, w in weights.items() if w > 0]
+    assert len(long_tickers) == 10
+
+
+def test_portfolio_weights_top_n_selected(twenty_predictions: dict[str, float]) -> None:
+    """Top-N by score appear in the long portfolio."""
+    weights = portfolio_weights_from_predictions(twenty_predictions, n_long=5)
+    long_tickers = {t for t, w in weights.items() if w > 0}
+    # Scores 16-20 are the top 5
+    expected_top = {"T16", "T17", "T18", "T19", "T20"}
+    assert expected_top == long_tickers
+
+
+def test_portfolio_weights_bottom_quintile_flagged(
+    twenty_predictions: dict[str, float],
+) -> None:
+    """Bottom quintile (bottom 20%) tickers get a negative (avoid) weight."""
+    weights = portfolio_weights_from_predictions(twenty_predictions, n_long=5)
+    avoid_tickers = [t for t, w in weights.items() if w < 0]
+    # 20 stocks: bottom quintile = 4 stocks (T01-T04)
+    assert len(avoid_tickers) >= 1
+    for t in avoid_tickers:
+        score = twenty_predictions[t]
+        # Avoided tickers should be among the lowest-scored
+        assert score <= 4.0
+
+
+def test_portfolio_weights_avoid_sentinel_is_minus_one(
+    twenty_predictions: dict[str, float],
+) -> None:
+    """Avoid signal is exactly -1.0."""
+    weights = portfolio_weights_from_predictions(twenty_predictions, n_long=10)
+    for t, w in weights.items():
+        if w < 0:
+            assert w == -1.0
+
+
+def test_portfolio_weights_empty_predictions() -> None:
+    """Empty predictions return empty dict."""
+    weights = portfolio_weights_from_predictions({})
+    assert weights == {}
+
+
+def test_portfolio_weights_n_long_greater_than_available() -> None:
+    """n_long > available stocks — all available are selected."""
+    preds = {"A": 1.0, "B": 2.0, "C": 3.0}
+    weights = portfolio_weights_from_predictions(preds, n_long=10)
+    # All 3 stocks selected (n_long capped by dict length)
+    long_tickers = [t for t, w in weights.items() if w > 0]
+    assert len(long_tickers) == 3
+
+
+def test_portfolio_weights_per_position_respects_min(
+    twenty_predictions: dict[str, float],
+) -> None:
+    """Per-position amount is at least min_position."""
+    weights = portfolio_weights_from_predictions(
+        twenty_predictions,
+        n_long=10,
+        total_capital=5_000.0,
+        min_position=1_000.0,
+    )
+    for t, w in weights.items():
+        if w > 0:
+            assert w >= 1_000.0

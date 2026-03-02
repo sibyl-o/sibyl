@@ -1,0 +1,46 @@
+# Sibyl — Regime-Aware VRP Harvesting Configuration (Pillar 4)
+#
+# Strategy: Sell 15-20 delta SPY puts (or bull-put spreads in stressed regimes)
+# when the Variance Risk Premium is elevated and the HMM regime is not crisis.
+#
+# Academic basis:
+#   Ilmanen (2011) "Expected Returns" — VRP documentation and persistence
+#   Israelov & Nielsen (2015) — systematic VRP decomposition
+#   ERN 10-year live track record of SPY put selling
+#
+# Usage:
+#   from sibyl.trading.vrp_regime import VRPRegimeStrategy, VRPRegimeConfig
+#   import tomllib
+#   with open("configs/vrp_harvesting.toml", "rb") as f:
+#       raw = tomllib.load(f)
+#   cfg = VRPRegimeConfig(**raw["vrp_harvesting"])
+
+[vrp_harvesting]
+# Capital allocation
+total_allocation = 10000.0      # Total dollars allocated to this strategy
+
+# Position limits
+max_contracts = 2               # Max open SPY puts/spreads simultaneously
+
+# Strike selection (delta range for put)
+delta_target_low = -0.20        # Max absolute delta (20-delta put = further OTM)
+delta_target_high = -0.15       # Min absolute delta (15-delta put = closer to ATM)
+
+# DTE window for entries
+dte_min = 30                    # Minimum DTE at entry (don't sell < 30 DTE)
+dte_max = 45                    # Maximum DTE at entry (sweet spot: 30-45 DTE theta)
+
+# Exit rules
+profit_take_pct = 0.50          # Close at 50% profit (standard put-sell management)
+stop_loss_pct = 2.0             # Close at 200% loss (risking 2x the premium received)
+roll_dte = 14                   # Roll when DTE drops below 14d (gamma risk management)
+max_loss_per_trade_pct = 0.02   # Hard cap: max 2% of total_allocation per trade
+
+[vrp_harvesting.regime_thresholds]
+# Minimum VRP (vol pts) required to enter a position
+vrp_threshold_normal = 4.0      # Bull regime: sell put if VRP > 4 vol pts
+                                 # (Israelov & Nielsen long-run average VRP ≈ 4)
+vrp_threshold_stressed = 6.0    # Neutral regime: higher bar for elevated tail risk
+
+# In stressed (HMM neutral) regime, use bull-put spreads for defined risk
+use_spreads_in_stress = true     # true = spread, false = naked put at reduced size

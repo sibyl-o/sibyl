@@ -1,12 +1,15 @@
 """Equities feature extractor for prediction model.
 
-Extracts ~131 features from price data, fundamentals, LLM analysis,
+Extracts ~145 features from price data, fundamentals, LLM analysis,
 insider signals, macro indicators, alternative data, options flow,
-and analyst price targets for equity binary-contract prediction.
+and analyst price targets for equity prediction.
 
 Feature groups:
     - Technical (35): SMA ratios, RSI, MACD, Bollinger, ATR, returns,
       volatility, volume, OBV, stochastics, Williams %R
+    - Cross-Sectional Alpha (14): momentum (1w/1m/3m/6m/12m), reversal,
+      idiosyncratic vol, Amihud illiquidity, turnover, max return,
+      dollar volume, 52w-high ratio, buyback/shareholder yield
     - Fundamental (25): valuation, profitability, growth, leverage,
       earnings surprise
     - LLM-derived (15): Claude analyst scores (management, moat, risk,
@@ -24,7 +27,7 @@ Feature groups:
     - Financial Scores (4): Altman Z, Piotroski F, interest coverage
     - FMP Technical (3): ADX, CCI, sector perf relative
 
-Total: 131 features
+Total: 145 features
 """
 
 from __future__ import annotations
@@ -99,6 +102,9 @@ class EquitiesFeatureExtractor:
         features = self._empty_features()
 
         features.update(self._technical_features(prices, as_of))
+        features.update(self._cross_sectional_alpha_features(
+            prices, fundamentals, spy_prices,
+        ))
         features.update(self._fundamental_features(fundamentals))
         features.update(self._llm_features(llm_analysis, as_of))
         features.update(self._insider_features(insider_signals))
@@ -147,6 +153,25 @@ class EquitiesFeatureExtractor:
             "obv_slope_20",
             "williams_r_14",
             "stochastic_k", "stochastic_d",
+            # --- Cross-Sectional Alpha (14) ---
+            # Momentum at multiple horizons (Gu, Kelly & Xiu 2020)
+            "ret_1w", "ret_1m", "ret_3m", "ret_6m", "ret_12m",
+            "ret_1m_rev",  # Short-term reversal (1-week return)
+            # Idiosyncratic volatility (residual after SPY beta removal)
+            "idio_vol_1m",
+            # Amihud (2002) illiquidity: |return| / dollar_volume
+            "illiquidity_amihud",
+            # Turnover: volume / shares outstanding proxy
+            "turnover_1m",
+            # Maximum daily return in past month (lottery demand proxy)
+            "max_ret_1m",
+            # Average daily dollar volume
+            "dollar_volume_1m",
+            # Price / 52-week high (George & Hwang 2004)
+            "high_52w_ratio",
+            # Shareholder yield (Mebane Faber): buyback + dividend
+            "buyback_yield",
+            "total_shareholder_yield",
             # --- Fundamental (25) ---
             "pe_ratio", "pe_forward", "pb_ratio", "ps_ratio", "ev_ebitda",
             "roe", "roa", "roic",
@@ -419,6 +444,147 @@ class EquitiesFeatureExtractor:
         return out
 
     # ================================================================== #
+    #  Category 1b: Cross-Sectional Alpha Features (14)                   #
+    # ================================================================== #
+
+    def _cross_sectional_alpha_features(
+        self,
+        prices: pd.DataFrame | None,
+        fundamentals: dict | None,
+        spy_prices: pd.DataFrame | None = None,
+    ) -> dict[str, float]:
+        """Compute cross-sectional alpha features from Gu, Kelly & Xiu (2020).
+
+        These features are the dominant predictors in cross-sectional return
+        prediction: momentum, liquidity, volatility, and shareholder yield.
+        """
+        keys = [
+            "ret_1w", "ret_1m", "ret_3m", "ret_6m", "ret_12m",
+            "ret_1m_rev", "idio_vol_1m", "illiquidity_amihud",
+            "turnover_1m", "max_ret_1m", "dollar_volume_1m",
+            "high_52w_ratio", "buyback_yield", "total_shareholder_yield",
+        ]
+        out: dict[str, float] = {k: NAN for k in keys}
+
+        if prices is None or prices.empty:
+            return out
+
+        try:
+            close = prices["close"].values.astype(float)
+            volume = prices["volume"].values.astype(float)
+            n = len(close)
+
+            if n < 2:
+                return out
+
+            c = close[-1]
+
+            # --- Momentum at multiple horizons ---
+            for label, lag in [
+                ("ret_1w", 5), ("ret_1m", 21), ("ret_3m", 63),
+                ("ret_6m", 126), ("ret_12m", 252),
+            ]:
+                if n > lag and close[-1 - lag] != 0:
+                    out[label] = (c - close[-1 - lag]) / close[-1 - lag]
+
+            # --- Short-term reversal (1-week return for reversal signal) ---
+            # This is the 5-day return used as a reversal (negative momentum) signal
+            if n > 5 and close[-6] != 0:
+                out["ret_1m_rev"] = (c - close[-6]) / close[-6]
+
+            # --- Idiosyncratic volatility (1-month) ---
+            # Residual vol after removing market (SPY) beta
+            if n > 21:
+                stock_rets = np.diff(np.log(close[-22:]))
+                if spy_prices is not None and len(spy_prices) >= 22:
+                    spy_close = spy_prices["close"].values.astype(float)
+                    if len(spy_close) >= 22:
+                        market_rets = np.diff(np.log(spy_close[-22:]))
+                        if len(market_rets) == len(stock_rets):
+                            # OLS beta: cov(stock, mkt) / var(mkt)
+                            cov = np.cov(stock_rets, market_rets)
+                            mkt_var = cov[1, 1]
+                            if mkt_var > 0:
+                                beta = cov[0, 1] / mkt_var
+                                residuals = stock_rets - beta * market_rets
+                                out["idio_vol_1m"] = float(
+                                    np.std(residuals, ddof=1) * np.sqrt(252)
+                                )
+                if np.isnan(out["idio_vol_1m"]):
+                    # Fallback: total vol if no SPY data
+                    out["idio_vol_1m"] = float(
+                        np.std(stock_rets, ddof=1) * np.sqrt(252)
+                    )
+
+            # --- Amihud (2002) illiquidity ratio ---
+            # Average of |daily return| / dollar volume over past 21 days
+            if n > 21:
+                daily_rets = np.abs(np.diff(close[-22:]) / close[-22:-1])
+                dollar_vol = close[-21:] * volume[-21:]
+                # Avoid division by zero
+                valid = dollar_vol > 0
+                if valid.any():
+                    illiq_vals = daily_rets[valid] / dollar_vol[valid]
+                    out["illiquidity_amihud"] = float(np.mean(illiq_vals)) * 1e6
+
+            # --- Turnover (1-month average) ---
+            # Volume / shares outstanding proxy (use average dollar volume as proxy)
+            if n >= 21:
+                avg_vol = np.nanmean(volume[-21:])
+                # Normalize by average volume to get relative turnover
+                total_avg = np.nanmean(volume) if np.nanmean(volume) > 0 else 1.0
+                out["turnover_1m"] = float(avg_vol / total_avg)
+
+            # --- Maximum daily return in past month (lottery demand) ---
+            if n > 21:
+                daily_rets_raw = np.diff(close[-22:]) / close[-22:-1]
+                out["max_ret_1m"] = float(np.nanmax(daily_rets_raw))
+
+            # --- Average daily dollar volume (1-month) ---
+            if n >= 21:
+                dv = close[-21:] * volume[-21:]
+                out["dollar_volume_1m"] = float(np.nanmean(dv))
+
+            # --- Price / 52-week high ratio (George & Hwang 2004) ---
+            if n >= 252:
+                high_vals = (
+                    prices["high"].values.astype(float)
+                    if "high" in prices.columns
+                    else close
+                )
+                high_52w = np.nanmax(high_vals[-252:])
+                if high_52w > 0:
+                    out["high_52w_ratio"] = c / high_52w
+
+            # --- Shareholder yield features ---
+            if fundamentals is not None:
+                div_yield = fundamentals.get("dividend_yield")
+                if div_yield is not None:
+                    try:
+                        div_y = float(div_yield)
+                    except (ValueError, TypeError):
+                        div_y = 0.0
+                else:
+                    div_y = 0.0
+
+                # Buyback yield from share repurchase data
+                buyback = fundamentals.get("buyback_yield")
+                if buyback is not None:
+                    try:
+                        out["buyback_yield"] = float(buyback)
+                    except (ValueError, TypeError):
+                        pass
+
+                # Total shareholder yield = dividend + buyback
+                bb_y = out["buyback_yield"] if not np.isnan(out["buyback_yield"]) else 0.0
+                out["total_shareholder_yield"] = div_y + bb_y
+
+        except Exception:
+            logger.warning("Cross-sectional alpha feature extraction failed", exc_info=True)
+
+        return out
+
+    # ================================================================== #
     #  Category 2: Fundamental Features (25)                              #
     # ================================================================== #
 
@@ -439,8 +605,12 @@ class EquitiesFeatureExtractor:
         ]
         out: dict[str, float] = {k: NAN for k in keys}
 
-        if not fundamentals:
+        if fundamentals is None:
             return out
+        if isinstance(fundamentals, pd.DataFrame):
+            if fundamentals.empty:
+                return out
+            fundamentals = fundamentals.sort_values("date").iloc[-1].to_dict()
 
         try:
             # Simple 1:1 mappings using ingestion store snake_case keys.

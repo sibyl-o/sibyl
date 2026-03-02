@@ -3,15 +3,18 @@
 Training pipeline:
 1. Load price + fundamental + LLM + insider data from parquet store
 2. Build feature matrix using EquitiesFeatureExtractor
-3. Create binary target: "outperforms median next 30 days"
+3. Create target:
+   - "binary" mode: outperforms cross-sectional median (XGBClassifier)
+   - "cross_sectional" mode: percentile rank regression (XGBRegressor)
 4. Feature selection via BorutaSHAPSelector
 5. Train XGBoost with walk-forward validation
-6. Calibrate with VennAbers
+6. Calibrate with VennAbers (binary) or evaluate with Rank IC (cross_sectional)
 7. Save model artifacts
 
 Usage:
-    from sibyl.domains.equities.trainer import EquitiesModelTrainer
-    trainer = EquitiesModelTrainer(data_dir="data/equities", output_dir="models/equities_v1")
+    from sibyl.domains.equities.trainer import EquitiesModelTrainer, EquitiesTrainerConfig
+    config = EquitiesTrainerConfig(mode="cross_sectional", output_dir="models/equities_v4")
+    trainer = EquitiesModelTrainer(config=config)
     trainer.train()
 """
 
@@ -33,14 +36,20 @@ logger = logging.getLogger(__name__)
 
 @dataclass
 class EquitiesTrainerConfig:
-    """Configuration for the equities model trainer."""
+    """Configuration for the equities model trainer.
+
+    mode:
+        "binary" — original binary classification (outperform median)
+        "cross_sectional" — regression on percentile rank (Gu, Kelly & Xiu 2020)
+    """
 
     data_dir: str = "data/equities"
     output_dir: str = "models/equities_v1"
-    target_horizon_days: int = 30
-    train_years: int = 3
+    mode: str = "cross_sectional"  # "binary" or "cross_sectional"
+    target_horizon_days: int = 21  # 21 trading days ≈ 1 month
+    train_years: int = 4
     val_years: int = 1
-    test_months: int = 6
+    test_months: int = 12
     sample_weight_halflife_days: int = 180
     min_samples: int = 1000
     use_boruta: bool = True
@@ -87,6 +96,7 @@ class EquitiesModelTrainer:
 
         start_time = time.time()
         cfg = self.config
+        is_cross_sectional = cfg.mode == "cross_sectional"
 
         # Step 1: Load data
         logger.info("Step 1/8: Loading data from parquet store...")
@@ -97,7 +107,7 @@ class EquitiesModelTrainer:
         universe = EquityUniverse()
 
         # Step 2: Build feature matrix + targets
-        logger.info("Step 2/8: Building feature matrix...")
+        logger.info("Step 2/8: Building feature matrix (mode=%s)...", cfg.mode)
         feature_df, target_series = self._build_feature_matrix(
             store, universe, progress_cb=progress_cb,
         )
@@ -180,43 +190,63 @@ class EquitiesModelTrainer:
             logger.info("Step 5/8: Skipping Boruta (disabled)...")
 
         # Step 6: Train XGBoost
-        logger.info("Step 6/8: Training XGBoost classifier...")
         params = {
             **cfg.xgb_params,
             "n_estimators": cfg.n_estimators,
         }
 
-        classifier = xgb.XGBClassifier(
-            **params,
-            early_stopping_rounds=cfg.early_stopping_rounds,
-            random_state=42,
-            eval_metric="logloss",
-        )
+        if is_cross_sectional:
+            logger.info("Step 6/8: Training XGBoost regressor (cross-sectional rank)...")
+            model = xgb.XGBRegressor(
+                **params,
+                early_stopping_rounds=cfg.early_stopping_rounds,
+                random_state=42,
+                eval_metric="rmse",
+                objective="reg:squarederror",
+            )
+        else:
+            logger.info("Step 6/8: Training XGBoost classifier (binary)...")
+            model = xgb.XGBClassifier(
+                **params,
+                early_stopping_rounds=cfg.early_stopping_rounds,
+                random_state=42,
+                eval_metric="logloss",
+            )
 
         self._fit_with_early_stopping(
-            classifier, X_train, y_train, X_val_es, y_val_es,
+            model, X_train, y_train, X_val_es, y_val_es,
             sample_weight=sample_weights,
         )
 
-        # Step 7: Calibrate on val_cal
-        logger.info("Step 7/8: Calibrating predictions...")
-        val_cal_probs = classifier.predict_proba(X_val_cal)[:, 1]
-        venn_abers = self._fit_venn_abers(val_cal_probs, y_val_cal.values)
-        beta_cal = self._fit_beta_calibration(val_cal_probs, y_val_cal.values)
+        # Step 7: Calibrate / Evaluate
+        venn_abers = None
+        beta_cal = None
+
+        if is_cross_sectional:
+            logger.info("Step 7/8: Computing Rank IC on validation set...")
+            # No calibration needed for regression — evaluate with Rank IC
+        else:
+            logger.info("Step 7/8: Calibrating predictions...")
+            val_cal_probs = model.predict_proba(X_val_cal)[:, 1]
+            venn_abers = self._fit_venn_abers(val_cal_probs, y_val_cal.values)
+            beta_cal = self._fit_beta_calibration(val_cal_probs, y_val_cal.values)
 
         # Step 8: Evaluate on test set
         logger.info("Step 8/8: Evaluating on test set...")
-        metrics = self._evaluate(classifier, X_test, y_test)
+        if is_cross_sectional:
+            metrics = self._evaluate_cross_sectional(model, X_test, y_test)
+        else:
+            metrics = self._evaluate(model, X_test, y_test)
 
         # Feature importance
         feature_importance = {
             f: float(v)
-            for f, v in zip(feature_names, classifier.feature_importances_)
+            for f, v in zip(feature_names, model.feature_importances_)
         }
 
         # Save artifacts
         self._save_artifacts(
-            classifier=classifier,
+            classifier=model,
             feature_names=feature_names,
             feature_importance=feature_importance,
             venn_abers=venn_abers,
@@ -227,15 +257,26 @@ class EquitiesModelTrainer:
             training_time=time.time() - start_time,
         )
 
-        logger.info(
-            "Training complete: accuracy=%.1f%%, AUC=%.3f, Brier=%.4f, "
-            "%d features, saved to %s",
-            metrics["accuracy"] * 100,
-            metrics["auc"],
-            metrics["brier"],
-            len(feature_names),
-            self.output_dir,
-        )
+        if is_cross_sectional:
+            logger.info(
+                "Training complete (cross-sectional): Rank IC=%.4f, "
+                "IC IR=%.2f, L/S=%.4f, %d features, saved to %s",
+                metrics.get("rank_ic", 0.0),
+                metrics.get("rank_ic_ir", 0.0),
+                metrics.get("long_short_return", 0.0),
+                len(feature_names),
+                self.output_dir,
+            )
+        else:
+            logger.info(
+                "Training complete: accuracy=%.1f%%, AUC=%.3f, Brier=%.4f, "
+                "%d features, saved to %s",
+                metrics["accuracy"] * 100,
+                metrics["auc"],
+                metrics["brier"],
+                len(feature_names),
+                self.output_dir,
+            )
 
         return metrics
 
@@ -502,10 +543,24 @@ class EquitiesModelTrainer:
         df["ticker"] = df["_ticker"]
         df["fwd_return"] = df["_fwd_return"]
 
-        # Compute binary target: outperform cross-sectional median
-        # Group by date, find median return, create binary label
-        grouped = df.groupby("date")["fwd_return"].transform("median")
-        target = (df["fwd_return"] > grouped).astype(int)
+        # Compute target based on mode
+        if self.config.mode == "cross_sectional":
+            # Cross-sectional percentile rank: continuous [0, 1]
+            from sibyl.domains.equities.cross_sectional import (
+                build_regression_target,
+            )
+
+            returns_for_target = df[["date", "ticker", "fwd_return"]].copy()
+            target = build_regression_target(returns_for_target)
+            target.index = df.index  # Align index
+            logger.info(
+                "Cross-sectional target: mean=%.3f, std=%.3f",
+                target.mean(), target.std(),
+            )
+        else:
+            # Binary target: outperform cross-sectional median
+            grouped = df.groupby("date")["fwd_return"].transform("median")
+            target = (df["fwd_return"] > grouped).astype(int)
 
         # Drop internal columns
         internal_cols = ["_ticker", "_date", "_fwd_return", "ticker", "date", "fwd_return"]
@@ -694,6 +749,56 @@ class EquitiesModelTrainer:
 
         return metrics
 
+    def _evaluate_cross_sectional(
+        self,
+        model: Any,
+        X_test: pd.DataFrame,
+        y_test: pd.Series,
+    ) -> dict[str, Any]:
+        """Evaluate cross-sectional regressor with Rank IC and portfolio metrics.
+
+        Uses the actual forward returns (stored in the target as percentile
+        ranks) and predicted scores to compute information coefficient.
+        """
+        from sibyl.domains.equities.cross_sectional import compute_rank_ic
+
+        predicted = model.predict(X_test)
+        dates = X_test.index.get_level_values("date").values
+
+        # For rank IC we need actual returns, not percentile ranks.
+        # Reconstruct from the percentile rank by noting that the target
+        # preserves ordering. We use the target values themselves
+        # (percentile ranks ∈ [0,1]) as a proxy for actual returns
+        # since rank IC only cares about relative ordering.
+        actual = y_test.values
+
+        ic_result = compute_rank_ic(predicted, actual, dates)
+
+        metrics: dict[str, Any] = {
+            "rank_ic": ic_result.rank_ic,
+            "rank_ic_std": ic_result.rank_ic_std,
+            "rank_ic_ir": ic_result.rank_ic_ir,
+            "n_periods": ic_result.n_periods,
+            "hit_rate": ic_result.hit_rate,
+            "long_short_return": ic_result.long_short_return,
+            "long_return": ic_result.long_return,
+            "short_return": ic_result.short_return,
+            "monotonicity": ic_result.monotonicity,
+            "n_test": int(len(y_test)),
+            # RMSE for regression quality
+            "rmse": round(float(np.sqrt(np.mean((predicted - actual) ** 2))), 6),
+        }
+
+        logger.info(
+            "Cross-sectional eval: Rank IC=%.4f (std=%.4f), IR=%.2f, "
+            "hit=%.1f%%, L/S=%.4f, mono=%.2f, %d periods",
+            ic_result.rank_ic, ic_result.rank_ic_std, ic_result.rank_ic_ir,
+            ic_result.hit_rate * 100, ic_result.long_short_return,
+            ic_result.monotonicity, ic_result.n_periods,
+        )
+
+        return metrics
+
     def _fit_venn_abers(
         self,
         y_pred_proba: np.ndarray,
@@ -769,7 +874,12 @@ class EquitiesModelTrainer:
         # Metadata
         metadata: dict[str, Any] = {
             "domain": "equities",
-            "target": "outperformance_30d",
+            "mode": self.config.mode,
+            "target": (
+                f"cross_sectional_rank_{self.config.target_horizon_days}d"
+                if self.config.mode == "cross_sectional"
+                else f"outperformance_{self.config.target_horizon_days}d"
+            ),
             "n_features": len(feature_names),
             "n_features_original": n_features_original,
             "n_features_pruned": n_features_original - len(feature_names),

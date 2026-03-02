@@ -1,0 +1,65 @@
+
+=============================================================================================================================
+  SECTOR ETF ROTATION — STRATEGY COMPARISON
+  Period: 2021-07-01 to 2026-03-01 (56 rebalance dates, 1170 trading days)
+=============================================================================================================================
+
+Metric                      A: Pure Momentum B: Composite Mom.  C: ML Hybrid (a=0.3) D: ML Hybrid (a=0.5)     SPY (Benchmark)
+-----------------------------------------------------------------------------------------------------------------------------
+Total Return                         +60.95%           +30.13%              +30.13%              +30.13%             +69.68%
+Annualized Return                    +10.75%            +5.81%               +5.81%               +5.81%             +12.02%
+Annualized Vol                       +15.60%           +14.92%              +14.92%              +14.92%             +17.06%
+Sharpe Ratio                            0.43              0.12                 0.12                 0.12                0.47
+Max Drawdown                         -18.70%           -20.35%              -20.35%              -20.35%             -24.51%
+Avg Turnover/Rebal                   +27.68%           +38.99%              +38.99%              +38.99%                   -
+Trades/Year                            17.38             23.82                23.82                23.82                   -
+Rebalances                                56                56                   56                   56                   -
+-----------------------------------------------------------------------------------------------------------------------------
+
+  Best Sharpe: A: Pure Momentum (0.43)
+  SPY wins (0.47)
+
+=============================================================================================================================
+  ANALYSIS
+=============================================================================================================================
+
+1. ML MODEL PERFORMANCE
+   - Sector ETF v1: AUC 0.5258, 32/40 features (Boruta confirmed)
+   - Top features: macro_icsa_4wk_avg (0.069), composite_momentum_rank (0.051), atr_ratio (0.046)
+   - Model predictions cluster at 0.44-0.51 (spread ~0.08), too narrow to alter
+     momentum-based rankings at any alpha level
+   - At alpha=0.3: ML adjustment = 0.3 * 0.08 = 0.024 max, vs momentum rank
+     spacing = 0.7 * 0.1 = 0.07 — zero ranking changes across all 56 rebalances
+   - Conclusion: AUC 0.5258 is above random but functionally useless for ranking
+
+2. DEFENSIVE ASSET PERFORMANCE (ROOT CAUSE OF A vs B GAP)
+   - GLD: +191.0% total return, -21.0% max drawdown (2021-07 to 2026-03)
+   - TLT: -26.7% total return, -43.7% max drawdown (2021-07 to 2026-03)
+   - The adaptive defensive rule (GLD when rates rising, TLT when rates falling)
+     allocated to TLT during rate-cutting periods (2024-2025), but TLT was still
+     recovering from its 2021-2023 crash — gold outperformed massively
+   - This is period-specific: in a normal rate cycle, adaptive might outperform
+
+3. PER-ETF MODEL ACCURACY (indicates regime signal exists)
+   - XLU (Utilities):    75.0% acc  — strong regime dependency
+   - XLRE (Real Estate): 65.3% acc  — interest rate sensitive
+   - XLK (Technology):   62.1% acc  — growth/risk-on proxy
+   - XLY (Cons. Disc.):  59.7% acc  — cyclical regime signal
+   - XLB (Materials):    36.3% acc  — model anti-predicts
+   - XLE (Energy):       38.7% acc  — commodity supply-driven, not regime-driven
+
+4. KEY FINDINGS
+   a. Pure 12-month momentum + GLD-only defensive is the robust baseline (Sharpe 0.43)
+   b. SPY buy-and-hold (Sharpe 0.47) outperforms on Sharpe, but with higher
+      max drawdown (-24.5% vs -18.7%)
+   c. The model shows promise for regime detection (XLU/XLRE accuracy) but needs
+      AUC > 0.60 to meaningfully alter rankings
+   d. The multi-window composite scoring + adaptive defensive hurt performance
+      in this specific period due to TLT's catastrophic drawdown
+
+5. NEXT STEPS
+   - Consider GLD-only defensive for all variants (remove TLT exposure)
+   - Retrain with shorter target horizon (7d or 14d) for more samples
+   - Add volume/flow features (ETF creation/redemption data if available)
+   - Consider per-ETF models instead of pooled (XLU and XLRE clearly predictable)
+   - Test on longer period once more historical data is available

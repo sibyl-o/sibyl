@@ -21,8 +21,8 @@ class TestTrainerConfig:
         cfg = EquitiesTrainerConfig()
         assert cfg.data_dir == "data/equities"
         assert cfg.output_dir == "models/equities_v1"
-        assert cfg.target_horizon_days == 30
-        assert cfg.train_years == 3
+        assert cfg.target_horizon_days == 21
+        assert cfg.train_years == 4
         assert cfg.min_samples == 1000
         assert cfg.use_boruta is True
 

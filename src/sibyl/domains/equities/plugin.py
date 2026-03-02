@@ -291,14 +291,135 @@ class EquitiesDomainPlugin(DomainPlugin):
             self._model_dir = config["model_dir"]
         self._model = None  # Force re-create with new config
 
+    # ------------------------------------------------------------------ #
+    #  Pillar 2: Sector Rotation Signals                                  #
+    # ------------------------------------------------------------------ #
+
+    def get_sector_rotation_signals(self) -> dict[str, float]:
+        """Get sector ETF weight deltas from Kalshi FOMC/CPI probabilities.
+
+        Returns dict of ETF ticker -> weight_delta in [-1, 1].
+        Empty dict if economics plugin or FedWatch data unavailable.
+        """
+        try:
+            from sibyl.domains.equities.sector_rotation import (
+                KalshiSectorSignalGenerator,
+            )
+
+            # Get FedWatch data from economics plugin
+            registry = getattr(self, "_registry", None)
+            if registry is None:
+                return {}
+
+            econ_plugin = registry.get_plugin("economics")
+            if econ_plugin is None:
+                return {}
+
+            # Try to get fedwatch data
+            fedwatch = None
+            if hasattr(econ_plugin, "_fedwatch_fetcher"):
+                fedwatch = econ_plugin._fedwatch_fetcher.get_fedwatch()
+
+            if fedwatch is None:
+                return {}
+
+            generator = KalshiSectorSignalGenerator()
+            return generator.generate_signals(fedwatch)
+
+        except Exception:
+            logger.debug("Sector rotation signals unavailable", exc_info=True)
+            return {}
+
+    # ------------------------------------------------------------------ #
+    #  Pillar 3: Insider Cluster Detection                                #
+    # ------------------------------------------------------------------ #
+
+    def get_insider_clusters(
+        self, ticker: str, *, window_days: int = 30, min_insiders: int = 3,
+    ) -> list:
+        """Detect insider purchase clusters for a ticker.
+
+        Returns list of ClusterEvent objects. Empty if no clusters found
+        or insider data unavailable.
+        """
+        try:
+            from sibyl.domains.equities.data.store import EquityDataStore
+            from sibyl.domains.equities.insider_cluster import (
+                InsiderClusterDetector,
+            )
+
+            data_dir = self._config.get("data_dir", "data/equities")
+            store = EquityDataStore(data_dir=data_dir)
+            insider_df = store.load_insider_txns(ticker)
+
+            if insider_df.empty:
+                return []
+
+            detector = InsiderClusterDetector(
+                window_days=window_days, min_insiders=min_insiders,
+            )
+            return detector.detect_clusters(
+                insider_df.to_dict("records"), ticker=ticker,
+            )
+
+        except Exception:
+            logger.debug("Insider cluster detection failed for %s", ticker, exc_info=True)
+            return []
+
+    # ------------------------------------------------------------------ #
+    #  Pillar 3: Quality Screen                                           #
+    # ------------------------------------------------------------------ #
+
+    def screen_quality(
+        self, ticker: str, *, sector_median_pe: float | None = None,
+    ) -> dict[str, Any]:
+        """Screen a ticker against quality criteria (ROIC, Piotroski, etc.).
+
+        Returns QualityResult as dict, or empty dict if data unavailable.
+        """
+        try:
+            from sibyl.domains.equities.data.store import EquityDataStore
+            from sibyl.domains.equities.quality_screen import QualityScreen
+
+            data_dir = self._config.get("data_dir", "data/equities")
+            store = EquityDataStore(data_dir=data_dir)
+            fundamentals = store.load_fundamentals(ticker)
+
+            if fundamentals.empty:
+                return {}
+
+            fund_dict = fundamentals.sort_values("date").iloc[-1].to_dict()
+            screen = QualityScreen()
+            result = screen.screen(fund_dict, sector_median_pe=sector_median_pe)
+            return {
+                "passed": result.passed,
+                "score": result.score,
+                "criteria": result.criteria,
+                "details": result.details,
+            }
+
+        except Exception:
+            logger.debug("Quality screen failed for %s", ticker, exc_info=True)
+            return {}
+
     def get_feature_groups(self) -> dict[str, dict]:
         """Equities-specific feature groups for FeatureHealthChecker."""
         return {
             "technical": {
-                "prefixes": ["sma_", "rsi_", "macd_", "bb_", "ret_", "vol_"],
+                "prefixes": ["sma_", "rsi_", "macd_", "bb_", "atr_", "vol_"],
                 "min_count": 15,
                 "critical": True,
                 "source": "OHLCV price data (Polygon)",
+            },
+            "cross_sectional_alpha": {
+                "prefixes": [
+                    "ret_1w", "ret_1m", "ret_3m", "ret_6m", "ret_12m",
+                    "idio_vol", "illiquidity", "turnover", "max_ret",
+                    "dollar_volume", "high_52w_ratio", "buyback", "total_shareholder",
+                ],
+                "min_count": 5,
+                "critical": False,
+                "source": "Momentum/liquidity/vol from OHLCV (Gu, Kelly & Xiu 2020)",
             },
             "fundamental": {
                 "prefixes": [

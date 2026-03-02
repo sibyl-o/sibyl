@@ -1,0 +1,75 @@
+# Sibyl — Sector ETF Rotation Config (Pillar 2)
+# Usage: passed to KalshiSectorSignalGenerator and SectorRotationConfig.
+#
+# Signal source:  Kalshi KXRATECUTCOUNT contract prices → FedWatchData
+#                 (via FedWatchFetcher.from_kalshi_prices)
+# ETF universe:   11 SPDR sector ETFs (GICS classification)
+# Rebalance:      weekly, Friday close
+#
+# Academic basis: Diercks, Katz & Wright (2026) "Kalshi and the Rise of
+#                 Macro Markets", NBER / Fed WP 34702.
+
+[sector_rotation]
+total_allocation     = 15000.0   # Total $ to deploy across sector ETFs
+max_single_sector_pct = 0.30     # Hard cap: max 30 % of total in any one ETF
+min_position         = 1000.0    # Drop positions smaller than $1 000
+rebalance_day        = "friday"  # Informational — caller schedules rebalancing
+crisis_regime_flat   = true      # Go to 100 % cash when crisis regime is active
+
+# ---------------------------------------------------------------------------
+# Rate sensitivity (r_i)
+#
+#   Positive  = benefits from rate cuts (long-duration, leveraged sectors)
+#   Negative  = benefits from rate hikes (NIM-driven, e.g. financials)
+#   Zero      = rate-neutral
+#
+# Sign convention: rate_signal = any_cut_prob - 0.5
+#   Positive rate_signal → easing cycle likely
+#   Negative rate_signal → tightening cycle likely
+# ---------------------------------------------------------------------------
+[sector_rotation.rate_sensitivity]
+XLK  =  0.3   # Technology:             moderate easing uplift (growth multiples)
+XLF  = -0.6   # Financials:             NIM expands on hikes; cut = headwind
+XLV  =  0.0   # Health Care:            rate-neutral defensive
+XLY  =  0.5   # Consumer Discretionary: cheap credit → consumer spend
+XLP  = -0.2   # Consumer Staples:       mild defensive rotation out on easing
+XLE  =  0.0   # Energy:                 commodity-driven, rate-neutral
+XLI  =  0.2   # Industrials:            capex financed by cheaper debt
+XLB  =  0.0   # Materials:              commodity-driven, rate-neutral
+XLRE =  0.8   # Real Estate:            high-duration; strongest cut beneficiary
+XLU  =  0.7   # Utilities:              bond-proxy; strong cut beneficiary
+XLC  =  0.1   # Communication Services: mild growth multiple expansion
+
+# ---------------------------------------------------------------------------
+# CPI surprise sensitivity (c_i)
+#
+#   Positive  = benefits from above-consensus CPI print
+#   Negative  = hurt by hot inflation (rate-hike tail risk)
+#   Absent    = default 0.0
+#
+# Sign convention: cpi_signal = cpi_surprise_prob - 0.5
+# ---------------------------------------------------------------------------
+[sector_rotation.cpi_sensitivity]
+XLE  =  0.4   # Energy:       direct commodity/energy price pass-through
+XLB  =  0.3   # Materials:    commodity price-setter, inflation hedge
+XLK  = -0.1   # Technology:   hot CPI → rate-hike risk → de-rating
+XLRE = -0.3   # Real Estate:  hot CPI → hike → cap-rate compression
+XLU  = -0.2   # Utilities:    bond-proxy hurt by rate-hike expectations
+# All other ETFs: 0.0 (omitted for clarity)
+
+# ---------------------------------------------------------------------------
+# GDP beat sensitivity (g_i)
+#
+#   Positive  = benefits from above-consensus GDP growth print
+#   Negative  = defensive / countercyclical (rotation out during growth)
+#   Absent    = default 0.0
+#
+# Sign convention: gdp_signal = gdp_beat_prob - 0.5
+# ---------------------------------------------------------------------------
+[sector_rotation.gdp_sensitivity]
+XLY  =  0.5   # Consumer Discretionary: income/spend directly leveraged to GDP
+XLI  =  0.5   # Industrials:            manufacturing/capex demand uplift
+XLK  =  0.3   # Technology:             enterprise IT spend, revenue multiple
+XLP  = -0.3   # Consumer Staples:       growth rotation out of defensives
+XLU  = -0.3   # Utilities:              growth rotation out of bond-proxies
+# All other ETFs: 0.0 (omitted for clarity)
