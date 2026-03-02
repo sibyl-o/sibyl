@@ -1357,9 +1357,9 @@
     "benchmark": null
   },
   "rl-adaptive-execution": {
-    "title": "RL Adaptive Execution (Dual-Level PPO)",
+    "title": "RL Adaptive Execution (PPO Agent)",
     "category": "execution",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 4,
     "effort": "medium",
     "ev_impact": "moderate",
@@ -1382,7 +1382,7 @@
         "file": "src/sibyl/execution/rl_execution.py",
         "symbol": "RLExecutionAgent",
         "action": "new",
-        "notes": "Dual-level PPO: macro allocator (intraday volume pattern) + micro optimizer (IOC vs limit vs maker). Sibyl already has PPOStrategyTuner \u2014 reuse PPO infrastructure"
+        "notes": "Pure-numpy PPO agent: 7-dim state (spread/depth/vol/tod/fill_rate/edge/urgency), 9 discrete actions (3 aggression × 3 order_type), REINFORCE gradient update. Self-contained, no SB3 dependency."
       }
     ],
     "depends_on": [
@@ -1396,9 +1396,9 @@
     ],
     "notes_file": null,
     "proposed_at": "2026-02-27T00:00:00+00:00",
-    "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "evaluated_at": "2026-03-01T00:00:00+00:00",
+    "implemented_at": "2026-03-01",
+    "implemented_in_session": "Phase6",
     "benchmark": null
   },
   "maker-taker-optimizer": {

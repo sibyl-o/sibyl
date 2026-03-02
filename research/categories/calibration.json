@@ -457,9 +457,9 @@
     "benchmark": null
   },
   "causal-discovery-features": {
-    "title": "Causal Discovery for Feature Engineering (DYNOTEARS/CausalStock)",
+    "title": "Causal Discovery for Feature Engineering (PC Algorithm)",
     "category": "calibration",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 4,
     "effort": "medium",
     "ev_impact": "significant",
@@ -479,25 +479,23 @@
     ],
     "code_targets": [
       {
-        "file": "src/sibyl/learning/causal_discovery.py",
-        "symbol": "CausalFeatureGraph",
+        "file": "src/sibyl/learning/causal_selector.py",
+        "symbol": "CausalFeatureSelector",
         "action": "new",
-        "notes": "DYNOTEARS causal DAG discovery for crypto cross-asset relationships. Replaces correlational inter-asset signals with directional causal links. Prunes spurious features via do-calculus"
+        "notes": "PC algorithm (Spirtes, Glymour & Scheines 2000) from scratch using partial correlation + Fisher z-tests. Identifies causal vs spurious features via DAG structure. Complements BorutaSHAPSelector."
       }
     ],
     "depends_on": [],
     "blocks": [],
-    "new_deps": [
-      "causalnex"
-    ],
+    "new_deps": [],
     "domains": [
       "crypto"
     ],
     "notes_file": null,
     "proposed_at": "2026-02-27T00:00:00+00:00",
-    "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "evaluated_at": "2026-03-01T00:00:00+00:00",
+    "implemented_at": "2026-03-01",
+    "implemented_in_session": "Phase6",
     "benchmark": null
   }
 }

@@ -620,7 +620,9 @@ class EquitiesModelTrainer:
             Array of weights in [0, 1].
         """
         max_date = pd.Timestamp(dates.max())
-        days_ago = (max_date - pd.to_datetime(dates)).dt.total_seconds() / 86400.0
+        delta = max_date - pd.to_datetime(dates)
+        # .values gives numpy timedelta64 for both TimedeltaIndex and Series
+        days_ago = delta.values / np.timedelta64(1, "D")
         weights = 2.0 ** (-days_ago / halflife_days)
         logger.info(
             "Sample weights: min=%.4f (%.0f days ago), max=%.4f",

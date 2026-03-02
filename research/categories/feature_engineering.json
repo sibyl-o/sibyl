@@ -239,7 +239,7 @@
   "feature-store": {
     "title": "Centralized Feature Store with Versioning",
     "category": "feature_engineering",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 5,
     "effort": "medium-high",
     "ev_impact": "moderate",
@@ -249,7 +249,7 @@
         "file": "src/sibyl/learning/feature_store.py",
         "symbol": "FeatureStore",
         "action": "new",
-        "notes": "Central parquet-backed feature store with lineage tracking and versioning"
+        "notes": "Parquet-backed with JSON catalog, versioned storage, lineage tracking (model→feature set), cross-domain lookup, atomic writes. Follows ModelRegistry pattern."
       }
     ],
     "depends_on": [],
@@ -260,9 +260,9 @@
     ],
     "notes_file": null,
     "proposed_at": "2026-02-25T00:00:00+00:00",
-    "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "evaluated_at": "2026-03-01T00:00:00+00:00",
+    "implemented_at": "2026-03-01",
+    "implemented_in_session": "Phase6",
     "benchmark": null
   },
   "market-microstructure-features": {

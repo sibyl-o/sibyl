@@ -79,7 +79,7 @@ class TestSummarizeInsider:
 class TestExponentialWeights:
     def test_most_recent_has_weight_one(self) -> None:
         trainer = EquitiesModelTrainer()
-        # Use a Series (as .get_level_values returns) so .dt accessor works
+        # Use a Series — also works with DatetimeIndex (see test below)
         dates = pd.Series(pd.to_datetime(["2026-01-01", "2026-02-01", "2026-03-01"]))
         weights = trainer._exponential_weights(dates, halflife_days=30)
         # Most recent date should have weight ~1.0
@@ -97,6 +97,14 @@ class TestExponentialWeights:
         weights = trainer._exponential_weights(dates, halflife_days=30)
         # 30 days ago should be ~0.5
         assert abs(weights[0] - 0.5) < 0.05
+
+    def test_accepts_datetime_index(self) -> None:
+        """Production path: index.get_level_values() returns DatetimeIndex."""
+        trainer = EquitiesModelTrainer()
+        dates = pd.DatetimeIndex(["2025-01-01", "2025-07-01", "2026-01-01"])
+        weights = trainer._exponential_weights(dates, halflife_days=180)
+        assert weights[0] < weights[1] < weights[2]
+        assert abs(weights[-1] - 1.0) < 1e-10
 
 
 # ------------------------------------------------------------------ #
