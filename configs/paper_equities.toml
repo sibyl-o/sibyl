@@ -29,7 +29,7 @@ log_dir = ""
 
 [domains.equities]
 enabled = true
-model_dir = "models/equities_v1"
+model_dir = "models/equities_v3"
 data_dir = "data/equities"
 
 [trader]
