@@ -142,6 +142,9 @@ class EquitiesFeatureExtractor:
         features.update(self._growth_features(growth_signals))
         features.update(self._peer_features(peer_signals))
 
+        # Final pass: Interactions (v6)
+        features.update(self._interaction_features(features))
+
         return features
 
     def feature_names(self) -> list[str]:
@@ -314,6 +317,9 @@ class EquitiesFeatureExtractor:
             "peer_avg_momentum_1m",
             "peer_avg_momentum_3m",
             "peer_relative_valuation",
+            # --- Interaction Signals (2) ---
+            "quality_momentum_interaction",
+            "growth_momentum_interaction",
         ]
         return {n: NAN for n in names}
 
@@ -1932,4 +1938,34 @@ class EquitiesFeatureExtractor:
             "peer_avg_momentum_1m": signals.get("avg_momentum_1m", NAN),
             "peer_avg_momentum_3m": signals.get("avg_momentum_3m", NAN),
             "peer_relative_valuation": signals.get("relative_valuation", NAN),
+        }
+
+    # ================================================================== #
+    #  Category 17: Interaction Features (2)                             #
+    # ================================================================== #
+
+    def _interaction_features(self, features: dict[str, float]) -> dict[str, float]:
+        """Compute synergy signals between different pillars."""
+        # 1. Quality-Momentum synergy
+        # High F-score + High 1m Momentum often leads to strong breakouts
+        f_score = features.get("piotroski_f_score", NAN)
+        mom_1m = features.get("ret_1m", NAN)
+        
+        qual_mom = NAN
+        if not np.isnan(f_score) and not np.isnan(mom_1m):
+            # Scale F-score (0-9) to roughly match returns scale for interaction
+            qual_mom = (f_score / 9.0) * mom_1m
+
+        # 2. Growth-Momentum synergy
+        # High EPS growth + High 3m Momentum (fundamental validation)
+        eps_growth = features.get("earnings_growth_yoy", NAN)
+        mom_3m = features.get("ret_3m", NAN)
+        
+        growth_mom = NAN
+        if not np.isnan(eps_growth) and not np.isnan(mom_3m):
+            growth_mom = eps_growth * mom_3m
+
+        return {
+            "quality_momentum_interaction": qual_mom,
+            "growth_momentum_interaction": growth_mom,
         }
