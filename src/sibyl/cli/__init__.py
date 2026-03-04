@@ -573,6 +573,7 @@ def ingest(
     ),
     end_season: int | None = typer.Option(None, help="End season (for backfill/coaching-staff)"),
     backfill: bool = typer.Option(False, help="Backfill mode for QBR/news (all weeks in range)"),
+    tickers: str | None = typer.Option(None, help="Comma-separated stock tickers (equities only)"),
 ) -> None:
     """Ingest data for a domain."""
     import asyncio
@@ -591,7 +592,7 @@ def ingest(
         return
 
     if domain == "equities":
-        _ingest_equities(source, console)
+        _ingest_equities(source, tickers, console)
         return
 
     if domain != "nfl":
@@ -902,7 +903,7 @@ def _ingest_nhl(seasons_str: str | None, console: Console) -> None:
     db.close()
 
 
-def _ingest_equities(source: str, console: Console) -> None:
+def _ingest_equities(source: str, tickers: str | None, console: Console) -> None:
     """Handle equities data ingestion commands."""
     import asyncio
 
@@ -915,10 +916,14 @@ def _ingest_equities(source: str, console: Console) -> None:
         )
         raise typer.Exit(1)
 
+    ticker_list = None
+    if tickers:
+        ticker_list = [t.strip().upper() for t in tickers.split(",")]
+
     console.print(f"[bold green]Ingesting[/] equities source: [cyan]{source}[/]")
     ingestion = EquityIngestion()
     try:
-        counts = asyncio.run(ingestion.ingest(source))
+        counts = asyncio.run(ingestion.ingest(source, tickers=ticker_list))
     finally:
         asyncio.run(ingestion.close())
 

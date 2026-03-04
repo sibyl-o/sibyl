@@ -1,7 +1,7 @@
 """Fetch stock peers and relationship data from FMP API.
 
-Uses the ``/stock_peers`` endpoint (Premium tier) to identify competitors
-and related tickers for building a relationship graph.
+Uses the ``/company-screener`` endpoint (Stable API) to identify competitors
+within the same industry/sector.
 
 Requires ``FMP_API_KEY`` env var.
 """
@@ -19,7 +19,7 @@ FMP_BASE = "https://financialmodelingprep.com/stable"
 
 
 class FmpPeerFetcher:
-    """Fetch stock peers from FMP."""
+    """Fetch stock peers from FMP using industry/sector screening."""
 
     def __init__(
         self,
@@ -41,34 +41,59 @@ class FmpPeerFetcher:
         return self._api_key
 
     async def fetch_peers(self, ticker: str) -> list[str]:
-        """Fetch list of peer tickers for a given symbol.
-
-        Uses ``/stock_peers?symbol={ticker}``.
+        """Fetch list of peer tickers using industry screening.
 
         Args:
             ticker: Stock ticker symbol.
 
         Returns:
-            List of peer ticker strings.
+            List of peer ticker strings (top 10 by market cap in same industry).
         """
         key = self._require_key()
         ticker = ticker.upper()
 
+        # 1. Get the stock's profile to find its industry and sector
         try:
             resp = await self._client.get(
-                "/stock_peers",
+                "/profile",
                 params={"symbol": ticker, "apikey": key},
             )
             resp.raise_for_status()
-            data = resp.json()
+            profile = resp.json()
+            if not profile:
+                return []
+            
+            industry = profile[0].get("industry")
+            sector = profile[0].get("sector")
+            if not industry:
+                return []
+                
         except Exception as exc:
-            logger.debug("FMP peers fetch failed for %s: %s", ticker, exc)
+            logger.debug("FMP profile fetch failed for %s: %s", ticker, exc)
             return []
 
-        if not isinstance(data, list) or not data:
+        # 2. Use screener to find top 10 stocks in same industry by market cap
+        try:
+            resp = await self._client.get(
+                "/company-screener",
+                params={
+                    "industry": industry,
+                    "sector": sector,
+                    "limit": 11, # Target + 10 peers
+                    "apikey": key,
+                },
+            )
+            resp.raise_for_status()
+            screen_results = resp.json()
+            
+            peers = [
+                s.get("symbol") for s in screen_results 
+                if s.get("symbol") != ticker
+            ]
+            
+            logger.info("Found %d industry peers for %s (%s)", len(peers), ticker, industry)
+            return peers[:10]
+            
+        except Exception as exc:
+            logger.debug("FMP screener fetch failed for %s: %s", ticker, exc)
             return []
-
-        # FMP returns [{"symbol": "AAPL", "peersList": ["MSFT", "GOOG", ...]}]
-        peers = data[0].get("peersList", [])
-        logger.info("Fetched %d peers for %s", len(peers), ticker)
-        return peers
