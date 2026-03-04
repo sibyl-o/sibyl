@@ -83,7 +83,7 @@ class EquityAnalysisCacheConfig:
 
     cache_dir: str = "data/equities/analyses"
     ttl_days: int = 90
-    max_daily_cost_usd: float = 3.0
+    max_daily_cost_usd: float = 50.0
 
 
 # ---------------------------------------------------------------------------
@@ -251,4 +251,3 @@ class EquityAnalysisCache:
             prompt_version=str(row.get("prompt_version", PROMPT_VERSION)),
             used_llm=bool(row.get("used_llm", False)),
         )
-

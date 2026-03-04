@@ -80,7 +80,12 @@ def build_quintile_targets(
     return quintiles
 
 
-def build_regression_target(returns_df: pd.DataFrame) -> pd.Series:
+def build_regression_target(
+    returns_df: pd.DataFrame,
+    *,
+    sector_map: dict[str, str] | None = None,
+    vol_series: pd.Series | None = None,
+) -> pd.Series:
     """Cross-sectional percentile rank as a continuous [0, 1] regression target.
 
     For each date, computes the percentile rank of each stock's forward
@@ -89,6 +94,13 @@ def build_regression_target(returns_df: pd.DataFrame) -> pd.Series:
 
     Args:
         returns_df: DataFrame with columns ['date', 'ticker', 'fwd_return'].
+        sector_map: Optional ticker → GICS sector mapping.  When provided,
+            sector median return is subtracted before ranking (industry
+            neutralization — Gu, Kelly & Xiu 2020).
+        vol_series: Optional Series indexed like returns_df containing
+            trailing realized volatility per sample.  When provided,
+            forward returns are divided by vol before ranking
+            (volatility-adjusted returns).
 
     Returns:
         Series of float values in [0, 1] representing cross-sectional
@@ -97,16 +109,33 @@ def build_regression_target(returns_df: pd.DataFrame) -> pd.Series:
     if returns_df.empty:
         return pd.Series(dtype=float)
 
-    def _pct_rank(group: pd.DataFrame) -> pd.Series:
-        n = len(group)
-        if n < 2:
-            return pd.Series(0.5, index=group.index, dtype=float)
-        ranks = group["fwd_return"].rank(method="average", ascending=True)
-        return (ranks - 1) / (n - 1)  # Normalize to [0, 1]
+    df = returns_df.copy()
 
-    pct_ranks = returns_df.groupby("date", group_keys=False).apply(
-        _pct_rank, include_groups=False,
-    )
+    # Step 1: Volatility-adjust returns (normalize by trailing vol)
+    if vol_series is not None:
+        vol_aligned = vol_series.reindex(df.index).fillna(1.0)
+        # Clamp vol floor to avoid division by near-zero
+        vol_aligned = vol_aligned.clip(lower=1e-6)
+        df["fwd_return"] = df["fwd_return"] / vol_aligned
+
+    # Step 2: Industry-neutralize (subtract sector median per date)
+    if sector_map is not None:
+        df["_sector"] = df["ticker"].map(sector_map).fillna("Unknown")
+        # Compute sector median return per (date, sector), then subtract
+        sector_median = df.groupby(["date", "_sector"])["fwd_return"].transform("median")
+        df["fwd_return"] = df["fwd_return"] - sector_median
+        df.drop(columns=["_sector"], inplace=True)
+
+    # Step 3: Cross-sectional percentile rank per date
+    # Use transform-based approach to avoid groupby.apply reshaping issues
+    def _rank_within_date(s: pd.Series) -> pd.Series:
+        n = len(s)
+        if n < 2:
+            return pd.Series(0.5, index=s.index, dtype=float)
+        ranks = s.rank(method="average", ascending=True)
+        return (ranks - 1) / (n - 1)
+
+    pct_ranks = df.groupby("date")["fwd_return"].transform(_rank_within_date)
     return pct_ranks.astype(float)
 
 

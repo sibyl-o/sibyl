@@ -2,8 +2,11 @@
 
 from sibyl.domains.equities.data.congressional_fetcher import CongressionalFetcher
 from sibyl.domains.equities.data.earnings_fetcher import EarningsFetcher
+from sibyl.domains.equities.data.estimates_fetcher import EstimatesFetcher
 from sibyl.domains.equities.data.filing_fetcher import FilingFetcher
 from sibyl.domains.equities.data.fundamental_fetcher import FundamentalFetcher
+from sibyl.domains.equities.data.grades_fetcher import GradesFetcher
+from sibyl.domains.equities.data.growth_fetcher import GrowthFetcher
 from sibyl.domains.equities.data.insider_fetcher import InsiderFetcher
 from sibyl.domains.equities.data.institutional_fetcher import InstitutionalFetcher
 from sibyl.domains.equities.data.news_fetcher import EquityNewsFetcher
@@ -17,12 +20,15 @@ from sibyl.domains.equities.data.universe import EquityUniverse
 __all__ = [
     "CongressionalFetcher",
     "EarningsFetcher",
+    "EstimatesFetcher",
     "EquityDataStore",
     "EquityNewsFetcher",
     "EquityPriceFetcher",
     "EquityUniverse",
     "FilingFetcher",
     "FundamentalFetcher",
+    "GradesFetcher",
+    "GrowthFetcher",
     "InsiderFetcher",
     "InstitutionalFetcher",
     "OptionsFlowFetcher",

@@ -68,6 +68,14 @@ _CONGRESSIONAL_COLS = [
     "date", "representative", "chamber",
     "transaction_type", "amount_range",
 ]
+_GRADES_COLS = [
+    "date", "grading_company", "previous_grade", "new_grade",
+]
+_GROWTH_COLS = [
+    "date", "revenue_growth", "eps_growth", "net_income_growth",
+    "gross_profit_growth", "operating_income_growth", "fcf_growth",
+    "rd_expense_growth", "sga_growth",
+]
 _FINANCIAL_SCORE_COLS = [
     "date", "altman_z", "piotroski_f", "interest_coverage",
 ]
@@ -433,6 +441,46 @@ class EquityDataStore:
             self._financial_score_path(ticker), _FINANCIAL_SCORE_COLS, start, end,
         )
 
+    # ── Grades ─────────────────────────────────────────────
+
+    def _grades_path(self, ticker: str) -> Path:
+        return self._dir / "grades" / f"{ticker.upper()}.parquet"
+
+    def save_grades(self, ticker: str, df: pd.DataFrame) -> int:
+        """Save analyst grades (upgrade/downgrade), returns total rows."""
+        return self._save_df(self._grades_path(ticker), df)
+
+    def load_grades(
+        self,
+        ticker: str,
+        start: datetime | None = None,
+        end: datetime | None = None,
+    ) -> pd.DataFrame:
+        """Load grades. Columns: date, grading_company, previous_grade, new_grade."""
+        return self._load_df(
+            self._grades_path(ticker), _GRADES_COLS, start, end,
+        )
+
+    # ── Growth ─────────────────────────────────────────────
+
+    def _growth_path(self, ticker: str) -> Path:
+        return self._dir / "growth" / f"{ticker.upper()}.parquet"
+
+    def save_growth(self, ticker: str, df: pd.DataFrame) -> int:
+        """Save quarterly financial growth metrics, returns total rows."""
+        return self._save_df(self._growth_path(ticker), df)
+
+    def load_growth(
+        self,
+        ticker: str,
+        start: datetime | None = None,
+        end: datetime | None = None,
+    ) -> pd.DataFrame:
+        """Load growth. Columns: date, revenue_growth, eps_growth, ..."""
+        return self._load_df(
+            self._growth_path(ticker), _GROWTH_COLS, start, end,
+        )
+
     # ── Utility ────────────────────────────────────────────
 
     def has_data(self, ticker: str, data_type: str) -> bool:
@@ -444,7 +492,8 @@ class EquityDataStore:
                        "insider", "earnings", "news", "institutional",
                        "short_interest", "estimates", "filings",
                        "transcripts", "options_flow", "congressional",
-                       "price_targets".
+                       "price_targets", "financial_scores", "grades",
+                       "growth".
         """
         path_map = {
             "prices": self._price_path,
@@ -462,6 +511,8 @@ class EquityDataStore:
             "congressional": self._congressional_path,
             "price_targets": self._price_target_path,
             "financial_scores": self._financial_score_path,
+            "grades": self._grades_path,
+            "growth": self._growth_path,
         }
         path_fn = path_map.get(data_type)
         if path_fn is None:

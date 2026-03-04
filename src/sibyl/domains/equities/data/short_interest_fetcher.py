@@ -1,42 +1,117 @@
-"""Short interest data (stubbed — not available on FMP Premium tier).
+"""Fetch short interest data from FMP API.
 
-The ``fetch_short_interest`` method returns an empty list.
-``compute_short_signals`` handles empty input gracefully, producing
-zero-valued features that XGBoost treats as NaN-equivalent.
+Uses the ``/shares-float`` endpoint to retrieve short interest,
+shares float, and days-to-cover metrics.
+
+Requires ``FMP_API_KEY`` env var (Premium tier).
+
+Usage:
+    fetcher = ShortInterestFetcher()
+    history = await fetcher.fetch_short_interest("AAPL")
+    signals = ShortInterestFetcher.compute_short_signals(history)
 """
 
 from __future__ import annotations
 
 import logging
+import os
+
+import httpx
 
 logger = logging.getLogger(__name__)
 
+FMP_BASE = "https://financialmodelingprep.com/stable"
+
 
 class ShortInterestFetcher:
-    """Stub — short interest requires FMP Ultimate ($149/mo)."""
+    """Fetch short interest data from FMP."""
 
-    async def close(self) -> None:  # noqa: D102
-        pass
+    def __init__(
+        self,
+        api_key: str = "",
+        base_url: str = FMP_BASE,
+        *,
+        timeout: float = 30.0,
+    ) -> None:
+        self._api_key = api_key or os.environ.get("FMP_API_KEY", "")
+        self._client = httpx.AsyncClient(base_url=base_url, timeout=timeout)
+
+    async def close(self) -> None:
+        """Close the underlying HTTP client."""
+        await self._client.aclose()
+
+    def _require_key(self) -> str:
+        if not self._api_key:
+            raise ValueError(
+                "FMP_API_KEY is required. "
+                "Get a key at https://financialmodelingprep.com"
+            )
+        return self._api_key
 
     async def fetch_short_interest(
         self,
         ticker: str,
         limit: int = 24,
     ) -> list[dict]:
-        """Return empty list (data not available on FMP Premium).
+        """Fetch short interest data from /shares-float.
+
+        The FMP shares-float endpoint returns short interest data including
+        short percentage of float and outstanding shares.
 
         Args:
             ticker: Stock ticker symbol.
-            limit: Ignored — no API call is made.
+            limit: Ignored — FMP returns latest snapshot only.
 
         Returns:
-            Empty list.
+            List of dicts with keys: date, short_interest, short_pct_float,
+            days_to_cover, short_change_pct, float_shares, outstanding_shares.
+            Empty list if endpoint unavailable.
         """
-        logger.info(
-            "Short interest data not available (FMP Premium). Skipping %s.",
-            ticker,
-        )
-        return []
+        key = self._require_key()
+        ticker = ticker.upper()
+
+        try:
+            resp = await self._client.get(
+                "/shares-float",
+                params={"symbol": ticker, "apikey": key},
+            )
+            resp.raise_for_status()
+            data = resp.json()
+        except (httpx.HTTPStatusError, httpx.ConnectError, httpx.TimeoutException) as exc:
+            logger.debug(
+                "FMP shares-float fetch failed for %s: %s", ticker, exc,
+            )
+            return []
+
+        if not isinstance(data, list) or not data:
+            return []
+
+        results = []
+        for entry in data:
+            float_shares = entry.get("floatShares", 0) or 0
+            outstanding = entry.get("outstandingShares", 0) or 0
+
+            # FMP may not provide short interest directly — compute from
+            # available fields or use zero as fallback.
+            short_pct = 0.0
+            if "shortPercentFloat" in entry and entry["shortPercentFloat"]:
+                short_pct = float(entry["shortPercentFloat"])
+            elif "shortInterest" in entry and float_shares > 0:
+                si = entry.get("shortInterest", 0) or 0
+                short_pct = si / float_shares * 100 if float_shares > 0 else 0.0
+
+            results.append({
+                "date": entry.get("date", ""),
+                "short_interest": entry.get("shortInterest", 0) or 0,
+                "short_pct_float": round(short_pct, 4),
+                "days_to_cover": float(entry.get("daysToCover", 0) or 0),
+                "short_change_pct": 0.0,  # Single snapshot — no change data
+                "float_shares": float_shares,
+                "outstanding_shares": outstanding,
+            })
+
+        logger.info("Fetched %d short interest records for %s", len(results), ticker)
+        return results
 
     @staticmethod
     def compute_short_signals(history: list[dict]) -> dict:

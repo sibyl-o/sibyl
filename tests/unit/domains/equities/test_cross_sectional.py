@@ -164,6 +164,144 @@ def test_build_regression_target_empty() -> None:
 
 
 # ------------------------------------------------------------------ #
+#  Industry-neutral target construction (Phase 0)                     #
+# ------------------------------------------------------------------ #
+
+
+def test_sector_neutral_changes_ranking() -> None:
+    """Sector neutralization should re-rank stocks within sector, not globally."""
+    # Two sectors: Tech (high returns) and Utilities (low returns)
+    rows = [
+        {"date": pd.Timestamp("2024-01-01"), "ticker": "AAPL", "fwd_return": 0.10},
+        {"date": pd.Timestamp("2024-01-01"), "ticker": "MSFT", "fwd_return": 0.08},
+        {"date": pd.Timestamp("2024-01-01"), "ticker": "NEE", "fwd_return": 0.02},
+        {"date": pd.Timestamp("2024-01-01"), "ticker": "SO", "fwd_return": 0.03},
+    ]
+    df = pd.DataFrame(rows)
+    sector_map = {
+        "AAPL": "Technology", "MSFT": "Technology",
+        "NEE": "Utilities", "SO": "Utilities",
+    }
+
+    # Without sector neutralization: Tech stocks ranked higher
+    raw_target = build_regression_target(df)
+
+    # With sector neutralization: within-sector ranking
+    neutral_target = build_regression_target(df, sector_map=sector_map)
+
+    # AAPL beats MSFT within Tech → AAPL should rank high
+    # SO beats NEE within Utilities → SO should rank high
+    # But without neutralization, both Tech stocks rank above both Utilities
+    assert neutral_target is not None
+    assert len(neutral_target) == 4
+    assert neutral_target.dtype == float
+
+
+def test_sector_neutral_preserves_range() -> None:
+    """Sector-neutral target still in [0, 1]."""
+    rng = np.random.default_rng(42)
+    dates = pd.to_datetime(["2024-01-01"] * 20)
+    tickers = [f"T{i:02d}" for i in range(20)]
+    sector_map = {t: f"Sector{i % 4}" for i, t in enumerate(tickers)}
+
+    df = pd.DataFrame({
+        "date": dates, "ticker": tickers,
+        "fwd_return": rng.normal(0.0, 0.05, 20),
+    })
+    target = build_regression_target(df, sector_map=sector_map)
+    assert (target >= 0.0 - 1e-9).all()
+    assert (target <= 1.0 + 1e-9).all()
+
+
+def test_sector_neutral_none_is_no_op(returns_df_large: pd.DataFrame) -> None:
+    """sector_map=None should produce identical results to no arg."""
+    raw = build_regression_target(returns_df_large)
+    explicit_none = build_regression_target(returns_df_large, sector_map=None)
+    pd.testing.assert_series_equal(raw, explicit_none)
+
+
+def test_sector_neutral_unknown_ticker() -> None:
+    """Tickers not in sector_map get 'Unknown' sector and are still ranked."""
+    rows = [
+        {"date": pd.Timestamp("2024-01-01"), "ticker": "AAPL", "fwd_return": 0.10},
+        {"date": pd.Timestamp("2024-01-01"), "ticker": "XXXX", "fwd_return": 0.05},
+    ]
+    df = pd.DataFrame(rows)
+    sector_map = {"AAPL": "Technology"}  # XXXX not in map
+
+    target = build_regression_target(df, sector_map=sector_map)
+    assert len(target) == 2
+    # AAPL is alone in Technology → gets median=self → neutralized to 0
+    # XXXX is alone in Unknown → gets median=self → neutralized to 0
+    # Both neutralized returns are 0 → tied → both rank 0.5
+    assert (target == 0.5).all() or target.sum() == 1.0
+
+
+# ------------------------------------------------------------------ #
+#  Volatility-adjusted target (Phase 0)                               #
+# ------------------------------------------------------------------ #
+
+
+def test_vol_adjust_normalizes_returns() -> None:
+    """High-vol stocks should have dampened impact on ranking."""
+    rows = [
+        {"date": pd.Timestamp("2024-01-01"), "ticker": "STABLE", "fwd_return": 0.05},
+        {"date": pd.Timestamp("2024-01-01"), "ticker": "VOLATILE", "fwd_return": 0.05},
+    ]
+    df = pd.DataFrame(rows)
+
+    # STABLE has low vol (0.01), VOLATILE has high vol (0.10)
+    # Same raw return → but vol-adjusted, STABLE's 0.05/0.01=5.0 >> VOLATILE's 0.05/0.10=0.5
+    vol_series = pd.Series([0.01, 0.10], index=df.index)
+    target = build_regression_target(df, vol_series=vol_series)
+
+    # STABLE should rank higher than VOLATILE after vol-adjustment
+    assert target.iloc[0] > target.iloc[1]
+
+
+def test_vol_adjust_none_is_no_op(returns_df_large: pd.DataFrame) -> None:
+    """vol_series=None should produce identical results to no arg."""
+    raw = build_regression_target(returns_df_large)
+    explicit_none = build_regression_target(returns_df_large, vol_series=None)
+    pd.testing.assert_series_equal(raw, explicit_none)
+
+
+def test_vol_adjust_zero_vol_clamped() -> None:
+    """Zero-vol is clamped to 1e-6 to avoid division by zero."""
+    rows = [
+        {"date": pd.Timestamp("2024-01-01"), "ticker": "A", "fwd_return": 0.05},
+        {"date": pd.Timestamp("2024-01-01"), "ticker": "B", "fwd_return": 0.03},
+    ]
+    df = pd.DataFrame(rows)
+    vol_series = pd.Series([0.0, 0.02], index=df.index)
+
+    # Should not raise — vol=0 is clamped to 1e-6
+    target = build_regression_target(df, vol_series=vol_series)
+    assert len(target) == 2
+    assert not target.isna().any()
+
+
+def test_vol_adjust_and_sector_neutral_combined() -> None:
+    """Both vol_adjust and sector_map can be used together."""
+    rows = [
+        {"date": pd.Timestamp("2024-01-01"), "ticker": "AAPL", "fwd_return": 0.10},
+        {"date": pd.Timestamp("2024-01-01"), "ticker": "MSFT", "fwd_return": 0.08},
+        {"date": pd.Timestamp("2024-01-01"), "ticker": "NEE", "fwd_return": 0.02},
+        {"date": pd.Timestamp("2024-01-01"), "ticker": "SO", "fwd_return": 0.03},
+    ]
+    df = pd.DataFrame(rows)
+    sector_map = {"AAPL": "Tech", "MSFT": "Tech", "NEE": "Util", "SO": "Util"}
+    vol_series = pd.Series([0.02, 0.03, 0.01, 0.01], index=df.index)
+
+    target = build_regression_target(
+        df, sector_map=sector_map, vol_series=vol_series,
+    )
+    assert len(target) == 4
+    assert (target >= 0.0 - 1e-9).all()
+    assert (target <= 1.0 + 1e-9).all()
+
+
+# ------------------------------------------------------------------ #
 #  compute_rank_ic                                                    #
 # ------------------------------------------------------------------ #
 

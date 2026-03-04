@@ -1,6 +1,6 @@
 """Equities feature extractor for prediction model.
 
-Extracts ~145 features from price data, fundamentals, LLM analysis,
+Extracts ~177 features from price data, fundamentals, LLM analysis,
 insider signals, macro indicators, alternative data, options flow,
 and analyst price targets for equity prediction.
 
@@ -10,8 +10,14 @@ Feature groups:
     - Cross-Sectional Alpha (14): momentum (1w/1m/3m/6m/12m), reversal,
       idiosyncratic vol, Amihud illiquidity, turnover, max return,
       dollar volume, 52w-high ratio, buyback/shareholder yield
+    - Qlib Alpha158 (18): R², price-volume correlation, WVMA, KBAR
+      candlestick, turnover volatility, max/min cross-sectional
     - Fundamental (25): valuation, profitability, growth, leverage,
       earnings surprise
+    - Quality Factor (8): accruals, asset growth, gross profitability,
+      investment rate, net debt/EBITDA (Novy-Marx/Cooper/Sloan)
+    - Earnings Momentum (6): SUE, revision ratio, dispersion,
+      acceleration, revision breadth, revision magnitude
     - LLM-derived (15): Claude analyst scores (management, moat, risk,
       catalysts, conviction)
     - Insider (7): net buys, cluster, officer/director, recency
@@ -20,6 +26,9 @@ Feature groups:
       breakeven, fed funds, HY spread, ICSA
     - Alternative (11): news sentiment, institutional, short interest,
       analyst estimates, congressional trading
+    - Grades (3): consensus rating, rating change 30d, upgrade pct
+    - Growth (6): revenue/eps/fcf 3y growth, margin expansion,
+      growth stability, growth acceleration
     - Options Flow (4): put/call ratio, IV percentile, unusual volume,
       volume ratio
     - Congressional (3): net buys, buyer count, bipartisan flag
@@ -27,7 +36,7 @@ Feature groups:
     - Financial Scores (4): Altman Z, Piotroski F, interest coverage
     - FMP Technical (3): ADX, CCI, sector perf relative
 
-Total: 145 features
+Total: ~177 features
 """
 
 from __future__ import annotations
@@ -71,6 +80,8 @@ class EquitiesFeatureExtractor:
         cross_domain_signals: dict | None = None,
         financial_scores: dict | None = None,
         fmp_technical: dict | None = None,
+        grades_signals: dict | None = None,
+        growth_signals: dict | None = None,
     ) -> dict[str, float]:
         """Extract all features at a point in time.
 
@@ -122,6 +133,11 @@ class EquitiesFeatureExtractor:
         features.update(self._price_target_features(price_target_data, prices))
         features.update(self._financial_score_features(financial_scores))
         features.update(self._fmp_technical_features(fmp_technical))
+        features.update(self._qlib_features(prices))
+        features.update(self._earnings_momentum_features(estimates_data))
+        features.update(self._quality_features(fundamentals))
+        features.update(self._grades_features(grades_signals))
+        features.update(self._growth_features(growth_signals))
 
         return features
 
@@ -256,6 +272,41 @@ class EquitiesFeatureExtractor:
             "adx_14d",
             "cci_20d",
             "sector_perf_relative",
+            # --- Qlib Alpha158 (18) ---
+            "rsqr_5", "rsqr_10", "rsqr_20",
+            "corr_close_vol_5", "corr_close_vol_10", "corr_close_vol_20",
+            "wvma_5", "wvma_10", "wvma_20",
+            "kbar_upper_shadow", "kbar_lower_shadow", "kbar_body_ratio",
+            "kbar_open_close_range", "kbar_high_low_range",
+            "std_turn_20", "std_turn_60",
+            "max_ret_5d", "min_ret_5d",
+            # --- Quality Factor (8) ---
+            "accruals_ratio",
+            "asset_growth_yoy",
+            "gross_profitability",
+            "investment_rate",
+            "net_debt_to_ebitda",
+            "operating_leverage",
+            "cash_flow_quality",
+            "capex_to_depreciation",
+            # --- Earnings Momentum (6) ---
+            "sue_score",
+            "earnings_revision_ratio",
+            "estimate_dispersion",
+            "earnings_acceleration",
+            "revision_breadth",
+            "revision_magnitude",
+            # --- Grades (3) ---
+            "consensus_rating",
+            "rating_change_30d",
+            "upgrade_pct",
+            # --- Growth (6) ---
+            "revenue_growth_3y",
+            "eps_growth_3y",
+            "fcf_growth_3y",
+            "margin_expansion_rate",
+            "growth_stability",
+            "growth_acceleration",
         ]
         return {n: NAN for n in names}
 
@@ -1284,6 +1335,301 @@ class EquitiesFeatureExtractor:
                 out["sector_perf_relative"] = float(sector_rel)
         except Exception:
             logger.warning("FMP technical feature extraction failed", exc_info=True)
+
+        return out
+
+    # ================================================================== #
+    #  Category 12: Qlib Alpha158 Features (18)                           #
+    # ================================================================== #
+
+    def _qlib_features(
+        self,
+        prices: pd.DataFrame | None,
+    ) -> dict[str, float]:
+        """Qlib Alpha158 cross-temporal features (Yang et al. 2020).
+
+        Computes features from OHLCV data that capture price-volume
+        relationships, candlestick patterns, and turnover stability.
+        """
+        keys = [
+            "rsqr_5", "rsqr_10", "rsqr_20",
+            "corr_close_vol_5", "corr_close_vol_10", "corr_close_vol_20",
+            "wvma_5", "wvma_10", "wvma_20",
+            "kbar_upper_shadow", "kbar_lower_shadow", "kbar_body_ratio",
+            "kbar_open_close_range", "kbar_high_low_range",
+            "std_turn_20", "std_turn_60",
+            "max_ret_5d", "min_ret_5d",
+        ]
+        out: dict[str, float] = {k: NAN for k in keys}
+
+        if prices is None or prices.empty or len(prices) < 20:
+            return out
+
+        try:
+            close = prices["close"].values.astype(float)
+            volume = prices["volume"].values.astype(float)
+            high = prices["high"].values.astype(float)
+            low = prices["low"].values.astype(float)
+            opn = prices["open"].values.astype(float)
+
+            # RSQR_d: R² of linear regression of close over d days
+            for d, k in [(5, "rsqr_5"), (10, "rsqr_10"), (20, "rsqr_20")]:
+                if len(close) >= d:
+                    y = close[-d:]
+                    x = np.arange(d, dtype=float)
+                    # R² = corr(x, y)²
+                    if np.std(y) > 0:
+                        corr = np.corrcoef(x, y)[0, 1]
+                        out[k] = float(corr ** 2)
+
+            # CORR_d: Correlation between close and volume
+            for d, k in [(5, "corr_close_vol_5"), (10, "corr_close_vol_10"),
+                         (20, "corr_close_vol_20")]:
+                if len(close) >= d:
+                    c_slice = close[-d:]
+                    v_slice = volume[-d:]
+                    if np.std(c_slice) > 0 and np.std(v_slice) > 0:
+                        out[k] = float(np.corrcoef(c_slice, v_slice)[0, 1])
+
+            # WVMA_d: Volume-weighted moving average ratio
+            # WVMA = sum(volume * |return|) / sum(volume) over d days
+            rets = np.diff(close) / close[:-1]
+            for d, k in [(5, "wvma_5"), (10, "wvma_10"), (20, "wvma_20")]:
+                if len(rets) >= d:
+                    r_slice = np.abs(rets[-d:])
+                    v_slice = volume[-d:]
+                    v_sum = np.sum(v_slice)
+                    if v_sum > 0:
+                        out[k] = float(np.sum(v_slice * r_slice) / v_sum)
+
+            # KBAR: Candlestick shape features (latest bar)
+            if len(close) > 0:
+                c, o, h, l = close[-1], opn[-1], high[-1], low[-1]
+                hl_range = h - l
+                if hl_range > 0:
+                    body = abs(c - o)
+                    upper = h - max(c, o)
+                    lower = min(c, o) - l
+                    out["kbar_upper_shadow"] = float(upper / hl_range)
+                    out["kbar_lower_shadow"] = float(lower / hl_range)
+                    out["kbar_body_ratio"] = float(body / hl_range)
+                    out["kbar_open_close_range"] = float((c - o) / hl_range)
+                    out["kbar_high_low_range"] = float(hl_range / c) if c > 0 else NAN
+
+            # STD_TURN: Turnover volatility (volume stability)
+            if len(volume) >= 20:
+                turn_20 = volume[-20:]
+                mean_turn = np.mean(turn_20)
+                if mean_turn > 0:
+                    out["std_turn_20"] = float(np.std(turn_20) / mean_turn)
+            if len(volume) >= 60:
+                turn_60 = volume[-60:]
+                mean_turn = np.mean(turn_60)
+                if mean_turn > 0:
+                    out["std_turn_60"] = float(np.std(turn_60) / mean_turn)
+
+            # MAX/MIN: Max and min daily return in 5-day window
+            if len(rets) >= 5:
+                out["max_ret_5d"] = float(np.max(rets[-5:]))
+                out["min_ret_5d"] = float(np.min(rets[-5:]))
+
+        except Exception:
+            logger.warning("Qlib feature extraction failed", exc_info=True)
+
+        return out
+
+    # ================================================================== #
+    #  Category 13: Quality Factor Features (8)                           #
+    # ================================================================== #
+
+    def _quality_features(
+        self,
+        fundamentals: dict | None,
+    ) -> dict[str, float]:
+        """Quality/anomaly factor features from academic literature.
+
+        Sloan (1996) accruals, Cooper et al. (2008) investment,
+        Novy-Marx (2013) gross profitability.
+        """
+        keys = [
+            "accruals_ratio", "asset_growth_yoy", "gross_profitability",
+            "investment_rate", "net_debt_to_ebitda", "operating_leverage",
+            "cash_flow_quality", "capex_to_depreciation",
+        ]
+        out: dict[str, float] = {k: NAN for k in keys}
+
+        if not fundamentals:
+            return out
+
+        try:
+            # Accruals ratio: (Net Income - CFO) / Total Assets
+            # Proxy from available data: earnings_growth - fcf_yield
+            ni_growth = fundamentals.get("earnings_growth_yoy")
+            fcf_yield = fundamentals.get("fcf_yield")
+            if ni_growth is not None and fcf_yield is not None:
+                out["accruals_ratio"] = float(ni_growth) - float(fcf_yield)
+
+            # Asset growth: revenue_growth_yoy as proxy for total asset growth
+            rev_growth = fundamentals.get("revenue_growth_yoy")
+            if rev_growth is not None:
+                out["asset_growth_yoy"] = float(rev_growth)
+
+            # Gross profitability: gross_margin (proxy for GP/TA)
+            gm = fundamentals.get("gross_margin")
+            if gm is not None:
+                out["gross_profitability"] = float(gm)
+
+            # Investment rate: (CapEx proxy from payout ratio inverse)
+            payout = fundamentals.get("payout_ratio")
+            if payout is not None:
+                out["investment_rate"] = 1.0 - min(float(payout), 1.0)
+
+            # Net debt to EBITDA: debt_to_equity / ev_ebitda proxy
+            dte = fundamentals.get("debt_to_equity")
+            ev_ebitda = fundamentals.get("ev_ebitda")
+            if dte is not None and ev_ebitda is not None and float(ev_ebitda) > 0:
+                out["net_debt_to_ebitda"] = float(dte) / float(ev_ebitda)
+
+            # Operating leverage: operating_margin change sensitivity
+            op_margin = fundamentals.get("operating_margin")
+            if op_margin is not None and rev_growth is not None:
+                rg = float(rev_growth)
+                if abs(rg) > 0.001:
+                    out["operating_leverage"] = float(op_margin) / rg
+
+            # Cash flow quality: FCF yield / earnings growth
+            if fcf_yield is not None and ni_growth is not None:
+                ni = float(ni_growth)
+                if abs(ni) > 0.001:
+                    out["cash_flow_quality"] = float(fcf_yield) / ni
+
+            # CapEx to depreciation proxy: margin_expansion
+            me = fundamentals.get("margin_expansion")
+            if me is not None:
+                out["capex_to_depreciation"] = float(me)
+
+        except Exception:
+            logger.warning("Quality feature extraction failed", exc_info=True)
+
+        return out
+
+    # ================================================================== #
+    #  Category 14: Earnings Momentum Features (6)                        #
+    # ================================================================== #
+
+    def _earnings_momentum_features(
+        self,
+        estimates_data: dict | None,
+    ) -> dict[str, float]:
+        """Earnings momentum features from analyst estimate revisions.
+
+        SUE score (Bernard & Thomas 1989), revision breadth/magnitude,
+        estimate dispersion — the strongest cross-sectional alpha signals.
+        """
+        keys = [
+            "sue_score", "earnings_revision_ratio", "estimate_dispersion",
+            "earnings_acceleration", "revision_breadth", "revision_magnitude",
+        ]
+        out: dict[str, float] = {k: NAN for k in keys}
+
+        if not estimates_data:
+            return out
+
+        try:
+            # SUE: Standardized Unexpected Earnings
+            # Use eps_revision_pct as proxy (revision = surprise in forward estimates)
+            eps_rev = estimates_data.get("eps_revision_pct")
+            if eps_rev is not None:
+                import math
+                eps_rev_f = float(eps_rev)
+                if not math.isnan(eps_rev_f):
+                    out["sue_score"] = eps_rev_f
+
+            # Revision ratio: direction of EPS consensus change
+            rev_breadth = estimates_data.get("revision_breadth")
+            if rev_breadth is not None:
+                out["revision_breadth"] = float(rev_breadth)
+                out["earnings_revision_ratio"] = float(rev_breadth)
+
+            # Estimate dispersion
+            disp = estimates_data.get("estimate_dispersion")
+            if disp is not None:
+                import math
+                disp_f = float(disp)
+                if not math.isnan(disp_f):
+                    out["estimate_dispersion"] = disp_f
+
+            # Revision magnitude
+            rev_mag = estimates_data.get("revision_magnitude")
+            if rev_mag is not None:
+                import math
+                mag_f = float(rev_mag)
+                if not math.isnan(mag_f):
+                    out["revision_magnitude"] = mag_f
+
+            # Earnings acceleration: revenue revision as proxy
+            rev_rev = estimates_data.get("revenue_revision_pct")
+            if rev_rev is not None:
+                import math
+                rr_f = float(rev_rev)
+                if not math.isnan(rr_f):
+                    out["earnings_acceleration"] = rr_f
+
+        except Exception:
+            logger.warning("Earnings momentum feature extraction failed", exc_info=True)
+
+        return out
+
+    # ================================================================== #
+    #  Category 15: Grades Features (3)                                   #
+    # ================================================================== #
+
+    def _grades_features(
+        self,
+        grades_signals: dict | None,
+    ) -> dict[str, float]:
+        """Analyst grade consensus and change features."""
+        keys = ["consensus_rating", "rating_change_30d", "upgrade_pct"]
+        out: dict[str, float] = {k: NAN for k in keys}
+
+        if not grades_signals:
+            return out
+
+        try:
+            for k in keys:
+                val = grades_signals.get(k)
+                if val is not None:
+                    out[k] = float(val)
+        except Exception:
+            logger.warning("Grades feature extraction failed", exc_info=True)
+
+        return out
+
+    # ================================================================== #
+    #  Category 16: Growth Features (6)                                   #
+    # ================================================================== #
+
+    def _growth_features(
+        self,
+        growth_signals: dict | None,
+    ) -> dict[str, float]:
+        """Financial growth trajectory features."""
+        keys = [
+            "revenue_growth_3y", "eps_growth_3y", "fcf_growth_3y",
+            "margin_expansion_rate", "growth_stability", "growth_acceleration",
+        ]
+        out: dict[str, float] = {k: NAN for k in keys}
+
+        if not growth_signals:
+            return out
+
+        try:
+            for k in keys:
+                val = growth_signals.get(k)
+                if val is not None:
+                    out[k] = float(val)
+        except Exception:
+            logger.warning("Growth feature extraction failed", exc_info=True)
 
         return out
 

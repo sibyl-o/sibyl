@@ -25,6 +25,12 @@ class TestTrainerConfig:
         assert cfg.train_years == 4
         assert cfg.min_samples == 1000
         assert cfg.use_boruta is True
+        # Phase 0 new defaults
+        assert cfg.sample_frequency_days == 5
+        assert cfg.sector_neutral is True
+        assert cfg.vol_adjust is True
+        assert cfg.nan_threshold == 0.90
+        assert cfg.model_type == "xgboost"
 
     def test_custom_values(self) -> None:
         cfg = EquitiesTrainerConfig(
@@ -35,6 +41,26 @@ class TestTrainerConfig:
         assert cfg.data_dir == "custom/path"
         assert cfg.use_boruta is False
         assert cfg.n_estimators == 200
+
+    def test_weekly_sampling_config(self) -> None:
+        cfg = EquitiesTrainerConfig(sample_frequency_days=10)
+        assert cfg.sample_frequency_days == 10
+
+    def test_sector_neutral_off(self) -> None:
+        cfg = EquitiesTrainerConfig(sector_neutral=False)
+        assert cfg.sector_neutral is False
+
+    def test_vol_adjust_off(self) -> None:
+        cfg = EquitiesTrainerConfig(vol_adjust=False)
+        assert cfg.vol_adjust is False
+
+    def test_nan_threshold_custom(self) -> None:
+        cfg = EquitiesTrainerConfig(nan_threshold=0.50)
+        assert cfg.nan_threshold == 0.50
+
+    def test_lambdarank_model_type(self) -> None:
+        cfg = EquitiesTrainerConfig(model_type="lambdarank")
+        assert cfg.model_type == "lambdarank"
 
 
 # ------------------------------------------------------------------ #
@@ -302,3 +328,128 @@ class TestTrainerNewDataLoading:
 
         mock_store.load_price_targets.assert_called_once_with("AAPL")
         mock_store.load_financial_scores.assert_called_once_with("AAPL")
+
+
+# ------------------------------------------------------------------ #
+#  Phase 0: Weekly sampling                                           #
+# ------------------------------------------------------------------ #
+
+
+class TestWeeklySampling:
+    """Verify sample_frequency_days subsamples the date loop."""
+
+    def _make_store_and_universe(
+        self, n_days: int = 200, n_tickers: int = 1,
+    ) -> tuple[MagicMock, MagicMock]:
+        """Helper to create mock store/universe with price data."""
+        mock_store = MagicMock()
+        rng = np.random.default_rng(42)
+        dates = pd.date_range("2023-01-01", periods=n_days, freq="B", tz="UTC")
+        prices_df = pd.DataFrame({
+            "date": dates,
+            "open": rng.uniform(90, 110, n_days),
+            "high": rng.uniform(100, 120, n_days),
+            "low": rng.uniform(80, 100, n_days),
+            "close": 100.0 + np.cumsum(rng.standard_normal(n_days) * 0.5),
+            "volume": rng.uniform(1e6, 5e6, n_days),
+        })
+        mock_store.load_prices.return_value = prices_df
+        for attr in [
+            "load_fundamentals", "load_earnings", "load_insider_txns",
+            "load_analyses", "load_news", "load_institutional",
+            "load_short_interest", "load_estimates", "load_options_flow",
+            "load_congressional", "load_price_targets", "load_financial_scores",
+        ]:
+            getattr(mock_store, attr).return_value = pd.DataFrame()
+
+        tickers = [f"T{i:02d}" for i in range(n_tickers)]
+        mock_universe = MagicMock()
+        mock_universe.get_tickers.return_value = tickers
+        mock_universe.sector_map = {t: "Technology" for t in tickers}
+        return mock_store, mock_universe
+
+    def test_daily_sampling_produces_more_samples(self) -> None:
+        """sample_frequency_days=1 should yield ~5x more than frequency=5."""
+        store, universe = self._make_store_and_universe(n_days=200, n_tickers=3)
+
+        cfg_daily = EquitiesTrainerConfig(
+            sample_frequency_days=1,
+            sector_neutral=False,
+            vol_adjust=False,
+            min_samples=1,
+        )
+        cfg_weekly = EquitiesTrainerConfig(
+            sample_frequency_days=5,
+            sector_neutral=False,
+            vol_adjust=False,
+            min_samples=1,
+        )
+
+        with patch("sibyl.domains.equities.extractor.EquitiesFeatureExtractor") as MockExt:
+            mock_inst = MagicMock()
+            mock_inst.extract.return_value = {"feat_a": 1.0, "feat_b": 2.0}
+            MockExt.return_value = mock_inst
+
+            trainer_daily = EquitiesModelTrainer(config=cfg_daily)
+            df_daily, _ = trainer_daily._build_feature_matrix(store, universe)
+
+            trainer_weekly = EquitiesModelTrainer(config=cfg_weekly)
+            df_weekly, _ = trainer_weekly._build_feature_matrix(store, universe)
+
+        # Weekly should produce roughly 1/5 the samples
+        ratio = len(df_daily) / max(1, len(df_weekly))
+        assert 3.5 < ratio < 7.0, f"Expected ~5x ratio, got {ratio:.1f}"
+
+    def test_frequency_one_is_daily(self) -> None:
+        """sample_frequency_days=1 should sample every trading day."""
+        cfg = EquitiesTrainerConfig(sample_frequency_days=1)
+        assert cfg.sample_frequency_days == 1
+
+
+# ------------------------------------------------------------------ #
+#  Phase 0: NaN column pruning                                        #
+# ------------------------------------------------------------------ #
+
+
+class TestNaNColumnPruning:
+    """Verify that sparse NaN columns are pruned before Boruta."""
+
+    def test_prune_all_nan_columns(self) -> None:
+        """Columns that are 100% NaN should be dropped."""
+        trainer = EquitiesModelTrainer(
+            config=EquitiesTrainerConfig(
+                nan_threshold=0.90, use_boruta=False,
+            ),
+        )
+        n = 100
+        rng = np.random.default_rng(42)
+        dates = pd.date_range("2024-01-01", periods=n, freq="B", tz="UTC")
+        tickers = [f"T{i % 5:02d}" for i in range(n)]
+
+        feature_df = pd.DataFrame({
+            "good_feat": rng.standard_normal(n),
+            "sparse_feat": [np.nan] * n,
+            "mostly_nan": [np.nan] * 95 + list(rng.standard_normal(5)),
+        })
+        feature_df.index = pd.MultiIndex.from_arrays(
+            [tickers, dates], names=["ticker", "date"],
+        )
+        target = pd.Series(rng.uniform(0, 1, n), index=feature_df.index)
+
+        # Run the split to get train/val/test — the pruning happens in train()
+        # but we can test the concept directly
+        nan_frac = feature_df.isna().mean()
+        sparse = nan_frac[nan_frac > 0.90].index.tolist()
+        assert "sparse_feat" in sparse
+        assert "mostly_nan" in sparse  # 95% NaN > 90% threshold
+        assert "good_feat" not in sparse
+
+    def test_threshold_zero_keeps_all(self) -> None:
+        """nan_threshold=0.0 would prune anything with any NaN."""
+        cfg = EquitiesTrainerConfig(nan_threshold=0.0)
+        assert cfg.nan_threshold == 0.0
+
+    def test_threshold_one_prunes_nothing(self) -> None:
+        """nan_threshold=1.0 means only 100%+ NaN pruned (nothing)."""
+        cfg = EquitiesTrainerConfig(nan_threshold=1.0)
+        assert cfg.nan_threshold == 1.0

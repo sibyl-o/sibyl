@@ -1,42 +1,121 @@
-"""Institutional holdings data (stubbed — not available on FMP Premium tier).
+"""Fetch institutional holdings data from FMP API.
 
-The ``fetch_institutional_holdings`` method returns an empty list.
-``compute_institutional_signals`` handles empty input gracefully, producing
-zero-valued features that XGBoost treats as NaN-equivalent.
+Uses the ``/institutional-holder`` endpoint (Premium tier) to retrieve
+top institutional holders and compute ownership signals.
+
+Requires ``FMP_API_KEY`` env var.
+
+Usage:
+    fetcher = InstitutionalFetcher()
+    holdings = await fetcher.fetch_institutional_holdings("AAPL")
+    signals = InstitutionalFetcher.compute_institutional_signals(holdings)
 """
 
 from __future__ import annotations
 
 import logging
+import os
+
+import httpx
 
 logger = logging.getLogger(__name__)
 
+FMP_BASE = "https://financialmodelingprep.com/stable"
+
 
 class InstitutionalFetcher:
-    """Stub — institutional holdings requires FMP Ultimate ($149/mo)."""
+    """Fetch institutional holdings from FMP."""
 
-    async def close(self) -> None:  # noqa: D102
-        pass
+    def __init__(
+        self,
+        api_key: str = "",
+        base_url: str = FMP_BASE,
+        *,
+        timeout: float = 30.0,
+    ) -> None:
+        self._api_key = api_key or os.environ.get("FMP_API_KEY", "")
+        self._client = httpx.AsyncClient(base_url=base_url, timeout=timeout)
+
+    async def close(self) -> None:
+        """Close the underlying HTTP client."""
+        await self._client.aclose()
+
+    def _require_key(self) -> str:
+        if not self._api_key:
+            raise ValueError(
+                "FMP_API_KEY is required. "
+                "Get a key at https://financialmodelingprep.com"
+            )
+        return self._api_key
 
     async def fetch_institutional_holdings(
         self,
         ticker: str,
         limit: int = 4,
     ) -> list[dict]:
-        """Return empty list (data not available on FMP Premium).
+        """Fetch institutional holders for a ticker.
+
+        Uses ``/institutional-holder/{symbol}`` which returns the top
+        institutional holders with share counts and dates.
 
         Args:
             ticker: Stock ticker symbol.
-            limit: Ignored — no API call is made.
+            limit: Number of quarterly snapshots (unused — FMP returns latest).
 
         Returns:
-            Empty list.
+            List of dicts with keys: date, institution_count,
+            shares_held_total, shares_change_pct, top10_concentration.
+            Empty list if endpoint unavailable or API key insufficient.
         """
+        key = self._require_key()
+        ticker = ticker.upper()
+
+        try:
+            resp = await self._client.get(
+                "/institutional-holder",
+                params={"symbol": ticker, "apikey": key},
+            )
+            resp.raise_for_status()
+            data = resp.json()
+        except (httpx.HTTPStatusError, httpx.ConnectError, httpx.TimeoutException) as exc:
+            logger.debug(
+                "FMP institutional-holder fetch failed for %s: %s", ticker, exc,
+            )
+            return []
+
+        if not isinstance(data, list) or not data:
+            return []
+
+        # FMP returns a flat list of holders for the latest quarter.
+        # Aggregate into a single snapshot row.
+        total_shares = 0
+        holder_count = len(data)
+        top10_shares = 0
+
+        for i, entry in enumerate(data):
+            shares = entry.get("shares", 0) or 0
+            total_shares += shares
+            if i < 10:
+                top10_shares += shares
+
+        top10_conc = top10_shares / total_shares if total_shares > 0 else 0.0
+
+        # Use the first holder's dateReported as the snapshot date.
+        report_date = data[0].get("dateReported", "") if data else ""
+
+        result = {
+            "date": report_date,
+            "institution_count": holder_count,
+            "shares_held_total": total_shares,
+            "shares_change_pct": 0.0,  # Single snapshot — no QoQ available
+            "top10_concentration": round(top10_conc, 6),
+        }
+
         logger.info(
-            "Institutional data not available (FMP Premium). Skipping %s.",
-            ticker,
+            "Fetched %d institutional holders for %s (total shares: %d)",
+            holder_count, ticker, total_shares,
         )
-        return []
+        return [result]
 
     @staticmethod
     def compute_institutional_signals(holdings: list[dict]) -> dict:

@@ -321,10 +321,11 @@ class EquityBacktester:
 
             prices = price_data[ticker]
             prices_sorted = prices.sort_values("date")
+            dates_norm = prices_sorted["date"].dt.normalize()
 
-            # Find closest prices to start and end
-            start_prices = prices_sorted[prices_sorted["date"] <= start]
-            end_prices = prices_sorted[prices_sorted["date"] <= end]
+            # Find closest prices to start and end (normalize for IEX offsets)
+            start_prices = prices_sorted[dates_norm <= start.normalize()]
+            end_prices = prices_sorted[dates_norm <= end.normalize()]
 
             if start_prices.empty or end_prices.empty:
                 continue
@@ -374,8 +375,13 @@ class EquityBacktester:
             return 0.0
 
         sorted_prices = benchmark_prices.sort_values("date")
-        start_prices = sorted_prices[sorted_prices["date"] <= start]
-        end_prices = sorted_prices[sorted_prices["date"] <= end]
+        # Normalize to date-only for comparison (IEX timestamps have
+        # non-midnight time components that break <= comparisons)
+        dates_normalized = sorted_prices["date"].dt.normalize()
+        start_norm = start.normalize()
+        end_norm = end.normalize()
+        start_prices = sorted_prices[dates_normalized <= start_norm]
+        end_prices = sorted_prices[dates_normalized <= end_norm]
 
         if start_prices.empty or end_prices.empty:
             return 0.0
