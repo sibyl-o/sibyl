@@ -1,0 +1,32 @@
+{
+  "initial_equity_cents": 100000,
+  "cash_cents": 100000,
+  "realized_pnl_cents": 0,
+  "unrealized_pnl_cents": 0,
+  "day_start_equity_cents": 100000,
+  "trade_count": 0,
+  "winning_trades": 0,
+  "positions": {},
+  "start_time": "2026-03-01T17:19:32.964911+00:00",
+  "pnl_history": [
+    {
+      "ts": "2026-03-01T17:20:03.390609+00:00",
+      "equity_cents": 100000
+    }
+  ],
+  "kill_switch": {
+    "triggered": false,
+    "peak_equity_cents": 100000,
+    "current_equity_cents": 100000,
+    "day_start_equity_cents": 100000,
+    "current_day": "2026-03-01",
+    "consecutive_errors": 0
+  },
+  "drawdown": {
+    "peak_equity_cents": 100000,
+    "current_equity_cents": 100000,
+    "max_drawdown_pct": 0.0,
+    "last_day_equity": 100000
+  },
+  "tracked_orders": []
+}

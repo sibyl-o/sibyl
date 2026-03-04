@@ -1,0 +1,79 @@
+
+==========================================================================
+  EQUITIES STRATEGY SHOWDOWN — 2024-07-01 to 2026-03-01
+==========================================================================
+
+Metric                    A: 90d XGBoost    D: Dual-Momentum           SPY
+--------------------------------------------------------------------------
+Total Return                      +29.86%            +24.55%       +28.14%
+Annualized Return                 +17.00%            +14.15%       +16.12%
+Annualized Vol                     24.78%             15.37%        16.78%
+Sharpe Ratio                         0.52               0.66          0.72
+Max Drawdown                        6.90%             18.50%        18.74%
+Avg Turnover/Rebal                 60.00%             27.68%            -
+Trades/Year                          ~80               ~24             -
+Rebalances                             7                 10            -
+--------------------------------------------------------------------------
+
+TRAINING RESULTS - Equities v4 (90-day horizon)
+--------------------------------------------------------------------------
+AUC:                    0.494 (sub-random)
+Accuracy:               50.26%
+Brier Score:            0.272
+Features:               63/131 selected (Boruta)
+Top 5 features:         macro_hy_spread, macro_fed_funds, dividend_yield,
+                        revenue_beat_rate, current_ratio
+Training Time:          61.4 minutes
+--------------------------------------------------------------------------
+
+HISTORICAL CONTEXT - All equities training runs
+--------------------------------------------------------------------------
+  v1 (30d, Polygon 2yr):   AUC 0.4898, 40/131 features
+  v2 (30d, +FMP data):     AUC 0.4769, 63/131 features
+  v3 (30d, 6yr Alpaca):    AUC 0.4668, 71/131 features
+  v4 (90d, 6yr Alpaca):    AUC 0.4940, 63/131 features
+  Conclusion: Sub-random at every horizon. Feature pipeline is the bottleneck.
+--------------------------------------------------------------------------
+
+ANALYSIS
+--------------------------------------------------------------------------
+A ~ SPY (within 2%):    ML adds negligible alpha at 90-day horizon.
+A > D on return:        +29.86% vs +24.55%, but with MUCH higher vol
+                        (24.8% vs 15.4%).
+D wins on risk-adj:     Sharpe 0.66 vs 0.52. Dual-momentum is more efficient.
+SPY wins overall:       Sharpe 0.72. Both strategies underperform passive SPY.
+
+XGBoost AUC = 0.494:   The model is essentially random. The decent backtest
+                        return comes from the bull market lifting all boats.
+                        With 20 stocks at equal weight, we get market-like
+                        returns plus random noise.
+
+Max DD interesting:     XGBoost has only 6.9% max drawdown vs 18.5% for
+                        dual-momentum and 18.7% for SPY. This may be a quirk
+                        of the 90-day rebalance frequency (7 periods = fewer
+                        observations to catch intra-period drawdowns).
+
+VERDICT:                "Both bad" - the feature pipeline needs the data gap
+                        fixed (60%+ features are NaN: LLM, insider, news,
+                        institutional, short interest, options, congressional).
+                        Without these data sources, neither ML nor momentum
+                        can reliably outperform passive indexing.
+--------------------------------------------------------------------------
+
+RECOMMENDED NEXT STEPS
+--------------------------------------------------------------------------
+  1. Fix NaN features (prioritize: earnings surprise, insider, short interest)
+  2. Sector-level prediction (ETFs) instead of individual stocks
+  3. Dual-momentum as default strategy until ML proves > 0.55 AUC
+  4. Paper trade dual-momentum (works with available ETF data)
+  5. Consider hybrid: ML picks + momentum filter for drawdown protection
+--------------------------------------------------------------------------
+
+LONGER-HORIZON DUAL-MOMENTUM (reference)
+--------------------------------------------------------------------------
+Period: 2021-07-01 to 2026-03-01 (4.7 years)
+  Dual-Momentum: +60.95% total, +10.75% ann, Sharpe 0.43, DD -18.70%
+  SPY:           +69.68% total, +12.02% ann, Sharpe 0.47, DD -24.51%
+  Note: Dual-momentum correctly went defensive in 2022 bear market
+        (rotated to GLD for ~12 months), reducing drawdown by 6%.
+--------------------------------------------------------------------------

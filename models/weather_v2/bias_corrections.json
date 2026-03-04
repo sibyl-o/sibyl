@@ -1,0 +1,452 @@
+{
+  "NYC": {
+    "winter": {
+      "city": "NYC",
+      "season": "winter",
+      "bias_mean": -1.62,
+      "bias_std": 2.54,
+      "n_observations": 5
+    },
+    "spring": {
+      "city": "NYC",
+      "season": "spring",
+      "bias_mean": 0.0,
+      "bias_std": 4.0,
+      "n_observations": 0
+    },
+    "summer": {
+      "city": "NYC",
+      "season": "summer",
+      "bias_mean": 0.0,
+      "bias_std": 3.5,
+      "n_observations": 0
+    },
+    "fall": {
+      "city": "NYC",
+      "season": "fall",
+      "bias_mean": 0.0,
+      "bias_std": 4.0,
+      "n_observations": 0
+    }
+  },
+  "CHI": {
+    "winter": {
+      "city": "CHI",
+      "season": "winter",
+      "bias_mean": -1.54,
+      "bias_std": 2.64,
+      "n_observations": 5
+    },
+    "spring": {
+      "city": "CHI",
+      "season": "spring",
+      "bias_mean": 0.0,
+      "bias_std": 4.0,
+      "n_observations": 0
+    },
+    "summer": {
+      "city": "CHI",
+      "season": "summer",
+      "bias_mean": 0.0,
+      "bias_std": 3.5,
+      "n_observations": 0
+    },
+    "fall": {
+      "city": "CHI",
+      "season": "fall",
+      "bias_mean": 0.0,
+      "bias_std": 4.0,
+      "n_observations": 0
+    }
+  },
+  "LAX": {
+    "winter": {
+      "city": "LAX",
+      "season": "winter",
+      "bias_mean": 0.84,
+      "bias_std": 2.02,
+      "n_observations": 5
+    },
+    "spring": {
+      "city": "LAX",
+      "season": "spring",
+      "bias_mean": 0.0,
+      "bias_std": 4.0,
+      "n_observations": 0
+    },
+    "summer": {
+      "city": "LAX",
+      "season": "summer",
+      "bias_mean": 0.0,
+      "bias_std": 3.5,
+      "n_observations": 0
+    },
+    "fall": {
+      "city": "LAX",
+      "season": "fall",
+      "bias_mean": 0.0,
+      "bias_std": 4.0,
+      "n_observations": 0
+    }
+  },
+  "DFW": {
+    "winter": {
+      "city": "DFW",
+      "season": "winter",
+      "bias_mean": 0.3,
+      "bias_std": 3.04,
+      "n_observations": 5
+    },
+    "spring": {
+      "city": "DFW",
+      "season": "spring",
+      "bias_mean": 0.0,
+      "bias_std": 4.0,
+      "n_observations": 0
+    },
+    "summer": {
+      "city": "DFW",
+      "season": "summer",
+      "bias_mean": 0.0,
+      "bias_std": 3.5,
+      "n_observations": 0
+    },
+    "fall": {
+      "city": "DFW",
+      "season": "fall",
+      "bias_mean": 0.0,
+      "bias_std": 4.0,
+      "n_observations": 0
+    }
+  },
+  "DEN": {
+    "winter": {
+      "city": "DEN",
+      "season": "winter",
+      "bias_mean": 1.86,
+      "bias_std": 3.1,
+      "n_observations": 5
+    },
+    "spring": {
+      "city": "DEN",
+      "season": "spring",
+      "bias_mean": 0.0,
+      "bias_std": 4.0,
+      "n_observations": 0
+    },
+    "summer": {
+      "city": "DEN",
+      "season": "summer",
+      "bias_mean": 0.0,
+      "bias_std": 3.5,
+      "n_observations": 0
+    },
+    "fall": {
+      "city": "DEN",
+      "season": "fall",
+      "bias_mean": 0.0,
+      "bias_std": 4.0,
+      "n_observations": 0
+    }
+  },
+  "MIA": {
+    "winter": {
+      "city": "MIA",
+      "season": "winter",
+      "bias_mean": -1.28,
+      "bias_std": 5.4,
+      "n_observations": 5
+    },
+    "spring": {
+      "city": "MIA",
+      "season": "spring",
+      "bias_mean": 0.0,
+      "bias_std": 4.0,
+      "n_observations": 0
+    },
+    "summer": {
+      "city": "MIA",
+      "season": "summer",
+      "bias_mean": 0.0,
+      "bias_std": 3.5,
+      "n_observations": 0
+    },
+    "fall": {
+      "city": "MIA",
+      "season": "fall",
+      "bias_mean": 0.0,
+      "bias_std": 4.0,
+      "n_observations": 0
+    }
+  },
+  "PHX": {
+    "winter": {
+      "city": "PHX",
+      "season": "winter",
+      "bias_mean": -0.5,
+      "bias_std": 0.55,
+      "n_observations": 5
+    },
+    "spring": {
+      "city": "PHX",
+      "season": "spring",
+      "bias_mean": 0.0,
+      "bias_std": 4.0,
+      "n_observations": 0
+    },
+    "summer": {
+      "city": "PHX",
+      "season": "summer",
+      "bias_mean": 0.0,
+      "bias_std": 3.5,
+      "n_observations": 0
+    },
+    "fall": {
+      "city": "PHX",
+      "season": "fall",
+      "bias_mean": 0.0,
+      "bias_std": 4.0,
+      "n_observations": 0
+    }
+  },
+  "SEA": {
+    "winter": {
+      "city": "SEA",
+      "season": "winter",
+      "bias_mean": -1.86,
+      "bias_std": 1.67,
+      "n_observations": 5
+    },
+    "spring": {
+      "city": "SEA",
+      "season": "spring",
+      "bias_mean": 0.0,
+      "bias_std": 4.0,
+      "n_observations": 0
+    },
+    "summer": {
+      "city": "SEA",
+      "season": "summer",
+      "bias_mean": 0.0,
+      "bias_std": 3.5,
+      "n_observations": 0
+    },
+    "fall": {
+      "city": "SEA",
+      "season": "fall",
+      "bias_mean": 0.0,
+      "bias_std": 4.0,
+      "n_observations": 0
+    }
+  },
+  "ATL": {
+    "winter": {
+      "city": "ATL",
+      "season": "winter",
+      "bias_mean": -2.86,
+      "bias_std": 3.97,
+      "n_observations": 5
+    },
+    "spring": {
+      "city": "ATL",
+      "season": "spring",
+      "bias_mean": 0.0,
+      "bias_std": 4.0,
+      "n_observations": 0
+    },
+    "summer": {
+      "city": "ATL",
+      "season": "summer",
+      "bias_mean": 0.0,
+      "bias_std": 3.5,
+      "n_observations": 0
+    },
+    "fall": {
+      "city": "ATL",
+      "season": "fall",
+      "bias_mean": 0.0,
+      "bias_std": 4.0,
+      "n_observations": 0
+    }
+  },
+  "BOS": {
+    "winter": {
+      "city": "BOS",
+      "season": "winter",
+      "bias_mean": -0.86,
+      "bias_std": 2.61,
+      "n_observations": 5
+    },
+    "spring": {
+      "city": "BOS",
+      "season": "spring",
+      "bias_mean": 0.0,
+      "bias_std": 4.0,
+      "n_observations": 0
+    },
+    "summer": {
+      "city": "BOS",
+      "season": "summer",
+      "bias_mean": 0.0,
+      "bias_std": 3.5,
+      "n_observations": 0
+    },
+    "fall": {
+      "city": "BOS",
+      "season": "fall",
+      "bias_mean": 0.0,
+      "bias_std": 4.0,
+      "n_observations": 0
+    }
+  },
+  "MSP": {
+    "winter": {
+      "city": "MSP",
+      "season": "winter",
+      "bias_mean": -0.72,
+      "bias_std": 4.43,
+      "n_observations": 5
+    },
+    "spring": {
+      "city": "MSP",
+      "season": "spring",
+      "bias_mean": 0.0,
+      "bias_std": 4.0,
+      "n_observations": 0
+    },
+    "summer": {
+      "city": "MSP",
+      "season": "summer",
+      "bias_mean": 0.0,
+      "bias_std": 3.5,
+      "n_observations": 0
+    },
+    "fall": {
+      "city": "MSP",
+      "season": "fall",
+      "bias_mean": 0.0,
+      "bias_std": 4.0,
+      "n_observations": 0
+    }
+  },
+  "DTW": {
+    "winter": {
+      "city": "DTW",
+      "season": "winter",
+      "bias_mean": -1.1,
+      "bias_std": 1.35,
+      "n_observations": 5
+    },
+    "spring": {
+      "city": "DTW",
+      "season": "spring",
+      "bias_mean": 0.0,
+      "bias_std": 4.0,
+      "n_observations": 0
+    },
+    "summer": {
+      "city": "DTW",
+      "season": "summer",
+      "bias_mean": 0.0,
+      "bias_std": 3.5,
+      "n_observations": 0
+    },
+    "fall": {
+      "city": "DTW",
+      "season": "fall",
+      "bias_mean": 0.0,
+      "bias_std": 4.0,
+      "n_observations": 0
+    }
+  },
+  "STL": {
+    "winter": {
+      "city": "STL",
+      "season": "winter",
+      "bias_mean": -0.58,
+      "bias_std": 3.42,
+      "n_observations": 5
+    },
+    "spring": {
+      "city": "STL",
+      "season": "spring",
+      "bias_mean": 0.0,
+      "bias_std": 4.0,
+      "n_observations": 0
+    },
+    "summer": {
+      "city": "STL",
+      "season": "summer",
+      "bias_mean": 0.0,
+      "bias_std": 3.5,
+      "n_observations": 0
+    },
+    "fall": {
+      "city": "STL",
+      "season": "fall",
+      "bias_mean": 0.0,
+      "bias_std": 4.0,
+      "n_observations": 0
+    }
+  },
+  "SFO": {
+    "winter": {
+      "city": "SFO",
+      "season": "winter",
+      "bias_mean": 0.0,
+      "bias_std": 4.5,
+      "n_observations": 0
+    },
+    "spring": {
+      "city": "SFO",
+      "season": "spring",
+      "bias_mean": 0.0,
+      "bias_std": 4.0,
+      "n_observations": 0
+    },
+    "summer": {
+      "city": "SFO",
+      "season": "summer",
+      "bias_mean": 0.0,
+      "bias_std": 3.5,
+      "n_observations": 0
+    },
+    "fall": {
+      "city": "SFO",
+      "season": "fall",
+      "bias_mean": 0.0,
+      "bias_std": 4.0,
+      "n_observations": 0
+    }
+  },
+  "DCA": {
+    "winter": {
+      "city": "DCA",
+      "season": "winter",
+      "bias_mean": 0.98,
+      "bias_std": 6.25,
+      "n_observations": 5
+    },
+    "spring": {
+      "city": "DCA",
+      "season": "spring",
+      "bias_mean": 0.0,
+      "bias_std": 4.0,
+      "n_observations": 0
+    },
+    "summer": {
+      "city": "DCA",
+      "season": "summer",
+      "bias_mean": 0.0,
+      "bias_std": 3.5,
+      "n_observations": 0
+    },
+    "fall": {
+      "city": "DCA",
+      "season": "fall",
+      "bias_mean": 0.0,
+      "bias_std": 4.0,
+      "n_observations": 0
+    }
+  }
+}

@@ -39,8 +39,8 @@ class EquitiesTrainerConfig:
     """Configuration for the equities model trainer.
 
     mode:
-        "binary" — original binary classification (outperform median)
-        "cross_sectional" — regression on percentile rank (Gu, Kelly & Xiu 2020)
+        "binary" - original binary classification (outperform median)
+        "cross_sectional" - regression on percentile rank (Gu, Kelly & Xiu 2020)
     """
 
     data_dir: str = "data/equities"
@@ -261,7 +261,7 @@ class EquitiesModelTrainer:
 
         if is_cross_sectional:
             logger.info("Step 7/8: Computing Rank IC on validation set...")
-            # No calibration needed for regression — evaluate with Rank IC
+            # No calibration needed for regression - evaluate with Rank IC
         else:
             logger.info("Step 7/8: Calibrating predictions...")
             val_cal_probs = model.predict_proba(X_val_cal)[:, 1]
@@ -323,13 +323,15 @@ class EquitiesModelTrainer:
         universe: Any,
         *,
         progress_cb: Any = None,
+        tickers: list[str] | None = None,
     ) -> tuple[pd.DataFrame, pd.Series]:
         """Build (ticker x date) feature matrix with forward-return targets.
 
-        For each ticker in the universe, loads available data from the
-        parquet store, extracts features at each date, and computes the
-        binary outperformance target: 1 if the stock's forward 30-day
-        return exceeds the cross-sectional median on that date, else 0.
+        Args:
+            store: EquityDataStore instance.
+            universe: EquityUniverse instance.
+            progress_cb: Optional callback for progress.
+            tickers: Optional override for tickers to process.
 
         Returns:
             (feature_df, target_series) with MultiIndex (ticker, date).
@@ -350,7 +352,7 @@ class EquitiesModelTrainer:
         from sibyl.domains.equities.extractor import EquitiesFeatureExtractor
 
         extractor = EquitiesFeatureExtractor()
-        tickers = universe.get_tickers()
+        tickers = tickers if tickers is not None else universe.get_tickers()
         horizon = self.config.target_horizon_days
 
         # Load FRED macro DataFrames once (shared across all tickers).
@@ -862,7 +864,7 @@ class EquitiesModelTrainer:
     ) -> Any:
         """Train LightGBM LambdaRank model for cross-sectional ranking.
 
-        Each date forms a "query group" — LambdaRank learns to rank stocks
+        Each date forms a "query group" - LambdaRank learns to rank stocks
         within each trading day by optimizing NDCG directly.
 
         Returns the fitted LGBMRanker model.

@@ -1,0 +1,20 @@
+{
+  "n_observations": 70,
+  "n_samples": 1100,
+  "n_features_initial": 58,
+  "n_features_final": 34,
+  "val_fraction": 0.2,
+  "halflife_days": 90.0,
+  "strike_offsets": [
+    -10,
+    -5,
+    -3,
+    0,
+    3,
+    5,
+    10
+  ],
+  "accuracy": 0.9299065420560748,
+  "auc": 0.9674258474576272,
+  "brier": 0.06638213247060776
+}

@@ -1,0 +1,38 @@
+{
+  "domain": "equities",
+  "target": "outperformance_30d",
+  "n_features": 131,
+  "n_features_original": 131,
+  "n_features_pruned": 0,
+  "target_horizon_days": 30,
+  "train_years": 3,
+  "val_years": 1,
+  "test_months": 6,
+  "xgb_params": {
+    "max_depth": 6,
+    "learning_rate": 0.05,
+    "subsample": 0.8,
+    "colsample_bytree": 0.8,
+    "reg_alpha": 0.1,
+    "reg_lambda": 1.5
+  },
+  "n_estimators": 500,
+  "use_boruta": false,
+  "metrics": {
+    "accuracy": 0.4976,
+    "auc": 0.4898,
+    "brier": 0.2503,
+    "n_test": 38647,
+    "test_positive_rate": 0.4987,
+    "calibration_curve": {
+      "fraction_positive": [
+        0.4987
+      ],
+      "mean_predicted": [
+        0.4963
+      ]
+    }
+  },
+  "training_time_seconds": 783.2,
+  "trained_at": "2026-03-02T01:04:39.942943+00:00"
+}
