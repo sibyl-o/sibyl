@@ -1096,6 +1096,10 @@ def train(
         False, "--pretrain",
         help="Self-supervised MAE pretraining before DL experts (crypto)",
     ),
+    v6: bool = typer.Option(
+        False, "--v6",
+        help="Use v6 structural alpha (multi-horizon, residuals, peers) (equities)",
+    ),
 ) -> None:
     """Train prediction models for a domain."""
     if domain == "crypto":
@@ -1144,7 +1148,7 @@ def train(
         return
 
     if domain == "equities":
-        _train_equities(output=output, use_boruta=use_boruta)
+        _train_equities(output=output, use_boruta=use_boruta, v6=v6)
         return
 
     if domain != "nfl":
@@ -1672,6 +1676,7 @@ def _train_weather(
 def _train_equities(
     output: str | None = None,
     use_boruta: bool = False,
+    v6: bool = False,
 ) -> None:
     """Train equities XGBoost model for stock outperformance prediction."""
     from sibyl.domains.equities.trainer import EquitiesModelTrainer, EquitiesTrainerConfig
@@ -1681,9 +1686,14 @@ def _train_equities(
     console.print("[bold green]Sibyl Train[/] -- Equities domain")
     console.print(f"  Output:     [cyan]{output_dir}[/]")
     console.print(f"  Boruta:     [cyan]{use_boruta}[/]")
+    console.print(f"  v6 Alpha:   [cyan]{v6}[/]")
     console.print()
 
-    config = EquitiesTrainerConfig(output_dir=output_dir, use_boruta=use_boruta)
+    config = EquitiesTrainerConfig(
+        output_dir=output_dir,
+        use_boruta=use_boruta,
+        mode="cross_sectional" if v6 else "classification",
+    )
     trainer = EquitiesModelTrainer(config=config)
 
     from rich.progress import Progress

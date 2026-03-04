@@ -366,7 +366,29 @@ class EquitiesModelTrainer:
         all_rows: list[dict[str, Any]] = []
         ticker_returns: dict[str, pd.Series] = {}  # ticker -> date-indexed fwd returns
         ticker_daily_vol: dict[str, pd.Series] = {}  # ticker -> date-indexed trailing vol
+        
+        # v6: Cross-ticker context for peer momentum
+        ticker_rets_1m: dict[str, pd.Series] = {}
+        ticker_rets_3m: dict[str, pd.Series] = {}
+        ticker_pe: dict[str, pd.Series] = {}
+        ticker_peers: dict[str, list[str]] = {}
+        
         total = len(tickers)
+        logger.info("Pre-calculating cross-ticker data...")
+        for t in tickers:
+            p = store.load_prices(t)
+            if p.empty: continue
+            c = p.sort_values("date").set_index("date")["close"]
+            ticker_rets_1m[t] = c.pct_change(21)
+            ticker_rets_3m[t] = c.pct_change(63)
+            
+            f = store.load_fundamentals(t)
+            if not f.empty:
+                ticker_pe[t] = f.sort_values("date").set_index("date")["pe"]
+                
+            peers_df = store.load_peers(t)
+            if not peers_df.empty:
+                ticker_peers[t] = peers_df["peer"].tolist()
 
         for i, ticker in enumerate(tickers):
             if progress_cb:
@@ -374,7 +396,7 @@ class EquitiesModelTrainer:
 
             prices = store.load_prices(ticker)
             if prices.empty or len(prices) < horizon + 30:
-                logger.debug("Skipping %s: insufficient price data (%d rows)", ticker, len(prices))
+                print(f"DEBUG: Skipping {ticker}, len(prices)={len(prices)}, horizon={horizon}")
                 continue
 
             fundamentals = store.load_fundamentals(ticker)
@@ -410,6 +432,9 @@ class EquitiesModelTrainer:
             closes = prices_sorted.set_index("date")["close"]
             fwd_return = closes.shift(-horizon) / closes - 1.0
             fwd_return = fwd_return.dropna()
+            if fwd_return.empty:
+                logger.warning("Skipping %s: no forward returns (len=%d, horizon=%d)", ticker, len(closes), horizon)
+                continue
             ticker_returns[ticker] = fwd_return
 
             # Pre-compute trailing 60-day realized vol for vol-adjustment
@@ -525,6 +550,28 @@ class EquitiesModelTrainer:
                             "interest_coverage": latest_fs.get("interest_coverage"),
                         }
 
+                # Grades signals (point-in-time)
+                grades_signals = None
+                grades_df = store.load_grades(ticker)
+                if not grades_df.empty:
+                    grades_pit = grades_df[grades_df["date"] <= dt]
+                    if not grades_pit.empty:
+                        from sibyl.domains.equities.data.grades_fetcher import GradesFetcher
+                        grades_signals = GradesFetcher.compute_grade_signals(
+                            grades_pit.to_dict("records")
+                        )
+
+                # Growth signals (point-in-time)
+                growth_signals = None
+                growth_df = store.load_growth(ticker)
+                if not growth_df.empty:
+                    growth_pit = growth_df[growth_df["date"] <= dt]
+                    if not growth_pit.empty:
+                        from sibyl.domains.equities.data.growth_fetcher import GrowthFetcher
+                        growth_signals = GrowthFetcher.compute_growth_signals(
+                            growth_pit.to_dict("records")
+                        )
+
                 # Convert fundamentals DataFrame to most-recent-row dict.
                 # The extractor expects a flat dict with snake_case keys
                 # matching the ingestion store columns (pe, pb, roe, etc.).
@@ -553,6 +600,36 @@ class EquitiesModelTrainer:
                         "revenue_beat_rate"
                     ]
 
+                # Peer signals (v6)
+                peer_signals = None
+                peers = ticker_peers.get(ticker)
+                if peers:
+                    m1_rets = []
+                    m3_rets = []
+                    pe_values = []
+                    for p in peers:
+                        if p in ticker_rets_1m:
+                            # Use PIT value for each peer
+                            p_m1 = ticker_rets_1m[p][ticker_rets_1m[p].index <= dt]
+                            if not p_m1.empty: m1_rets.append(p_m1.iloc[-1])
+                            
+                            p_m3 = ticker_rets_3m[p][ticker_rets_3m[p].index <= dt]
+                            if not p_m3.empty: m3_rets.append(p_m3.iloc[-1])
+                            
+                            if p in ticker_pe:
+                                p_pe = ticker_pe[p][ticker_pe[p].index <= dt]
+                                if not p_pe.empty: pe_values.append(p_pe.iloc[-1])
+                    
+                    if m1_rets or m3_rets or pe_values:
+                        peer_signals = {
+                            "avg_momentum_1m": np.mean(m1_rets) if m1_rets else NAN,
+                            "avg_momentum_3m": np.mean(m3_rets) if m3_rets else NAN,
+                        }
+                        if pe_values:
+                            own_pe = fund_dict.get("pe") if fund_dict else None
+                            if own_pe is not None and np.mean(pe_values) > 0:
+                                peer_signals["relative_valuation"] = float(own_pe) / np.mean(pe_values)
+
                 try:
                     features = extractor.extract(
                         prices=prices_pit,
@@ -569,6 +646,9 @@ class EquitiesModelTrainer:
                         congressional_signals=cong_signals,
                         price_target_data=pt_data,
                         financial_scores=fs_data,
+                        grades_signals=grades_signals,
+                        growth_signals=growth_signals,
+                        peer_signals=peer_signals,
                     )
                 except Exception:
                     logger.debug(

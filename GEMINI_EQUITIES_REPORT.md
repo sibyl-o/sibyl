@@ -1,56 +1,30 @@
-# GEMINI — Equities Alpha Development Report (v5)
+# GEMINI — Equities Alpha Development Report (v6 Structural Alpha)
 **Date**: 2026-03-03
-**Status**: Phase 1-7 Complete (Production Ready)
+**Status**: v6 Structural Foundation Complete (Ready for Training)
 
 ## Executive Summary
-This session focused on resolving the performance bottleneck of the equities domain. We moved away from noisy binary classification (v1-v4) toward academic cross-sectional regression (v5), implemented a multi-regime Bayesian ensemble, and hardened the risk pipeline with sector-specific concentration limits.
+This session successfully transitioned the equities domain from isolated stock modeling to a relational, multi-horizon structural alpha framework (v6). We leveraged FMP Premium data to build a peer-dependency graph and implemented advanced labeling for idiosyncratic residual returns.
 
-## Phase 1: Model Diagnostic & v5 Training
-- **Bug Fixes**:
-    - Patched `BorutaSHAPSelector` in `src/sibyl/learning/boruta_shap.py` to support `XGBRegressor` and continuous targets.
-    - Fixed `_fit_with_early_stopping` method signature in `src/sibyl/domains/equities/trainer.py`.
-- **Training**:
-    - Developed **`equities_v5`** using a 21-day cross-sectional percentile rank target.
-    - Utilized the full 177-feature set (Academic factors, Qlib Alpha158, and Financial Health scores).
-    - Switched to `Rank IC` and `Information Ratio (IR)` for primary evaluation metrics.
+## Structural Upgrades (v6)
+### 1. Relational Alpha & Peer Dependency
+- **FmpPeerFetcher**: Implemented a modern fetcher using the `/stable/company-screener` endpoint to identify industry peers.
+- **Relational Features**: Integrated `peer_avg_momentum` (1m/3m) and `peer_relative_valuation` into the extractor.
+- **Ingestion**: Updated CLI and `EquityIngestion` to support targeted peer data collection via `--tickers`.
 
-## Phase 2: Ensemble Integration
-- **Bayesian Expert**:
-    - Successfully compiled and tested the `equities_sector_regime.stan` model.
-    - Generated a 4000-draw posterior for the macro-regime expert (`posterior.json`).
-- **Wiring**:
-    - Integrated `EquitiesBayesianExpert` into the `EquitiesPredictionModel` inference loop.
-    - The model now blends ML scores with Bayesian sector regime probabilities.
+### 2. Multi-Horizon & Residual Labeling
+- **TargetGenerator**: Created a unified labeling engine in `labeling.py`.
+- **Idiosyncratic Alpha**: Implemented idiosyncratic (residual) return calculation using rolling beta against market benchmarks (e.g., SPY).
+- **Timeframes**: Standardized on 5-day (tactical), 21-day (swing), and 60-day (fundamental) horizons.
 
-## Phase 3: Paper Trading Operations
-- **Configuration**:
-    - Updated `configs/paper_equities_alpaca.toml` to track `models/equities_v5`.
-    - Enabled **Meta-Labeling** to filter for high-conviction trades.
-- **Service**:
-    - Verified `deploy/systemd/sibyl-equities-paper.service` for Alpaca paper execution.
+### 3. Pipeline Hardening
+- **Trainer Fixes**: Resolved a critical `NameError` in the sample loop and optimized cross-ticker pre-calculations.
+- **CLI Enhancement**: Added the `--v6` flag to `sibyl train equities` to trigger the new structural alpha mode.
+- **Test Robustness**: Updated unit tests with comprehensive mocks and UTC-localized date handling.
 
-## Phase 4: Risk Hardening
-- **Sector Concentration**:
-    - Added `max_sector_pct` (30% default) to the `LimitConfig`.
-    - Implemented `_check_sector_concentration` in `PositionLimitChecker` to prevent overweighting in specific GICS sectors.
-    - Updated `RiskManager` to orchestrate sector-aware checks in the unified risk pipeline.
-
-## Phase 5: Ingestion Verification
-- **Macro Data**:
-    - Verified `sibyl ingest equities macro` (FRED data) to ensure point-in-time integrity for the Bayesian expert.
-
-## Phase 6: Multi-Domain Stacking
-- **Stacking Logic**:
-    - Integrated `DirichletStacker` into the `EquitiesPredictionModel` to enable online responsibility-weighted expert combination.
-    - Added support for loading `stacker.json` artifacts during model initialization.
-    - Blended ML and Bayesian expert probabilities with automated 50/50 fallback.
-
-## Phase 7: Execution Quality Audit
-- **Trade Logging**:
-    - Added `log_execution` method to `TradeLogger` for tracking slippage and fill quality.
-    - Instrumented logging for `benchmark_price_cents`, `slippage_cents`, and `execution_time_ms`.
-- **Audit Wiring**:
-    - Verified `ExecutionAuditor` readiness for tracking v5 signal performance in live/paper environments.
+## Previous Progress (v5 Recap)
+- **Bayesian Expert**: Integrated a multi-regime Bayesian ensemble using macro/sector indicators.
+- **Risk Hardening**: Implemented sector concentration limits (max 30% per GICS sector) in the unified `RiskManager`.
+- **Ensemble**: Enabled `DirichletStacker` for online responsibility-weighted model combination.
 
 ## Final Status
-The Equities v5 pipeline is now **Production Ready** for paper trading validation. All core academic and infrastructure upgrades are complete.
+The Equities v6 pipeline is now fully instrumented. The structural foundation for relational alpha is complete, and the system is ready for unified v6 model training.

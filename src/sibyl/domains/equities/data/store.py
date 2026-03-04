@@ -481,6 +481,20 @@ class EquityDataStore:
             self._growth_path(ticker), _GROWTH_COLS, start, end,
         )
 
+    # ── Peers ─────────────────────────────────────────────
+
+    def _peers_path(self, ticker: str) -> Path:
+        return self._dir / "peers" / f"{ticker.upper()}.parquet"
+
+    def save_peers(self, ticker: str, df: pd.DataFrame) -> int:
+        """Save peer list, returns total rows."""
+        # Use dedup_col="peer" since there's no date column for static peers
+        return self._save_df(self._peers_path(ticker), df, dedup_col="peer")
+
+    def load_peers(self, ticker: str) -> pd.DataFrame:
+        """Load peer list. Columns: peer."""
+        return self._load_df(self._peers_path(ticker), ["peer"], date_col="peer")
+
     # ── Utility ────────────────────────────────────────────
 
     def has_data(self, ticker: str, data_type: str) -> bool:
@@ -493,7 +507,7 @@ class EquityDataStore:
                        "short_interest", "estimates", "filings",
                        "transcripts", "options_flow", "congressional",
                        "price_targets", "financial_scores", "grades",
-                       "growth".
+                       "growth", "peers".
         """
         path_map = {
             "prices": self._price_path,
@@ -513,6 +527,7 @@ class EquityDataStore:
             "financial_scores": self._financial_score_path,
             "grades": self._grades_path,
             "growth": self._growth_path,
+            "peers": self._peers_path,
         }
         path_fn = path_map.get(data_type)
         if path_fn is None:

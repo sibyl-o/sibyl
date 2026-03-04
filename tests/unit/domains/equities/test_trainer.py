@@ -353,14 +353,16 @@ class TestWeeklySampling:
             "close": 100.0 + np.cumsum(rng.standard_normal(n_days) * 0.5),
             "volume": rng.uniform(1e6, 5e6, n_days),
         })
-        mock_store.load_prices.return_value = prices_df
+        prices_df = prices_df.sort_values("date").reset_index(drop=True)
+        mock_store.load_prices.side_effect = lambda t, **kwargs: prices_df
         for attr in [
             "load_fundamentals", "load_earnings", "load_insider_txns",
             "load_analyses", "load_news", "load_institutional",
             "load_short_interest", "load_estimates", "load_options_flow",
             "load_congressional", "load_price_targets", "load_financial_scores",
+            "load_peers", "load_grades", "load_growth",
         ]:
-            getattr(mock_store, attr).return_value = pd.DataFrame()
+            getattr(mock_store, attr).side_effect = lambda t, **kwargs: pd.DataFrame()
 
         tickers = [f"T{i:02d}" for i in range(n_tickers)]
         mock_universe = MagicMock()
@@ -370,7 +372,7 @@ class TestWeeklySampling:
 
     def test_daily_sampling_produces_more_samples(self) -> None:
         """sample_frequency_days=1 should yield ~5x more than frequency=5."""
-        store, universe = self._make_store_and_universe(n_days=200, n_tickers=3)
+        store, universe = self._make_store_and_universe(n_days=500, n_tickers=3)
 
         cfg_daily = EquitiesTrainerConfig(
             sample_frequency_days=1,
