@@ -208,6 +208,29 @@ class TradeLogger:
             data["pnl_cents"] = pnl_cents
         self._log(logging.INFO, "fill", data)
 
+    def log_execution(
+        self,
+        order_id: str,
+        contract_id: str,
+        side: str,
+        fill_price_cents: int,
+        fill_quantity: int,
+        benchmark_price_cents: int,
+        slippage_cents: int,
+        execution_time_ms: float,
+    ) -> None:
+        """Log execution quality metrics (slippage, latency)."""
+        self._log(logging.INFO, "execution", {
+            "order_id": order_id,
+            "contract_id": contract_id,
+            "side": side,
+            "fill_price_cents": fill_price_cents,
+            "fill_quantity": fill_quantity,
+            "benchmark_price_cents": benchmark_price_cents,
+            "slippage_cents": slippage_cents,
+            "execution_time_ms": execution_time_ms,
+        })
+
     def log_risk_breach(self, result: RiskCheckResult) -> None:
         """Log a risk layer blocking a signal."""
         self._log(logging.WARNING, "risk_breach", {

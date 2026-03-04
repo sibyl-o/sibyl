@@ -64,6 +64,7 @@ class EquitiesPredictionModel(PredictionModel):
         self._beta_cal: Any = None
         self._venn_abers: Any = None
         self._bayesian_expert: EquitiesBayesianExpert | None = None
+        self._stacker: DirichletStacker | None = None
         self._feature_extractor: EquitiesFeatureExtractor | None = None
         self._metadata: dict[str, Any] = {}
         self.calibration_tracker: BayesianCalibrationTracker | None = None
@@ -159,6 +160,21 @@ class EquitiesPredictionModel(PredictionModel):
                         exc_info=True,
                     )
 
+            # Load DirichletStacker if available
+            stacker_path = model_path / "stacker.json"
+            if stacker_path.exists():
+                try:
+                    from sibyl.learning.dirichlet_stacker import DirichletStacker
+
+                    self._stacker = DirichletStacker.load(stacker_path)
+                    logger.info("DirichletStacker loaded from %s", stacker_path)
+                except Exception:
+                    logger.warning(
+                        "Failed to load DirichletStacker from %s",
+                        stacker_path,
+                        exc_info=True,
+                    )
+
             self._loaded = True
             logger.info(
                 "Loaded equities model from %s (%d features)",
@@ -176,6 +192,7 @@ class EquitiesPredictionModel(PredictionModel):
         self._beta_cal = None
         self._venn_abers = None
         self._bayesian_expert = None
+        self._stacker = None
         self._feature_extractor = None
         self._metadata = {}
         self._loaded = False
@@ -264,7 +281,10 @@ class EquitiesPredictionModel(PredictionModel):
         if self.calibration_tracker is not None:
             prob = self.calibration_tracker.adjusted_prob(prob)
 
-        # Blend with Bayesian expert (50/50) if available
+        # Expert probabilities for stacking
+        expert_probs: dict[str, float] = {"ml": prob}
+
+        # Blend with Bayesian expert (regime model) if available
         if self._bayesian_expert is not None and self._bayesian_expert.is_fitted:
             macro_features = context.get("macro_bayesian") or {}
             bayesian_feature_names = self._bayesian_expert.feature_names
@@ -272,7 +292,13 @@ class EquitiesPredictionModel(PredictionModel):
                 bayesian_prob = self._bayesian_expert.predict_single(
                     macro_features, bayesian_feature_names,
                 )
-                prob = 0.5 * prob + 0.5 * bayesian_prob
+                expert_probs["bayesian"] = bayesian_prob
+                
+                if hasattr(self, "_stacker") and self._stacker is not None:
+                    prob = self._stacker.combine(expert_probs, ticker)
+                else:
+                    # Fallback to 50/50 if no stacker loaded
+                    prob = 0.5 * prob + 0.5 * bayesian_prob
             except Exception:
                 logger.debug(
                     "Bayesian expert prediction failed, using XGBoost only",
@@ -310,6 +336,7 @@ class EquitiesPredictionModel(PredictionModel):
             "probability": prob,
             "confidence": confidence,
             "raw_probability": raw_prob,
+            "expert_probs": expert_probs,
             "features_present": features_present,
             "features_total": features_total,
             "feature_importance_top5": top5,
