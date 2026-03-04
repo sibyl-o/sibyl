@@ -47,6 +47,11 @@ class EquitiesTrainerConfig:
     output_dir: str = "models/equities_v1"
     mode: str = "cross_sectional"  # "binary" or "cross_sectional"
     target_horizon_days: int = 21  # 21 trading days ≈ 1 month
+    sample_frequency_days: int = 5  # sample every Nth trading day (5=weekly)
+    sector_neutral: bool = True  # subtract sector median before ranking
+    vol_adjust: bool = True  # divide returns by trailing vol before ranking
+    nan_threshold: float = 0.90  # drop features with >90% NaN pre-Boruta
+    model_type: str = "xgboost"  # "xgboost" or "lambdarank"
     train_years: int = 4
     val_years: int = 1
     test_months: int = 12
@@ -148,8 +153,28 @@ class EquitiesModelTrainer:
             cfg.sample_weight_halflife_days,
         )
 
-        # Step 5: Feature selection via Boruta+SHAP
+        # Step 5a: Pre-Boruta NaN column pruning
+        # Drop features that are >nan_threshold NaN in training set.
+        # These are data-availability gaps (not feature selection).
         feature_names = list(X_train.columns)
+        nan_frac = X_train.isna().mean()
+        sparse_cols = nan_frac[nan_frac > cfg.nan_threshold].index.tolist()
+        if sparse_cols:
+            logger.info(
+                "Pruning %d/%d features with >%.0f%% NaN: %s",
+                len(sparse_cols),
+                len(feature_names),
+                cfg.nan_threshold * 100,
+                sparse_cols[:10],  # log first 10 as sample
+            )
+            keep_cols = [c for c in feature_names if c not in sparse_cols]
+            X_train = X_train[keep_cols]
+            X_val_es = X_val_es[keep_cols]
+            X_val_cal = X_val_cal[keep_cols]
+            X_test = X_test[keep_cols]
+            feature_names = keep_cols
+
+        # Step 5b: Feature selection via Boruta+SHAP
         boruta_result = None
 
         if cfg.use_boruta:
@@ -157,7 +182,10 @@ class EquitiesModelTrainer:
             try:
                 from sibyl.learning.boruta_shap import BorutaSHAPSelector
 
-                selector = BorutaSHAPSelector(n_iterations=20)
+                selector = BorutaSHAPSelector(
+                    n_iterations=20,
+                    mode="regression" if is_cross_sectional else "classification",
+                )
                 boruta_result = selector.run(
                     X_train.values, y_train.values, feature_names=feature_names,
                 )
@@ -189,34 +217,43 @@ class EquitiesModelTrainer:
         else:
             logger.info("Step 5/8: Skipping Boruta (disabled)...")
 
-        # Step 6: Train XGBoost
-        params = {
-            **cfg.xgb_params,
-            "n_estimators": cfg.n_estimators,
-        }
+        # Step 6: Train model
+        is_lambdarank = cfg.model_type == "lambdarank"
 
-        if is_cross_sectional:
-            logger.info("Step 6/8: Training XGBoost regressor (cross-sectional rank)...")
-            model = xgb.XGBRegressor(
-                **params,
-                early_stopping_rounds=cfg.early_stopping_rounds,
-                random_state=42,
-                eval_metric="rmse",
-                objective="reg:squarederror",
+        if is_lambdarank and is_cross_sectional:
+            logger.info("Step 6/8: Training LightGBM LambdaRank (NDCG)...")
+            model = self._train_lambdarank(
+                X_train, y_train, X_val_es, y_val_es,
+                sample_weights, feature_names,
             )
         else:
-            logger.info("Step 6/8: Training XGBoost classifier (binary)...")
-            model = xgb.XGBClassifier(
-                **params,
-                early_stopping_rounds=cfg.early_stopping_rounds,
-                random_state=42,
-                eval_metric="logloss",
-            )
+            params = {
+                **cfg.xgb_params,
+                "n_estimators": cfg.n_estimators,
+            }
 
-        self._fit_with_early_stopping(
-            model, X_train, y_train, X_val_es, y_val_es,
-            sample_weight=sample_weights,
-        )
+            if is_cross_sectional:
+                logger.info("Step 6/8: Training XGBoost regressor (cross-sectional rank)...")
+                model = xgb.XGBRegressor(
+                    **params,
+                    early_stopping_rounds=cfg.early_stopping_rounds,
+                    random_state=42,
+                    eval_metric="rmse",
+                    objective="reg:squarederror",
+                )
+            else:
+                logger.info("Step 6/8: Training XGBoost classifier (binary)...")
+                model = xgb.XGBClassifier(
+                    **params,
+                    early_stopping_rounds=cfg.early_stopping_rounds,
+                    random_state=42,
+                    eval_metric="logloss",
+                )
+
+            self._fit_with_early_stopping(
+                model, X_train, y_train, X_val_es, y_val_es,
+                sample_weight=sample_weights,
+            )
 
         # Step 7: Calibrate / Evaluate
         venn_abers = None
@@ -327,7 +364,8 @@ class EquitiesModelTrainer:
             logger.debug("FRED macro data unavailable for training", exc_info=True)
 
         all_rows: list[dict[str, Any]] = []
-        ticker_returns: dict[str, pd.Series] = {}  # ticker -> date-indexed returns
+        ticker_returns: dict[str, pd.Series] = {}  # ticker -> date-indexed fwd returns
+        ticker_daily_vol: dict[str, pd.Series] = {}  # ticker -> date-indexed trailing vol
         total = len(tickers)
 
         for i, ticker in enumerate(tickers):
@@ -374,8 +412,18 @@ class EquitiesModelTrainer:
             fwd_return = fwd_return.dropna()
             ticker_returns[ticker] = fwd_return
 
-            # Sample dates: use every trading day where we have forward returns
-            sample_dates = fwd_return.index.tolist()
+            # Pre-compute trailing 60-day realized vol for vol-adjustment
+            if self.config.vol_adjust:
+                daily_ret = closes.pct_change().dropna()
+                ticker_daily_vol[ticker] = daily_ret.rolling(60, min_periods=10).std()
+
+            # Sample dates: subsample to reduce autocorrelation.
+            # With 21-day forward returns, consecutive daily samples
+            # overlap by 20/21 = 95%.  Sampling every N-th trading day
+            # yields informationally independent observations.
+            all_dates = fwd_return.index.tolist()
+            step = max(1, self.config.sample_frequency_days)
+            sample_dates = all_dates[::step]
 
             for dt in sample_dates:
                 # Filter data up to this date for point-in-time correctness
@@ -551,7 +599,44 @@ class EquitiesModelTrainer:
             )
 
             returns_for_target = df[["date", "ticker", "fwd_return"]].copy()
-            target = build_regression_target(returns_for_target)
+
+            # Industry neutralization: subtract sector median per date
+            sector_map_arg = None
+            if self.config.sector_neutral:
+                sector_map_arg = universe.sector_map
+                logger.info(
+                    "Applying sector neutralization (%d sectors)",
+                    len(set(sector_map_arg.values())),
+                )
+
+            # Volatility adjustment: normalize by trailing 60-day realized vol
+            vol_series = None
+            if self.config.vol_adjust:
+                vol_rows: list[float] = []
+                for _, row in df.iterrows():
+                    t = row["ticker"]
+                    if t in ticker_daily_vol:
+                        vol_s = ticker_daily_vol[t]
+                        # Point-in-time: use vol as of this date
+                        mask = vol_s.index <= row["date"]
+                        trailing = vol_s.loc[mask]
+                        if not trailing.empty and not np.isnan(trailing.iloc[-1]):
+                            vol_rows.append(float(trailing.iloc[-1]))
+                        else:
+                            vol_rows.append(1.0)
+                    else:
+                        vol_rows.append(1.0)
+                vol_series = pd.Series(vol_rows, index=df.index)
+                logger.info(
+                    "Applying vol adjustment: median vol=%.4f",
+                    vol_series.median(),
+                )
+
+            target = build_regression_target(
+                returns_for_target,
+                sector_map=sector_map_arg,
+                vol_series=vol_series,
+            )
             target.index = df.index  # Align index
             logger.info(
                 "Cross-sectional target: mean=%.3f, std=%.3f",
@@ -686,7 +771,93 @@ class EquitiesModelTrainer:
         return np.asarray(weights)
 
     @staticmethod
+    def _train_lambdarank(
+        self,
+        X_train: pd.DataFrame,
+        y_train: pd.Series,
+        X_val_es: pd.DataFrame,
+        y_val_es: pd.Series,
+        sample_weights: np.ndarray | None,
+        feature_names: list[str],
+    ) -> Any:
+        """Train LightGBM LambdaRank model for cross-sectional ranking.
+
+        Each date forms a "query group" — LambdaRank learns to rank stocks
+        within each trading day by optimizing NDCG directly.
+
+        Returns the fitted LGBMRanker model.
+        """
+        import lightgbm as lgb
+
+        cfg = self.config
+
+        # Build query groups: count of samples per date
+        train_dates = X_train.index.get_level_values("date")
+        train_groups = train_dates.value_counts().sort_index().values
+
+        val_dates = X_val_es.index.get_level_values("date")
+        val_groups = val_dates.value_counts().sort_index().values
+
+        # Convert percentile rank target (0-1) to relevance labels (0-4)
+        # LambdaRank expects integer relevance labels
+        y_train_rank = np.clip((y_train.values * 4).astype(int), 0, 4)
+        y_val_rank = np.clip((y_val_es.values * 4).astype(int), 0, 4)
+
+        lgb_params = {
+            "objective": "lambdarank",
+            "metric": "ndcg",
+            "ndcg_at": [5, 10],
+            "n_estimators": cfg.n_estimators,
+            "max_depth": cfg.xgb_params.get("max_depth", 6),
+            "learning_rate": cfg.xgb_params.get("learning_rate", 0.05),
+            "subsample": cfg.xgb_params.get("subsample", 0.8),
+            "colsample_bytree": cfg.xgb_params.get("colsample_bytree", 0.8),
+            "reg_alpha": cfg.xgb_params.get("reg_alpha", 0.1),
+            "reg_lambda": cfg.xgb_params.get("reg_lambda", 1.5),
+            "random_state": 42,
+            "verbose": -1,
+            "num_leaves": 63,
+            "min_child_samples": 50,
+        }
+
+        model = lgb.LGBMRanker(**lgb_params)
+
+        try:
+            model.fit(
+                X_train.values,
+                y_train_rank,
+                group=train_groups,
+                eval_set=[(X_val_es.values, y_val_rank)],
+                eval_group=[val_groups],
+                eval_metric="ndcg",
+                eval_at=[5, 10],
+                sample_weight=sample_weights,
+                feature_name=feature_names,
+                callbacks=[
+                    lgb.early_stopping(cfg.early_stopping_rounds),
+                    lgb.log_evaluation(50),
+                ],
+            )
+        except Exception as e:
+            logger.warning(
+                "LambdaRank early stopping failed (%s), retraining without", e,
+            )
+            model.fit(
+                X_train.values,
+                y_train_rank,
+                group=train_groups,
+                sample_weight=sample_weights,
+                feature_name=feature_names,
+            )
+
+        logger.info(
+            "LambdaRank training complete: best_iteration=%s",
+            getattr(model, "best_iteration_", "N/A"),
+        )
+        return model
+
     def _fit_with_early_stopping(
+        self,
         model: Any,
         X_tr: pd.DataFrame,
         y_tr: pd.Series,
@@ -884,6 +1055,11 @@ class EquitiesModelTrainer:
             "n_features_original": n_features_original,
             "n_features_pruned": n_features_original - len(feature_names),
             "target_horizon_days": self.config.target_horizon_days,
+            "sample_frequency_days": self.config.sample_frequency_days,
+            "sector_neutral": self.config.sector_neutral,
+            "vol_adjust": self.config.vol_adjust,
+            "nan_threshold": self.config.nan_threshold,
+            "model_type": self.config.model_type,
             "train_years": self.config.train_years,
             "val_years": self.config.val_years,
             "test_months": self.config.test_months,

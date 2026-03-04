@@ -40,10 +40,16 @@ class LimitConfig:
     max_position_pct: float = 0.05  # Max 5% of bankroll per position
     max_exposure_pct: float = 0.25  # Max 25% total exposure
     max_correlation_pct: float = 0.10  # Max 10% in correlated group
+    max_sector_pct: float = 0.30  # Max 30% in one sector (equities)
     min_bankroll_reserve_pct: float = 0.50  # Keep 50% cash
 
     def __post_init__(self) -> None:
-        for name in ("max_position_pct", "max_exposure_pct", "max_correlation_pct"):
+        for name in (
+            "max_position_pct",
+            "max_exposure_pct",
+            "max_correlation_pct",
+            "max_sector_pct",
+        ):
             val = getattr(self, name)
             if not (0 < val <= 1):
                 raise ValueError(f"{name} must be in (0, 1], got {val}")
@@ -86,6 +92,7 @@ class PositionLimitChecker:
         config: LimitConfig | None = None,
         correlation_groups: dict[str, str] | None = None,
         group_resolver: Callable[[str], str | None] | None = None,
+        sector_map: dict[str, str] | None = None,
     ):
         """
         Args:
@@ -97,11 +104,14 @@ class PositionLimitChecker:
             group_resolver: Optional callable that dynamically resolves
                 a contract_id to its correlation group. Used as fallback
                 when the static correlation_groups dict has no entry.
+            sector_map: Optional mapping of contract_id/ticker → GICS sector.
+                Used for sector concentration limits in equities.
         """
         self.bankroll_cents = bankroll_cents
         self.config = config or LimitConfig()
         self.correlation_groups = correlation_groups or {}
         self.group_resolver = group_resolver
+        self.sector_map = sector_map or {}
 
     def _resolve_group(self, contract_id: str) -> str | None:
         """Resolve the correlation group for a contract ID.
@@ -128,7 +138,8 @@ class PositionLimitChecker:
         1. Single position size (Layer 1)
         2. Total exposure (Layer 2)
         3. Correlation group (Layer 3)
-        4. Cash reserve (minimum reserve)
+        4. Sector concentration (Layer 4)
+        5. Cash reserve (minimum reserve)
 
         Returns LimitCheckResult with approved/rejected/reduced status.
         """
@@ -149,7 +160,12 @@ class PositionLimitChecker:
         if not result.approved:
             return result
 
-        # Layer 4: Cash reserve
+        # Layer 4: Sector concentration
+        result = self._check_sector_concentration(signal, positions)
+        if not result.approved:
+            return result
+
+        # Layer 5: Cash reserve
         result = self._check_cash_reserve(signal, positions)
         if not result.approved:
             return result
@@ -160,6 +176,59 @@ class PositionLimitChecker:
             original_quantity=original_qty,
             reduced=signal.quantity != original_qty,
             layer="all_passed",
+        )
+
+    def _check_sector_concentration(
+        self, signal: Signal, positions: list[Position]
+    ) -> LimitCheckResult:
+        """Layer 4: Max exposure per GICS sector (equities only)."""
+        sector = self.sector_map.get(signal.contract_id)
+        if not sector:
+            return LimitCheckResult(
+                approved=True, signal=signal, original_quantity=signal.quantity
+            )
+
+        max_sector_cents = int(self.bankroll_cents * self.config.max_sector_pct)
+
+        # Sum net exposure in same sector
+        sector_positions = [
+            pos for pos in positions
+            if self.sector_map.get(pos.contract_id) == sector
+        ]
+        sector_exposure = self._net_exposure(sector_positions)
+
+        signal_cost = signal.price_cents * signal.quantity
+        total_sector = sector_exposure + signal_cost
+
+        if total_sector <= max_sector_cents:
+            return LimitCheckResult(
+                approved=True, signal=signal, original_quantity=signal.quantity
+            )
+
+        available = max(0, max_sector_cents - sector_exposure)
+        max_qty = available // signal.price_cents if signal.price_cents > 0 else 0
+
+        if max_qty <= 0:
+            return LimitCheckResult(
+                approved=False,
+                signal=signal,
+                original_quantity=signal.quantity,
+                reason=(
+                    f"Sector limit: sector '{sector}' would be {total_sector}¢ "
+                    f"({total_sector / self.bankroll_cents:.1%}), "
+                    f"max {max_sector_cents}¢ ({self.config.max_sector_pct:.0%})"
+                ),
+                layer="sector_concentration",
+            )
+
+        original = signal.quantity
+        signal.quantity = max_qty
+        return LimitCheckResult(
+            approved=True,
+            signal=signal,
+            original_quantity=original,
+            reduced=True,
+            layer="sector_concentration",
         )
 
     def _check_single_position(

@@ -72,6 +72,7 @@ class BorutaSHAPSelector:
         max_depth: int = 5,
         n_estimators: int = 100,
         random_state: int = 42,
+        mode: str = "classification",  # "classification" or "regression"
     ) -> None:
         self._n_iterations = n_iterations
         self._confirmation_threshold = confirmation_threshold
@@ -79,6 +80,7 @@ class BorutaSHAPSelector:
         self._max_depth = max_depth
         self._n_estimators = n_estimators
         self._random_state = random_state
+        self._mode = mode
 
     def run(
         self,
@@ -91,7 +93,7 @@ class BorutaSHAPSelector:
 
         Args:
             X: Training features array (n_samples, n_features).
-            y: Training labels (binary 0/1).
+            y: Training labels (binary 0/1 or continuous).
             feature_names: Names for each column of X.
             sample_weight: Optional sample weights for training.
 
@@ -134,13 +136,23 @@ class BorutaSHAPSelector:
             X_combined = np.hstack([X, X_shadow])
 
             # 3. Train model
-            model = xgb.XGBClassifier(
-                max_depth=self._max_depth,
-                n_estimators=self._n_estimators,
-                learning_rate=0.1,
-                random_state=self._random_state + iteration,
-                verbosity=0,
-            )
+            if self._mode == "regression":
+                model = xgb.XGBRegressor(
+                    max_depth=self._max_depth,
+                    n_estimators=self._n_estimators,
+                    learning_rate=0.1,
+                    random_state=self._random_state + iteration,
+                    verbosity=0,
+                )
+            else:
+                model = xgb.XGBClassifier(
+                    max_depth=self._max_depth,
+                    n_estimators=self._n_estimators,
+                    learning_rate=0.1,
+                    random_state=self._random_state + iteration,
+                    verbosity=0,
+                )
+
             fit_kwargs: dict[str, Any] = {"verbose": False}
             if sample_weight is not None:
                 fit_kwargs["sample_weight"] = sample_weight
@@ -150,9 +162,14 @@ class BorutaSHAPSelector:
             explainer = shap.TreeExplainer(model)
             shap_values = explainer.shap_values(X_combined)
 
-            # Handle binary classification: shap_values may be list [class0, class1]
+            # Handle SHAP values format:
+            # - In classification, shap_values may be list [class0, class1]
+            # - In regression or some XGB versions, it's just an array (n_samples, n_features)
             if isinstance(shap_values, list):
-                shap_values = shap_values[1]  # Use class 1 (positive class)
+                if self._mode == "classification" and len(shap_values) > 1:
+                    shap_values = shap_values[1]  # Use class 1
+                else:
+                    shap_values = shap_values[0]
 
             # Mean absolute SHAP per feature
             mean_abs_shap = np.mean(np.abs(shap_values), axis=0)
@@ -200,8 +217,9 @@ class BorutaSHAPSelector:
                 tentative.append(name)
 
         logger.info(
-            "Boruta-SHAP complete: %d confirmed, %d rejected, %d tentative "
+            "Boruta-SHAP complete (%s): %d confirmed, %d rejected, %d tentative "
             "(threshold=%.1f%%, shadow_max=%.4f)",
+            self._mode,
             len(confirmed),
             len(rejected),
             len(tentative),
@@ -250,13 +268,23 @@ class BorutaSHAPSelector:
 
             X_combined = np.hstack([X, X_shadow])
 
-            model = xgb.XGBClassifier(
-                max_depth=self._max_depth,
-                n_estimators=self._n_estimators,
-                learning_rate=0.1,
-                random_state=self._random_state + iteration,
-                verbosity=0,
-            )
+            if self._mode == "regression":
+                model = xgb.XGBRegressor(
+                    max_depth=self._max_depth,
+                    n_estimators=self._n_estimators,
+                    learning_rate=0.1,
+                    random_state=self._random_state + iteration,
+                    verbosity=0,
+                )
+            else:
+                model = xgb.XGBClassifier(
+                    max_depth=self._max_depth,
+                    n_estimators=self._n_estimators,
+                    learning_rate=0.1,
+                    random_state=self._random_state + iteration,
+                    verbosity=0,
+                )
+
             fit_kwargs: dict[str, Any] = {"verbose": False}
             if sample_weight is not None:
                 fit_kwargs["sample_weight"] = sample_weight
@@ -301,7 +329,8 @@ class BorutaSHAPSelector:
         }
 
         logger.info(
-            "Boruta (gain-based) complete: %d confirmed, %d rejected, %d tentative",
+            "Boruta (gain-based, %s) complete: %d confirmed, %d rejected, %d tentative",
+            self._mode,
             len(confirmed),
             len(rejected),
             len(tentative),
@@ -315,3 +344,4 @@ class BorutaSHAPSelector:
             shadow_threshold=avg_shadow_max,
             n_iterations=self._n_iterations,
         )
+

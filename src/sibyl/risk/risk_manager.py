@@ -139,6 +139,7 @@ class RiskManager:
         psi_monitor: FeaturePSIMonitor | None = None,
         vpin_estimator: VPINEstimator | None = None,
         group_resolver: Callable[[str], str | None] | None = None,
+        sector_map: dict[str, str] | None = None,
         flash_crash_detector: FlashCrashDetector | None = None,
         online_selector: OnlineFeatureSelector | None = None,
     ):
@@ -170,6 +171,7 @@ class RiskManager:
             config=self.config.limit_config,
             correlation_groups=correlation_groups,
             group_resolver=group_resolver,
+            sector_map=sector_map,
         )
 
         # Drift gate (optional)

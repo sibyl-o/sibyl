@@ -22,7 +22,8 @@ enabled = true
 min_edge_cents = 0               # Equities use probability ranking, not edge
 max_contracts_per_signal = 1     # 1 "contract" = 1 rebalancing trade
 kelly_fraction_cap = 0.10        # Max 10% per position
-use_meta_labeling = false
+use_meta_labeling = true
+min_meta_prob = 0.45
 
 [monitoring]
 log_trades = true
@@ -34,7 +35,7 @@ enabled = true
 
 [domains.equities]
 enabled = true
-model_dir = "models/equities_v1"
+model_dir = "models/equities_v5"
 data_dir = "data/equities"
 venues = ["alpaca"]
 
