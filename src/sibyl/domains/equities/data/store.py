@@ -124,24 +124,26 @@ class EquityDataStore:
         start: datetime | None = None,
         end: datetime | None = None,
         date_col: str = "date",
+        convert_date: bool = True,
     ) -> pd.DataFrame:
         """Load a parquet file with optional time filtering."""
         if not path.exists():
             return pd.DataFrame(columns=columns)
 
         df = pd.read_parquet(path)
-        df[date_col] = pd.to_datetime(df[date_col], utc=True)
+        if convert_date:
+            df[date_col] = pd.to_datetime(df[date_col], utc=True)
 
-        if start is not None:
-            start_ts = pd.Timestamp(start)
-            if start_ts.tzinfo is None and df[date_col].dt.tz is not None:
-                start_ts = start_ts.tz_localize("UTC")
-            df = df[df[date_col] >= start_ts]
-        if end is not None:
-            end_ts = pd.Timestamp(end)
-            if end_ts.tzinfo is None and df[date_col].dt.tz is not None:
-                end_ts = end_ts.tz_localize("UTC")
-            df = df[df[date_col] <= end_ts]
+            if start is not None:
+                start_ts = pd.Timestamp(start)
+                if start_ts.tzinfo is None and df[date_col].dt.tz is not None:
+                    start_ts = start_ts.tz_localize("UTC")
+                df = df[df[date_col] >= start_ts]
+            if end is not None:
+                end_ts = pd.Timestamp(end)
+                if end_ts.tzinfo is None and df[date_col].dt.tz is not None:
+                    end_ts = end_ts.tz_localize("UTC")
+                df = df[df[date_col] <= end_ts]
 
         return df.reset_index(drop=True)
 
@@ -493,7 +495,9 @@ class EquityDataStore:
 
     def load_peers(self, ticker: str) -> pd.DataFrame:
         """Load peer list. Columns: peer."""
-        return self._load_df(self._peers_path(ticker), ["peer"], date_col="peer")
+        return self._load_df(
+            self._peers_path(ticker), ["peer"], date_col="peer", convert_date=False,
+        )
 
     # ── Utility ────────────────────────────────────────────
 
