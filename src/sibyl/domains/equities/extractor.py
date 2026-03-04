@@ -82,6 +82,7 @@ class EquitiesFeatureExtractor:
         fmp_technical: dict | None = None,
         grades_signals: dict | None = None,
         growth_signals: dict | None = None,
+        peer_signals: dict | None = None,
     ) -> dict[str, float]:
         """Extract all features at a point in time.
 
@@ -106,6 +107,7 @@ class EquitiesFeatureExtractor:
             options_flow: Dict from OptionsFlowFetcher.compute_options_signals.
             congressional_signals: Dict from CongressionalFetcher.compute_congressional_signals.
             price_target_data: Dict with avg_target, analyst_count keys.
+            peer_signals: Dict from FmpPeerFetcher.compute_peer_signals.
 
         Returns:
             Dict of feature_name -> value.
@@ -138,6 +140,7 @@ class EquitiesFeatureExtractor:
         features.update(self._quality_features(fundamentals))
         features.update(self._grades_features(grades_signals))
         features.update(self._growth_features(growth_signals))
+        features.update(self._peer_features(peer_signals))
 
         return features
 
@@ -307,6 +310,10 @@ class EquitiesFeatureExtractor:
             "margin_expansion_rate",
             "growth_stability",
             "growth_acceleration",
+            # --- Peer Signals (3) ---
+            "peer_avg_momentum_1m",
+            "peer_avg_momentum_3m",
+            "peer_relative_valuation",
         ]
         return {n: NAN for n in names}
 
@@ -1908,3 +1915,21 @@ class EquitiesFeatureExtractor:
         """Compute rolling mean over the last *window* observations."""
         from sibyl.domains.shared.macro_provider import MacroDataProvider
         return MacroDataProvider.rolling_mean(macro, series_id, as_of, window)
+
+    # ================================================================== #
+    #  Category 16: Peer Features (3)                                    #
+    # ================================================================== #
+
+    def _peer_features(self, signals: dict | None) -> dict[str, float]:
+        """Return aggregate signals from stock peers."""
+        if not signals:
+            return {
+                "peer_avg_momentum_1m": NAN,
+                "peer_avg_momentum_3m": NAN,
+                "peer_relative_valuation": NAN,
+            }
+        return {
+            "peer_avg_momentum_1m": signals.get("avg_momentum_1m", NAN),
+            "peer_avg_momentum_3m": signals.get("avg_momentum_3m", NAN),
+            "peer_relative_valuation": signals.get("relative_valuation", NAN),
+        }

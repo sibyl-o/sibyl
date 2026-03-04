@@ -41,7 +41,7 @@ VALID_SOURCES = frozenset({
     # Tier 1
     "prices", "fundamentals", "filings", "insider", "earnings",
     # Tier 2
-    "news", "institutional", "short", "estimates", "events", "price_targets",
+    "news", "institutional", "short", "estimates", "events", "price_targets", "peers",
     # Tier 3
     "options", "transcripts", "congressional", "financial_scores", "macro",
     # Orchestrator
@@ -94,6 +94,7 @@ class EquityIngestion:
         self._transcript_fetcher = None
         self._congressional_fetcher = None
         self._price_target_fetcher = None
+        self._peer_fetcher = None
 
     # ── Fetcher access (lazy init) ────────────────────────────
 
@@ -169,6 +170,12 @@ class EquityIngestion:
             self._price_target_fetcher = PriceTargetFetcher()
         return self._price_target_fetcher
 
+    def _get_peer_fetcher(self):
+        if self._peer_fetcher is None:
+            from sibyl.domains.equities.data.peer_fetcher import FmpPeerFetcher
+            self._peer_fetcher = FmpPeerFetcher()
+        return self._peer_fetcher
+
     # ── Public API ────────────────────────────────────────────
 
     async def ingest(
@@ -213,6 +220,7 @@ class EquityIngestion:
             counts.update(await self._ingest_options_flow(ticker_list))
             counts.update(await self._ingest_news(ticker_list))
             counts.update(await self._ingest_price_targets(ticker_list))
+            counts.update(await self._ingest_peers(ticker_list))
             counts.update(await self._ingest_financial_scores(ticker_list))
             counts.update(await self._ingest_macro())
         else:
@@ -231,6 +239,7 @@ class EquityIngestion:
                 "transcripts": lambda: self._ingest_transcripts(ticker_list),
                 "congressional": lambda: self._ingest_congressional(ticker_list),
                 "price_targets": lambda: self._ingest_price_targets(ticker_list),
+                "peers": lambda: self._ingest_peers(ticker_list),
                 "financial_scores": lambda: self._ingest_financial_scores(ticker_list),
                 "macro": lambda: self._ingest_macro(),
             }
@@ -247,6 +256,7 @@ class EquityIngestion:
             self._institutional_fetcher, self._short_interest_fetcher,
             self._options_flow_fetcher, self._transcript_fetcher,
             self._congressional_fetcher, self._price_target_fetcher,
+            self._peer_fetcher,
         ]
         for fetcher in closeable:
             if fetcher is not None and hasattr(fetcher, "close"):
@@ -810,6 +820,33 @@ class EquityIngestion:
                         row[feat] = val
 
         return list(by_date.values())
+
+    async def _ingest_peers(self, tickers: list[str]) -> dict[str, int]:
+        """Fetch stock peers from FMP and save to parquet.
+
+        Saves to {data_dir}/peers/{ticker}.parquet as a DataFrame with
+        a single column 'peer' containing all peer symbols.
+        """
+        fetcher = self._get_peer_fetcher()
+        peers_dir = self._data_dir / "peers"
+        peers_dir.mkdir(parents=True, exist_ok=True)
+
+        count = 0
+        for ticker in tickers:
+            try:
+                peers = await fetcher.fetch_peers(ticker)
+                if not peers:
+                    continue
+
+                df = pd.DataFrame({"peer": peers})
+                df.to_parquet(peers_dir / f"{ticker}.parquet")
+                count += 1
+                await asyncio.sleep(self._fmp_delay)
+            except Exception as exc:
+                logger.warning("Peer ingestion failed for %s: %s", ticker, exc)
+
+        logger.info("Ingested peers for %d/%d tickers", count, len(tickers))
+        return {"peers": count}
 
     @staticmethod
     def _compute_eps_revision(estimates: list[dict], idx: int) -> float | None:
