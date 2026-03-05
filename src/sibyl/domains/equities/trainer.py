@@ -46,6 +46,7 @@ class EquitiesTrainerConfig:
     data_dir: str = "data/equities"
     output_dir: str = "models/equities_v1"
     universe_file: str | None = None  # optional fixed ticker list (one per line)
+    feature_allowlist_file: str | None = None  # optional feature list (one per line)
     mode: str = "cross_sectional"  # "binary" or "cross_sectional"
     target_horizon_days: int = 21  # 21 trading days ≈ 1 month
     sample_frequency_days: int = 5  # sample every Nth trading day (5=weekly)
@@ -134,6 +135,32 @@ class EquitiesModelTrainer:
             progress_cb=progress_cb,
             tickers=fixed_tickers,
         )
+
+        if cfg.feature_allowlist_file:
+            path = Path(cfg.feature_allowlist_file)
+            if not path.exists():
+                raise ValueError(f"Feature allowlist file not found: {path}")
+            allow = [
+                line.strip()
+                for line in path.read_text().splitlines()
+                if line.strip() and not line.strip().startswith("#")
+            ]
+            if not allow:
+                raise ValueError(f"Feature allowlist file is empty: {path}")
+            before = len(feature_df.columns)
+            allow_set = set(allow)
+            keep_cols = [c for c in feature_df.columns if c in allow_set]
+            if len(keep_cols) < 10:
+                raise ValueError(
+                    f"Allowlist kept too few features ({len(keep_cols)})."
+                )
+            feature_df = feature_df[keep_cols]
+            logger.info(
+                "Applied feature allowlist %s: %d -> %d features",
+                path,
+                before,
+                len(keep_cols),
+            )
 
         if len(feature_df) < cfg.min_samples:
             raise ValueError(

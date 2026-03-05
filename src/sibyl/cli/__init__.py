@@ -1104,6 +1104,10 @@ def train(
         None, "--universe-file",
         help="Path to fixed ticker universe file (equities, one ticker per line)",
     ),
+    feature_allowlist_file: str | None = typer.Option(
+        None, "--feature-allowlist-file",
+        help="Path to feature allowlist file (equities, one feature per line)",
+    ),
 ) -> None:
     """Train prediction models for a domain."""
     if domain == "crypto":
@@ -1157,6 +1161,7 @@ def train(
             use_boruta=use_boruta,
             v6=v6,
             universe_file=universe_file,
+            feature_allowlist_file=feature_allowlist_file,
         )
         return
 
@@ -1687,6 +1692,7 @@ def _train_equities(
     use_boruta: bool = False,
     v6: bool = False,
     universe_file: str | None = None,
+    feature_allowlist_file: str | None = None,
 ) -> None:
     """Train equities XGBoost model for stock outperformance prediction."""
     from sibyl.domains.equities.trainer import EquitiesModelTrainer, EquitiesTrainerConfig
@@ -1698,6 +1704,7 @@ def _train_equities(
     console.print(f"  Boruta:     [cyan]{use_boruta}[/]")
     console.print(f"  v6 Alpha:   [cyan]{v6}[/]")
     console.print(f"  Universe:   [cyan]{universe_file or 'default'}[/]")
+    console.print(f"  Features:   [cyan]{feature_allowlist_file or 'default'}[/]")
     console.print()
 
     config = EquitiesTrainerConfig(
@@ -1705,6 +1712,7 @@ def _train_equities(
         use_boruta=use_boruta,
         mode="cross_sectional" if v6 else "binary",
         universe_file=universe_file,
+        feature_allowlist_file=feature_allowlist_file,
     )
     trainer = EquitiesModelTrainer(config=config)
 

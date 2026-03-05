@@ -79,9 +79,18 @@ A candidate replaces champion only if all conditions hold on the same OOS period
 - Exposed winsor config in trainer:
   - `EquitiesTrainerConfig.target_winsor_pct`.
 
-## Step 5 — Feature Set Simplification
-- Restrict to: momentum, quality/profitability, valuation, macro regime.
-- Keep interactions only if stable across rolling windows.
+## Step 5 — Feature Set Simplification (Complete)
+- Added fixed allowlist artifact: `configs/equities_feature_allowlist_v1.txt` (`36` features).
+- Family restriction enforced:
+  - Momentum / technical
+  - Quality / profitability
+  - Valuation / shareholder return
+  - Macro regime
+- Retained exactly one interaction feature:
+  - `quality_momentum_interaction`
+- Wired trainer support for deterministic feature subsets:
+  - `EquitiesTrainerConfig.feature_allowlist_file`
+  - CLI flag: `sibyl train equities --feature-allowlist-file <path>`
 
 ## Step 6 — Low-Complexity Hyperparameter Sweep
 - Tune current XGBoost only.
