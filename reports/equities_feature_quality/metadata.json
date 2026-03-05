@@ -1,0 +1,13 @@
+{
+  "generated_at": "2026-03-05T09:23:59.413587+00:00",
+  "samples": 320,
+  "features": 191,
+  "tickers": 20,
+  "max_dates_per_ticker": 16,
+  "thresholds": {
+    "min_coverage": 0.3,
+    "max_staleness": 0.98
+  },
+  "keep_count": 118,
+  "drop_count": 73
+}

@@ -40,10 +40,21 @@ A candidate replaces champion only if all conditions hold on the same OOS period
 - Use fixed temporal split protocol already in trainer.
 - No cherry-picked windows; one canonical OOS report per run.
 
-## Step 2 — Data Quality Hardening (Next)
-- Compute feature availability/staleness profile over current universe.
-- Remove unstable sparse features before any new signal experiments.
-- Target retained feature count: `25-40` robust features.
+## Step 2 — Data Quality Hardening (Complete)
+- Added bounded audit script: `scripts/research_equities_feature_quality.py`.
+- Generated audit outputs:
+  - `reports/equities_feature_quality/quality_metrics.csv`
+  - `reports/equities_feature_quality/recommended_keep.csv`
+  - `reports/equities_feature_quality/recommended_drop.csv`
+  - `reports/equities_feature_quality/README.md`
+- Audit run (2026-03-05):
+  - Scope: `20` tickers x `16` dates/ticker (`320` samples)
+  - Features audited: `191`
+  - Keep: `118`
+  - Drop: `73`
+- Interpretation:
+  - No-complexity alpha gain opportunity is primarily from pruning low-coverage features.
+  - We are still above target retained range (`25-40`), so hard pruning continues in Step 5.
 
 ## Step 3 — Universe Tightening
 - Define static liquid universe filters (history + liquidity + completeness).
