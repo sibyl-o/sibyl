@@ -22,14 +22,15 @@ class TestTrainerConfig:
         assert cfg.data_dir == "data/equities"
         assert cfg.output_dir == "models/equities_v1"
         assert cfg.target_horizon_days == 21
-        assert cfg.train_years == 4
+        assert cfg.train_years == 2
+        assert cfg.sample_weight_halflife_days == 90
         assert cfg.min_samples == 1000
         assert cfg.use_boruta is True
         # Phase 0 new defaults
         assert cfg.sample_frequency_days == 5
         assert cfg.sector_neutral is True
         assert cfg.vol_adjust is True
-        assert cfg.nan_threshold == 0.90
+        assert cfg.nan_threshold == 0.50
         assert cfg.model_type == "xgboost"
 
     def test_custom_values(self) -> None:

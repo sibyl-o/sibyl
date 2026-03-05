@@ -53,12 +53,12 @@ class EquitiesTrainerConfig:
     target_winsor_pct: float = 0.01  # clip per-date target tails before ranking
     sector_neutral: bool = True  # subtract sector median before ranking
     vol_adjust: bool = True  # divide returns by trailing vol before ranking
-    nan_threshold: float = 0.90  # drop features with >90% NaN pre-Boruta
+    nan_threshold: float = 0.50  # drop features with >50% NaN pre-Boruta
     model_type: str = "xgboost"  # "xgboost" or "lambdarank"
-    train_years: int = 4
+    train_years: int = 2  # shorter window adapts to regime shifts
     val_years: int = 1
     test_months: int = 12
-    sample_weight_halflife_days: int = 180
+    sample_weight_halflife_days: int = 90  # aggressive recency bias
     min_samples: int = 1000
     use_boruta: bool = True
     n_estimators: int = 500
