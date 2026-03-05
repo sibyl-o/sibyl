@@ -1692,7 +1692,7 @@ def _train_equities(
     config = EquitiesTrainerConfig(
         output_dir=output_dir,
         use_boruta=use_boruta,
-        mode="cross_sectional" if v6 else "classification",
+        mode="cross_sectional" if v6 else "binary",
     )
     trainer = EquitiesModelTrainer(config=config)
 

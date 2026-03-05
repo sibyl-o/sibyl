@@ -398,7 +398,12 @@ class EquitiesModelTrainer:
 
             prices = store.load_prices(ticker)
             if prices.empty or len(prices) < horizon + 30:
-                print(f"DEBUG: Skipping {ticker}, len(prices)={len(prices)}, horizon={horizon}")
+                logger.debug(
+                    "Skipping %s: insufficient price data (%d rows, horizon=%d)",
+                    ticker,
+                    len(prices),
+                    horizon,
+                )
                 continue
 
             fundamentals = store.load_fundamentals(ticker)
@@ -418,6 +423,8 @@ class EquitiesModelTrainer:
             estimates_df = store.load_estimates(ticker)
             options_df = store.load_options_flow(ticker)
             congressional_df = store.load_congressional(ticker)
+            grades_df = store.load_grades(ticker)
+            growth_df = store.load_growth(ticker)
 
             # Price targets and financial scores (per-ticker)
             try:
@@ -554,7 +561,6 @@ class EquitiesModelTrainer:
 
                 # Grades signals (point-in-time)
                 grades_signals = None
-                grades_df = store.load_grades(ticker)
                 if not grades_df.empty:
                     grades_pit = grades_df[grades_df["date"] <= dt]
                     if not grades_pit.empty:
@@ -565,7 +571,6 @@ class EquitiesModelTrainer:
 
                 # Growth signals (point-in-time)
                 growth_signals = None
-                growth_df = store.load_growth(ticker)
                 if not growth_df.empty:
                     growth_pit = growth_df[growth_df["date"] <= dt]
                     if not growth_pit.empty:
