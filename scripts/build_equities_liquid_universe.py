@@ -27,10 +27,15 @@ def main() -> None:
     parser.add_argument("--lookback-days", type=int, default=63)
     parser.add_argument("--min-adv-usd", type=float, default=10_000_000.0)
     parser.add_argument("--max-tickers", type=int, default=150)
+    parser.add_argument(
+        "--min-per-sector", type=int, default=0,
+        help="Minimum tickers per GICS sector (adds lower-ADV names if needed)",
+    )
     args = parser.parse_args()
 
     store = EquityDataStore(args.data_dir)
     universe = EquityUniverse()
+    sector_map = universe.sector_map
     rows: list[dict[str, float | int | str]] = []
 
     for ticker in universe.get_tickers():
@@ -46,6 +51,7 @@ def main() -> None:
         rows.append(
             {
                 "ticker": ticker,
+                "sector": sector_map.get(ticker, "Unknown"),
                 "history_days": n_hist,
                 "adv_usd": adv,
                 "fund_rows": n_fund,
@@ -60,26 +66,74 @@ def main() -> None:
     df = pd.DataFrame(rows)
     eligible = df[df["passes_history"] & df["passes_adv"]].copy()
     eligible = eligible.sort_values("adv_usd", ascending=False).head(args.max_tickers)
-    selected = eligible["ticker"].tolist()
+    selected_set = set(eligible["ticker"].tolist())
+
+    # Sector floor: ensure min_per_sector names per GICS sector
+    if args.min_per_sector > 0:
+        # Count sector coverage in current selection
+        sector_counts: dict[str, int] = {}
+        for t in selected_set:
+            s = sector_map.get(t, "Unknown")
+            sector_counts[s] = sector_counts.get(s, 0) + 1
+
+        # Find sectors below floor
+        all_sectors = set(sector_map.values())
+        for sector in sorted(all_sectors):
+            current = sector_counts.get(sector, 0)
+            if current >= args.min_per_sector:
+                continue
+            need = args.min_per_sector - current
+            # Get candidates from this sector, sorted by ADV, with min history
+            candidates = df[
+                (df["sector"] == sector)
+                & df["passes_history"]
+                & (~df["ticker"].isin(selected_set))
+            ].sort_values("adv_usd", ascending=False)
+            added = 0
+            for _, row in candidates.iterrows():
+                if added >= need:
+                    break
+                selected_set.add(row["ticker"])
+                added += 1
+            if added > 0:
+                print(
+                    f"  Sector floor: added {added} from {sector} "
+                    f"({current} -> {current + added})"
+                )
+
+    # Preserve ADV ordering in output
+    selected_df = df[df["ticker"].isin(selected_set)].sort_values(
+        "adv_usd", ascending=False
+    )
+    selected = selected_df["ticker"].tolist()
 
     output_path = Path(args.output)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text("\n".join(selected) + ("\n" if selected else ""))
 
+    # Sector breakdown
+    sector_summary = selected_df.groupby("sector").size().sort_values(ascending=False)
+
     report_path = Path(args.report)
     report_path.parent.mkdir(parents=True, exist_ok=True)
+    version = output_path.stem.split("_")[-1]  # e.g. "v2"
     report = (
-        "# Equities Liquid Universe v1\n"
+        f"# Equities Liquid Universe {version}\n"
         f"- Min history: `{args.min_history}` trading days\n"
         f"- ADV lookback: `{args.lookback_days}` days\n"
         f"- Min ADV: `${args.min_adv_usd:,.0f}`\n"
-        f"- Max tickers: `{args.max_tickers}`\n\n"
+        f"- Max tickers: `{args.max_tickers}`\n"
+        f"- Min per sector: `{args.min_per_sector}`\n\n"
         f"- Tickers with any price data: `{len(df)}`\n"
-        f"- Eligible tickers: `{len(df[df['passes_history'] & df['passes_adv']])}`\n"
+        f"- Eligible by ADV+history: `{len(df[df['passes_history'] & df['passes_adv']])}`\n"
         f"- Selected tickers: `{len(selected)}`\n\n"
+        "## Sector Breakdown\n\n"
+        "```\n"
+        + sector_summary.to_string()
+        + "\n```\n\n"
         "## Top 30 by ADV\n\n"
         "```\n"
-        + eligible[["ticker", "history_days", "adv_usd", "fund_rows"]]
+        + selected_df[["ticker", "sector", "history_days", "adv_usd", "fund_rows"]]
         .head(30)
         .to_string(index=False)
         + "\n```\n"
@@ -89,6 +143,7 @@ def main() -> None:
     print(f"Saved universe file: {output_path}")
     print(f"Saved report: {report_path}")
     print(f"Selected tickers: {len(selected)}")
+    print(f"Sectors: {dict(sector_summary)}")
 
 
 if __name__ == "__main__":

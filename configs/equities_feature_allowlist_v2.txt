@@ -1,0 +1,76 @@
+# Equities feature allowlist v2 (expanded alt-data + regime)
+# Families: momentum, quality/profitability, valuation, macro regime,
+#           analyst grades, growth, earnings momentum, regime
+
+# Momentum / technical
+sma_20_ratio
+sma_50_ratio
+sma_200_ratio
+sma_20_50_cross
+sma_50_200_cross
+rsi_14
+macd_signal
+ret_1m
+ret_3m
+ret_6m
+ret_12m
+drawdown_from_high
+
+# Quality / profitability
+roe
+roa
+roic
+gross_margin
+operating_margin
+current_ratio
+debt_to_equity
+interest_coverage
+piotroski_f_score
+altman_z_score
+
+# Valuation / shareholder return
+pe_ratio
+pb_ratio
+ps_ratio
+ev_ebitda
+dividend_yield
+total_shareholder_yield
+
+# Macro regime
+macro_yield_curve
+macro_real_rate
+macro_hy_spread
+macro_rate_momentum
+macro_vix_zscore
+macro_dxy_ret_21d
+macro_icsa_4wk_avg
+
+# Interaction
+quality_momentum_interaction
+
+# --- NEW in v2 ---
+
+# Analyst grades (FMP grade data)
+consensus_rating
+rating_change_30d
+upgrade_pct
+
+# Growth metrics (FMP financial-growth)
+revenue_growth_3y
+eps_growth_3y
+fcf_growth_3y
+growth_stability
+growth_acceleration
+margin_expansion
+
+# Earnings momentum (estimates data)
+sue_standardized
+revision_ratio
+revision_breadth
+
+# Market regime (HMM + correlation)
+regime_state
+regime_prob_bull
+regime_prob_bear
+regime_duration_days
+correlation_regime

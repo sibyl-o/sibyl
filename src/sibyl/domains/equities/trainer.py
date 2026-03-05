@@ -410,6 +410,32 @@ class EquitiesModelTrainer:
         except Exception:
             logger.debug("FRED macro data unavailable for training", exc_info=True)
 
+        # Fit regime feature provider on SPY + sector ETFs (shared across all tickers)
+        regime_provider = None
+        spy_prices = pd.DataFrame()
+        sector_etf_dict: dict[str, Any] = {}
+        try:
+            from sibyl.domains.equities.regime_features import (
+                EquitiesRegimeFeatureProvider,
+                SECTOR_ETFS,
+            )
+
+            spy_prices = store.load_prices("SPY")
+            for etf in SECTOR_ETFS:
+                try:
+                    etf_prices = store.load_prices(etf)
+                    if not etf_prices.empty and len(etf_prices) >= 60:
+                        sector_etf_dict[etf] = etf_prices
+                except Exception:
+                    pass
+
+            if not spy_prices.empty and len(spy_prices) >= 60 and len(sector_etf_dict) >= 4:
+                regime_provider = EquitiesRegimeFeatureProvider()
+                regime_provider.fit(spy_prices, sector_etf_dict)
+                logger.info("Regime feature provider fitted (%d sector ETFs)", len(sector_etf_dict))
+        except Exception:
+            logger.debug("Regime features unavailable", exc_info=True)
+
         all_rows: list[dict[str, Any]] = []
         ticker_returns: dict[str, pd.Series] = {}  # ticker -> date-indexed fwd returns
         ticker_daily_vol: dict[str, pd.Series] = {}  # ticker -> date-indexed trailing vol
@@ -682,6 +708,16 @@ class EquitiesModelTrainer:
                             if own_pe is not None and np.mean(pe_values) > 0:
                                 peer_signals["relative_valuation"] = float(own_pe) / np.mean(pe_values)
 
+                # Regime features (point-in-time, shared across tickers)
+                regime_feats = None
+                if regime_provider is not None:
+                    try:
+                        regime_feats = regime_provider.compute_at_date(
+                            spy_prices, sector_etf_dict, dt,
+                        )
+                    except Exception:
+                        pass
+
                 try:
                     features = extractor.extract(
                         prices=prices_pit,
@@ -701,6 +737,7 @@ class EquitiesModelTrainer:
                         grades_signals=grades_signals,
                         growth_signals=growth_signals,
                         peer_signals=peer_signals,
+                        regime_features=regime_feats,
                     )
                 except Exception:
                     logger.debug(

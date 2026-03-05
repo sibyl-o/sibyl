@@ -83,6 +83,7 @@ class EquitiesFeatureExtractor:
         grades_signals: dict | None = None,
         growth_signals: dict | None = None,
         peer_signals: dict | None = None,
+        regime_features: dict | None = None,
     ) -> dict[str, float]:
         """Extract all features at a point in time.
 
@@ -144,6 +145,15 @@ class EquitiesFeatureExtractor:
 
         # Final pass: Interactions (v6)
         features.update(self._interaction_features(features))
+
+        # Regime features (v7) — injected from provider, not computed here
+        if regime_features is not None:
+            for key in (
+                "regime_state", "regime_prob_bull", "regime_prob_bear",
+                "regime_duration_days", "correlation_regime",
+            ):
+                if key in regime_features:
+                    features[key] = regime_features[key]
 
         return features
 
@@ -320,6 +330,12 @@ class EquitiesFeatureExtractor:
             # --- Interaction Signals (2) ---
             "quality_momentum_interaction",
             "growth_momentum_interaction",
+            # --- Regime (5) ---
+            "regime_state",
+            "regime_prob_bull",
+            "regime_prob_bear",
+            "regime_duration_days",
+            "correlation_regime",
         ]
         return {n: NAN for n in names}
 
