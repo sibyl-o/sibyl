@@ -46,6 +46,8 @@ def main() -> None:
         "--feature-allowlist-file",
         default="configs/equities_feature_allowlist_v1.txt",
     )
+    parser.add_argument("--sample-frequency-days", type=int, default=5)
+    parser.add_argument("--target-winsor-pct", type=float, default=0.01)
     args = parser.parse_args()
 
     output_root = Path(args.output_root)
@@ -74,6 +76,9 @@ def main() -> None:
             mode="cross_sectional",
             universe_file=args.universe_file,
             feature_allowlist_file=args.feature_allowlist_file,
+            sample_frequency_days=args.sample_frequency_days,
+            target_winsor_pct=args.target_winsor_pct,
+            use_boruta=False,
             xgb_params={
                 "max_depth": cfg.max_depth,
                 "learning_rate": cfg.learning_rate,
@@ -109,6 +114,9 @@ def main() -> None:
         f"- Dry run: {args.dry_run}",
         f"- Universe file: `{args.universe_file}`",
         f"- Feature allowlist: `{args.feature_allowlist_file}`",
+        f"- sample_frequency_days: `{args.sample_frequency_days}`",
+        f"- target_winsor_pct: `{args.target_winsor_pct}`",
+        "- Boruta: `disabled`",
         "",
         "## Trials",
         "```",

@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 from scipy.stats import spearmanr
 import xgboost as xgb
 
@@ -30,14 +31,44 @@ def _load_tickers(path: str | None, max_tickers: int) -> list[str] | None:
     return tickers[:max_tickers] if max_tickers > 0 else tickers
 
 
-def _rolling_windows(dates, n_windows: int, months: int):
-    max_date = dates.max()
+def _rolling_windows(dates: pd.DatetimeIndex, n_windows: int, months: int):
+    max_date = pd.Timestamp(dates.max())
     windows = []
     for i in range(n_windows):
-        end = max_date - np.timedelta64(i * months * 30, "D")
-        start = end - np.timedelta64(months * 30, "D")
+        end = max_date - pd.DateOffset(months=i * months)
+        start = end - pd.DateOffset(months=months)
         windows.append((i + 1, start, end))
     return windows
+
+
+def _load_model_metadata(model_dir: Path) -> dict:
+    meta_path = model_dir / "metadata.json"
+    if not meta_path.exists():
+        return {}
+    try:
+        return json.loads(meta_path.read_text())
+    except Exception:
+        return {}
+
+
+def _sector_ic_per_date(
+    pred: np.ndarray,
+    actual: np.ndarray,
+    dates: np.ndarray,
+    *,
+    min_per_date: int = 5,
+) -> float:
+    vals: list[float] = []
+    df = pd.DataFrame({"pred": pred, "actual": actual, "date": dates})
+    for _, grp in df.groupby("date"):
+        if len(grp) < min_per_date:
+            continue
+        if grp["pred"].std() <= 1e-12 or grp["actual"].std() <= 1e-12:
+            continue
+        corr, _ = spearmanr(grp["pred"].values, grp["actual"].values)
+        if not np.isnan(corr):
+            vals.append(float(corr))
+    return float(np.mean(vals)) if vals else 0.0
 
 
 def main() -> None:
@@ -49,8 +80,13 @@ def main() -> None:
     )
     parser.add_argument("--data-dir", default="data/equities")
     parser.add_argument("--universe-file", default="configs/equities_universe_liquid_v1.txt")
-    parser.add_argument("--max-tickers", type=int, default=60)
-    parser.add_argument("--sample-frequency-days", type=int, default=10)
+    parser.add_argument("--max-tickers", type=int, default=0)
+    parser.add_argument(
+        "--sample-frequency-days",
+        type=int,
+        default=None,
+        help="Override sample frequency. Default: use model metadata if available.",
+    )
     parser.add_argument("--n-windows", type=int, default=3)
     parser.add_argument("--window-months", type=int, default=12)
     parser.add_argument("--top-sectors", type=int, default=5)
@@ -58,29 +94,11 @@ def main() -> None:
     args = parser.parse_args()
 
     model_dirs = [m.strip() for m in args.models.split(",") if m.strip()]
-    tickers = _load_tickers(args.universe_file, args.max_tickers)
-
-    cfg = EquitiesTrainerConfig(
-        data_dir=args.data_dir,
-        mode="cross_sectional",
-        sample_frequency_days=args.sample_frequency_days,
-        use_boruta=False,
-    )
-    trainer = EquitiesModelTrainer(cfg)
     from sibyl.domains.equities.data.store import EquityDataStore
 
-    store = EquityDataStore(cfg.data_dir)
+    store = EquityDataStore(args.data_dir)
     universe = EquityUniverse()
-
-    feature_df, target = trainer._build_feature_matrix(
-        store,
-        universe,
-        tickers=tickers,
-    )
-    dates = feature_df.index.get_level_values("date").values
-    ticker_index = feature_df.index.get_level_values("ticker")
     sector_map = universe.sector_map
-    windows = _rolling_windows(dates, args.n_windows, args.window_months)
 
     results: list[dict] = []
     for model_dir in model_dirs:
@@ -90,6 +108,38 @@ def main() -> None:
         if not model_file.exists() or not features_file.exists():
             results.append({"model_dir": model_dir, "status": "missing_artifacts"})
             continue
+
+        model_meta = _load_model_metadata(mdir)
+        sample_frequency_days = (
+            args.sample_frequency_days
+            if args.sample_frequency_days is not None
+            else int(model_meta.get("sample_frequency_days", 5))
+        )
+        target_horizon_days = int(model_meta.get("target_horizon_days", 21))
+        target_winsor_pct = float(model_meta.get("target_winsor_pct", 0.01))
+        sector_neutral = bool(model_meta.get("sector_neutral", True))
+        vol_adjust = bool(model_meta.get("vol_adjust", True))
+
+        tickers = _load_tickers(args.universe_file, args.max_tickers)
+        cfg = EquitiesTrainerConfig(
+            data_dir=args.data_dir,
+            mode="cross_sectional",
+            sample_frequency_days=sample_frequency_days,
+            target_horizon_days=target_horizon_days,
+            target_winsor_pct=target_winsor_pct,
+            sector_neutral=sector_neutral,
+            vol_adjust=vol_adjust,
+            use_boruta=False,
+        )
+        trainer = EquitiesModelTrainer(cfg)
+        feature_df, target = trainer._build_feature_matrix(
+            store,
+            universe,
+            tickers=tickers,
+        )
+        dates = pd.DatetimeIndex(feature_df.index.get_level_values("date"))
+        ticker_index = feature_df.index.get_level_values("ticker")
+        windows = _rolling_windows(dates, args.n_windows, args.window_months)
 
         model_features = json.loads(features_file.read_text())
         keep = [f for f in model_features if f in feature_df.columns]
@@ -104,6 +154,10 @@ def main() -> None:
             "model_dir": model_dir,
             "status": "ok",
             "n_features_used": len(keep),
+            "sample_frequency_days": sample_frequency_days,
+            "target_horizon_days": target_horizon_days,
+            "target_winsor_pct": target_winsor_pct,
+            "partial_universe": args.max_tickers > 0,
             "windows": [],
         }
 
@@ -142,11 +196,8 @@ def main() -> None:
                     continue
                 sec_pred = pred[smask]
                 sec_actual = yw.values[smask]
-                if np.std(sec_pred) <= 1e-12 or np.std(sec_actual) <= 1e-12:
-                    sec_rank_ic = 0.0
-                else:
-                    corr, _ = spearmanr(sec_pred, sec_actual)
-                    sec_rank_ic = float(corr) if not np.isnan(corr) else 0.0
+                sec_dates = dw[smask]
+                sec_rank_ic = _sector_ic_per_date(sec_pred, sec_actual, sec_dates)
                 q = np.quantile(sec_pred, [0.2, 0.8])
                 low = sec_actual[sec_pred <= q[0]]
                 high = sec_actual[sec_pred >= q[1]]
@@ -204,8 +255,8 @@ def main() -> None:
         f"- Models: {model_dirs}",
         f"- Windows: {args.n_windows} x {args.window_months} months",
         f"- Universe file: `{args.universe_file}`",
-        f"- Max tickers: {args.max_tickers}",
-        f"- Sample frequency days: {args.sample_frequency_days}",
+        f"- Max tickers: {args.max_tickers} (`0` means full configured universe)",
+        f"- Sample frequency days override: {args.sample_frequency_days}",
         "",
         "## Results",
         "```",
