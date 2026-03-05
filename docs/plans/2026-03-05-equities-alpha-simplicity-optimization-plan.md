@@ -92,9 +92,16 @@ A candidate replaces champion only if all conditions hold on the same OOS period
   - `EquitiesTrainerConfig.feature_allowlist_file`
   - CLI flag: `sibyl train equities --feature-allowlist-file <path>`
 
-## Step 6 — Low-Complexity Hyperparameter Sweep
-- Tune current XGBoost only.
-- Search space limited to depth, learning rate, subsample, colsample, regularization.
+## Step 6 — Low-Complexity Hyperparameter Sweep (Framework Complete)
+- Added constrained sweep runner: `scripts/research_equities_hparam_sweep.py`.
+- Search is intentionally narrow and architecture-preserving:
+  - `max_depth`, `learning_rate`, `subsample`, `colsample_bytree`, `reg_alpha`, `reg_lambda`
+- Default sweep uses:
+  - fixed universe: `configs/equities_universe_liquid_v1.txt`
+  - fixed features: `configs/equities_feature_allowlist_v1.txt`
+- Dry-run validation artifact created:
+  - `reports/equities_hparam_sweep/run_20260305T094056Z/`
+- Next action: run non-dry sweep and rank candidates by rubric metrics only.
 
 ## Step 7 — Robustness Gate
 - Require improvements across >=3 rolling OOS windows and sector slices.
