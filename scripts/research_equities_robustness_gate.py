@@ -1,0 +1,222 @@
+"""Robustness gate for equities models: rolling OOS windows + sector slices."""
+
+from __future__ import annotations
+
+import argparse
+import json
+from datetime import UTC, datetime
+from pathlib import Path
+
+import numpy as np
+from scipy.stats import spearmanr
+import xgboost as xgb
+
+from sibyl.domains.equities.cross_sectional import compute_rank_ic
+from sibyl.domains.equities.data.universe import EquityUniverse
+from sibyl.domains.equities.trainer import EquitiesModelTrainer, EquitiesTrainerConfig
+
+
+def _load_tickers(path: str | None, max_tickers: int) -> list[str] | None:
+    if not path:
+        return None
+    p = Path(path)
+    if not p.exists():
+        raise ValueError(f"Universe file not found: {p}")
+    tickers = [
+        line.strip().upper()
+        for line in p.read_text().splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    ]
+    return tickers[:max_tickers] if max_tickers > 0 else tickers
+
+
+def _rolling_windows(dates, n_windows: int, months: int):
+    max_date = dates.max()
+    windows = []
+    for i in range(n_windows):
+        end = max_date - np.timedelta64(i * months * 30, "D")
+        start = end - np.timedelta64(months * 30, "D")
+        windows.append((i + 1, start, end))
+    return windows
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Equities robustness gate")
+    parser.add_argument(
+        "--models",
+        default="models/equities_v6",
+        help="Comma-separated model dirs containing model.json + feature_names.json",
+    )
+    parser.add_argument("--data-dir", default="data/equities")
+    parser.add_argument("--universe-file", default="configs/equities_universe_liquid_v1.txt")
+    parser.add_argument("--max-tickers", type=int, default=60)
+    parser.add_argument("--sample-frequency-days", type=int, default=10)
+    parser.add_argument("--n-windows", type=int, default=3)
+    parser.add_argument("--window-months", type=int, default=12)
+    parser.add_argument("--top-sectors", type=int, default=5)
+    parser.add_argument("--out-dir", default="reports/equities_robustness_gate")
+    args = parser.parse_args()
+
+    model_dirs = [m.strip() for m in args.models.split(",") if m.strip()]
+    tickers = _load_tickers(args.universe_file, args.max_tickers)
+
+    cfg = EquitiesTrainerConfig(
+        data_dir=args.data_dir,
+        mode="cross_sectional",
+        sample_frequency_days=args.sample_frequency_days,
+        use_boruta=False,
+    )
+    trainer = EquitiesModelTrainer(cfg)
+    from sibyl.domains.equities.data.store import EquityDataStore
+
+    store = EquityDataStore(cfg.data_dir)
+    universe = EquityUniverse()
+
+    feature_df, target = trainer._build_feature_matrix(
+        store,
+        universe,
+        tickers=tickers,
+    )
+    dates = feature_df.index.get_level_values("date").values
+    ticker_index = feature_df.index.get_level_values("ticker")
+    sector_map = universe.sector_map
+    windows = _rolling_windows(dates, args.n_windows, args.window_months)
+
+    results: list[dict] = []
+    for model_dir in model_dirs:
+        mdir = Path(model_dir)
+        model_file = mdir / "model.json"
+        features_file = mdir / "feature_names.json"
+        if not model_file.exists() or not features_file.exists():
+            results.append({"model_dir": model_dir, "status": "missing_artifacts"})
+            continue
+
+        model_features = json.loads(features_file.read_text())
+        keep = [f for f in model_features if f in feature_df.columns]
+        if len(keep) < 5:
+            results.append({"model_dir": model_dir, "status": "missing_features"})
+            continue
+
+        model = xgb.XGBRegressor()
+        model.load_model(model_file)
+
+        model_result: dict = {
+            "model_dir": model_dir,
+            "status": "ok",
+            "n_features_used": len(keep),
+            "windows": [],
+        }
+
+        window_passes = 0
+        sector_score = 0
+
+        for idx, start, end in windows:
+            mask = (dates > start) & (dates <= end)
+            if mask.sum() < 100:
+                model_result["windows"].append(
+                    {"window": idx, "status": "insufficient_samples", "n": int(mask.sum())}
+                )
+                continue
+
+            Xw = feature_df[mask][keep]
+            yw = target[mask]
+            dw = Xw.index.get_level_values("date").values
+            pred = model.predict(Xw)
+            overall = compute_rank_ic(pred, yw.values, dw)
+
+            # Sector slices: top-N sectors by sample count in this window
+            tw = ticker_index[mask]
+            sector_counts = {}
+            for t in tw:
+                s = sector_map.get(t, "Unknown")
+                sector_counts[s] = sector_counts.get(s, 0) + 1
+            top_sectors = [k for k, _ in sorted(sector_counts.items(), key=lambda x: x[1], reverse=True)][
+                : args.top_sectors
+            ]
+
+            sector_rows = []
+            positive_sector_count = 0
+            for s in top_sectors:
+                smask = np.array([sector_map.get(t, "Unknown") == s for t in tw], dtype=bool)
+                if smask.sum() < 50:
+                    continue
+                sec_pred = pred[smask]
+                sec_actual = yw.values[smask]
+                if np.std(sec_pred) <= 1e-12 or np.std(sec_actual) <= 1e-12:
+                    sec_rank_ic = 0.0
+                else:
+                    corr, _ = spearmanr(sec_pred, sec_actual)
+                    sec_rank_ic = float(corr) if not np.isnan(corr) else 0.0
+                q = np.quantile(sec_pred, [0.2, 0.8])
+                low = sec_actual[sec_pred <= q[0]]
+                high = sec_actual[sec_pred >= q[1]]
+                sec_ls = float(high.mean() - low.mean()) if len(low) and len(high) else 0.0
+                sector_rows.append(
+                    {
+                        "sector": s,
+                        "n": int(smask.sum()),
+                        "rank_ic": round(sec_rank_ic, 6),
+                        "long_short_return": round(sec_ls, 6),
+                    }
+                )
+                if sec_rank_ic > 0 and sec_ls > 0:
+                    positive_sector_count += 1
+
+            if overall.rank_ic > 0 and overall.long_short_return > 0:
+                window_passes += 1
+            if positive_sector_count >= 3:
+                sector_score += 1
+
+            model_result["windows"].append(
+                {
+                    "window": idx,
+                    "start": str(start),
+                    "end": str(end),
+                    "n": int(mask.sum()),
+                    "overall": {
+                        "rank_ic": overall.rank_ic,
+                        "rank_ic_ir": overall.rank_ic_ir,
+                        "long_short_return": overall.long_short_return,
+                        "n_periods": overall.n_periods,
+                    },
+                    "sector_slices": sector_rows,
+                }
+            )
+
+        model_result["gate"] = {
+            "window_passes": window_passes,
+            "sector_window_passes": sector_score,
+            "pass": (window_passes >= args.n_windows and sector_score >= args.n_windows),
+        }
+        results.append(model_result)
+
+    out_root = Path(args.out_dir)
+    out_root.mkdir(parents=True, exist_ok=True)
+    run_dir = out_root / datetime.now(UTC).strftime("run_%Y%m%dT%H%M%SZ")
+    run_dir.mkdir(parents=True, exist_ok=True)
+
+    summary_path = run_dir / "summary.json"
+    summary_path.write_text(json.dumps(results, indent=2))
+
+    lines = [
+        "# Equities Robustness Gate",
+        f"- Generated: {datetime.now(UTC).isoformat()}",
+        f"- Models: {model_dirs}",
+        f"- Windows: {args.n_windows} x {args.window_months} months",
+        f"- Universe file: `{args.universe_file}`",
+        f"- Max tickers: {args.max_tickers}",
+        f"- Sample frequency days: {args.sample_frequency_days}",
+        "",
+        "## Results",
+        "```",
+        json.dumps(results, indent=2),
+        "```",
+    ]
+    (run_dir / "README.md").write_text("\n".join(lines))
+
+    print(f"Saved robustness summary: {summary_path}")
+    print(f"Saved robustness report: {run_dir / 'README.md'}")
+
+
+if __name__ == "__main__":
+    main()

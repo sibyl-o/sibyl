@@ -103,8 +103,18 @@ A candidate replaces champion only if all conditions hold on the same OOS period
   - `reports/equities_hparam_sweep/run_20260305T094056Z/`
 - Next action: run non-dry sweep and rank candidates by rubric metrics only.
 
-## Step 7 — Robustness Gate
-- Require improvements across >=3 rolling OOS windows and sector slices.
+## Step 7 — Robustness Gate (Complete)
+- Added robustness gate runner: `scripts/research_equities_robustness_gate.py`.
+- Gate dimensions implemented:
+  - `3` rolling OOS windows (`12` months each)
+  - sector slices (top `5` sectors by window sample count)
+- Baseline run artifact:
+  - `reports/equities_robustness_gate/run_20260305T133250Z/`
+- Baseline (`models/equities_v6`) gate result:
+  - `window_passes = 1/3`
+  - `sector_window_passes = 1/3`
+  - `pass = false`
+- Interpretation: alpha profile is regime-concentrated and not yet robust.
 
 ## Step 8 — Implementability Gate
 - Include turnover and slippage proxy in every candidate report.
