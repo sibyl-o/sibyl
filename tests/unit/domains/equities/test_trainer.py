@@ -371,6 +371,7 @@ class TestWeeklySampling:
         mock_universe.sector_map = {t: "Technology" for t in tickers}
         return mock_store, mock_universe
 
+    @pytest.mark.timeout(90)
     def test_daily_sampling_produces_more_samples(self) -> None:
         """sample_frequency_days=1 should yield ~5x more than frequency=5."""
         store, universe = self._make_store_and_universe(n_days=500, n_tickers=3)

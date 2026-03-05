@@ -68,6 +68,7 @@ class EquitiesPredictionModel(PredictionModel):
         self._feature_extractor: EquitiesFeatureExtractor | None = None
         self._metadata: dict[str, Any] = {}
         self.calibration_tracker: BayesianCalibrationTracker | None = None
+        self._horizon_ensemble: Any = None  # HorizonEnsemble if loaded
 
     def load(self) -> None:
         """Load XGBoost model artifacts from model_dir.
@@ -175,15 +176,71 @@ class EquitiesPredictionModel(PredictionModel):
                         exc_info=True,
                     )
 
+            # Load multi-horizon ensemble if sub-model dirs exist
+            # Looks for sibling dirs named <model_dir>_5d, <model_dir>_63d etc.
+            self._load_horizon_ensemble(model_path)
+
             self._loaded = True
             logger.info(
-                "Loaded equities model from %s (%d features)",
+                "Loaded equities model from %s (%d features%s)",
                 model_path,
                 len(self._feature_names or []),
+                f", ensemble={len(self._horizon_ensemble.horizons)}h"
+                if self._horizon_ensemble and self._horizon_ensemble.is_loaded
+                else "",
             )
 
         except Exception:
             logger.exception("Failed to load equities model from %s", model_path)
+
+    def _load_horizon_ensemble(self, model_path: Path) -> None:
+        """Try to load multi-horizon ensemble from sibling directories."""
+        try:
+            from sibyl.domains.equities.horizon_ensemble import HorizonEnsemble
+
+            # Convention: sibling dirs named <base>_5d, <base>_21d, <base>_63d
+            # e.g. models/equities_v7_5d alongside models/equities_v7a_short
+            parent = model_path.parent
+            base = model_path.name
+
+            # Also check for explicit ensemble_horizons in metadata
+            horizon_dirs: dict[int, str] = {}
+            ensemble_cfg = self._metadata.get("ensemble_horizons", {})
+
+            if ensemble_cfg:
+                # Explicit config from metadata
+                for h_str, h_dir in ensemble_cfg.items():
+                    h_path = Path(h_dir)
+                    if h_path.exists():
+                        horizon_dirs[int(h_str)] = str(h_path)
+            else:
+                # Auto-discover sibling dirs matching pattern
+                for horizon in (5, 10, 21, 42, 63, 126):
+                    candidates = [
+                        parent / f"{base}_{horizon}d",
+                        parent / f"{base.rsplit('_', 1)[0]}_{horizon}d",
+                    ]
+                    for cand in candidates:
+                        if cand.exists() and (cand / "model.json").exists():
+                            horizon_dirs[horizon] = str(cand)
+                            break
+
+                # Include self as the primary horizon
+                primary_h = self._metadata.get("target_horizon_days", 21)
+                if horizon_dirs and primary_h not in horizon_dirs:
+                    horizon_dirs[primary_h] = str(model_path)
+
+            if len(horizon_dirs) >= 2:
+                self._horizon_ensemble = HorizonEnsemble.from_dirs(horizon_dirs)
+                if self._horizon_ensemble.is_loaded:
+                    logger.info(
+                        "Horizon ensemble loaded: %s",
+                        sorted(self._horizon_ensemble.horizons),
+                    )
+        except ImportError:
+            pass
+        except Exception:
+            logger.debug("Horizon ensemble loading failed", exc_info=True)
 
     def unload(self) -> None:
         """Release model resources."""
@@ -193,6 +250,7 @@ class EquitiesPredictionModel(PredictionModel):
         self._venn_abers = None
         self._bayesian_expert = None
         self._stacker = None
+        self._horizon_ensemble = None
         self._feature_extractor = None
         self._metadata = {}
         self._loaded = False
@@ -305,6 +363,21 @@ class EquitiesPredictionModel(PredictionModel):
                     exc_info=True,
                 )
 
+        # Blend with horizon ensemble if available
+        ensemble_rank = None
+        if self._horizon_ensemble is not None and self._horizon_ensemble.is_loaded:
+            try:
+                ensemble_result = self._horizon_ensemble.predict_all(features)
+                ensemble_rank = ensemble_result.get("blended_rank")
+                if ensemble_rank is not None:
+                    expert_probs["ensemble"] = ensemble_rank
+                    # Blend: 60% primary model, 40% ensemble rank
+                    prob = 0.6 * prob + 0.4 * ensemble_rank
+            except Exception:
+                logger.debug(
+                    "Horizon ensemble prediction failed", exc_info=True
+                )
+
         # Clamp to avoid extremes
         prob = max(0.01, min(0.99, prob))
 
@@ -342,6 +415,7 @@ class EquitiesPredictionModel(PredictionModel):
             "feature_importance_top5": top5,
             "prob_lower": prob_lower,
             "prob_upper": prob_upper,
+            "ensemble_rank": ensemble_rank,
         }
 
     def _extract_features(
