@@ -69,9 +69,15 @@ A candidate replaces champion only if all conditions hold on the same OOS period
   - `EquitiesTrainerConfig.universe_file`
   - CLI flag: `sibyl train equities --universe-file <path>`
 
-## Step 4 — Label Quality
-- Keep 21d cross-sectional residual target only.
-- Add return winsorization and strict sector-neutral consistency checks.
+## Step 4 — Label Quality (Complete)
+- Kept single target family: `21d` cross-sectional rank target.
+- Added per-date winsorization in target construction:
+  - `build_regression_target(..., winsor_pct=0.01)` default.
+- Added trainer-level target consistency guards:
+  - Fail if target has NaN.
+  - Fail if target leaves `[0, 1]` range.
+- Exposed winsor config in trainer:
+  - `EquitiesTrainerConfig.target_winsor_pct`.
 
 ## Step 5 — Feature Set Simplification
 - Restrict to: momentum, quality/profitability, valuation, macro regime.

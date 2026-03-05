@@ -85,6 +85,7 @@ def build_regression_target(
     *,
     sector_map: dict[str, str] | None = None,
     vol_series: pd.Series | None = None,
+    winsor_pct: float = 0.01,
 ) -> pd.Series:
     """Cross-sectional percentile rank as a continuous [0, 1] regression target.
 
@@ -102,12 +103,17 @@ def build_regression_target(
             forward returns are divided by vol before ranking
             (volatility-adjusted returns).
 
+    winsor_pct: Symmetric winsorization percentage applied per date
+        before ranking. Example: 0.01 clips to [1%, 99%] tails.
+
     Returns:
         Series of float values in [0, 1] representing cross-sectional
         percentile rank.
     """
     if returns_df.empty:
         return pd.Series(dtype=float)
+    if winsor_pct < 0 or winsor_pct >= 0.5:
+        raise ValueError("winsor_pct must be in [0, 0.5).")
 
     df = returns_df.copy()
 
@@ -126,7 +132,16 @@ def build_regression_target(
         df["fwd_return"] = df["fwd_return"] - sector_median
         df.drop(columns=["_sector"], inplace=True)
 
-    # Step 3: Cross-sectional percentile rank per date
+    # Step 3: Per-date winsorization to limit outlier label noise
+    if winsor_pct > 0:
+        def _winsor(s: pd.Series) -> pd.Series:
+            lo = s.quantile(winsor_pct)
+            hi = s.quantile(1 - winsor_pct)
+            return s.clip(lower=lo, upper=hi)
+
+        df["fwd_return"] = df.groupby("date")["fwd_return"].transform(_winsor)
+
+    # Step 4: Cross-sectional percentile rank per date
     # Use transform-based approach to avoid groupby.apply reshaping issues
     def _rank_within_date(s: pd.Series) -> pd.Series:
         n = len(s)

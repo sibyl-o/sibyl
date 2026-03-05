@@ -49,6 +49,7 @@ class EquitiesTrainerConfig:
     mode: str = "cross_sectional"  # "binary" or "cross_sectional"
     target_horizon_days: int = 21  # 21 trading days ≈ 1 month
     sample_frequency_days: int = 5  # sample every Nth trading day (5=weekly)
+    target_winsor_pct: float = 0.01  # clip per-date target tails before ranking
     sector_neutral: bool = True  # subtract sector median before ranking
     vol_adjust: bool = True  # divide returns by trailing vol before ranking
     nan_threshold: float = 0.90  # drop features with >90% NaN pre-Boruta
@@ -740,11 +741,18 @@ class EquitiesModelTrainer:
                 returns_for_target,
                 sector_map=sector_map_arg,
                 vol_series=vol_series,
+                winsor_pct=self.config.target_winsor_pct,
             )
             target.index = df.index  # Align index
+            if target.isna().any():
+                raise ValueError("Cross-sectional target contains NaN values.")
+            if float(target.min()) < -1e-9 or float(target.max()) > 1.0 + 1e-9:
+                raise ValueError(
+                    f"Cross-sectional target out of range: [{target.min()}, {target.max()}]"
+                )
             logger.info(
-                "Cross-sectional target: mean=%.3f, std=%.3f",
-                target.mean(), target.std(),
+                "Cross-sectional target: mean=%.3f, std=%.3f, winsor=%.3f",
+                target.mean(), target.std(), self.config.target_winsor_pct,
             )
         else:
             # Binary target: outperform cross-sectional median

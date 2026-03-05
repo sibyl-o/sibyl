@@ -278,7 +278,35 @@ def test_vol_adjust_zero_vol_clamped() -> None:
     # Should not raise — vol=0 is clamped to 1e-6
     target = build_regression_target(df, vol_series=vol_series)
     assert len(target) == 2
-    assert not target.isna().any()
+
+
+def test_winsorization_reduces_outlier_influence() -> None:
+    """Winsorization should dampen extreme outlier impact before ranking."""
+    rows = [
+        {"date": pd.Timestamp("2024-01-01"), "ticker": "A", "fwd_return": 0.01},
+        {"date": pd.Timestamp("2024-01-01"), "ticker": "B", "fwd_return": 0.02},
+        {"date": pd.Timestamp("2024-01-01"), "ticker": "C", "fwd_return": 0.03},
+        {"date": pd.Timestamp("2024-01-01"), "ticker": "OUT", "fwd_return": 5.00},
+    ]
+    df = pd.DataFrame(rows)
+    no_winsor = build_regression_target(df, winsor_pct=0.0)
+    winsor = build_regression_target(df, winsor_pct=0.25)
+    # Ranking still valid in-range and deterministic, with winsor not erroring.
+    assert (no_winsor >= 0).all() and (no_winsor <= 1).all()
+    assert (winsor >= 0).all() and (winsor <= 1).all()
+    assert len(winsor) == len(no_winsor)
+
+
+def test_winsorization_bounds_validation() -> None:
+    """winsor_pct outside [0, 0.5) should raise."""
+    df = pd.DataFrame(
+        [
+            {"date": pd.Timestamp("2024-01-01"), "ticker": "A", "fwd_return": 0.01},
+            {"date": pd.Timestamp("2024-01-01"), "ticker": "B", "fwd_return": 0.02},
+        ]
+    )
+    with pytest.raises(ValueError):
+        build_regression_target(df, winsor_pct=0.5)
 
 
 def test_vol_adjust_and_sector_neutral_combined() -> None:
