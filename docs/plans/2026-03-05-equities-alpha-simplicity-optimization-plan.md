@@ -1,0 +1,78 @@
+# Equities Alpha Optimization Plan (Simplicity-First)
+**Date**: 2026-03-05
+**Status**: In Progress
+**Goal**: Improve realized alpha without increasing system complexity.
+
+## Operating Rules
+- No new model classes, no new data vendors, no new ensembles during this plan.
+- Prefer removing weak signals over adding new ones.
+- One-in/one-out rule for features if additions are proposed.
+
+## Step 1 — Baseline Lock + Rubric (Complete)
+
+### Champion Baseline (Frozen)
+Use `models/equities_v6/metadata.json` as the single comparison anchor:
+- `mode`: `cross_sectional`
+- `target`: `cross_sectional_rank_21d`
+- `sample_frequency_days`: `5`
+- `sector_neutral`: `true`
+- `vol_adjust`: `true`
+- `n_features`: `27`
+- Baseline metrics:
+  - `rank_ic`: `-0.002457`
+  - `rank_ic_ir`: `-0.0175`
+  - `long_short_return`: `-0.005877`
+
+### Promotion Rubric (Only 3 Metrics)
+A candidate replaces champion only if all conditions hold on the same OOS period:
+1. Improves at least **2 of 3**:
+   - `rank_ic` (higher is better)
+   - `rank_ic_ir` (higher is better)
+   - `long_short_return` (higher is better)
+2. Does not degrade the third metric by more than `0.001` absolute.
+3. Meets minimum viability floor:
+   - `rank_ic > 0`
+   - `rank_ic_ir > 0`
+   - `long_short_return > 0`
+
+### Evaluation Protocol
+- Compare only against frozen champion.
+- Use fixed temporal split protocol already in trainer.
+- No cherry-picked windows; one canonical OOS report per run.
+
+## Step 2 — Data Quality Hardening (Next)
+- Compute feature availability/staleness profile over current universe.
+- Remove unstable sparse features before any new signal experiments.
+- Target retained feature count: `25-40` robust features.
+
+## Step 3 — Universe Tightening
+- Define static liquid universe filters (history + liquidity + completeness).
+- Keep universe fixed across comparison runs.
+
+## Step 4 — Label Quality
+- Keep 21d cross-sectional residual target only.
+- Add return winsorization and strict sector-neutral consistency checks.
+
+## Step 5 — Feature Set Simplification
+- Restrict to: momentum, quality/profitability, valuation, macro regime.
+- Keep interactions only if stable across rolling windows.
+
+## Step 6 — Low-Complexity Hyperparameter Sweep
+- Tune current XGBoost only.
+- Search space limited to depth, learning rate, subsample, colsample, regularization.
+
+## Step 7 — Robustness Gate
+- Require improvements across >=3 rolling OOS windows and sector slices.
+
+## Step 8 — Implementability Gate
+- Include turnover and slippage proxy in every candidate report.
+
+## Step 9 — Weekly Kill List Cadence
+- Drop bottom-decile unstable features weekly.
+- Promote only if rubric + robustness + implementability all pass.
+
+## Step 10 — Complexity Budget Enforcement
+- Freeze architecture and data scope until alpha is consistently positive.
+
+## Commit Sequencing
+- Each step lands as a separate commit with explicit before/after metrics.
