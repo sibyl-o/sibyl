@@ -1,33 +1,151 @@
-# GEMINI — Equities Alpha Development Report (v6 Structural Alpha)
-**Date**: 2026-03-03
-**Status**: v6 Implementation & Baseline Training Complete
+# GEMINI — Equities Session Report (Alpha Optimization, Simplicity-First)
+**Date**: 2026-03-05  
+**Status**: Steps 1-7 implemented and committed (plan execution + review + follow-up fixes)
 
 ## Executive Summary
-This session successfully transitioned the equities domain from isolated stock modeling to a relational, multi-horizon structural alpha framework (v6). We leveraged FMP Premium data to build a peer-dependency graph and implemented advanced labeling for idiosyncratic residual returns. Research validated that interaction between fundamental growth and price momentum is a primary alpha driver.
+This session shifted equities work from feature expansion to disciplined alpha optimization under a strict no-complexity-increase mandate.  
+We executed a sequential 10-step plan through Step 7, with separate commits per step, added deterministic research tooling (universe builder, feature quality audit, constrained sweep, robustness gate), and performed code-review passes with follow-up fixes.
 
-## Structural Upgrades (v6)
-### 1. Relational Alpha & Peer Dependency
-- **FmpPeerFetcher**: Implemented a modern fetcher using the `/stable/company-screener` endpoint to identify industry peers.
-- **Relational Features**: Integrated `peer_avg_momentum` (1m/3m) and `peer_relative_valuation` into the extractor.
-- **Ingestion**: Updated CLI and `EquityIngestion` to support targeted peer data collection via `--tickers`.
+Core outcome:
+- Governance and evaluation framework is now in place.
+- Baseline model `equities_v6` fails robustness gate (`pass=false`).
+- Architecture complexity stayed fixed (XGBoost-only path preserved).
 
-### 2. Multi-Horizon & Residual Labeling
-- **TargetGenerator**: Created a unified labeling engine in `labeling.py`.
-- **Idiosyncratic Alpha**: Implemented idiosyncratic (residual) return calculation using rolling beta against market benchmarks (e.g., SPY).
-- **Timeframes**: Standardized on 5-day (tactical), 21-day (swing), and 60-day (fundamental) horizons.
+## Session Objectives (User-directed)
+1. Review recent equities changes, docs, and commits.
+2. Fix identified regressions and stale tests.
+3. Execute alpha optimization plan sequentially with commits.
+4. Run `/review` and apply follow-up fixes.
+5. Document all session work in this report.
 
-### 3. Research & Interaction Features
-- **Alpha Audit**: Developed `scripts/research_alpha_ic.py` to compute Information Coefficients (IC).
-- **Top Signals**: Validated `earnings_growth_yoy` (0.08 IC) and `peer_relative_valuation` (-0.10 IC) as high-conviction drivers.
-- **Interaction Alpha**: Implemented `growth_momentum_interaction` (0.037 IC) to capture fundamental-technical synergy.
+## Initial Review Findings and Fixes
+### Early findings (before optimization plan)
+1. CLI passed invalid non-v6 mode (`classification` vs expected `binary`/`cross_sectional`).
+2. Trainer repeatedly loaded grades/growth inside per-date loop (performance regression).
+3. Debug `print` remained in trainer path.
+4. Extractor tests still asserted old feature count (`186`), but extractor had `191`.
 
-### 4. Training & Baseline
-- **equities_v6**: Successfully trained the first structural alpha baseline on an expanded 100-stock core universe using `XGBRegressor` in cross-sectional mode.
+### Fix commit
+- `565b1a9` — **Fix equities v6 regressions and update extractor counts**
+  - `src/sibyl/cli/__init__.py`
+  - `src/sibyl/domains/equities/trainer.py`
+  - `tests/unit/domains/equities/test_extractor.py`
 
-## Previous Progress (v5 Recap)
-- **Bayesian Expert**: Integrated a multi-regime Bayesian ensemble using macro/sector indicators.
-- **Risk Hardening**: Implemented sector concentration limits (max 30% per GICS sector) in the unified `RiskManager`.
-- **Ensemble**: Enabled `DirichletStacker` for online responsibility-weighted model combination.
+Validation:
+- Targeted tests: `216 passed`.
 
-## Final Status
-The Equities v6 pipeline is now fully instrumented and validated. The structural foundation for relational alpha is complete, and the system is ready for production paper trading.
+## Sequential Plan Execution (Steps 1-7)
+### Step 1 — Baseline lock + rubric
+- `77b9b82` — **Equities alpha step1: lock champion baseline and promotion rubric**
+- Added plan doc:
+  - `docs/plans/2026-03-05-equities-alpha-simplicity-optimization-plan.md`
+- Locked champion:
+  - `models/equities_v6/metadata.json`
+- Established 3-metric rubric:
+  - `rank_ic`, `rank_ic_ir`, `long_short_return`.
+
+### Step 2 — Data quality hardening
+- `e28efc1` — **Equities alpha step2: add feature quality audit and pruning baseline**
+- Added:
+  - `scripts/research_equities_feature_quality.py`
+  - `reports/equities_feature_quality/*`
+- Audit output (bounded run):
+  - 191 features audited
+  - Keep: 118
+  - Drop: 73
+
+### Step 3 — Universe tightening
+- `813646d` — **Equities alpha step3: fix liquid universe and wire trainer support**
+- Added:
+  - `scripts/build_equities_liquid_universe.py`
+  - `configs/equities_universe_liquid_v1.txt`
+  - `reports/equities_universe_liquid_v1.md`
+- Wired trainer/CLI:
+  - `--universe-file`
+  - `EquitiesTrainerConfig.universe_file`
+
+### Step 4 — Label quality
+- `dccdf24` — **Equities alpha step4: harden cross-sectional target quality**
+- Added:
+  - Per-date winsorization in target builder (`winsor_pct`, default `0.01`)
+  - Range/NaN consistency checks in trainer target path
+  - New tests in `tests/unit/domains/equities/test_cross_sectional.py`
+
+### Step 5 — Feature simplification
+- `610f97d` — **Equities alpha step5: enforce simplified feature allowlist**
+- Added:
+  - `configs/equities_feature_allowlist_v1.txt` (36 features)
+  - CLI/Trainer support: `--feature-allowlist-file`
+  - `EquitiesTrainerConfig.feature_allowlist_file`
+
+### Step 6 — Low-complexity hparam sweep framework
+- `f2aa91d` — **Equities alpha step6: add constrained hyperparameter sweep runner**
+- Added:
+  - `scripts/research_equities_hparam_sweep.py`
+  - dry-run artifact in `reports/equities_hparam_sweep/run_20260305T094056Z/`
+
+### Step 7 — Robustness gate
+- `9fd546e` — **Equities alpha step7: add rolling robustness gate and baseline verdict**
+- Added:
+  - `scripts/research_equities_robustness_gate.py`
+  - artifact: `reports/equities_robustness_gate/run_20260305T133250Z/`
+- Baseline verdict (`models/equities_v6`):
+  - `window_passes = 1/3`
+  - `sector_window_passes = 1/3`
+  - `pass = false`
+
+## `/review` Passes and Follow-up Fixes
+### Review findings reported
+1. Sweep trials were still complexity-heavy (Boruta default on).
+2. Robustness gate could be misaligned vs model training config.
+3. Rolling windows used fixed 30-day month approximation.
+4. Sector robustness metric used pooled Spearman, not per-date IC aggregation.
+
+### Follow-up commit
+- `529c36d` — **Fix equities research gates: boruta off, metadata-aligned eval, calendar windows**
+- Changes:
+  - `scripts/research_equities_hparam_sweep.py`
+    - Explicit `use_boruta=False` in trials.
+    - Added explicit sweep args for sample/winsor settings.
+  - `scripts/research_equities_robustness_gate.py`
+    - Calendar month offsets via `DateOffset`.
+    - Metadata-aligned evaluation config loading.
+    - Sector IC aggregated per-date (instead of pooled correlation).
+
+## Validation and Test Runs
+Executed in-session:
+- Targeted suites after core fixes:
+  - `216 passed`
+  - `157 passed`
+  - `59 passed`
+- Full equities unit suite:
+  - `769 passed`, warnings only.
+
+## Key Artifacts Produced
+- Governance + plan:
+  - `docs/plans/2026-03-05-equities-alpha-simplicity-optimization-plan.md`
+- Universe:
+  - `configs/equities_universe_liquid_v1.txt`
+  - `reports/equities_universe_liquid_v1.md`
+- Feature quality:
+  - `scripts/research_equities_feature_quality.py`
+  - `reports/equities_feature_quality/*`
+- Simplified feature policy:
+  - `configs/equities_feature_allowlist_v1.txt`
+- Hparam research:
+  - `scripts/research_equities_hparam_sweep.py`
+  - `reports/equities_hparam_sweep/*`
+- Robustness gate:
+  - `scripts/research_equities_robustness_gate.py`
+  - `reports/equities_robustness_gate/*`
+
+## Remaining Open Risks (post-follow-up)
+1. Robustness gate currently allows partial universe mode (`--max-tickers > 0`), which is useful for speed but can weaken comparability vs full-universe runs.
+2. Sweep script currently runs sequentially and can be long; production-scale sweep orchestration is still pending.
+3. Universe builder tracks `fund_rows` but does not yet enforce a hard fundamentals completeness threshold in eligibility logic.
+
+## Final Session Status
+- Completed: Step 1 through Step 7 with commit checkpoints.
+- Current baseline robustness: **fails** gate.
+- Complexity posture: **held constant** (no new model families/vendors/ensembles introduced).
+- Next logical phase (not yet implemented in this session): Steps 8-10 (implementability gate, kill-list cadence, strict complexity-budget enforcement at promotion time).
