@@ -45,6 +45,7 @@ class EquitiesTrainerConfig:
 
     data_dir: str = "data/equities"
     output_dir: str = "models/equities_v1"
+    universe_file: str | None = None  # optional fixed ticker list (one per line)
     mode: str = "cross_sectional"  # "binary" or "cross_sectional"
     target_horizon_days: int = 21  # 21 trading days ≈ 1 month
     sample_frequency_days: int = 5  # sample every Nth trading day (5=weekly)
@@ -110,11 +111,27 @@ class EquitiesModelTrainer:
 
         store = EquityDataStore(cfg.data_dir)
         universe = EquityUniverse()
+        fixed_tickers: list[str] | None = None
+        if cfg.universe_file:
+            path = Path(cfg.universe_file)
+            if not path.exists():
+                raise ValueError(f"Universe file not found: {path}")
+            fixed_tickers = [
+                line.strip().upper()
+                for line in path.read_text().splitlines()
+                if line.strip() and not line.strip().startswith("#")
+            ]
+            if not fixed_tickers:
+                raise ValueError(f"Universe file is empty: {path}")
+            logger.info("Using fixed universe from %s (%d tickers)", path, len(fixed_tickers))
 
         # Step 2: Build feature matrix + targets
         logger.info("Step 2/8: Building feature matrix (mode=%s)...", cfg.mode)
         feature_df, target_series = self._build_feature_matrix(
-            store, universe, progress_cb=progress_cb,
+            store,
+            universe,
+            progress_cb=progress_cb,
+            tickers=fixed_tickers,
         )
 
         if len(feature_df) < cfg.min_samples:

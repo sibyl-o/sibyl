@@ -1100,6 +1100,10 @@ def train(
         False, "--v6",
         help="Use v6 structural alpha (multi-horizon, residuals, peers) (equities)",
     ),
+    universe_file: str | None = typer.Option(
+        None, "--universe-file",
+        help="Path to fixed ticker universe file (equities, one ticker per line)",
+    ),
 ) -> None:
     """Train prediction models for a domain."""
     if domain == "crypto":
@@ -1148,7 +1152,12 @@ def train(
         return
 
     if domain == "equities":
-        _train_equities(output=output, use_boruta=use_boruta, v6=v6)
+        _train_equities(
+            output=output,
+            use_boruta=use_boruta,
+            v6=v6,
+            universe_file=universe_file,
+        )
         return
 
     if domain != "nfl":
@@ -1677,6 +1686,7 @@ def _train_equities(
     output: str | None = None,
     use_boruta: bool = False,
     v6: bool = False,
+    universe_file: str | None = None,
 ) -> None:
     """Train equities XGBoost model for stock outperformance prediction."""
     from sibyl.domains.equities.trainer import EquitiesModelTrainer, EquitiesTrainerConfig
@@ -1687,12 +1697,14 @@ def _train_equities(
     console.print(f"  Output:     [cyan]{output_dir}[/]")
     console.print(f"  Boruta:     [cyan]{use_boruta}[/]")
     console.print(f"  v6 Alpha:   [cyan]{v6}[/]")
+    console.print(f"  Universe:   [cyan]{universe_file or 'default'}[/]")
     console.print()
 
     config = EquitiesTrainerConfig(
         output_dir=output_dir,
         use_boruta=use_boruta,
         mode="cross_sectional" if v6 else "binary",
+        universe_file=universe_file,
     )
     trainer = EquitiesModelTrainer(config=config)
 

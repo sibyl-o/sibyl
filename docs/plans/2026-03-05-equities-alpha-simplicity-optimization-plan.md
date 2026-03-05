@@ -56,9 +56,18 @@ A candidate replaces champion only if all conditions hold on the same OOS period
   - No-complexity alpha gain opportunity is primarily from pruning low-coverage features.
   - We are still above target retained range (`25-40`), so hard pruning continues in Step 5.
 
-## Step 3 — Universe Tightening
-- Define static liquid universe filters (history + liquidity + completeness).
-- Keep universe fixed across comparison runs.
+## Step 3 — Universe Tightening (Complete)
+- Added deterministic universe builder: `scripts/build_equities_liquid_universe.py`.
+- Built fixed universe artifact: `configs/equities_universe_liquid_v1.txt` (`120` tickers).
+- Selection parameters:
+  - Min history: `252` trading days
+  - ADV lookback: `63` days
+  - Min ADV: `$15,000,000`
+  - Max tickers: `120`
+- Added summary report: `reports/equities_universe_liquid_v1.md`.
+- Wired trainer support for fixed universes:
+  - `EquitiesTrainerConfig.universe_file`
+  - CLI flag: `sibyl train equities --universe-file <path>`
 
 ## Step 4 — Label Quality
 - Keep 21d cross-sectional residual target only.
