@@ -1615,8 +1615,18 @@ class CryptoModelTrainer:
                     defi_data=defi_data,
                     onchain_data=onchain_data,
                 )
+                # Compute BS baseline probability for edge residual target
+                realized_vol = features.get("realized_vol_30d", 0.65)
+                if realized_vol is None or np.isnan(realized_vol):
+                    realized_vol = 0.65  # Default BTC vol
+                tte_years = days / 365.0
+                bs_prob = self._bs_digital_prob(
+                    current_price, strike, realized_vol, tte_years,
+                )
+
                 row: dict[str, Any] = {**features}
                 row["label"] = label
+                row["bs_prob"] = bs_prob
                 row["as_of"] = as_of
                 row["asset"] = asset
                 row["strike"] = strike
