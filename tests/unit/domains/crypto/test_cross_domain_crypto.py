@@ -121,5 +121,5 @@ class TestCrossDomainEconFeatures:
         names = extractor.feature_names()
         for feat in _ECON_FEATURES:
             assert feat in names
-        # Sanity: should be > 164 (previous count was 164)
+        # Sanity: should be >= 170 (base count is 170)
         assert len(names) >= 170

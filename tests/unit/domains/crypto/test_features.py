@@ -66,7 +66,7 @@ class TestExtract:
         assert set(features.keys()) == set(expected_names)
 
     def test_feature_count(self, extractor):
-        assert len(extractor.feature_names()) == 164
+        assert len(extractor.feature_names()) == 170
 
     def test_insufficient_data_returns_nan(self, extractor):
         prices = _make_prices(1)
@@ -892,6 +892,10 @@ class TestBackwardCompat:
             # Logit jump-diffusion
             "logit_sigma", "logit_jump_intensity",
             "logit_total_vol", "logit_post_jump",
+            # Economics cross-domain signals
+            "econ_cpi_surprise_z", "econ_inflation_momentum",
+            "econ_yield_spread_change", "econ_rate_momentum",
+            "econ_fed_sentiment", "econ_hawkish_prob",
         }
         assert supplementary == expected_supplementary
 

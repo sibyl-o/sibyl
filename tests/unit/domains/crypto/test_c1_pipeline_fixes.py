@@ -687,7 +687,7 @@ class TestFeatureCount:
     def test_total_feature_count(self):
         """Should have 155 total features after all additions."""
         extractor = CryptoFeatureExtractor()
-        assert len(extractor.feature_names()) == 164
+        assert len(extractor.feature_names()) == 170
 
     def test_new_features_are_supplementary_where_expected(self):
         """New derivatives/liquidation/macro features are supplementary."""
