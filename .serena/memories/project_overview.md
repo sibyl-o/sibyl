@@ -31,17 +31,17 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 - **TOML config**: Cascade: `/etc/sibyl/config.toml` → `~/.config/sibyl/` → `./sibyl.toml` → explicit path → `SIBYL_CONFIG` env var
 - **systemd ready**: LiveTrader has sd_notify watchdog, SIGTERM/SIGUSR1 signal handlers
 
-## Stats (as of Phase 5 session, 2026-03-01)
-- 464 source files (423 Python + 34 R + 3 SQL + 4 Stan) + 32 deploy files
-- 9151 unit tests + 94 integration tests (all passing)
+## Stats (as of 2026-03-06)
+- 498 source files (450 Python + 39 R + 4 SQL + 5 Stan) + 32 deploy files
+- 9850 unit tests + 113 integration tests (all passing)
 - 7 domains: NFL, Crypto, Economics, MLB, NHL, Weather, Equities
 - Research registry: 193 items (168 implemented, 24 proposed, 1 superseded) across 17 categories
 - Crypto features: 164 (with 12 LLM signals, 4 logit diffusion, 3 eSSVI), DirichletStacker: up to 11 experts (ml, bs, options, tabpfn, tft, chronos_lite, patch_tst, mamba, itransformer, kan, bayesian)
 - Economics features: 57 (12 groups, FRED + FMP + cross-domain)
 - Equities features: 123 (technical + fundamental + LLM-derived + insider + macro + cross-domain)
 - Exchanges: Kalshi (live, $100), Polymarket (waitlist), Alpaca (paper), Kraken (new), IBKR/ForecastEx (new)
-- Production models: NFL v3 (418 features, 61.8% acc, 0.661 AUC), Crypto v11 (31 features from 129, 87.45% acc, 0.963 AUC), Economics Bayesian v1 (2-regime HMM, Rhat 1.003)
-- Staging: Economics Bayesian v3 (improved MCMC + per-indicator CPI), Equities v0 (108 features, awaiting training)
+- Production models: NFL v3 (418 features, 61.8% acc, 0.661 AUC), Crypto v11 (31 features from 129, 87.45% acc, 0.963 AUC), Economics Bayesian v3 (15 features, Rhat 1.004, ESS 1757)
+- MLB v3 code ready (151 features, 12 sub-extractors, inference pipeline wired, needs training)
 - Experimental: Crypto v12 (32/129, 0.879 AUC, PBO 0.810), v13 (60/129, 0.883 AUC, 7-expert stacker), Weather v2 (42 features, 4-season bias, ensemble uncertainty)
 - Portfolio: PortfolioOrchestrator (HRP + EntropyPooling + CorrelationRegime → allocation.json), BlackLitterman allocator, `sibyl allocate` CLI
 - Claude-in-the-loop: ClaudeTradeReviewer (SettlementBus), ClaudeTradingOverseer, ClaudeBriefingGenerator

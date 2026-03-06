@@ -1,6 +1,6 @@
 # MLB Domain
 
-Major League Baseball game-level and futures predictions on Kalshi. Full sports pipeline: Stats API ingestion, 6 sub-feature extractors, XGBoost training, and Elo ratings.
+Major League Baseball game-level and futures predictions on Kalshi. Full sports pipeline: Stats API ingestion, 12 sub-feature extractors (~151 features), XGBoost training, Bayesian expert, Elo ratings, live weather fetch.
 
 ## Model Performance
 
@@ -37,7 +37,7 @@ Contract ID ──▶ MLBContractParser (6 regex patterns)
   3 XGBoost models
 ```
 
-## Feature Extractors (6)
+## Feature Extractors (12)
 
 | Extractor | Features | Description |
 |-----------|----------|-------------|
@@ -47,8 +47,14 @@ Contract ID ──▶ MLBContractParser (6 regex patterns)
 | `MomentumFeatureExtractor` | ~12 | Win streaks, run diffs, Pythagorean win%, scoring trend |
 | `InjuryFeatureExtractor` | ~5 | IL counts, starter health, IL diff |
 | `MarketFeatureExtractor` | ~8 | Opening/current line, movement, totals, implied prob |
+| `RollingFeatureExtractor` | 32 | Leakage-free rolling stats from game-level boxscores (ERA/WHIP/K9/OPS/SLG over 10/30 games) |
+| `GlickoExtractor` | 7 | Glicko-2 ratings, RD, volatility, head-to-head matchup |
+| `WeatherFeatureExtractor` | 7 | Temperature, wind speed/HR component, humidity, precip, dome flag, interaction |
+| `PlatoonExtractor` | 4 | L/R handedness splits for starter matchups |
+| `RESTFeatureExtractor` | 8 | REST days, travel distance, back-to-back |
+| `ParkExtractor` | 5 | Park factors (HR, H, 2B, 3B, BB) |
 
-All sub-extractors receive pre-queried DataFrames (not per-game DB queries). `_safe_merge()` isolates failures -- NaN features instead of crash.
+All sub-extractors receive pre-queried DataFrames (not per-game DB queries). `_safe_merge()` isolates failures -- NaN features instead of crash. v3 uses game-level boxscore tables (`mlb_game_pitching`, `mlb_game_batting`) for leakage-free rolling features.
 
 ## Contract Parser Patterns (6)
 
@@ -61,20 +67,22 @@ All sub-extractors receive pre-queried DataFrames (not per-game DB queries). `_s
 | `KXMLB-{YY}-PENNANT-{AL\|NL}-{TEAM}` | pennant | `KXMLB-26-PENNANT-AL-NYY` |
 | `KXMLB-{YY}-DIV-{DIV}-{TEAM}` | division | `KXMLB-26-DIV-ALE-NYY` |
 
-## Database Schema (6 tables)
+## Database Schema (8 tables)
 
 PostgreSQL on localhost:5544/devdb01, ingested via Python (MLB Stats API + pybaseball Statcast).
 
 | Table | Source | Key Columns |
 |-------|--------|-------------|
 | `mlb_games` | MLB Stats API | game_id, season, game_date, home_team, scores |
-| `mlb_pitching` | MLB Stats API | player_id, team, season, ERA, WHIP, K9 |
-| `mlb_batting` | MLB Stats API | player_id, team, season, OPS, SLG, OBP |
+| `mlb_pitching_stats` | MLB Stats API | player_id, team, season, ERA, WHIP, K9 |
+| `mlb_batting_stats` | MLB Stats API | player_id, team, season, OPS, SLG, OBP |
 | `mlb_standings` | MLB Stats API | team, season, wins, losses, pct |
 | `mlb_rosters` | MLB Stats API | player_id, team, position, status |
 | `mlb_statcast` | pybaseball | pitch-level Statcast data |
+| `mlb_game_pitching` | MLB Stats API | game_id, player_id, team, season, IP, ER, SO (per-game boxscore) |
+| `mlb_game_batting` | MLB Stats API | game_id, player_id, team, season, AB, H, HR (per-game boxscore) |
 
-Ingestion pattern: delete-season-then-insert (idempotent).
+Ingestion pattern: delete-season-then-insert (idempotent). Use `--include-boxscores` flag to ingest game-level tables.
 
 ## Elo Ratings
 
@@ -95,13 +103,17 @@ Ingestion pattern: delete-season-then-insert (idempotent).
 | `trainer.py` | `MLBModelTrainer` -- temporal split, 3-model training, 6 artifacts |
 | `db.py` | `MLBDatabase` -- psycopg2 threaded connection pool |
 | `ratings.py` | `MLBEloRatings` -- K=4, HFA=24, no ties |
-| `features/extractor.py` | `MLBFeatureExtractor` -- orchestrates 6 sub-extractors |
+| `features/extractor.py` | `MLBFeatureExtractor` -- orchestrates 12 sub-extractors |
 | `features/pitching.py` | Starter + bullpen stats |
 | `features/batting.py` | Team hitting stats + Statcast |
 | `features/situational.py` | Home/away, day/night, schedule |
 | `features/momentum.py` | Streaks, run diffs, Pythagorean |
 | `features/injuries.py` | IL counts, health |
 | `features/market.py` | Lines, movement, implied probs |
+| `features/rolling.py` | Leakage-free rolling stats from game-level boxscores |
+| `features/glicko.py` | Glicko-2 ratings + matchup features |
+| `features/weather.py` | Weather features + live forecast fetch (Open-Meteo) |
+| `features/platoon.py` | L/R handedness splits |
 | `data/fetcher.py` | `MLBFetcher` -- MLB Stats API client (30 teams mapped) |
 | `data/ingestion.py` | Ingestion pipeline (delete-season-then-insert) |
 | `data/statcast.py` | pybaseball Statcast wrapper |

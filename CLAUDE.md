@@ -48,7 +48,7 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | `src/sibyl/domains/crypto/` | Crypto plugin, BS+ML models, 164-feature extractor (+4 liquidity, +5 CUSUM, +5 network health, +5 exchange flow, +6 seasonality, +5 realized measures, +2 FOMC, +2 news sentiment, +12 LLM signals, +3 eSSVI, +4 logit diffusion), ChronosLite/TFT/PatchTST/Mamba/iTransformer/KAN/BayesianExpert ensemble members (up to 11 DirichletStacker experts, all with trainers), trainer, backtest, cross-exchange matching, Polymarket scanner/parser, options-implied calculator (4 methods: vertical spread, z-score, touch, BAW American), SVI+eSSVI vol surface, BAW American pricer, MAE pretrainer, contract lifecycle, settlement risk model, variance ratio test, LOB features, EmbeddingSimilarity (TF-IDF+transformer contract matching), LLM signals (ClaudeNewsAnalyzer, NarrativeRegimeDetector, LLMSignalCache, ClaudeContractParser), DeepHedgeTrainer (Heston sim, CVaR loss, NN weight export) |
 | `src/sibyl/domains/crypto/data/` | OHLCV, derivatives/IV/macro/fear-greed/on-chain/DeFi/sentiment/CoinMetrics/CryptoQuant/news-sentiment fetchers, dollar/volume/tick-imbalance bar aggregators, parquet store, price service |
 | `src/sibyl/domains/economics/` | Economics plugin, rule-based + Bayesian hybrid model (50/50 blend), 57-feature extractor (32 trainable + 25 runtime, +3 FMP macro, +4 equity-derived), 17 FRED series, 6 data fetchers (nowcast w/ FRED fallback, fedwatch w/ Kalshi fallback, consensus, fed_statement, FRED, market scanner), distribution model (CDF bracket pricing), online Bayes regime updating via SettlementBus, per-indicator expert routing, v1 Bayesian (17 features, Rhat 1.003) + v2 distributional (15 features, constant sigma, Rhat 1.008) + v3 (improved MCMC + per-indicator CPI K=1 model, 6 features) |
-| `src/sibyl/domains/mlb/` | MLB plugin, XGBoost (win/spread/total), 6 sub-extractors (~80 features), 6 DB tables, API/Statcast, market scanner |
+| `src/sibyl/domains/mlb/` | MLB plugin, XGBoost (win/spread/total), 12 sub-extractors (~151 features incl. rolling/Glicko-2/weather/platoon), 8 DB tables (+ game-level boxscores), API/Statcast, market scanner, live weather fetch |
 | `src/sibyl/domains/nhl/` | NHL plugin, XGBoost (win/puck_line/total), 7 sub-extractors (~80+ features), 5 DB tables, NHL API, market scanner |
 | `src/sibyl/domains/weather/` | Weather plugin, XGBoost+bias-corrected GFS model (42 features, 4-season bias, logistic snow gate, PAVA monotonicity), Open-Meteo + NWS + GFS Ensemble (31-member) fetchers, per-city bias correction, learned precip sigma, horizon scaling, staleness detection, BayesianExpert (conjugate normal-normal updating), 6 weather strategies (CycleSniper, HRRROverride, PairTrader, TailHarvester, PrecipTiming, WeatherMM) |
 | `src/sibyl/domains/equities/` | Equities plugin, Claude LLM analyst (15-signal structured analysis), XGBoost outperformance model, 123 features (technical + fundamental + LLM-derived + insider + macro + 6 cross-domain + 4 financial scores + 3 FMP technical), Polygon/FMP/SEC EDGAR data fetchers, universe screening (445 S&P 500 tickers, 11 GICS sectors), analysis cache, contract generator, EquitiesBayesianExpert (sector-regime Stan model), OptionsSignalGenerator (directional forecast → ATM option signal → IPC for OCaml sibyl-dx) |
@@ -169,8 +169,8 @@ Dev: pytest, ruff, mypy
 
 ## Stats
 
-- 467 source files (426 Python + 34 R + 3 SQL + 4 Stan) + 32 deploy files, ~120K LOC src, ~130K LOC tests
-- 9302 unit tests + 113 integration tests (all passing)
+- 498 source files (450 Python + 39 R + 4 SQL + 5 Stan) + 32 deploy files, ~135K LOC src, ~143K LOC tests
+- 9850 unit tests + 113 integration tests (all passing)
 - Exchanges: Kalshi (live, $100), Polymarket (waitlist), Alpaca (paper), Kraken (new), IBKR/ForecastEx (new)
 - 7 domains: NFL, Crypto, Economics, MLB, NHL, Weather, Equities
 - Trained models: NFL v3 (418 features, 61.8% acc, 0.661 AUC), Crypto v11 (31 features from 129, 87.45% acc, 0.963 AUC, PBO 0.838, +ChronosLite +NeuralRegime +HMM passthrough +liquidity features), Economics Bayesian v3 (15 features, 6000 draws, Rhat 1.004, ESS 1757, 0 divergences, CPI per-indicator model) — production; Crypto v6-v10 experimental/deprecated, Crypto v12 (32 features from 129, 76.21% acc, 0.879 AUC, PBO 0.810, all 6 DL expert artifacts) — experimental, Crypto v13 (60 features from 129, 76.4% acc, 0.883 AUC) — experimental, Weather v1 (bias-corrected GFS), Economics Bayesian v1/v2 — deprecated
@@ -249,7 +249,7 @@ Domain test suites are fully independent:
 uv run pytest tests/unit/domains/crypto/ -q    # ~1136 tests
 uv run pytest tests/unit/domains/nfl/ -q       # ~474 tests
 uv run pytest tests/unit/domains/nhl/ -q       # ~489 tests
-uv run pytest tests/unit/domains/mlb/ -q       # ~352 tests
+uv run pytest tests/unit/domains/mlb/ -q       # ~543 tests
 uv run pytest tests/unit/learning/ -q           # ~580 tests
 uv run pytest tests/unit/trading/ -q            # ~884 tests
 ```
