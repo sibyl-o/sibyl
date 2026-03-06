@@ -30,6 +30,8 @@ _FUNDAMENTAL_COLS = [
     # Phase 2 additions:
     "forward_pe", "roic", "revenue_growth_yoy", "earnings_growth_yoy",
     "fcf_yield", "revenue_per_share", "book_value_per_share", "margin_expansion",
+    # FMP Premium additions:
+    "tangible_book_per_share", "working_capital_per_share", "ev_to_revenue",
 ]
 _PRICE_TARGET_COLS = [
     "date", "avg_target", "high_target", "low_target", "analyst_count",

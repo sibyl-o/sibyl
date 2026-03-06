@@ -785,6 +785,9 @@ class EquityIngestion:
             # Phase 2 additions from key_metrics:
             row["roic"] = km.get("returnOnInvestedCapital")
             row["fcf_yield"] = km.get("freeCashFlowYield")
+            row["tangible_book_per_share"] = km.get("tangibleBookValuePerShare")
+            row["working_capital_per_share"] = km.get("workingCapital")
+            row["ev_to_revenue"] = km.get("evToRevenue")
 
         # Merge financial growth data by date.
         if growth:

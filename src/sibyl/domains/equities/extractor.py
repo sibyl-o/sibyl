@@ -225,6 +225,8 @@ class EquitiesFeatureExtractor:
             "revenue_per_share", "book_value_per_share",
             "earnings_surprise_avg", "earnings_surprise_streak",
             "revenue_beat_rate", "margin_expansion",
+            "tangible_book_per_share", "working_capital_per_share",
+            "ev_to_revenue",
             # --- LLM-derived (15) ---
             "llm_management_quality", "llm_moat_durability",
             "llm_revenue_quality", "llm_growth_trajectory",
@@ -323,6 +325,7 @@ class EquitiesFeatureExtractor:
             "earnings_acceleration",
             "revision_breadth",
             "revision_magnitude",
+            "eps_revision_trend",
             # --- Grades (3) ---
             "consensus_rating",
             "rating_change_30d",
@@ -705,6 +708,8 @@ class EquitiesFeatureExtractor:
             "revenue_per_share", "book_value_per_share",
             "earnings_surprise_avg", "earnings_surprise_streak",
             "revenue_beat_rate", "margin_expansion",
+            "tangible_book_per_share", "working_capital_per_share",
+            "ev_to_revenue",
         ]
         out: dict[str, float] = {k: NAN for k in keys}
 
@@ -741,6 +746,9 @@ class EquitiesFeatureExtractor:
                 "payout_ratio": "payout_ratio",
                 "revenue_per_share": "revenue_per_share",
                 "book_value_per_share": "book_value_per_share",
+                "tangible_book_per_share": "tangible_book_per_share",
+                "working_capital_per_share": "working_capital_per_share",
+                "ev_to_revenue": "ev_to_revenue",
             }
 
             for feat, store_key in _map.items():
@@ -1581,6 +1589,7 @@ class EquitiesFeatureExtractor:
         keys = [
             "sue_score", "earnings_revision_ratio", "estimate_dispersion",
             "earnings_acceleration", "revision_breadth", "revision_magnitude",
+            "eps_revision_trend",
         ]
         out: dict[str, float] = {k: NAN for k in keys}
 
@@ -1626,6 +1635,14 @@ class EquitiesFeatureExtractor:
                 rr_f = float(rev_rev)
                 if not math.isnan(rr_f):
                     out["earnings_acceleration"] = rr_f
+
+            # EPS revision trend: direction of consecutive estimate changes
+            eps_trend = estimates_data.get("eps_revision_trend")
+            if eps_trend is not None:
+                import math
+                trend_f = float(eps_trend)
+                if not math.isnan(trend_f):
+                    out["eps_revision_trend"] = trend_f
 
         except Exception:
             logger.warning("Earnings momentum feature extraction failed", exc_info=True)
