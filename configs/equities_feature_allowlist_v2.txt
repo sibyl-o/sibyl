@@ -74,3 +74,12 @@ regime_prob_bull
 regime_prob_bear
 regime_duration_days
 correlation_regime
+
+# Options-implied (IV surface)
+iv_atm_30d
+iv_skew_25d
+iv_term_slope
+iv_percentile_252d
+iv_realized_spread
+pc_ratio_volume
+pc_ratio_oi

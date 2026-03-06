@@ -84,6 +84,7 @@ class EquitiesFeatureExtractor:
         growth_signals: dict | None = None,
         peer_signals: dict | None = None,
         regime_features: dict | None = None,
+        options_iv_features: dict | None = None,
     ) -> dict[str, float]:
         """Extract all features at a point in time.
 
@@ -154,6 +155,16 @@ class EquitiesFeatureExtractor:
             ):
                 if key in regime_features:
                     features[key] = regime_features[key]
+
+        # Options IV features (v7) — injected from fetcher/cache
+        if options_iv_features is not None:
+            for key in (
+                "iv_atm_30d", "iv_skew_25d", "iv_term_slope",
+                "iv_percentile_252d", "iv_realized_spread",
+                "pc_ratio_volume", "pc_ratio_oi",
+            ):
+                if key in options_iv_features:
+                    features[key] = options_iv_features[key]
 
         return features
 
@@ -336,6 +347,14 @@ class EquitiesFeatureExtractor:
             "regime_prob_bear",
             "regime_duration_days",
             "correlation_regime",
+            # --- Options IV (7) ---
+            "iv_atm_30d",
+            "iv_skew_25d",
+            "iv_term_slope",
+            "iv_percentile_252d",
+            "iv_realized_spread",
+            "pc_ratio_volume",
+            "pc_ratio_oi",
         ]
         return {n: NAN for n in names}
 
