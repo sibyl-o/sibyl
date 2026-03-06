@@ -1120,7 +1120,7 @@ def train(
     ),
     target_mode: str = typer.Option(
         "outcome", "--target-mode",
-        help="Target variable: outcome (P>K), edge_residual (label-bs), edge_class (|residual|>15¢) (crypto)",
+        help="Target: outcome (P>K), edge_residual (label-bs), edge_class (|residual|>15¢)",
     ),
     nan_filter: bool = typer.Option(
         False, "--nan-filter",

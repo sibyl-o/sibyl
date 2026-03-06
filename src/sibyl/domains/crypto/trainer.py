@@ -308,7 +308,10 @@ class CryptoModelTrainer:
             bs_val_es = val_es_df["bs_prob"].values
             y_train = y_train.astype(np.float64) - bs_train
             y_val_es = y_val_es.astype(np.float64) - bs_val_es
-            y_val_cal = val_cal_calibrate_df["label"].values.astype(np.float64) - val_cal_calibrate_df["bs_prob"].values
+            y_val_cal = (
+                val_cal_calibrate_df["label"].values.astype(np.float64)
+                - val_cal_calibrate_df["bs_prob"].values
+            )
             use_regressor = True
             logger.info(
                 "Target mode: edge_residual (y = label - bs_prob), "
@@ -482,7 +485,10 @@ class CryptoModelTrainer:
             params = dict(base_params)
 
         # Train XGBoost with early stopping (using val_es, NOT val_cal)
-        logger.info("Training XGBoost (%d features, regressor=%s)...", len(feature_cols), use_regressor)
+        logger.info(
+            "Training XGBoost (%d features, regressor=%s)...",
+            len(feature_cols), use_regressor,
+        )
         if use_regressor:
             model = xgb.XGBRegressor(
                 **params,
