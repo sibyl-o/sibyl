@@ -22,16 +22,15 @@ echo "Output: $OUTPUT_DIR"
 echo ""
 
 uv run sibyl train crypto \
-  --output-dir "$OUTPUT_DIR" \
-  --price-interval 1h \
-  --val-year 2026 \
+  --output "$OUTPUT_DIR" \
+  --val-season 2026 \
   --target-mode edge_residual \
   --consensus \
   --nan-filter \
-  --use-target-permutation \
-  --use-tail-augmentation \
+  --target-perm \
+  --tail-augment \
   --chronos --neural-regime --itransformer \
-  --compute-pbo
+  --pbo
 
 echo ""
 echo "=== Training complete ==="
