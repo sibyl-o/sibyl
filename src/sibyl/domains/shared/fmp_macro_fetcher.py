@@ -17,6 +17,8 @@ import os
 import time
 from typing import Any
 
+import numpy as np
+
 logger = logging.getLogger(__name__)
 
 try:
@@ -136,15 +138,15 @@ class FMPMacroFetcher:
     def compute_sector_rotation_score(
         self, sectors: dict[str, float] | None,
     ) -> float | None:
-        """Compute sector rotation score from sector performance.
+        """Compute sector rotation score via Spearman rank correlation.
 
-        Hawkish template: Energy/Financials outperform, Tech/REIT underperform.
-        Returns correlation with hawkish template (-1 to +1).
+        Correlates sector return ranks with hawkish template ranks.
+        Returns value in [-1, +1]: positive = hawkish rotation pattern.
         """
         if sectors is None or len(sectors) < 4:
             return None
 
-        # Hawkish/dovish sector weights (positive = benefits from hawkish)
+        # Hawkish template: higher = more hawkish-benefiting
         hawkish_weights: dict[str, float] = {
             "Energy": 1.0,
             "Financials": 0.8,
@@ -159,15 +161,66 @@ class FMPMacroFetcher:
             "Technology": -0.6,
         }
 
-        numerator = 0.0
-        count = 0
+        # Collect paired values for sectors present in both dicts
+        returns_list: list[float] = []
+        weights_list: list[float] = []
         for sector, ret in sectors.items():
             w = hawkish_weights.get(sector)
             if w is not None:
-                numerator += w * ret
-                count += 1
+                returns_list.append(ret)
+                weights_list.append(w)
 
-        return numerator / max(count, 1)
+        n = len(returns_list)
+        if n < 4:
+            return None
+
+        # Compute Spearman rank correlation
+        from scipy.stats import rankdata
+
+        ret_ranks = rankdata(returns_list)
+        wt_ranks = rankdata(weights_list)
+        d = ret_ranks - wt_ranks
+        rho = 1.0 - 6.0 * float(np.sum(d ** 2)) / (n * (n ** 2 - 1))
+        return float(np.clip(rho, -1.0, 1.0))
+
+    def compute_defensive_rotation(
+        self, sectors: dict[str, float] | None,
+    ) -> float | None:
+        """Ratio of defensive to cyclical sector returns.
+
+        Defensive = Utilities + Consumer Staples + Healthcare.
+        Cyclical = Energy + Financials + Technology.
+        Returns positive when defensive sectors outperform (risk-off).
+        """
+        if sectors is None:
+            return None
+
+        defensive_names = ["Utilities", "Consumer Staples", "Consumer Defensive", "Healthcare"]
+        cyclical_names = ["Energy", "Financials", "Technology"]
+
+        def _avg(names: list[str]) -> float | None:
+            vals = [sectors[n] for n in names if n in sectors]
+            return float(np.mean(vals)) if vals else None
+
+        d = _avg(defensive_names)
+        c = _avg(cyclical_names)
+        if d is None or c is None:
+            return None
+
+        return d - c
+
+    def compute_sector_dispersion(
+        self, sectors: dict[str, float] | None,
+    ) -> float | None:
+        """Standard deviation of sector daily returns.
+
+        High dispersion = macro uncertainty / regime transition.
+        Uses data already fetched by fetch_sector_performance().
+        """
+        if sectors is None or len(sectors) < 4:
+            return None
+        vals = list(sectors.values())
+        return float(np.std(vals))
 
     # -- Cache helpers ------------------------------------------------
 

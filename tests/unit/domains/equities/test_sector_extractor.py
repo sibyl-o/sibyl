@@ -51,9 +51,9 @@ def _make_spy_prices(n: int = 300) -> pd.DataFrame:
 
 
 class TestFeatureNames:
-    def test_returns_40_features(self) -> None:
+    def test_returns_42_features(self) -> None:
         names = SectorETFFeatureExtractor.feature_names()
-        assert len(names) == 40
+        assert len(names) == 42
 
     def test_no_duplicates(self) -> None:
         names = SectorETFFeatureExtractor.feature_names()

@@ -12,9 +12,10 @@ Feature groups:
     - Trend/technical (10): SMA, RSI, MACD, Bollinger, ATR, volatility
     - Relative strength (5): ETF vs SPY, ETF vs median, absolute momentum
     - Macro regime (10): VIX, yield curve, credit spread, FOMC, rates
-    - Cross-domain (3): econ regime, VIX term structure, credit spread delta
+    - Cross-domain (5): econ regime, VIX term structure, credit spread delta,
+      FedWatch cut prob, Fed hawkish score
 
-Total: 40 features (all computable from available data)
+Total: 42 features (all computable from available data)
 
 Usage:
     extractor = SectorETFFeatureExtractor()
@@ -81,10 +82,12 @@ class SectorETFFeatureExtractor:
             "macro_hy_spread", "macro_real_rate",
             "macro_breakeven_10y",
             "macro_days_to_fomc", "macro_icsa_4wk_avg",
-            # Group E: Cross-domain (3)
+            # Group E: Cross-domain (5)
             "econ_regime_hawkish_prob",
             "vix_term_structure",
             "credit_spread_change_21d",
+            "fedwatch_cut_prob",
+            "fed_hawkish_score",
         ]
 
     def extract(
@@ -501,7 +504,7 @@ class SectorETFFeatureExtractor:
         as_of: datetime | pd.Timestamp | None,
         cross_domain_signals: dict | None,
     ) -> dict[str, float]:
-        """Group E: Cross-domain signals (3 features)."""
+        """Group E: Cross-domain signals (5 features)."""
         from sibyl.domains.shared.macro_provider import MacroDataProvider
 
         features: dict[str, float] = {}
@@ -528,6 +531,23 @@ class SectorETFFeatureExtractor:
         # Credit spread change (21 observations)
         hy_chg = MacroDataProvider.change_value(macro, "BAMLH0A0HYM2", as_of, 21)
         features["credit_spread_change_21d"] = hy_chg if hy_chg is not None else NAN
+
+        # FedWatch cut probability — rate-sensitive sectors (XLU, XLRE, XLE, XLF)
+        # are directly driven by rate expectations
+        if cross_domain_signals and "fedwatch_cut_prob" in cross_domain_signals:
+            features["fedwatch_cut_prob"] = float(
+                cross_domain_signals["fedwatch_cut_prob"]
+            )
+        else:
+            features["fedwatch_cut_prob"] = NAN
+
+        # Fed hawkish score from LLM statement analysis
+        if cross_domain_signals and "fed_hawkish_score" in cross_domain_signals:
+            features["fed_hawkish_score"] = float(
+                cross_domain_signals["fed_hawkish_score"]
+            )
+        else:
+            features["fed_hawkish_score"] = NAN
 
         return features
 

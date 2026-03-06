@@ -4,7 +4,7 @@ Extracts features from FRED macro data, nowcast estimates, consensus data,
 FedWatch probabilities, LLM-analyzed Fed statements, and economic calendar
 events for predicting Fed rate decisions, CPI readings, GDP, and payrolls.
 
-Feature groups (57 total):
+Feature groups (61 total):
     - Rates (5): fed_funds_rate, yield_10y, yield_2y, yield_curve, rate_momentum
     - Volatility (3): vix, vix_change_7d, vix_level (categorical)
     - Calendar (4): days_to_fomc, is_fomc_week, days_to_cpi, post_fomc_hours
@@ -23,10 +23,12 @@ Feature groups (57 total):
                      fedwatch_year_end_cuts, fedwatch_vs_model_divergence
     - Fed LLM (6): fed_hawkish_score, fed_confidence, fed_dissent_count,
                     fed_data_dependent, fed_stance_shift, fed_risk_tilt
-    - FMP Macro (3): treasury_10y_realtime, sector_rotation_score,
-                      market_risk_premium
-    - Equity-derived (4): equity_sector_rotation_score, equity_credit_spread_proxy,
-                           equity_market_breadth, equity_vix_term_structure
+    - FMP Macro (5): treasury_10y_realtime, sector_rotation_score,
+                      market_risk_premium, fmp_defensive_rotation,
+                      fmp_sector_dispersion
+    - Equity-derived (6): equity_sector_rotation_score, equity_credit_spread_proxy,
+                           equity_market_breadth, equity_vix_term_structure,
+                           equity_earnings_beat_ratio, equity_earnings_surprise_pct
 """
 
 from __future__ import annotations
@@ -144,12 +146,14 @@ class EconomicsFeatureExtractor:
             # Fed LLM (6)
             "fed_hawkish_score", "fed_confidence", "fed_dissent_count",
             "fed_data_dependent", "fed_stance_shift", "fed_risk_tilt",
-            # FMP Macro (3)
+            # FMP Macro (5)
             "treasury_10y_realtime", "sector_rotation_score",
-            "market_risk_premium",
-            # Equity-derived (4)
+            "market_risk_premium", "fmp_defensive_rotation",
+            "fmp_sector_dispersion",
+            # Equity-derived (6)
             "equity_sector_rotation_score", "equity_credit_spread_proxy",
             "equity_market_breadth", "equity_vix_term_structure",
+            "equity_earnings_beat_ratio", "equity_earnings_surprise_pct",
         ]
         return {n: float("nan") for n in names}
 
@@ -607,18 +611,20 @@ class EconomicsFeatureExtractor:
     def _fmp_macro_features(
         self, fmp_macro_data: dict | None,
     ) -> dict[str, float]:
-        """FMP-sourced macro features (treasury, sector rotation, risk premium).
+        """FMP-sourced macro features (treasury, sector rotation, risk premium, dispersion).
 
         Parameters
         ----------
         fmp_macro_data:
             Dict with optional keys: ``treasury_rates``, ``sector_rotation_score``,
-            ``market_risk_premium``.
+            ``market_risk_premium``, ``defensive_rotation``, ``sector_dispersion``.
         """
         features: dict[str, float] = {
             "treasury_10y_realtime": float("nan"),
             "sector_rotation_score": float("nan"),
             "market_risk_premium": float("nan"),
+            "fmp_defensive_rotation": float("nan"),
+            "fmp_sector_dispersion": float("nan"),
         }
         if fmp_macro_data is None:
             return features
@@ -633,7 +639,7 @@ class EconomicsFeatureExtractor:
                 except (TypeError, ValueError):
                     pass
 
-        # Sector rotation score (hawkish/dovish template correlation)
+        # Sector rotation score (Spearman rank correlation with hawkish template)
         rotation = fmp_macro_data.get("sector_rotation_score")
         if rotation is not None:
             try:
@@ -649,6 +655,22 @@ class EconomicsFeatureExtractor:
             except (TypeError, ValueError):
                 pass
 
+        # Defensive rotation (defensive − cyclical sector return)
+        dr = fmp_macro_data.get("defensive_rotation")
+        if dr is not None:
+            try:
+                features["fmp_defensive_rotation"] = float(dr)
+            except (TypeError, ValueError):
+                pass
+
+        # Sector dispersion (std of 11 sector returns)
+        disp = fmp_macro_data.get("sector_dispersion")
+        if disp is not None:
+            try:
+                features["fmp_sector_dispersion"] = float(disp)
+            except (TypeError, ValueError):
+                pass
+
         return features
 
     def _equity_signal_features(
@@ -661,13 +683,16 @@ class EconomicsFeatureExtractor:
         equity_signals:
             Dict from ``CrossDomainSignalProvider.get_equity_signals()`` with
             optional keys: ``sector_rotation_score``, ``credit_spread_proxy``,
-            ``market_breadth``, ``vix_term_structure``.
+            ``market_breadth``, ``vix_term_structure``,
+            ``earnings_beat_ratio``, ``earnings_surprise_pct``.
         """
         features: dict[str, float] = {
             "equity_sector_rotation_score": float("nan"),
             "equity_credit_spread_proxy": float("nan"),
             "equity_market_breadth": float("nan"),
             "equity_vix_term_structure": float("nan"),
+            "equity_earnings_beat_ratio": float("nan"),
+            "equity_earnings_surprise_pct": float("nan"),
         }
         if equity_signals is None:
             return features

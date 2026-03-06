@@ -357,14 +357,51 @@ class EconomicsPredictionModel(PredictionModel):
     ) -> float:
         """Predict CPI binary outcome.
 
-        Higher VIX often correlates with inflation concerns.
-        Strong dollar (DXY) tends to suppress imported inflation.
+        Uses breakeven inflation (10Y TIPS), CPI nowcast, prior CPI momentum,
+        DXY trend, and surprise persistence.
         """
         prob = _BASE_PROB
         adjustments: list[float] = []
 
         dxy = features.get("dxy", float("nan"))
         vix = features.get("vix", float("nan"))
+        breakeven_10y = features.get("breakeven_10y", float("nan"))
+        cpinow = features.get("cpinow_estimate", float("nan"))
+        prior_cpi = features.get("prior_cpi_yoy", float("nan"))
+
+        # Breakeven 10Y: the #1 CPI predictor in the Bayesian expert.
+        # Rising breakevens = market expects higher inflation.
+        if not math.isnan(breakeven_10y):
+            if breakeven_10y > 2.8:
+                adjustments.append(0.08)   # Elevated inflation expectations
+            elif breakeven_10y > 2.4:
+                adjustments.append(0.04)   # Above-target expectations
+            elif breakeven_10y < 1.8:
+                adjustments.append(-0.06)  # Well-anchored expectations
+
+            # Breakeven change adds momentum signal
+            be_change = features.get("breakeven_change_30d", float("nan"))
+            if not math.isnan(be_change):
+                if be_change > 0.15:
+                    adjustments.append(0.04)   # Rising inflation expectations
+                elif be_change < -0.15:
+                    adjustments.append(-0.04)  # Falling inflation expectations
+
+        # CPI nowcast: direct CDF-like reasoning
+        if not math.isnan(cpinow):
+            if cpinow > 3.5:
+                adjustments.append(0.08)
+            elif cpinow > 3.0:
+                adjustments.append(0.04)
+            elif cpinow < 2.0:
+                adjustments.append(-0.06)
+
+        # Prior CPI YoY momentum — CPI is autocorrelated at monthly freq
+        if not math.isnan(prior_cpi):
+            if prior_cpi > 3.5:
+                adjustments.append(0.05)
+            elif prior_cpi < 2.0:
+                adjustments.append(-0.04)
 
         # Strong dollar → lower CPI
         if not math.isnan(dxy):
@@ -379,12 +416,6 @@ class EconomicsPredictionModel(PredictionModel):
         surprise = features.get("surprise_direction", float("nan"))
         if not math.isnan(surprise):
             adjustments.append(surprise * 0.05)
-
-        # High VIX → uncertainty → wider distribution
-        if not math.isnan(vix) and vix > 25:
-            # Higher uncertainty reduces our confidence but doesn't
-            # shift direction — already handled by confidence capping
-            pass
 
         for adj in adjustments:
             prob += adj
@@ -403,13 +434,29 @@ class EconomicsPredictionModel(PredictionModel):
     ) -> float:
         """Predict GDP binary outcome.
 
-        Yield curve and rate trend inform growth expectations.
+        Uses yield curve, IP:Manufacturing, HY spreads, GDPNow,
+        prior GDP momentum, and rate trend.
         """
         prob = _BASE_PROB
         adjustments: list[float] = []
 
         yield_curve = features.get("yield_curve", float("nan"))
         rate_trend = features.get("rate_trend_90d", float("nan"))
+        ism_pmi = features.get("ism_pmi", float("nan"))
+        hy_spread = features.get("hy_spread", float("nan"))
+        prior_gdp = features.get("prior_gdp_qoq", float("nan"))
+        gdpnow = features.get("gdpnow_estimate", float("nan"))
+
+        # GDPNow estimate: use directly if available (~0.8pp RMSE accuracy)
+        if not math.isnan(gdpnow):
+            if gdpnow > 3.0:
+                adjustments.append(0.10)
+            elif gdpnow > 2.0:
+                adjustments.append(0.05)
+            elif gdpnow < 0.0:
+                adjustments.append(-0.12)
+            elif gdpnow < 1.0:
+                adjustments.append(-0.06)
 
         # Inverted yield curve → recession signal → lower GDP
         if not math.isnan(yield_curve):
@@ -419,6 +466,29 @@ class EconomicsPredictionModel(PredictionModel):
                 adjustments.append(-0.06)
             elif yield_curve > 1.0:
                 adjustments.append(0.05)
+
+        # IPMAN (Industrial Production: Manufacturing) leads GDP by 1-2 quarters
+        if not math.isnan(ism_pmi):
+            ism_change = features.get("ism_change", float("nan"))
+            if not math.isnan(ism_change):
+                if ism_change > 1.0:
+                    adjustments.append(0.06)   # Rising manufacturing
+                elif ism_change < -1.0:
+                    adjustments.append(-0.06)  # Declining manufacturing
+
+        # HY spread > 5% → recession signal → lower GDP
+        if not math.isnan(hy_spread):
+            if hy_spread > 6.0:
+                adjustments.append(-0.10)
+            elif hy_spread > 5.0:
+                adjustments.append(-0.06)
+
+        # Prior GDP momentum (GDP surprises auto-correlate)
+        if not math.isnan(prior_gdp):
+            if prior_gdp > 3.0:
+                adjustments.append(0.05)
+            elif prior_gdp < 0.0:
+                adjustments.append(-0.08)
 
         # Rate trend down → easing → growth support
         if not math.isnan(rate_trend):
@@ -443,13 +513,59 @@ class EconomicsPredictionModel(PredictionModel):
     ) -> float:
         """Predict payrolls binary outcome.
 
-        Labor market momentum from prior releases + macro context.
+        Uses ICSA (initial claims), manufacturing employment, HY spreads,
+        prior payrolls momentum, VIX, and surprise persistence.
         """
         prob = _BASE_PROB
         adjustments: list[float] = []
 
         vix = features.get("vix", float("nan"))
         surprise = features.get("surprise_direction", float("nan"))
+        icsa_4wk = features.get("icsa_4wk_avg", float("nan"))
+        icsa_change = features.get("icsa_change_4w", float("nan"))
+        prior_payrolls = features.get("prior_payrolls_k", float("nan"))
+        mfg_emp = features.get("mfg_employment", float("nan"))
+        hy_spread = features.get("hy_spread", float("nan"))
+
+        # ICSA 4-week average: claims > 300K signals weakening labor market
+        # (Initial claims lead NFP by ~4 weeks)
+        if not math.isnan(icsa_4wk):
+            if icsa_4wk > 350:
+                adjustments.append(-0.12)  # Sharply rising claims
+            elif icsa_4wk > 300:
+                adjustments.append(-0.06)  # Elevated claims
+            elif icsa_4wk < 200:
+                adjustments.append(0.06)   # Very tight labor market
+
+        # ICSA change: accelerating claims = additional negative signal
+        if not math.isnan(icsa_change):
+            if icsa_change > 30:
+                adjustments.append(-0.05)  # Claims accelerating
+            elif icsa_change < -30:
+                adjustments.append(0.04)   # Claims improving
+
+        # Prior payrolls momentum (strong hiring tends to persist)
+        if not math.isnan(prior_payrolls):
+            if prior_payrolls > 200:
+                adjustments.append(0.06)
+            elif prior_payrolls < 50:
+                adjustments.append(-0.06)
+
+        # Manufacturing employment change as secondary signal
+        if not math.isnan(mfg_emp):
+            mfg_change = features.get("ism_change", float("nan"))
+            if not math.isnan(mfg_change):
+                if mfg_change > 0:
+                    adjustments.append(0.03)
+                elif mfg_change < -1:
+                    adjustments.append(-0.03)
+
+        # HY spread: wide spreads predict labor market weakness
+        if not math.isnan(hy_spread):
+            if hy_spread > 5.0:
+                adjustments.append(-0.08)
+            elif hy_spread > 4.0:
+                adjustments.append(-0.04)
 
         # Payrolls surprises cluster (momentum in hiring)
         if not math.isnan(surprise):

@@ -219,6 +219,128 @@ class ConsensusFetcher:
                 )
         return None
 
+    def fetch_historical_surprises(
+        self,
+        indicator: str,
+        max_events: int = 6,
+    ) -> list[dict[str, float | str]] | None:
+        """Extract past events from FMP calendar where actual is populated.
+
+        Returns list of dicts with keys: actual, estimate, surprise, date.
+        Most recent first, up to *max_events*.
+        """
+        if not _HAS_HTTPX:
+            return None
+        api_key = os.environ.get("FMP_API_KEY", "")
+        if not api_key:
+            return None
+
+        event_names = _FMP_EVENT_MAP.get(indicator)
+        if not event_names:
+            return None
+
+        cached = self._check_cache(f"_hist_{indicator}")
+        if cached is not None:
+            return getattr(cached, "_hist_data", None)
+
+        try:
+            resp = httpx.get(
+                _FMP_CALENDAR_URL,
+                params={"apikey": api_key},
+                timeout=10.0,
+            )
+            resp.raise_for_status()
+            events = resp.json()
+            if not isinstance(events, list):
+                return None
+
+            results: list[dict[str, float | str]] = []
+            for event in events:
+                name = event.get("event", "")
+                if not any(en.lower() in name.lower() for en in event_names):
+                    continue
+                if event.get("country", "") != "US":
+                    continue
+                actual = event.get("actual")
+                estimate = event.get("estimate")
+                if actual is not None and estimate is not None:
+                    try:
+                        a = float(actual)
+                        e = float(estimate)
+                        results.append({
+                            "actual": a,
+                            "estimate": e,
+                            "surprise": a - e,
+                            "date": event.get("date", ""),
+                        })
+                    except (TypeError, ValueError):
+                        continue
+                if len(results) >= max_events:
+                    break
+
+            return results if results else None
+
+        except Exception:
+            logger.warning(
+                "FMP historical surprise fetch failed for %s",
+                indicator, exc_info=True,
+            )
+            return None
+
+    def get_surprise_persistence(self, indicator: str) -> dict[str, float | None]:
+        """Compute surprise persistence features from FMP calendar history.
+
+        Returns dict with:
+        - surprise_direction: sign of most recent surprise (+1/-1/0)
+        - surprise_streak: consecutive same-sign surprises (positive = streak)
+        - avg_surprise_z: mean surprise z-score over last N events
+        """
+        result: dict[str, float | None] = {
+            "surprise_direction": None,
+            "surprise_streak": None,
+            "avg_surprise_z": None,
+        }
+
+        history = self.fetch_historical_surprises(indicator)
+        if not history:
+            return result
+
+        std = _FORECAST_ERROR_STD.get(indicator, 1.0)
+
+        # Most recent surprise direction
+        latest = history[0]
+        surprise = latest["surprise"]
+        if isinstance(surprise, (int, float)):
+            if abs(surprise) < 1e-9:
+                result["surprise_direction"] = 0.0
+            else:
+                result["surprise_direction"] = 1.0 if surprise > 0 else -1.0
+
+        # Streak: consecutive same-sign surprises
+        if result["surprise_direction"] is not None and result["surprise_direction"] != 0.0:
+            streak = 0
+            sign = result["surprise_direction"]
+            for h in history:
+                s = h["surprise"]
+                if isinstance(s, (int, float)) and (
+                    (sign > 0 and s > 0) or (sign < 0 and s < 0)
+                ):
+                    streak += 1
+                else:
+                    break
+            result["surprise_streak"] = float(streak)
+
+        # Average surprise z-score
+        z_scores: list[float] = []
+        for h in history:
+            s = h["surprise"]
+            if isinstance(s, (int, float)) and std > 0:
+                z_scores.append(float(s) / std)
+        if z_scores:
+            result["avg_surprise_z"] = sum(z_scores) / len(z_scores)
+
+        return result
+
     # -- Caching ----------------------------------------------------------
 
     def _check_cache(self, key: str) -> ConsensusEstimate | None:

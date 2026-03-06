@@ -196,20 +196,30 @@ class EconomicsDomainPlugin(DomainPlugin):
 
         # Equity-market-derived signals (via cross-domain provider)
         registry = getattr(self, "_registry", None)
-        if registry is not None:
-            try:
-                from sibyl.domains.shared.cross_domain_signals import (
-                    CrossDomainSignalProvider,
-                )
+        try:
+            from sibyl.domains.shared.cross_domain_signals import (
+                CrossDomainSignalProvider,
+            )
 
-                xd = CrossDomainSignalProvider(registry)
+            xd = CrossDomainSignalProvider(registry)
+            equity_signals: dict[str, Any] = {}
+            if registry is not None:
                 equity_signals = xd.get_equity_signals()
-                if equity_signals:
-                    ctx["equity_signals"] = equity_signals
-            except Exception:
-                logger.debug("Equity signal fetch failed", exc_info=True)
 
-        # FMP macro data (treasury rates, sector performance, risk premium)
+            # Add aggregate earnings surprise signals
+            earnings = xd.get_aggregate_earnings_surprise()
+            if earnings:
+                for k, v in earnings.items():
+                    if v is not None:
+                        equity_signals[k] = v
+
+            if equity_signals:
+                ctx["equity_signals"] = equity_signals
+        except Exception:
+            logger.debug("Equity signal fetch failed", exc_info=True)
+
+        # FMP macro data (treasury rates, sector performance, risk premium,
+        # defensive rotation, sector dispersion)
         if self._fmp_macro_fetcher is not None:
             try:
                 fmp_data: dict[str, Any] = {}
@@ -226,6 +236,14 @@ class EconomicsDomainPlugin(DomainPlugin):
                     score = self._fmp_macro_fetcher.compute_sector_rotation_score(sectors)
                     if score is not None:
                         fmp_data["sector_rotation_score"] = score
+
+                    dr = self._fmp_macro_fetcher.compute_defensive_rotation(sectors)
+                    if dr is not None:
+                        fmp_data["defensive_rotation"] = dr
+
+                    disp = self._fmp_macro_fetcher.compute_sector_dispersion(sectors)
+                    if disp is not None:
+                        fmp_data["sector_dispersion"] = disp
 
                 mrp = self._fmp_macro_fetcher.fetch_market_risk_premium()
                 if mrp is not None:

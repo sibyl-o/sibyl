@@ -18,9 +18,22 @@ Usage:
 from __future__ import annotations
 
 import logging
+import time
+from pathlib import Path
 from typing import Any
 
+import numpy as np
+import pandas as pd
+
 logger = logging.getLogger(__name__)
+
+# Sector ETF tickers for breadth computation
+_SECTOR_ETFS = [
+    "XLK", "XLF", "XLE", "XLV", "XLI",
+    "XLY", "XLP", "XLU", "XLRE", "XLC", "XLB",
+]
+
+_BREADTH_CACHE_TTL = 4 * 3600  # 4 hours
 
 
 class CrossDomainSignalProvider:
@@ -33,8 +46,17 @@ class CrossDomainSignalProvider:
         If *None*, all signal methods gracefully return empty dicts.
     """
 
-    def __init__(self, registry: Any = None) -> None:
+    def __init__(
+        self,
+        registry: Any = None,
+        prices_dir: str = "data/equities/prices",
+        earnings_dir: str = "data/equities/earnings",
+    ) -> None:
         self._registry = registry
+        self._prices_dir = Path(prices_dir)
+        self._earnings_dir = Path(earnings_dir)
+        self._breadth_cache: tuple[float, float] | None = None
+        self._earnings_cache: tuple[float, dict[str, float]] | None = None
 
     # ------------------------------------------------------------------ #
     #  Economics → Equities                                                #
@@ -199,8 +221,122 @@ class CrossDomainSignalProvider:
             logger.debug("VIX term structure signal failed", exc_info=True)
             result["vix_term_structure"] = None
 
-        # Market breadth: not available without individual stock data
-        # Would require S&P 500 member prices — set to None (future expansion)
-        result["market_breadth"] = None
+        # Market breadth from sector ETF parquets
+        try:
+            result["market_breadth"] = self._compute_sector_breadth()
+        except Exception:
+            logger.debug("Market breadth computation failed", exc_info=True)
+            result["market_breadth"] = None
+
+        return result
+
+    def _compute_sector_breadth(self, lookback: int = 20) -> float | None:
+        """Fraction of 11 GICS sector ETFs with positive N-day return.
+
+        Uses sector ETF parquets from data/equities/prices/. Cached for 4h.
+        Returns float in [0, 1] or None if parquets unavailable.
+        """
+        if self._breadth_cache is not None:
+            ts, val = self._breadth_cache
+            if time.monotonic() - ts < _BREADTH_CACHE_TTL:
+                return val
+
+        if not self._prices_dir.is_dir():
+            return None
+
+        positive_count = 0
+        total_count = 0
+
+        for etf in _SECTOR_ETFS:
+            path = self._prices_dir / f"{etf}.parquet"
+            if not path.exists():
+                continue
+            try:
+                df = pd.read_parquet(path, columns=["date", "close"])
+                df = df.sort_values("date")
+                if len(df) <= lookback:
+                    continue
+                close_now = float(df["close"].iloc[-1])
+                close_prior = float(df["close"].iloc[-lookback - 1])
+                if close_prior > 0:
+                    ret = close_now / close_prior - 1.0
+                    total_count += 1
+                    if ret > 0:
+                        positive_count += 1
+            except Exception:
+                continue
+
+        if total_count < 4:
+            return None
+
+        breadth = positive_count / total_count
+        self._breadth_cache = (time.monotonic(), breadth)
+        return breadth
+
+    # ------------------------------------------------------------------ #
+    #  Equities → Economics: Aggregate Earnings                           #
+    # ------------------------------------------------------------------ #
+
+    def get_aggregate_earnings_surprise(self) -> dict[str, float | None]:
+        """Aggregate S&P 500 earnings surprise signal.
+
+        Returns
+        -------
+        dict with keys: earnings_beat_ratio, earnings_avg_surprise_pct.
+        Computed from earnings parquets in data/equities/earnings/.
+        """
+        if self._earnings_cache is not None:
+            ts, val = self._earnings_cache
+            if time.monotonic() - ts < _BREADTH_CACHE_TTL:
+                return val
+
+        result: dict[str, float | None] = {
+            "earnings_beat_ratio": None,
+            "earnings_avg_surprise_pct": None,
+        }
+
+        if not self._earnings_dir.is_dir():
+            return result
+
+        try:
+            beats = 0
+            total = 0
+            surprise_pcts: list[float] = []
+
+            for path in self._earnings_dir.glob("*.parquet"):
+                try:
+                    df = pd.read_parquet(
+                        path, columns=["date", "eps_estimated", "eps_actual"],
+                    )
+                    if df.empty:
+                        continue
+                    df = df.sort_values("date")
+                    # Most recent row with actual data
+                    valid = df.dropna(subset=["eps_actual", "eps_estimated"])
+                    if valid.empty:
+                        continue
+                    latest = valid.iloc[-1]
+                    actual = float(latest["eps_actual"])
+                    estimated = float(latest["eps_estimated"])
+                    total += 1
+                    if actual > estimated:
+                        beats += 1
+                    if abs(estimated) > 1e-6:
+                        surprise_pcts.append(
+                            (actual - estimated) / abs(estimated) * 100.0
+                        )
+                except Exception:
+                    continue
+
+            if total >= 10:
+                result["earnings_beat_ratio"] = beats / total
+            if surprise_pcts:
+                result["earnings_avg_surprise_pct"] = float(
+                    np.mean(surprise_pcts)
+                )
+
+            self._earnings_cache = (time.monotonic(), result)
+        except Exception:
+            logger.debug("Earnings aggregate computation failed", exc_info=True)
 
         return result
