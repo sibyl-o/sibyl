@@ -1,14 +1,15 @@
 """NHL feature extractor orchestrator.
 
-Calls all 7 sub-extractors and merges results into a single feature dict.
+Calls all 8 sub-extractors and merges results into a single feature dict.
 Exceptions in individual sub-extractors are caught and logged so a failure
 in one group never prevents the remaining groups from running.
 
-Feature groups (~75 features):
-    - Goaltending (15): starter SV%/GAA/GSAA/SO/GS, backup GAA, diffs
+Feature groups (~89 features):
+    - Goaltending (21): starter SV%/GAA/GSAA/SO/GS, backup GAA, diffs, 6g rolling
     - Offense (12):     GF/game, PP%, shots, shooting%, PP goals/game, diffs
     - Defense (10):     GA/game, SA/game, PK%, team +/-, diffs
     - Situational (12): home ice, rest, B2B, win%, schedule, playoff hunt
+    - Fatigue (8):      games last 7d/14d, fatigue score, advantage, flag
     - Momentum (10):    win streaks, goal diffs, Pythagorean win%, scoring trend
     - Matchup (8):      H2H record, division/conference flags, div/conf win%
     - Market (8):       opening/current line, line movement, totals, implied prob
@@ -28,6 +29,7 @@ from typing import Any
 import pandas as pd
 
 from sibyl.domains.nhl.features.defense import DefenseFeatureExtractor
+from sibyl.domains.nhl.features.fatigue import FatigueFeatureExtractor
 from sibyl.domains.nhl.features.goaltending import GoaltendingFeatureExtractor
 from sibyl.domains.nhl.features.market import MarketFeatureExtractor
 from sibyl.domains.nhl.features.matchup import MatchupFeatureExtractor
@@ -39,7 +41,7 @@ logger = logging.getLogger(__name__)
 
 
 class NHLFeatureExtractor:
-    """Orchestrates all 7 NHL sub-extractors.
+    """Orchestrates all 8 NHL sub-extractors.
 
     Sub-extractor failures are caught and logged -- the remaining groups
     still run and their features are included.  XGBoost handles NaN
@@ -57,6 +59,7 @@ class NHLFeatureExtractor:
         self._offense = OffenseFeatureExtractor()
         self._defense = DefenseFeatureExtractor()
         self._situational = SituationalFeatureExtractor()
+        self._fatigue = FatigueFeatureExtractor()
         self._momentum = MomentumFeatureExtractor()
         self._matchup = MatchupFeatureExtractor()
         self._market = MarketFeatureExtractor()
@@ -116,6 +119,13 @@ class NHLFeatureExtractor:
                 "situational",
                 self._situational.extract,
                 game, games_df, standings_df,
+            )
+        )
+        features.update(
+            self._safe_merge(
+                "fatigue",
+                self._fatigue.extract,
+                game, games_df,
             )
         )
         features.update(
@@ -187,6 +197,7 @@ class NHLFeatureExtractor:
         all_names.extend(self._offense._feature_names())
         all_names.extend(self._defense._feature_names())
         all_names.extend(self._situational._feature_names())
+        all_names.extend(self._fatigue._feature_names())
         all_names.extend(self._momentum._feature_names())
         all_names.extend(self._matchup._feature_names())
         all_names.extend(self._market._feature_names())

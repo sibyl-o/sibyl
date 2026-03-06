@@ -110,63 +110,179 @@ load_nhl_data <- function() {
   ")
   cat(sprintf("  Skaters: %d rows\n", nrow(skaters)))
 
-  # Compute per-team season aggregates
-  cat("  Computing team aggregates...\n")
+  return(list(games = games, goalies = goalies, skaters = skaters))
+}
 
-  # Team offense/defense averages per season
-  team_stats <- aggregate(
-    cbind(home_score, away_score, home_shots, away_shots) ~ home_team + season,
-    data = games,
-    FUN = mean
-  )
+# --- Build feature matrix from real data (point-in-time correct) ---
+#
+# For each game, compute all features using ONLY games completed before
+# that game's date.  This prevents data leakage during training.
+#
+# Features derived from game-level data (no leakage):
+#   goals_per_game, goals_against_per_game, shots_per_game, shooting_pct,
+#   save_pct, win_pct, recent_form, rest_days, is_b2b, goal_diff_per_game
+#
+# Features from season-cumulative skater stats (minor leakage -- PP data
+# not available at game level; PP% changes slowly so impact is small):
+#   pp_pct, pk_pct
+build_feature_matrix <- function(nhl_data) {
+  games <- nhl_data$games
+  skaters <- nhl_data$skaters
 
-  # Build modeling dataset
+  # Prepare games
+  games$game_date <- as.Date(games$game_date)
+  games <- games[order(games$season, games$game_date), ]
   games$home_win <- as.integer(games$home_score > games$away_score)
-
-  # Convert goalie IDs to character for brms grouping
   games$goalie_home <- as.character(games$home_starter_id)
   games$goalie_away <- as.character(games$away_starter_id)
 
-  # Remove rows without starter info
+  # Drop rows without starter info (needed for random effects)
   games <- games[!is.na(games$home_starter_id) & !is.na(games$away_starter_id), ]
   cat(sprintf("  Games with starters: %d rows\n", nrow(games)))
 
-  # Compute rolling features per team per season
-  # (simplified: use season-to-date averages computed in SQL)
-  # In production, NHLFeatureExtractor handles this; here we compute
-  # the key features directly from game results.
+  n <- nrow(games)
 
-  seasons <- sort(unique(games$season))
-  model_data <- data.frame()
-
-  for (s in seasons) {
-    sg <- games[games$season == s, ]
-    sg <- sg[order(sg$game_date), ]
-
-    for (team in unique(c(sg$home_team, sg$away_team))) {
-      # Home games for this team
-      home_mask <- sg$home_team == team
-      away_mask <- sg$away_team == team
-
-      # Cumulative stats (shifted by 1 to avoid look-ahead)
-      sg$home_goals_per_game[home_mask] <- cumsum_shift(sg$home_score[home_mask])
-      sg$home_shots_per_game[home_mask] <- cumsum_shift(sg$home_shots[home_mask])
-    }
-
-    model_data <- rbind(model_data, sg)
+  # Initialize feature columns
+  for (fname in FEATURE_NAMES) {
+    games[[fname]] <- NA_real_
   }
 
-  # Fill in basic features (many will be NA for early-season games)
-  # The brms model handles missing predictors gracefully
-  return(list(games = model_data, goalies = goalies, skaters = skaters))
-}
+  # Precompute per-team PP stats from skaters (season-cumulative fallback)
+  # PP%: team_pp_goals / (max_gp * 5 PP opps/game)
+  pp_lookup <- list()
+  if (!is.null(skaters) && nrow(skaters) > 0) {
+    for (s in unique(skaters$season)) {
+      sk_s <- skaters[skaters$season == s, ]
+      for (team in unique(sk_s$team)) {
+        tk <- sk_s[sk_s$team == team, ]
+        pp_goals <- sum(tk$pp_goals, na.rm = TRUE)
+        max_gp <- max(tk$games_played, na.rm = TRUE)
+        if (max_gp > 0) {
+          pp_pct <- pp_goals / (max_gp * 5.0)
+          pp_lookup[[paste(s, team, sep = "_")]] <- min(pp_pct, 1.0)
+        }
+      }
+    }
+  }
 
-# Shifted cumulative mean (excludes current row to prevent leakage)
-cumsum_shift <- function(x) {
-  n <- length(x)
-  if (n <= 1) return(rep(NA_real_, n))
-  cs <- cumsum(x)
-  c(NA_real_, cs[1:(n - 1)] / (1:(n - 1)))
+  cat("  Computing point-in-time features for", n, "games...\n")
+
+  # Helper: compute team stats from prior games
+  compute_team_stats <- function(prior, team) {
+    h_mask <- prior$home_team == team
+    a_mask <- prior$away_team == team
+    h <- prior[h_mask, ]
+    a <- prior[a_mask, ]
+    ng <- nrow(h) + nrow(a)
+    if (ng == 0) return(NULL)
+
+    # Goals for/against
+    gf <- sum(h$home_score) + sum(a$away_score)
+    ga <- sum(h$away_score) + sum(a$home_score)
+    gf_pg <- gf / ng
+    ga_pg <- ga / ng
+
+    # Shots for/against
+    sf <- sum(h$home_shots, na.rm = TRUE) + sum(a$away_shots, na.rm = TRUE)
+    sa <- sum(h$away_shots, na.rm = TRUE) + sum(a$home_shots, na.rm = TRUE)
+    sf_pg <- sf / ng
+
+    # Shooting % and save %
+    sh_pct <- if (sf > 0) gf / sf else NA_real_
+    sv_pct <- if (sa > 0) 1.0 - ga / sa else NA_real_
+
+    # Win %
+    wins <- sum(h$home_score > h$away_score) + sum(a$away_score > a$home_score)
+    win_pct <- wins / ng
+
+    # Goal diff per game
+    gd_pg <- (gf - ga) / ng
+
+    # Recent form (last 5 games)
+    team_games <- rbind(h, a)
+    team_games <- team_games[order(team_games$game_date), ]
+    recent <- tail(team_games, 5)
+    recent_wins <- sum(
+      (recent$home_team == team & recent$home_score > recent$away_score) |
+      (recent$away_team == team & recent$away_score > recent$home_score)
+    )
+    recent_form <- recent_wins / nrow(recent)
+
+    # Rest days
+    last_date <- max(team_games$game_date)
+
+    list(
+      gf_pg = gf_pg, ga_pg = ga_pg, sf_pg = sf_pg,
+      sh_pct = sh_pct, sv_pct = sv_pct, win_pct = win_pct,
+      gd_pg = gd_pg, recent_form = recent_form, last_date = last_date
+    )
+  }
+
+  for (i in seq_len(n)) {
+    row <- games[i, ]
+    # Prior games: same season AND before this game's date
+    prior <- games[games$season == row$season & games$game_date < row$game_date, ]
+
+    for (side in c("home", "away")) {
+      team <- row[[paste0(side, "_team")]]
+      stats <- compute_team_stats(prior, team)
+      if (is.null(stats)) next
+
+      games[[paste0(side, "_goals_per_game")]][i] <- stats$gf_pg
+      games[[paste0(side, "_goals_against_per_game")]][i] <- stats$ga_pg
+      games[[paste0(side, "_shots_per_game")]][i] <- stats$sf_pg
+      games[[paste0(side, "_shooting_pct")]][i] <- stats$sh_pct
+      games[[paste0(side, "_save_pct")]][i] <- stats$sv_pct
+      games[[paste0(side, "_win_pct")]][i] <- stats$win_pct
+      games[[paste0(side, "_goal_diff_per_game")]][i] <- stats$gd_pg
+      games[[paste0(side, "_recent_form")]][i] <- stats$recent_form
+
+      # Rest days (capped at 7)
+      rest <- as.numeric(difftime(row$game_date, stats$last_date, units = "days"))
+      games[[paste0(side, "_rest_days")]][i] <- min(rest, 7)
+      games[[paste0("is_", side, "_b2b")]][i] <- as.numeric(rest == 1)
+
+      # PP% from season-cumulative skater stats (documented fallback)
+      pp_key <- paste(row$season, team, sep = "_")
+      pp_val <- pp_lookup[[pp_key]]
+      games[[paste0(side, "_pp_pct")]][i] <- if (!is.null(pp_val)) pp_val else NA_real_
+
+      # PK% proxy: 1.0 - (opponent_pp_rate * GA fraction)
+      # Approximate: PK% ≈ 1.0 - (GA_per_game * 0.20 / 0.20)
+      # Simplified: PK ≈ 1.0 - GA_per_game * 0.04 (scaled)
+      # Better: use complement of opponent PP success
+      games[[paste0(side, "_pk_pct")]][i] <- max(0.0, min(1.0, 1.0 - stats$ga_pg * 0.04))
+    }
+
+    if (i %% 500 == 0) {
+      cat(sprintf("    Processed %d/%d games...\n", i, n))
+    }
+  }
+
+  # Drop rows with no prior data (first game of each season for each team)
+  complete_rows <- !is.na(games$home_goals_per_game) & !is.na(games$away_goals_per_game)
+  games <- games[complete_rows, ]
+
+  # Standardize features for MCMC convergence
+  for (fname in FEATURE_NAMES) {
+    col <- games[[fname]]
+    col[is.na(col)] <- mean(col, na.rm = TRUE)
+    mu <- mean(col, na.rm = TRUE)
+    sd_val <- sd(col, na.rm = TRUE)
+    if (!is.na(sd_val) && sd_val > 0) {
+      games[[fname]] <- (col - mu) / sd_val
+    } else {
+      games[[fname]] <- 0.0
+    }
+  }
+
+  feature_cols <- c(FEATURE_NAMES, "home_team", "away_team",
+                    "goalie_home", "goalie_away", "home_win")
+  df <- games[, feature_cols, drop = FALSE]
+
+  cat(sprintf("  Feature matrix: %d rows × %d features\n", nrow(df), length(FEATURE_NAMES)))
+  cat(sprintf("  Home win rate: %.1f%%\n", mean(df$home_win) * 100))
+  return(df)
 }
 
 # --- Synthetic data for smoke testing ---
@@ -270,10 +386,8 @@ if (test_mode) {
 } else {
   cat("Loading NHL data from PostgreSQL...\n")
   nhl_data <- load_nhl_data()
-  # TODO: Build feature matrix from nhl_data
-  # For now, use synthetic data for pipeline validation
-  cat("Building feature matrix...\n")
-  df <- generate_synthetic_data(n = 500)
+  cat("Building point-in-time feature matrix...\n")
+  df <- build_feature_matrix(nhl_data)
 }
 
 cat(sprintf("\nData: N=%d, P=%d features, 4 random-effect groups\n",
