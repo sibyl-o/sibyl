@@ -265,6 +265,15 @@ class EquitiesFeatureExtractor:
             "macro_hy_spread",
             "macro_icsa_4wk_avg",
             "macro_icsa_change",
+            # --- Crypto Vol Spillover (8) ---
+            "macro_btc_vol_zscore",
+            "macro_btc_vol_term_structure",
+            "macro_btc_jump_ratio",
+            "macro_btc_regime_conviction",
+            "macro_btc_vol_of_vol",
+            "macro_crypto_vol_spillover",
+            "macro_btc_vol_momentum",
+            "macro_crypto_fear_greed",
             # --- News/Sentiment (3) ---
             "news_sentiment_avg_30d",
             "news_volume_zscore_30d",
@@ -1017,6 +1026,15 @@ class EquitiesFeatureExtractor:
             "macro_hy_spread",
             "macro_icsa_4wk_avg",
             "macro_icsa_change",
+            # Crypto vol spillover
+            "macro_btc_vol_zscore",
+            "macro_btc_vol_term_structure",
+            "macro_btc_jump_ratio",
+            "macro_btc_regime_conviction",
+            "macro_btc_vol_of_vol",
+            "macro_crypto_vol_spillover",
+            "macro_btc_vol_momentum",
+            "macro_crypto_fear_greed",
         ]
         out: dict[str, float] = {k: NAN for k in keys}
 
@@ -1172,6 +1190,33 @@ class EquitiesFeatureExtractor:
                 out["macro_icsa_change"] = icsa_chg
         except Exception:
             logger.debug("ICSA feature extraction failed", exc_info=True)
+
+        # --- Crypto vol spillover ---
+        crypto_vol = cross_domain_signals.get("crypto_vol") if cross_domain_signals else None
+        if isinstance(crypto_vol, dict):
+            _vol_map = {
+                "macro_btc_vol_zscore": "btc_vol_zscore_30d",
+                "macro_btc_vol_term_structure": "btc_vol_term_structure",
+                "macro_btc_jump_ratio": "btc_jump_ratio",
+                "macro_btc_regime_conviction": "btc_regime_conviction",
+                "macro_btc_vol_of_vol": "btc_vol_of_vol",
+                "macro_crypto_vol_spillover": "crypto_vol_spillover",
+                "macro_btc_vol_momentum": "btc_vol_momentum",
+            }
+            for feat, sig_key in _vol_map.items():
+                val = crypto_vol.get(sig_key)
+                if val is not None:
+                    try:
+                        out[feat] = float(val)
+                    except (ValueError, TypeError):
+                        pass
+
+        crypto_fg = cross_domain_signals.get("crypto_fear_greed") if cross_domain_signals else None
+        if crypto_fg is not None:
+            try:
+                out["macro_crypto_fear_greed"] = float(crypto_fg)
+            except (ValueError, TypeError):
+                pass
 
         return out
 

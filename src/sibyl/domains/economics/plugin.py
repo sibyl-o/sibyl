@@ -215,8 +215,24 @@ class EconomicsDomainPlugin(DomainPlugin):
 
             if equity_signals:
                 ctx["equity_signals"] = equity_signals
+
+            # Crypto vol spillover + Fear & Greed
+            crypto_signals: dict[str, Any] = {}
+            vol = xd.get_crypto_vol_spillover()
+            if vol:
+                crypto_signals.update(vol)
+            fg = xd.get_crypto_fear_greed()
+            if fg is not None:
+                crypto_signals["fear_greed"] = fg
+            if crypto_signals:
+                ctx["crypto_signals"] = crypto_signals
+
+            # Aggregate analyst estimates from equities universe
+            analyst = xd.get_aggregate_analyst_sentiment()
+            if analyst:
+                ctx["analyst_aggregate"] = analyst
         except Exception:
-            logger.debug("Equity signal fetch failed", exc_info=True)
+            logger.debug("Cross-domain signal fetch failed", exc_info=True)
 
         # FMP macro data (treasury rates, sector performance, risk premium,
         # defensive rotation, sector dispersion)

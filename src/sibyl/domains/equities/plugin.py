@@ -244,6 +244,15 @@ class EquitiesDomainPlugin(DomainPlugin):
                 fed_sent = xd_provider.get_fed_sentiment()
                 if fed_sent is not None:
                     xd["fed_sentiment"] = fed_sent
+
+                # Crypto vol spillover signals
+                crypto_vol = xd_provider.get_crypto_vol_spillover()
+                if crypto_vol:
+                    xd["crypto_vol"] = crypto_vol
+                crypto_fg = xd_provider.get_crypto_fear_greed()
+                if crypto_fg is not None:
+                    xd["crypto_fear_greed"] = crypto_fg
+
                 if xd:
                     ctx["cross_domain_signals"] = xd
             except Exception:

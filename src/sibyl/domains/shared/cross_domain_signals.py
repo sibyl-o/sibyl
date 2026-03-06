@@ -340,3 +340,99 @@ class CrossDomainSignalProvider:
             logger.debug("Earnings aggregate computation failed", exc_info=True)
 
         return result
+
+    # ------------------------------------------------------------------ #
+    #  Crypto → Equities/Economics: Vol Spillover                         #
+    # ------------------------------------------------------------------ #
+
+    def get_crypto_vol_spillover(self) -> dict[str, float]:
+        """Get BTC volatility spillover signals.
+
+        Returns dict with 7 vol signals (btc_vol_zscore_30d, etc.).
+        Empty NaN dict if crypto data unavailable.
+        """
+        try:
+            from sibyl.domains.shared.crypto_vol_bridge import (
+                CryptoVolatilityBridge,
+            )
+
+            bridge = CryptoVolatilityBridge()
+            return bridge.compute_signals()
+        except Exception:
+            logger.debug("Crypto vol spillover unavailable", exc_info=True)
+            return {}
+
+    def get_crypto_fear_greed(self) -> float | None:
+        """Get latest Crypto Fear & Greed (0-1 scale).
+
+        Returns float or None if unavailable.
+        """
+        try:
+            from sibyl.domains.shared.crypto_vol_bridge import (
+                CryptoVolatilityBridge,
+            )
+
+            bridge = CryptoVolatilityBridge()
+            return bridge.get_fear_greed()
+        except Exception:
+            logger.debug("Crypto Fear & Greed unavailable", exc_info=True)
+            return None
+
+    # ------------------------------------------------------------------ #
+    #  Equities → Economics: Aggregate Analyst Sentiment                   #
+    # ------------------------------------------------------------------ #
+
+    def get_aggregate_analyst_sentiment(self) -> dict[str, float | None]:
+        """Aggregate analyst estimates across S&P 500 for macro signal.
+
+        Returns dict with keys:
+            equity_eps_revision_aggregate: Mean EPS revision direction.
+            equity_analyst_dispersion: Mean estimate spread.
+        """
+        result: dict[str, float | None] = {
+            "equity_eps_revision_aggregate": None,
+            "equity_analyst_dispersion": None,
+        }
+
+        estimates_dir = Path(self._prices_dir).parent / "estimates"
+        if not estimates_dir.is_dir():
+            return result
+
+        try:
+            revisions: list[float] = []
+            dispersions: list[float] = []
+
+            for path in estimates_dir.glob("*.parquet"):
+                try:
+                    df = pd.read_parquet(
+                        path,
+                        columns=["date", "estimated_eps_avg", "eps_revision_pct"],
+                    )
+                    if df.empty:
+                        continue
+                    df = df.sort_values("date")
+                    latest = df.iloc[-1]
+
+                    rev = latest.get("eps_revision_pct")
+                    if rev is not None and not pd.isna(rev):
+                        # Sign of revision: +1 up, -1 down
+                        revisions.append(1.0 if float(rev) > 0 else -1.0)
+
+                    # Dispersion proxy: abs revision magnitude
+                    if rev is not None and not pd.isna(rev):
+                        dispersions.append(abs(float(rev)))
+                except Exception:
+                    continue
+
+            if len(revisions) >= 10:
+                result["equity_eps_revision_aggregate"] = float(
+                    np.mean(revisions)
+                )
+            if len(dispersions) >= 10:
+                result["equity_analyst_dispersion"] = float(
+                    np.mean(dispersions)
+                )
+        except Exception:
+            logger.debug("Analyst aggregate computation failed", exc_info=True)
+
+        return result

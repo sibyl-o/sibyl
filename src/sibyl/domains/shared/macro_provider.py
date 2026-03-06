@@ -23,6 +23,9 @@ import pandas as pd
 
 logger = logging.getLogger(__name__)
 
+# Default directory containing FRED parquets (shared from crypto ingestion).
+FRED_DATA_DIR = "data/crypto"
+
 # Union of FRED series consumed by economics (17) and equities (6).
 # Equities' DGS10, DGS2, VIXCLS, DTWEXBGS overlap with economics.
 # DBAA and DAAA are equities-only (corporate bond yields for credit spread).

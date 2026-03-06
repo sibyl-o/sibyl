@@ -51,7 +51,7 @@ class TestFeatureNames:
 
     def test_feature_names_count(self, extractor: EquitiesFeatureExtractor) -> None:
         names = extractor.feature_names()
-        assert len(names) == 211
+        assert len(names) == 219
 
     def test_feature_names_are_strings(self, extractor: EquitiesFeatureExtractor) -> None:
         names = extractor.feature_names()
@@ -69,7 +69,7 @@ class TestEmptyFeatures:
 
     def test_correct_count(self, extractor: EquitiesFeatureExtractor) -> None:
         features = extractor._empty_features()
-        assert len(features) == 211
+        assert len(features) == 219
 
 
 # ------------------------------------------------------------------ #
@@ -80,7 +80,7 @@ class TestEmptyFeatures:
 class TestExtractNoData:
     def test_no_args_all_nan(self, extractor: EquitiesFeatureExtractor) -> None:
         features = extractor.extract()
-        assert len(features) == 211
+        assert len(features) == 219
         assert all(np.isnan(v) for v in features.values())
 
     def test_none_prices_all_nan_technical(
@@ -518,9 +518,9 @@ class TestMacroFeatures:
         assert np.isnan(features["macro_yield_curve"])
 
     def test_new_macro_features_count(self, extractor: EquitiesFeatureExtractor) -> None:
-        """Macro keys list should have 22 entries (14 original + 8 new)."""
+        """Macro keys list should have 30 entries (14 original + 8 cross-domain + 8 crypto vol)."""
         features = extractor._macro_features(None, None, None, None)
-        assert len(features) == 22
+        assert len(features) == 30
 
 
 # ------------------------------------------------------------------ #

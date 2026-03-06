@@ -569,10 +569,10 @@ class TestSectorExtractorFedWatch:
 
 
 class TestFeatureCounts:
-    def test_economics_feature_count_is_61(self, extractor):
-        """After expansion: 57 → 61 features."""
+    def test_economics_feature_count_is_67(self, extractor):
+        """After expansion: 57 → 61 → 67 features."""
         names = extractor.feature_names()
-        assert len(names) == 61
+        assert len(names) == 67
 
     def test_new_fmp_features_present(self, extractor):
         names = extractor.feature_names()
@@ -585,12 +585,12 @@ class TestFeatureCounts:
         assert "equity_earnings_surprise_pct" in names
 
     def test_extract_includes_new_features(self, extractor):
-        """All 61 features returned by extract()."""
+        """All 67 features returned by extract()."""
         features = extractor.extract(
             macro=None,
             as_of=_AS_OF,
         )
-        assert len(features) == 61
+        assert len(features) == 67
         assert "fmp_defensive_rotation" in features
         assert "fmp_sector_dispersion" in features
         assert "equity_earnings_beat_ratio" in features
