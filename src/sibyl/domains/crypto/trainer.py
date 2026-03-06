@@ -561,10 +561,12 @@ class CryptoModelTrainer:
                 try:
                     from sibyl.domains.shared.feature_testing import target_permutation_test
 
+                    perm_mode = "regression" if use_regressor else "classification"
                     perm_result = target_permutation_test(
                         X_train, y_train, feature_cols,
                         n_permutations=20,
                         sample_weight=weights,
+                        mode=perm_mode,
                     )
                     sig_features = perm_result.significant
                     if len(sig_features) >= 5:

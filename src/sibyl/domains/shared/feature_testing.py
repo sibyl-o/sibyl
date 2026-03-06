@@ -48,6 +48,7 @@ def target_permutation_test(
     significance_level: float = 0.05,
     sample_weight: np.ndarray | None = None,
     random_state: int = 42,
+    mode: str = "classification",
 ) -> PermutationResult:
     """Run target permutation test on all features.
 
@@ -56,7 +57,7 @@ def target_permutation_test(
 
     Args:
         X: Feature matrix (n_samples, n_features).
-        y: Binary target array.
+        y: Target array (binary for classification, continuous for regression).
         feature_names: Column names matching X columns.
         n_permutations: Number of permuted-target fits (20 -> p_min=0.05).
         significance_level: Threshold for significant/insignificant split.
@@ -77,23 +78,25 @@ def target_permutation_test(
     rng = np.random.RandomState(random_state)
     n_features = X.shape[1]
 
+    use_regressor = mode == "regression"
     params = {
         "n_estimators": 100,
         "max_depth": 4,
         "learning_rate": 0.1,
-        "eval_metric": "logloss",
+        "eval_metric": "rmse" if use_regressor else "logloss",
         "verbosity": 0,
         "random_state": random_state,
         "n_jobs": 1,
     }
-    real_model = xgb.XGBClassifier(**params)
+    model_cls = xgb.XGBRegressor if use_regressor else xgb.XGBClassifier
+    real_model = model_cls(**params)
     real_model.fit(X, y, sample_weight=sample_weight)
     real_importance = real_model.feature_importances_
 
     null_importances = np.zeros((n_permutations, n_features))
     for i in range(n_permutations):
         y_perm = rng.permutation(y)
-        null_model = xgb.XGBClassifier(**{**params, "random_state": random_state + i + 1})
+        null_model = model_cls(**{**params, "random_state": random_state + i + 1})
         null_model.fit(X, y_perm, sample_weight=sample_weight)
         null_importances[i] = null_model.feature_importances_
 
