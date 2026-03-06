@@ -574,6 +574,8 @@ def ingest(
     end_season: int | None = typer.Option(None, help="End season (for backfill/coaching-staff)"),
     backfill: bool = typer.Option(False, help="Backfill mode for QBR/news (all weeks in range)"),
     tickers: str | None = typer.Option(None, help="Comma-separated stock tickers (equities only)"),
+    include_boxscores: bool = typer.Option(False, help="Include per-game boxscores (MLB only)"),
+    include_statcast: bool = typer.Option(False, help="Include Statcast batting/pitching (MLB only)"),
 ) -> None:
     """Ingest data for a domain."""
     import asyncio
@@ -584,7 +586,7 @@ def ingest(
         return
 
     if domain == "mlb":
-        _ingest_mlb(seasons, console)
+        _ingest_mlb(seasons, console, include_boxscores=include_boxscores, include_statcast=include_statcast)
         return
 
     if domain == "nhl":
@@ -867,7 +869,13 @@ def _ingest_crypto(source: str, _season: int | None, console: Console) -> None:
     console.print(f"[green]Done.[/] {total} total rows across all assets.")
 
 
-def _ingest_mlb(seasons_str: str | None, console: Console) -> None:
+def _ingest_mlb(
+    seasons_str: str | None,
+    console: Console,
+    *,
+    include_boxscores: bool = False,
+    include_statcast: bool = False,
+) -> None:
     """Handle MLB data ingestion commands."""
     from sibyl.domains.mlb.data.ingestion import MLBIngestion
     from sibyl.domains.mlb.db import MLBDatabase
@@ -876,10 +884,18 @@ def _ingest_mlb(seasons_str: str | None, console: Console) -> None:
     db.ensure_schema()
     ingestion = MLBIngestion(db)
     season_list = [int(s.strip()) for s in seasons_str.split(",")] if seasons_str else [2024]
-    console.print(f"[bold green]Ingesting[/] MLB data for seasons {season_list}")
+    extras = []
+    if include_boxscores:
+        extras.append("boxscores")
+    if include_statcast:
+        extras.append("statcast")
+    label = f" (+ {', '.join(extras)})" if extras else ""
+    console.print(f"[bold green]Ingesting[/] MLB data for seasons {season_list}{label}")
     for s in season_list:
         console.print(f"  Ingesting season {s}...")
-        ingestion.ingest_season(s)
+        ingestion.ingest_season(
+            s, include_boxscores=include_boxscores, include_statcast=include_statcast,
+        )
     console.print("[green]MLB ingestion complete[/]")
     db.close()
 

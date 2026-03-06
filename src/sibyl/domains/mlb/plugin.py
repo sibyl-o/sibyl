@@ -16,13 +16,18 @@ Usage:
 from __future__ import annotations
 
 import logging
+import time
 from typing import Any
+
+import pandas as pd
 
 from sibyl.domains.base import ContractMetadata, ContractParser, DomainPlugin, PredictionModel
 from sibyl.domains.mlb.model import MLBPredictionModel
 from sibyl.domains.mlb.parser import MLBContractParser
 
 logger = logging.getLogger(__name__)
+
+_CONTEXT_TTL = 300  # 5-minute cache for supporting DataFrames
 
 
 class MLBDomainPlugin(DomainPlugin):
@@ -39,6 +44,8 @@ class MLBDomainPlugin(DomainPlugin):
         self._parser = MLBContractParser()
         self._model: MLBPredictionModel | None = None
         self._db: Any = None
+        self._cached_context: dict[str, Any] = {}
+        self._cache_time: float = 0.0
 
     @property
     def name(self) -> str:
@@ -50,6 +57,7 @@ class MLBDomainPlugin(DomainPlugin):
             self._model = MLBPredictionModel(
                 model_dir=self._model_dir,
                 db=self._db,
+                bayesian_blend=self._config.get("bayesian_blend", 0.4),
             )
         return self._model
 
@@ -58,7 +66,11 @@ class MLBDomainPlugin(DomainPlugin):
         return self._parser
 
     def get_prediction_context(self, metadata: ContractMetadata) -> dict[str, Any]:
-        """Return MLB season context from stored config.
+        """Return MLB prediction context including supporting DataFrames.
+
+        Queries the DB for all supporting DataFrames needed by the feature
+        extractor (games, pitching, batting, statcast, rosters, standings,
+        game-level boxscores).  Results are cached with a 5-minute TTL.
 
         Args:
             metadata: Parsed contract metadata (unused currently — season
@@ -66,12 +78,66 @@ class MLBDomainPlugin(DomainPlugin):
                 allow override for historical backtesting).
 
         Returns:
-            dict with "season" key if configured, otherwise empty dict.
+            dict with "season" and DataFrame keys for feature extraction.
         """
         ctx: dict[str, Any] = {}
         if "season" in self._config:
             ctx["season"] = self._config["season"]
+
+        season = ctx.get("season")
+        if season is not None and self._db is not None:
+            ctx.update(self._get_cached_context(season))
+
         return ctx
+
+    def _get_cached_context(self, season: int) -> dict[str, Any]:
+        """Query supporting DataFrames from DB, cached with TTL.
+
+        Reuses the same SQL patterns as trainer._query_supporting_data()
+        and trainer._query_game_level_data().  On any query failure,
+        returns an empty DataFrame for that key (graceful degradation).
+        """
+        now = time.monotonic()
+        if self._cached_context and (now - self._cache_time) < _CONTEXT_TTL:
+            return self._cached_context
+
+        queries = {
+            "games_df": "SELECT * FROM mlb_games WHERE season = ANY(%s)",
+            "pitching_df": "SELECT * FROM mlb_pitching_stats WHERE season = ANY(%s)",
+            "batting_df": "SELECT * FROM mlb_batting_stats WHERE season = ANY(%s)",
+            "rosters_df": "SELECT * FROM mlb_rosters WHERE season = ANY(%s)",
+            "standings_df": "SELECT * FROM mlb_standings WHERE season = ANY(%s)",
+            "statcast_df": "SELECT * FROM mlb_statcast WHERE season = ANY(%s)",
+            "game_pitching_df": "SELECT * FROM mlb_game_pitching WHERE season = ANY(%s)",
+            "game_batting_df": "SELECT * FROM mlb_game_batting WHERE season = ANY(%s)",
+        }
+
+        result: dict[str, Any] = {}
+        seasons = [season]
+        for key, sql in queries.items():
+            try:
+                df = self._db.fetch_dataframe(sql, (seasons,))
+                result[key] = df if df is not None else pd.DataFrame()
+            except Exception:
+                logger.warning("Failed to query %s for inference context", key)
+                result[key] = pd.DataFrame()
+
+        # Populate live weather for today's games
+        try:
+            from sibyl.domains.mlb.features.weather import WeatherFeatureExtractor
+
+            games_df = result.get("games_df")
+            if games_df is not None and not games_df.empty and "home_team" in games_df.columns:
+                teams = list(games_df["home_team"].unique())
+                wx = WeatherFeatureExtractor()
+                result["weather_df"] = wx.fetch_today_weather(teams)
+        except Exception:
+            logger.warning("Failed to fetch live weather for inference")
+            result.setdefault("weather_df", pd.DataFrame())
+
+        self._cached_context = result
+        self._cache_time = now
+        return result
 
     def configure(self, config: dict[str, Any]) -> None:
         """Apply configuration to this plugin.
@@ -97,8 +163,10 @@ class MLBDomainPlugin(DomainPlugin):
             except ImportError:
                 logger.warning("psycopg2 not installed — MLB database unavailable")
 
-        # Reset model so it is re-created with updated model_dir / db.
+        # Reset model and context cache so they are re-created.
         self._model = None
+        self._cached_context = {}
+        self._cache_time = 0.0
 
     def get_feature_groups(self) -> dict[str, dict]:
         """MLB-specific feature groups for the FeatureHealthChecker."""

@@ -15,12 +15,15 @@ from __future__ import annotations
 
 import logging
 import math
+import time
 from datetime import date
 
 import httpx
 import pandas as pd
 
 logger = logging.getLogger(__name__)
+
+_WEATHER_CACHE_TTL = 3600  # 1-hour cache for live weather
 
 # ---------------------------------------------------------------------------
 # MLB stadium coordinates — (latitude, longitude) for all 30 teams
@@ -73,6 +76,9 @@ _OUTFIELD_BEARING_DEG = 200.0
 
 # Open-Meteo historical archive endpoint (free, no key required).
 _ARCHIVE_URL = "https://archive-api.open-meteo.com/v1/archive"
+
+# Open-Meteo forecast endpoint (free, no key required).
+_FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
 
 
 class WeatherFeatureExtractor:
@@ -198,6 +204,10 @@ class WeatherFeatureExtractor:
 
         return features
 
+    def __init__(self) -> None:
+        self._today_cache: pd.DataFrame | None = None
+        self._today_cache_time: float = 0.0
+
     def _feature_names(self) -> list[str]:
         return [
             "temperature_f",
@@ -208,6 +218,108 @@ class WeatherFeatureExtractor:
             "is_dome",
             "temp_wind_interaction",
         ]
+
+    def fetch_today_weather(
+        self,
+        teams: list[str],
+        *,
+        game_hour: int = 19,
+        timeout: float = 10.0,
+    ) -> pd.DataFrame:
+        """Fetch today's forecast weather for a list of teams.
+
+        Uses the Open-Meteo forecast API (free, no key).  Dome teams
+        get neutral values without an API call.  Results are cached
+        for 1 hour.
+
+        Args:
+            teams: List of MLB team abbreviations.
+            game_hour: Assumed local game start hour (default 19).
+            timeout: HTTP timeout in seconds.
+
+        Returns:
+            DataFrame with columns: game_date, team, temperature_f,
+            wind_speed_mph, wind_direction_deg, humidity_pct, precip_prob.
+            Empty DataFrame on total failure.
+        """
+        now = time.monotonic()
+        if self._today_cache is not None and (now - self._today_cache_time) < _WEATHER_CACHE_TTL:
+            return self._today_cache
+
+        today = date.today()
+        rows: list[dict[str, object]] = []
+
+        for team in teams:
+            if team in _DOME_STADIUMS:
+                rows.append({
+                    "game_date": today,
+                    "team": team,
+                    "temperature_f": _DOME_TEMP_F,
+                    "wind_speed_mph": _DOME_WIND_MPH,
+                    "wind_direction_deg": 0.0,
+                    "humidity_pct": _DOME_HUMIDITY,
+                    "precip_prob": 0.0,
+                })
+                continue
+
+            coords = _STADIUMS.get(team)
+            if coords is None:
+                continue
+
+            lat, lon = coords
+            try:
+                resp = httpx.get(
+                    _FORECAST_URL,
+                    params={
+                        "latitude": lat,
+                        "longitude": lon,
+                        "hourly": (
+                            "temperature_2m,wind_speed_10m,wind_direction_10m,"
+                            "relative_humidity_2m,precipitation_probability"
+                        ),
+                        "timezone": "America/New_York",
+                        "forecast_days": 1,
+                    },
+                    timeout=timeout,
+                )
+                resp.raise_for_status()
+                data = resp.json()
+            except Exception as exc:
+                logger.warning("Open-Meteo forecast failed for %s: %s", team, exc)
+                continue
+
+            hourly = data.get("hourly", {})
+            times = hourly.get("time", [])
+            if not times:
+                continue
+
+            idx = _find_closest_hour(times, game_hour)
+
+            def _get(key: str) -> float | None:
+                values = hourly.get(key, [])
+                if idx < len(values) and values[idx] is not None:
+                    return float(values[idx])
+                return None
+
+            temp_c = _get("temperature_2m")
+            temp_f = (temp_c * 9.0 / 5.0 + 32.0) if temp_c is not None else None
+            wind_kmh = _get("wind_speed_10m")
+            wind_mph = (wind_kmh * 0.621371) if wind_kmh is not None else None
+
+            rows.append({
+                "game_date": today,
+                "team": team,
+                "temperature_f": temp_f,
+                "wind_speed_mph": wind_mph,
+                "wind_direction_deg": _get("wind_direction_10m"),
+                "humidity_pct": _get("relative_humidity_2m"),
+                "precip_prob": _get("precipitation_probability"),
+            })
+
+        result = pd.DataFrame(rows) if rows else pd.DataFrame()
+        self._today_cache = result
+        self._today_cache_time = now
+        return result
 
     @staticmethod
     def fetch_historical_weather(

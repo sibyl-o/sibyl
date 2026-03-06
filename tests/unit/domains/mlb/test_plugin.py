@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from unittest.mock import MagicMock
+
+import pandas as pd
 import pytest
 
 from sibyl.domains.base import ContractMetadata
@@ -175,3 +178,81 @@ class TestInit:
         meta = _make_meta()
         ctx = plugin.get_prediction_context(meta)
         assert ctx["season"] == 2025
+
+
+class TestPredictionContextWithDB:
+    """Tests for the DataFrame-populating get_prediction_context."""
+
+    def test_get_prediction_context_with_db(self) -> None:
+        """When DB is available, context includes all 8 DataFrame keys + weather."""
+        plugin = MLBDomainPlugin(config={"season": 2026})
+        mock_db = MagicMock()
+        mock_db.fetch_dataframe.return_value = pd.DataFrame({"home_team": ["NYY"]})
+        plugin._db = mock_db
+
+        meta = _make_meta()
+        ctx = plugin.get_prediction_context(meta)
+
+        expected_keys = {
+            "games_df", "pitching_df", "batting_df", "rosters_df",
+            "standings_df", "statcast_df", "game_pitching_df", "game_batting_df",
+            "weather_df",
+        }
+        for key in expected_keys:
+            assert key in ctx, f"Missing context key: {key}"
+        assert ctx["season"] == 2026
+
+    def test_get_prediction_context_caching(self) -> None:
+        """Second call within TTL uses cache (DB not hit again)."""
+        plugin = MLBDomainPlugin(config={"season": 2026})
+        mock_db = MagicMock()
+        mock_db.fetch_dataframe.return_value = pd.DataFrame({"home_team": ["NYY"]})
+        plugin._db = mock_db
+
+        meta = _make_meta()
+        plugin.get_prediction_context(meta)
+        call_count_1 = mock_db.fetch_dataframe.call_count
+
+        plugin.get_prediction_context(meta)
+        call_count_2 = mock_db.fetch_dataframe.call_count
+
+        assert call_count_2 == call_count_1, "DB should not be hit on cached call"
+
+    def test_get_prediction_context_no_db(self) -> None:
+        """When _db is None, context has season but no DataFrame keys."""
+        plugin = MLBDomainPlugin(config={"season": 2026})
+        assert plugin._db is None
+
+        meta = _make_meta()
+        ctx = plugin.get_prediction_context(meta)
+
+        assert ctx["season"] == 2026
+        assert "games_df" not in ctx
+
+    def test_get_model_bayesian_blend(self) -> None:
+        """bayesian_blend config value is passed to model constructor."""
+        plugin = MLBDomainPlugin(config={"bayesian_blend": 0.6})
+        model = plugin.get_model()
+        assert model._bayesian_blend == 0.6
+
+    def test_get_model_bayesian_blend_default(self) -> None:
+        """Default bayesian_blend is 0.4 when not configured."""
+        plugin = MLBDomainPlugin()
+        model = plugin.get_model()
+        assert model._bayesian_blend == 0.4
+
+    def test_configure_resets_context_cache(self) -> None:
+        """configure() should invalidate the cached context."""
+        plugin = MLBDomainPlugin(config={"season": 2026})
+        mock_db = MagicMock()
+        mock_db.fetch_dataframe.return_value = pd.DataFrame({"home_team": ["NYY"]})
+        plugin._db = mock_db
+
+        # Populate the cache
+        plugin.get_prediction_context(_make_meta())
+        assert plugin._cached_context  # not empty
+
+        # Reconfigure should clear it
+        plugin.configure({"season": 2026})
+        assert plugin._cached_context == {}
+        assert plugin._cache_time == 0.0

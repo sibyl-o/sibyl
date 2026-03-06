@@ -90,12 +90,10 @@ class TestSummarizeInsider:
         })
         result = EquitiesModelTrainer._summarize_insider(df)
         assert result is not None
-        assert result["n_buys"] == 1
-        assert result["n_sells"] == 1
-        assert result["buy_value"] == 100_000.0
-        assert result["sell_value"] == 52_500.0
-        assert result["net_value"] == 100_000.0 - 52_500.0
-        assert result["n_unique_insiders"] == 2
+        # Now returns InsiderFetcher.compute_insider_signals keys
+        assert result["net_insider_buys_90d"] == 0  # 1 buy - 1 sell
+        assert result["insider_buy_ratio"] == 0.5
+        assert result["total_buy_value"] == 100_000.0
 
 
 # ------------------------------------------------------------------ #
@@ -457,3 +455,209 @@ class TestNaNColumnPruning:
         """nan_threshold=1.0 means only 100%+ NaN pruned (nothing)."""
         cfg = EquitiesTrainerConfig(nan_threshold=1.0)
         assert cfg.nan_threshold == 1.0
+
+
+# ------------------------------------------------------------------ #
+#  _summarize_insider key alignment                                   #
+# ------------------------------------------------------------------ #
+
+
+class TestSummarizeInsiderKeyAlignment:
+    """Verify _summarize_insider returns keys matching extractor expectations."""
+
+    def test_returns_compute_insider_signals_keys(self) -> None:
+        """Keys must match InsiderFetcher.compute_insider_signals output."""
+        df = pd.DataFrame({
+            "date": pd.to_datetime(["2026-01-01", "2026-01-05"], utc=True),
+            "insider_name": ["Alice", "Bob"],
+            "title": ["CEO", "Director"],
+            "transaction_type": ["P", "S"],
+            "shares": [1000, 500],
+            "price": [100.0, 105.0],
+            "value": [100_000.0, 52_500.0],
+            "shares_owned_after": [10_000, 5_000],
+        })
+        result = EquitiesModelTrainer._summarize_insider(df)
+        assert result is not None
+
+        # These are the keys that _insider_features() reads via .get()
+        assert "net_insider_buys_90d" in result
+        assert "insider_buy_ratio" in result
+        assert "officer_buy_count" in result
+        assert "director_buy_count" in result
+        assert "cluster_buy_flag" in result
+        # Extended keys for extractor
+        assert "total_buy_value" in result
+        assert "recency_days" in result
+
+    def test_purchase_type_normalized(self) -> None:
+        """FMP 'P' → 'buy' normalization."""
+        df = pd.DataFrame({
+            "date": pd.to_datetime(["2026-01-01", "2026-01-02", "2026-01-03"], utc=True),
+            "insider_name": ["A", "B", "C"],
+            "title": ["CEO", "CFO", "COO"],
+            "transaction_type": ["P", "P", "P"],
+            "shares": [100, 200, 300],
+            "price": [10.0, 10.0, 10.0],
+            "value": [1000.0, 2000.0, 3000.0],
+        })
+        result = EquitiesModelTrainer._summarize_insider(df)
+        assert result is not None
+        assert result["net_insider_buys_90d"] == 3
+        assert result["insider_buy_ratio"] == 1.0
+        assert result["total_buy_value"] == 6000.0
+
+    def test_sell_type_normalized(self) -> None:
+        """FMP 'S' → 'sell' normalization."""
+        df = pd.DataFrame({
+            "date": pd.to_datetime(["2026-01-01"], utc=True),
+            "insider_name": ["Alice"],
+            "title": ["CEO"],
+            "transaction_type": ["S"],
+            "shares": [500],
+            "price": [50.0],
+            "value": [25_000.0],
+        })
+        result = EquitiesModelTrainer._summarize_insider(df)
+        assert result is not None
+        assert result["net_insider_buys_90d"] == -1
+        assert result["total_buy_value"] == 0.0
+        assert result["recency_days"] is None
+
+    def test_recency_days_computed(self) -> None:
+        """recency_days = days between most recent buy and data end."""
+        df = pd.DataFrame({
+            "date": pd.to_datetime(["2026-01-01", "2026-01-10"], utc=True),
+            "insider_name": ["A", "B"],
+            "title": ["CEO", "CFO"],
+            "transaction_type": ["P", "S"],
+            "shares": [100, 200],
+            "price": [10.0, 10.0],
+            "value": [1000.0, 2000.0],
+        })
+        result = EquitiesModelTrainer._summarize_insider(df)
+        assert result is not None
+        # Most recent buy is 2026-01-01, data end is 2026-01-10 → 9 days
+        assert result["recency_days"] == 9
+
+
+# ------------------------------------------------------------------ #
+#  Grades method name fix                                             #
+# ------------------------------------------------------------------ #
+
+
+class TestGradesMethodName:
+    def test_compute_grades_signals_exists(self) -> None:
+        """GradesFetcher has compute_grades_signals (plural), not compute_grade_signals."""
+        from sibyl.domains.equities.data.grades_fetcher import GradesFetcher
+        assert hasattr(GradesFetcher, "compute_grades_signals")
+        assert not hasattr(GradesFetcher, "compute_grade_signals")
+
+
+# ------------------------------------------------------------------ #
+#  _add_sector_relative_features                                      #
+# ------------------------------------------------------------------ #
+
+
+class TestSectorRelativeFeatures:
+    def test_adds_10_columns(self) -> None:
+        """Should add 10 sr_* columns."""
+        df = pd.DataFrame({
+            "ticker": ["AAPL", "MSFT", "GOOGL", "AMZN", "META",
+                        "JPM", "BAC", "GS", "MS", "C"],
+            "date": pd.to_datetime("2026-01-01"),
+            "pe_ratio": [25, 30, 22, 50, 20, 10, 8, 12, 11, 9],
+            "pb_ratio": [10, 12, 8, 15, 9, 1.5, 1.2, 1.8, 1.4, 1.1],
+            "ev_ebitda": [20, 25, 18, 40, 16, 8, 6, 10, 9, 7],
+            "roic": [0.3, 0.25, 0.2, 0.15, 0.35, 0.12, 0.10, 0.14, 0.11, 0.09],
+            "roe": [0.4, 0.3, 0.25, 0.2, 0.45, 0.15, 0.12, 0.18, 0.14, 0.10],
+            "gross_margin": [0.6, 0.65, 0.55, 0.4, 0.7, 0.5, 0.45, 0.55, 0.48, 0.42],
+            "operating_margin": [0.3, 0.35, 0.25, 0.15, 0.4, 0.3, 0.25, 0.35, 0.28, 0.22],
+            "debt_to_equity": [0.5, 0.4, 0.3, 0.8, 0.2, 2.0, 2.5, 1.8, 2.2, 2.8],
+            "revenue_growth_yoy": [0.1, 0.15, 0.08, 0.2, 0.12, 0.05, 0.03, 0.07, 0.04, 0.02],
+            "ret_3m": [0.05, 0.08, 0.03, 0.12, 0.06, 0.02, -0.01, 0.04, 0.01, -0.02],
+        })
+        sector_map = {
+            "AAPL": "IT", "MSFT": "IT", "GOOGL": "IT", "AMZN": "IT", "META": "IT",
+            "JPM": "Financials", "BAC": "Financials", "GS": "Financials",
+            "MS": "Financials", "C": "Financials",
+        }
+        result = EquitiesModelTrainer._add_sector_relative_features(df, sector_map)
+        sr_cols = [c for c in result.columns if c.startswith("sr_")]
+        assert len(sr_cols) == 10
+
+    def test_sector_median_subtraction(self) -> None:
+        """Sector-relative should be value - sector median."""
+        df = pd.DataFrame({
+            "ticker": ["A", "B", "C", "D", "E"],
+            "date": pd.to_datetime("2026-01-01"),
+            "pe_ratio": [10.0, 20.0, 30.0, 40.0, 50.0],
+        })
+        sector_map = {"A": "X", "B": "X", "C": "X", "D": "X", "E": "X"}
+        result = EquitiesModelTrainer._add_sector_relative_features(df, sector_map)
+        # Median of [10, 20, 30, 40, 50] = 30
+        assert result.loc[0, "sr_pe_ratio"] == pytest.approx(-20.0)
+        assert result.loc[2, "sr_pe_ratio"] == pytest.approx(0.0)
+        assert result.loc[4, "sr_pe_ratio"] == pytest.approx(20.0)
+
+    def test_small_sector_skipped(self) -> None:
+        """Sectors with <5 tickers get NaN sector-relative features."""
+        df = pd.DataFrame({
+            "ticker": ["A", "B", "C"],
+            "date": pd.to_datetime("2026-01-01"),
+            "pe_ratio": [10.0, 20.0, 30.0],
+        })
+        sector_map = {"A": "X", "B": "X", "C": "X"}
+        result = EquitiesModelTrainer._add_sector_relative_features(df, sector_map)
+        assert np.isnan(result["sr_pe_ratio"]).all()
+
+    def test_missing_base_feature_is_nan(self) -> None:
+        """If a base feature doesn't exist, sr_ column is all NaN."""
+        df = pd.DataFrame({
+            "ticker": ["A", "B", "C", "D", "E"],
+            "date": pd.to_datetime("2026-01-01"),
+        })
+        sector_map = {"A": "X", "B": "X", "C": "X", "D": "X", "E": "X"}
+        result = EquitiesModelTrainer._add_sector_relative_features(df, sector_map)
+        assert np.isnan(result["sr_pe_ratio"]).all()
+
+
+# ------------------------------------------------------------------ #
+#  Regime-conditional sample weighting                                #
+# ------------------------------------------------------------------ #
+
+
+class TestRegimeWeights:
+    def test_alpha_zero_returns_ones(self) -> None:
+        """alpha=0.0 should return all 1s (disabled)."""
+        dates = pd.to_datetime(["2026-01-01", "2026-01-02", "2026-01-03"])
+        regime = pd.Series([0, 0, 1], index=dates)
+        w = EquitiesModelTrainer._compute_regime_weights(dates, regime, 0, 0.0)
+        np.testing.assert_array_equal(w, np.ones(3))
+
+    def test_same_regime_gets_full_weight(self) -> None:
+        """Same-regime samples get weight 1.0."""
+        dates = pd.to_datetime(["2026-01-01", "2026-01-02", "2026-01-03"])
+        regime = pd.Series([1, 1, 1], index=dates)
+        w = EquitiesModelTrainer._compute_regime_weights(dates, regime, 1, 0.5)
+        np.testing.assert_array_equal(w, np.ones(3))
+
+    def test_different_regime_gets_discounted(self) -> None:
+        """Different-regime samples get weight (1 - alpha)."""
+        dates = pd.to_datetime(["2026-01-01", "2026-01-02", "2026-01-03"])
+        regime = pd.Series([0, 0, 0], index=dates)
+        w = EquitiesModelTrainer._compute_regime_weights(dates, regime, 1, 0.3)
+        np.testing.assert_array_almost_equal(w, np.full(3, 0.7))
+
+    def test_mixed_regimes(self) -> None:
+        """Mix of same/different regime samples."""
+        dates = pd.to_datetime(["2026-01-01", "2026-01-02", "2026-01-03"])
+        regime = pd.Series([0, 1, 0], index=dates)
+        w = EquitiesModelTrainer._compute_regime_weights(dates, regime, 1, 0.4)
+        expected = [0.6, 1.0, 0.6]
+        np.testing.assert_array_almost_equal(w, expected)
+
+    def test_config_default_disabled(self) -> None:
+        """Default regime_weight_alpha is 0.0 (disabled)."""
+        cfg = EquitiesTrainerConfig()
+        assert cfg.regime_weight_alpha == 0.0

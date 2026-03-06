@@ -59,6 +59,7 @@ class EquitiesTrainerConfig:
     val_years: int = 1
     test_months: int = 12
     sample_weight_halflife_days: int = 90  # aggressive recency bias
+    regime_weight_alpha: float = 0.0  # 0.0=disabled, 0.3-0.5=moderate regime upweight
     min_samples: int = 1000
     use_boruta: bool = True
     n_estimators: int = 500
@@ -191,12 +192,35 @@ class EquitiesModelTrainer:
         X_val_cal = X_val_cal.replace([np.inf, -np.inf], np.nan)
         X_test = X_test.replace([np.inf, -np.inf], np.nan)
 
-        # Step 4: Sample weights (exponential decay)
+        # Step 4: Sample weights (exponential decay + optional regime conditioning)
         logger.info("Step 4/8: Computing sample weights...")
         sample_weights = self._exponential_weights(
             X_train.index.get_level_values("date"),
             cfg.sample_weight_halflife_days,
         )
+
+        # Regime-conditional weighting: upweight same-regime training samples
+        if cfg.regime_weight_alpha > 0.0 and "regime_state" in X_train.columns:
+            train_dates = X_train.index.get_level_values("date")
+            # Build regime series from training data
+            regime_col = X_train["regime_state"].copy()
+            regime_col.index = train_dates
+            regime_series = regime_col.dropna().astype(int)
+
+            if not regime_series.empty:
+                # Current regime = regime at test-period start
+                test_dates = X_test.index.get_level_values("date")
+                test_start = test_dates.min()
+
+                # Get regime at test start from the regime column
+                pre_test = regime_series[regime_series.index <= test_start]
+                if not pre_test.empty:
+                    current_regime = int(pre_test.iloc[-1])
+                    regime_multipliers = self._compute_regime_weights(
+                        train_dates, regime_series,
+                        current_regime, cfg.regime_weight_alpha,
+                    )
+                    sample_weights = sample_weights * regime_multipliers
 
         # Step 5a: Pre-Boruta NaN column pruning
         # Drop features that are >nan_threshold NaN in training set.
@@ -636,7 +660,7 @@ class EquitiesModelTrainer:
                     grades_pit = grades_df[grades_df["date"] <= dt]
                     if not grades_pit.empty:
                         from sibyl.domains.equities.data.grades_fetcher import GradesFetcher
-                        grades_signals = GradesFetcher.compute_grade_signals(
+                        grades_signals = GradesFetcher.compute_grades_signals(
                             grades_pit.to_dict("records")
                         )
 
@@ -823,6 +847,9 @@ class EquitiesModelTrainer:
             grouped = df.groupby("date")["fwd_return"].transform("median")
             target = (df["fwd_return"] > grouped).astype(int)
 
+        # Sector-relative fundamental features (Step 2)
+        df = self._add_sector_relative_features(df, universe.sector_map)
+
         # Drop internal columns
         internal_cols = ["_ticker", "_date", "_fwd_return", "ticker", "date", "fwd_return"]
         feature_cols = [c for c in df.columns if c not in internal_cols]
@@ -842,6 +869,64 @@ class EquitiesModelTrainer:
         )
 
         return feature_df, target
+
+    # ------------------------------------------------------------------ #
+    #  Sector-relative features                                          #
+    # ------------------------------------------------------------------ #
+
+    SECTOR_RELATIVE_BASES: list[str] = [
+        "pe_ratio", "pb_ratio", "ev_ebitda", "roic", "roe",
+        "gross_margin", "operating_margin", "debt_to_equity",
+        "revenue_growth_yoy", "ret_3m",
+    ]
+
+    @staticmethod
+    def _add_sector_relative_features(
+        df: pd.DataFrame,
+        sector_map: dict[str, str],
+    ) -> pd.DataFrame:
+        """Add sector-relative fundamental features.
+
+        For each base feature, compute ``feature - median(sector, date)``.
+        Sectors with <5 tickers on a given date are skipped (NaN).
+
+        Args:
+            df: Feature matrix with ``ticker`` and ``date`` columns.
+            sector_map: ticker -> GICS sector name.
+
+        Returns:
+            DataFrame with 10 additional ``sr_*`` columns.
+        """
+        df = df.copy()
+        df["_sector"] = df["ticker"].map(sector_map)
+
+        for base in EquitiesModelTrainer.SECTOR_RELATIVE_BASES:
+            col_name = f"sr_{base}"
+            df[col_name] = np.nan
+
+            if base not in df.columns:
+                continue
+
+            # Only compute for rows that have both a sector and a value
+            mask = df["_sector"].notna() & df[base].notna()
+            if not mask.any():
+                continue
+
+            # Sector-date group median, only for groups with ≥5 tickers
+            grouped = df.loc[mask].groupby(["date", "_sector"])[base]
+            sector_median = grouped.transform(
+                lambda g: g.median() if len(g) >= 5 else np.nan,
+            )
+            df.loc[sector_median.index, col_name] = (
+                df.loc[sector_median.index, base] - sector_median
+            )
+
+        df.drop(columns=["_sector"], inplace=True)
+        logger.info(
+            "Added %d sector-relative features",
+            len(EquitiesModelTrainer.SECTOR_RELATIVE_BASES),
+        )
+        return df
 
     def _walk_forward_split(
         self,
@@ -945,6 +1030,46 @@ class EquitiesModelTrainer:
             weights.min(), days_ago.max(), weights.max(),
         )
         return np.asarray(weights)
+
+    @staticmethod
+    def _compute_regime_weights(
+        train_dates: pd.Index,
+        regime_series: pd.Series,
+        current_regime: int,
+        alpha: float,
+    ) -> np.ndarray:
+        """Compute regime-conditional weight multipliers.
+
+        Same-regime samples get weight 1.0; different-regime samples
+        get weight ``(1 - alpha)``.
+
+        Args:
+            train_dates: DatetimeIndex of training samples.
+            regime_series: Date-indexed series of regime labels (int).
+            current_regime: Regime label at test-period start.
+            alpha: Blending strength. 0.0 = no regime weighting (all 1s).
+
+        Returns:
+            Array of multipliers in [(1-alpha), 1.0].
+        """
+        if alpha <= 0.0:
+            return np.ones(len(train_dates))
+
+        multipliers = np.full(len(train_dates), 1.0 - alpha)
+        for i, dt in enumerate(train_dates):
+            # Find the regime for this date (last known regime ≤ dt)
+            mask = regime_series.index <= dt
+            if mask.any():
+                sample_regime = int(regime_series.loc[mask].iloc[-1])
+                if sample_regime == current_regime:
+                    multipliers[i] = 1.0
+
+        n_same = int(np.sum(multipliers == 1.0))
+        logger.info(
+            "Regime weights: alpha=%.2f, %d/%d same-regime samples (regime=%d)",
+            alpha, n_same, len(train_dates), current_regime,
+        )
+        return multipliers
 
     @staticmethod
     def _train_lambdarank(
@@ -1243,6 +1368,7 @@ class EquitiesModelTrainer:
             "n_estimators": self.config.n_estimators,
             "use_boruta": self.config.use_boruta,
             "metrics": metrics,
+            "regime_weight_alpha": self.config.regime_weight_alpha,
             "training_time_seconds": round(training_time, 1),
             "trained_at": datetime.now(UTC).isoformat(),
         }
@@ -1266,6 +1392,10 @@ class EquitiesModelTrainer:
     def _summarize_insider(insider_df: pd.DataFrame) -> dict[str, Any] | None:
         """Summarize insider transactions into signal features.
 
+        Normalizes FMP transaction types (P/S → buy/sell) and delegates to
+        InsiderFetcher.compute_insider_signals() so the returned keys match
+        what EquitiesFeatureExtractor._insider_features() expects.
+
         Args:
             insider_df: Filtered insider transactions (last 90 days).
 
@@ -1275,19 +1405,52 @@ class EquitiesModelTrainer:
         if insider_df.empty:
             return None
 
-        buys = insider_df[insider_df["transaction_type"].str.contains("P", case=False, na=False)]
-        sells = insider_df[insider_df["transaction_type"].str.contains("S", case=False, na=False)]
+        from sibyl.domains.equities.data.insider_fetcher import InsiderFetcher
 
-        buy_value = buys["value"].sum() if "value" in buys.columns and not buys.empty else 0.0
-        sell_value = sells["value"].sum() if "value" in sells.columns and not sells.empty else 0.0
+        # Normalize FMP parquet format → InsiderFetcher expected format.
+        # FMP uses "P"/"S" for purchase/sale; InsiderFetcher expects "buy"/"sell".
+        txns: list[dict] = []
+        for _, row in insider_df.iterrows():
+            tt = str(row.get("transaction_type", ""))
+            if tt.upper().startswith("P"):
+                norm_type = "buy"
+            elif tt.upper().startswith("S"):
+                norm_type = "sell"
+            else:
+                norm_type = tt.lower()
+            txns.append({
+                "transaction_type": norm_type,
+                "title": str(row.get("title", "")),
+                "insider_name": str(row.get("insider_name", "")),
+                "date": str(row.get("date", ""))[:10],
+                "value": float(row["value"]) if "value" in row.index and pd.notna(row.get("value")) else 0.0,
+            })
 
-        return {
-            "n_buys": len(buys),
-            "n_sells": len(sells),
-            "buy_value": float(buy_value),
-            "sell_value": float(sell_value),
-            "net_value": float(buy_value - sell_value),
-            "n_unique_insiders": insider_df["insider_name"].nunique()
-            if "insider_name" in insider_df.columns
-            else 0,
-        }
+        signals = InsiderFetcher.compute_insider_signals(txns)
+
+        # Add total_buy_value and recency_days (expected by extractor but
+        # not in the base compute_insider_signals output).
+        buy_txns = [t for t in txns if t["transaction_type"] == "buy"]
+        signals["total_buy_value"] = sum(t["value"] for t in buy_txns)
+
+        if buy_txns:
+            from datetime import datetime as _dt
+            buy_dates = []
+            for b in buy_txns:
+                try:
+                    buy_dates.append(_dt.strptime(b["date"], "%Y-%m-%d"))
+                except (ValueError, KeyError):
+                    pass
+            if buy_dates:
+                most_recent = max(buy_dates)
+                ref = insider_df["date"].max()
+                if hasattr(ref, "date"):
+                    ref = ref.date()
+                    most_recent = most_recent.date()
+                signals["recency_days"] = (ref - most_recent).days
+            else:
+                signals["recency_days"] = None
+        else:
+            signals["recency_days"] = None
+
+        return signals

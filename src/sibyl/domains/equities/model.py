@@ -450,6 +450,24 @@ class EquitiesPredictionModel(PredictionModel):
             fmp_technical=context.get("fmp_technical"),
         )
         result: dict[str, float | None] = {k: v for k, v in raw.items()}
+
+        # Sector-relative features: computed from sector medians if provided.
+        # At inference time, the scanner/pipeline passes sector_medians dict
+        # with keys matching SECTOR_RELATIVE_BASES → median values.
+        sector_medians = context.get("sector_medians")
+        if sector_medians:
+            from sibyl.domains.equities.trainer import EquitiesModelTrainer
+
+            for base in EquitiesModelTrainer.SECTOR_RELATIVE_BASES:
+                col = f"sr_{base}"
+                val = result.get(base)
+                med = sector_medians.get(base)
+                if val is not None and med is not None:
+                    fv = float(val)
+                    fm = float(med)
+                    if not (np.isnan(fv) or np.isnan(fm)):
+                        result[col] = fv - fm
+
         return result
 
     @property

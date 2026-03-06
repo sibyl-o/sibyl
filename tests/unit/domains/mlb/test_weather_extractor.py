@@ -321,3 +321,63 @@ class TestWeatherFeatureExtractor:
         features = extractor.extract(game, df)
         assert features["is_dome"] == 0.0
         assert math.isnan(features["temperature_f"])
+
+
+class TestFetchTodayWeather:
+    """Tests for the live forecast weather fetch."""
+
+    def test_fetch_today_weather_schema(self, extractor):
+        """Returned DataFrame has the expected columns."""
+        mock_response_data = {
+            "hourly": {
+                "time": ["2026-07-10T19:00"],
+                "temperature_2m": [30.0],
+                "wind_speed_10m": [16.0],
+                "wind_direction_10m": [180.0],
+                "relative_humidity_2m": [55.0],
+                "precipitation_probability": [20.0],
+            }
+        }
+
+        class MockResp:
+            def raise_for_status(self):
+                pass
+            def json(self):
+                return mock_response_data
+
+        with patch("sibyl.domains.mlb.features.weather.httpx.get", return_value=MockResp()):
+            df = extractor.fetch_today_weather(["NYY"])
+
+        expected_cols = {
+            "game_date", "team", "temperature_f", "wind_speed_mph",
+            "wind_direction_deg", "humidity_pct", "precip_prob",
+        }
+        assert set(df.columns) == expected_cols
+        assert len(df) == 1
+        assert df.iloc[0]["team"] == "NYY"
+        # 30°C = 86°F
+        assert df.iloc[0]["temperature_f"] == pytest.approx(86.0)
+
+    def test_fetch_today_weather_dome_teams(self, extractor):
+        """Dome teams get neutral values without API call."""
+        with patch("sibyl.domains.mlb.features.weather.httpx.get") as mock_get:
+            df = extractor.fetch_today_weather(["TB", "ARI"])
+
+        mock_get.assert_not_called()
+        assert len(df) == 2
+        for _, row in df.iterrows():
+            assert row["temperature_f"] == _DOME_TEMP_F
+            assert row["wind_speed_mph"] == _DOME_WIND_MPH
+            assert row["humidity_pct"] == _DOME_HUMIDITY
+            assert row["precip_prob"] == 0.0
+
+    def test_fetch_today_weather_api_failure(self, extractor):
+        """API failure returns empty DataFrame (graceful degradation)."""
+        with patch(
+            "sibyl.domains.mlb.features.weather.httpx.get",
+            side_effect=httpx.HTTPError("Connection failed"),
+        ):
+            df = extractor.fetch_today_weather(["NYY", "BOS"])
+
+        assert isinstance(df, pd.DataFrame)
+        assert len(df) == 0

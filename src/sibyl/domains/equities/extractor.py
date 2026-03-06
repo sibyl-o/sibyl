@@ -338,6 +338,12 @@ class EquitiesFeatureExtractor:
             "peer_avg_momentum_1m",
             "peer_avg_momentum_3m",
             "peer_relative_valuation",
+            # --- Sector-Relative (10) ---
+            "sr_pe_ratio", "sr_pb_ratio", "sr_ev_ebitda",
+            "sr_roic", "sr_roe",
+            "sr_gross_margin", "sr_operating_margin",
+            "sr_debt_to_equity",
+            "sr_revenue_growth_yoy", "sr_ret_3m",
             # --- Interaction Signals (6) ---
             "quality_momentum_interaction",
             "growth_momentum_interaction",
