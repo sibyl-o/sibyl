@@ -73,6 +73,25 @@ class TestCreateMarketClient:
         client = create_market_client(cfg, exchange="polymarket", paper=True)
         assert isinstance(client, PaperMarketClient)
 
+    def test_paper_uses_configured_spread(self):
+        """Paper client uses paper_spread_cents from TraderConfig."""
+        cfg = _cfg(trader=TraderConfig(paper_spread_cents=10))
+        client = create_market_client(cfg, exchange="kalshi", paper=True)
+        assert isinstance(client, PaperMarketClient)
+        assert client._default_half_spread == 5  # 10 // 2
+
+    def test_paper_ioc_mode_disabled(self):
+        """Paper client has ioc_mode=False for resting maker orders."""
+        cfg = _cfg()
+        client = create_market_client(cfg, exchange="kalshi", paper=True)
+        assert isinstance(client, PaperMarketClient)
+        assert client._ioc_mode is False
+
+    def test_paper_default_spread_is_6(self):
+        """Default paper spread is 6 cents."""
+        cfg = _cfg()
+        assert cfg.trader.paper_spread_cents == 6
+
 
 class TestCreateDomainPlugin:
     def test_nfl_returns_plugin(self):
@@ -504,11 +523,14 @@ class TestStrategySelector:
 class TestPaperExecutorCostModel:
     """Tests for zero-slippage executor in paper mode."""
 
-    def test_paper_executor_has_no_cost_model(self):
-        """Paper mode should use None cost model for executor (no price adjustment)."""
+    def test_paper_executor_has_lightweight_cost_model(self):
+        """Paper mode uses a lightweight cost model (slippage only, no exchange fees)."""
         cfg = _cfg()
         trader = create_live_trader(cfg, paper=True)
-        assert trader._executor._cost_model is None
+        cost_model = trader._executor._cost_model
+        assert cost_model is not None
+        assert cost_model.slippage_cents == cfg.trader.paper_slippage_cents
+        assert cost_model.exchange_fee_cents == 0
 
     def test_paper_strategy_keeps_cost_model(self):
         """Strategy should still have KALSHI_COSTS for edge calculation."""

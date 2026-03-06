@@ -127,7 +127,11 @@ class SignalEnsembleStrategy(TradingStrategy):
                 if any(s.edge_cents <= 0 for s in sigs):
                     continue
 
-            combined.append(self._combine_signals(sigs, agreement))
+            combined_signal = self._combine_signals(sigs, agreement)
+            # Filter zero-edge signals unless it's a position exit
+            is_exit = any(s.metadata.get("exit") for s in sigs)
+            if combined_signal.edge_cents > 0 or is_exit:
+                combined.append(combined_signal)
 
         return combined
 

@@ -403,7 +403,7 @@ class MeanReversionStrategy(TradingStrategy):
             side=exit_side,
             quantity=position.quantity,
             price_cents=max(1, min(99, price_cents)),
-            edge_cents=max(edge_cents, 0),
+            edge_cents=max(edge_cents, 1),  # Min 1¢ edge on exits to pass zero-edge filter
             model_prob=mean_price / 100.0,
             confidence=self._config.reversion_confidence,
             strategy=self.name,

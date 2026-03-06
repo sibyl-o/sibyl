@@ -1112,6 +1112,18 @@ def train(
         False, "--pretrain",
         help="Self-supervised MAE pretraining before DL experts (crypto)",
     ),
+    target_mode: str = typer.Option(
+        "outcome", "--target-mode",
+        help="Target variable: outcome (P>K), edge_residual (label-bs), edge_class (|residual|>15¢) (crypto)",
+    ),
+    nan_filter: bool = typer.Option(
+        False, "--nan-filter",
+        help="Pre-filter features with <5%% availability before selection (crypto)",
+    ),
+    use_consensus: bool = typer.Option(
+        False, "--consensus",
+        help="Consensus feature selector (N=10 models, rank-based voting) (crypto)",
+    ),
     v6: bool = typer.Option(
         False, "--v6",
         help="Use v6 structural alpha (multi-horizon, residuals, peers) (equities)",
@@ -1150,6 +1162,9 @@ def train(
             use_kan=use_kan,
             use_neural_stacker=use_neural_stacker,
             use_pretrain=use_pretrain,
+            target_mode=target_mode,
+            nan_filter=nan_filter,
+            use_consensus=use_consensus,
         )
         return
 
@@ -1306,6 +1321,9 @@ def _train_crypto(
     use_kan: bool = False,
     use_neural_stacker: bool = False,
     use_pretrain: bool = False,
+    target_mode: str = "outcome",
+    nan_filter: bool = False,
+    use_consensus: bool = False,
 ) -> None:
     """Train crypto XGBoost model."""
     from sibyl.domains.crypto.trainer import CryptoModelTrainer
@@ -1414,6 +1432,9 @@ def _train_crypto(
                 use_kan=use_kan,
                 use_neural_stacker=use_neural_stacker,
                 use_pretrain=use_pretrain,
+                target_mode=target_mode,
+                nan_filter=nan_filter,
+                use_consensus=use_consensus,
             )
             if tracker_ctx is not None:
                 with tracker_ctx as tracker:

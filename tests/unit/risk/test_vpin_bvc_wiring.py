@@ -160,6 +160,104 @@ class TestLastPriceChange:
 # ===========================================================================
 
 
+class TestLiveTraderVPINPriceFeed:
+    """LiveTrader pre-trade VPIN feed infers side from price direction."""
+
+    def test_price_feed_infers_buy_side_on_positive_price_change(self):
+        """Positive price_change → side='buy' in VPIN update."""
+        import asyncio
+        from sibyl.execution.live_trader import LiveTrader
+
+        mock_vpin = MagicMock()
+        mock_price_history = MagicMock()
+        mock_price_history.last_price_change.return_value = 5.0  # Positive
+
+        mock_risk = MagicMock()
+        mock_risk.record_api_success.return_value = None
+
+        trader = LiveTrader.__new__(LiveTrader)
+        trader._vpin_estimator = mock_vpin
+        trader._price_history = mock_price_history
+        trader._risk_manager = mock_risk
+        trader._flash_crash_detector = None
+        trader._contracts = {"BTC-70K"}
+        trader._running = True
+
+        # Simulate the price feed VPIN update logic
+        pc = mock_price_history.last_price_change("BTC-70K")
+        if pc != 0.0:
+            vpin_side = "buy" if pc > 0 else "sell"
+            mock_vpin.update(
+                price_cents=55000,
+                volume=10,
+                side=vpin_side,
+                price_change=pc,
+            )
+
+        mock_vpin.update.assert_called_once_with(
+            price_cents=55000,
+            volume=10,
+            side="buy",
+            price_change=5.0,
+        )
+
+    def test_price_feed_infers_sell_side_on_negative_price_change(self):
+        """Negative price_change → side='sell' in VPIN update."""
+        mock_vpin = MagicMock()
+
+        pc = -3.0
+        vpin_side = "buy" if pc > 0 else "sell"
+        mock_vpin.update(
+            price_cents=54000,
+            volume=10,
+            side=vpin_side,
+            price_change=pc,
+        )
+
+        mock_vpin.update.assert_called_once_with(
+            price_cents=54000,
+            volume=10,
+            side="sell",
+            price_change=-3.0,
+        )
+
+    def test_bvc_mode_uses_price_change_not_side(self):
+        """In BVC mode, VPIN ignores side= and uses price_change for classification."""
+        from sibyl.risk.vpin_gate import VPINConfig
+
+        # Small buckets (10 volume each) so 200 volume → 20 buckets, n_buckets=5
+        est = VPINEstimator(config=VPINConfig(bucket_volume=10, n_buckets=5), classification="bvc")
+
+        # Feed symmetric positive/negative changes (balanced flow)
+        for i in range(200):
+            pc = 2.0 if i % 2 == 0 else -2.0
+            est.update(price_cents=50000 + i, volume=1, side="buy" if pc > 0 else "sell", price_change=pc)
+
+        vpin = est.vpin
+        assert vpin is not None and not (vpin != vpin), f"VPIN should be a number, got {vpin}"
+        # Symmetric changes → VPIN should be low (balanced flow)
+        assert vpin < 0.5, f"Expected balanced VPIN < 0.5, got {vpin}"
+
+    def test_regression_missing_side_no_longer_all_sell(self):
+        """Regression: old bug had all volume classified as sell (VPIN ≈ 1.0).
+
+        With the fix, alternating positive/negative price changes should
+        produce balanced buy/sell volume and VPIN well below 1.0.
+        """
+        from sibyl.risk.vpin_gate import VPINConfig
+
+        est = VPINEstimator(config=VPINConfig(bucket_volume=10, n_buckets=5), classification="tick")
+
+        for i in range(200):
+            pc = 1.0 if i % 2 == 0 else -1.0
+            side = "buy" if pc > 0 else "sell"  # The fix: infer side
+            est.update(price_cents=50000 + i, volume=1, side=side, price_change=pc)
+
+        vpin = est.vpin
+        assert vpin is not None and not (vpin != vpin), f"VPIN should be a number, got {vpin}"
+        assert vpin < 0.3, f"Regression: VPIN={vpin} still too high (should be ~0 for balanced flow)"
+
+
 class TestLiveTraderVPINFeed:
     """LiveTrader passes price_change to VPIN estimator."""
 

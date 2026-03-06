@@ -118,6 +118,9 @@ class CryptoModelTrainer:
         use_kan: bool = False,
         use_neural_stacker: bool = False,
         use_pretrain: bool = False,
+        nan_filter: bool = False,
+        target_mode: str = "outcome",
+        use_consensus: bool = False,
     ) -> dict[str, Any]:
         """Train a model on historical crypto data.
 
@@ -260,6 +263,35 @@ class CryptoModelTrainer:
                 sum(1 for dbf in _DOLLAR_BAR_FEATURES if dbf in samples.columns),
             )
 
+        # Feature NaN availability audit
+        availability = self._feature_availability_report(train_df, feature_cols)
+        if availability:
+            # Save report to output dir
+            avail_path = Path(self._output_dir) / "feature_availability.json"
+            avail_path.parent.mkdir(parents=True, exist_ok=True)
+            avail_path.write_text(json.dumps(availability, indent=2))
+            logger.info(
+                "Feature availability: %d always, %d usually, %d sometimes, %d rare",
+                sum(1 for v in availability.values() if v["tier"] == "always"),
+                sum(1 for v in availability.values() if v["tier"] == "usually"),
+                sum(1 for v in availability.values() if v["tier"] == "sometimes"),
+                sum(1 for v in availability.values() if v["tier"] == "rare"),
+            )
+
+        # Pre-filter features with <5% availability before Boruta/selection
+        if nan_filter and availability:
+            pre_filter_count = len(feature_cols)
+            feature_cols = [
+                f for f in feature_cols
+                if availability.get(f, {}).get("available_pct", 0) >= 5.0
+            ]
+            removed = pre_filter_count - len(feature_cols)
+            if removed > 0:
+                logger.info(
+                    "NaN pre-filter: removed %d features with <5%% availability (%d remain)",
+                    removed, len(feature_cols),
+                )
+
         X_train = train_df[feature_cols].values
         y_train = train_df["label"].values
         X_val_es = val_es_df[feature_cols].values
@@ -267,6 +299,40 @@ class CryptoModelTrainer:
         X_val_cal_prune = val_cal_prune_df[feature_cols].values
         X_val_cal = val_cal_calibrate_df[feature_cols].values
         y_val_cal = val_cal_calibrate_df["label"].values
+
+        # Target mode transformation
+        use_regressor = False
+        if target_mode == "edge_residual" and "bs_prob" in train_df.columns:
+            # Predict residual: actual_outcome - bs_baseline
+            bs_train = train_df["bs_prob"].values
+            bs_val_es = val_es_df["bs_prob"].values
+            y_train = y_train.astype(np.float64) - bs_train
+            y_val_es = y_val_es.astype(np.float64) - bs_val_es
+            y_val_cal = val_cal_calibrate_df["label"].values.astype(np.float64) - val_cal_calibrate_df["bs_prob"].values
+            use_regressor = True
+            logger.info(
+                "Target mode: edge_residual (y = label - bs_prob), "
+                "residual range [%.3f, %.3f], mean=%.4f",
+                float(y_train.min()), float(y_train.max()), float(y_train.mean()),
+            )
+        elif target_mode == "edge_class" and "bs_prob" in train_df.columns:
+            # Binary: is |mispricing| > 15¢?
+            bs_train = train_df["bs_prob"].values
+            bs_val_es = val_es_df["bs_prob"].values
+            residuals_train = y_train.astype(np.float64) - bs_train
+            residuals_val = y_val_es.astype(np.float64) - bs_val_es
+            y_train = (np.abs(residuals_train) > 0.15).astype(np.int32)
+            y_val_es = (np.abs(residuals_val) > 0.15).astype(np.int32)
+            bs_cal = val_cal_calibrate_df["bs_prob"].values
+            residuals_cal = val_cal_calibrate_df["label"].values.astype(np.float64) - bs_cal
+            y_val_cal = (np.abs(residuals_cal) > 0.15).astype(np.int32)
+            logger.info(
+                "Target mode: edge_class (|residual| > 0.15), "
+                "positive rate train=%.3f, val=%.3f",
+                float(y_train.mean()), float(y_val_es.mean()),
+            )
+        elif target_mode != "outcome":
+            logger.warning("Unknown target_mode=%r, using 'outcome'", target_mode)
 
         # Sample weights: exponential decay
         halflife = decay_halflife_days or _DECAY_HALFLIFE_DAYS
@@ -416,13 +482,21 @@ class CryptoModelTrainer:
             params = dict(base_params)
 
         # Train XGBoost with early stopping (using val_es, NOT val_cal)
-        logger.info("Training XGBoost (%d features)...", len(feature_cols))
-        model = xgb.XGBClassifier(
-            **params,
-            early_stopping_rounds=15,
-            eval_metric="logloss",
-            random_state=42,
-        )
+        logger.info("Training XGBoost (%d features, regressor=%s)...", len(feature_cols), use_regressor)
+        if use_regressor:
+            model = xgb.XGBRegressor(
+                **params,
+                early_stopping_rounds=15,
+                eval_metric="rmse",
+                random_state=42,
+            )
+        else:
+            model = xgb.XGBClassifier(
+                **params,
+                early_stopping_rounds=15,
+                eval_metric="logloss",
+                random_state=42,
+            )
         with log_timing(logger, "xgboost_fit", n_features=len(feature_cols)):
             model.fit(
                 X_train, y_train,
@@ -515,6 +589,36 @@ class CryptoModelTrainer:
                         )
                 except Exception:
                     logger.warning("RFE stability selection failed, skipping", exc_info=True)
+
+        # Consensus feature selection (multi-model voting, replaces Boruta when enabled)
+        if use_consensus:
+            with log_timing(logger, "consensus_selection"):
+                try:
+                    from sibyl.learning.consensus_selector import ConsensusFeatureSelector
+
+                    consensus_mode = "regression" if use_regressor else "classification"
+                    consensus = ConsensusFeatureSelector(
+                        n_models=10, threshold=0.7, rank_cutoff_pct=0.5,
+                        mode=consensus_mode,
+                    )
+                    consensus_result = consensus.run(
+                        X_train, y_train, feature_cols, sample_weight=weights,
+                    )
+                    if len(consensus_result.selected) >= 5:
+                        pruned_features = consensus_result.selected
+                        min_feature_importance = 0
+                        logger.info(
+                            "Consensus selected %d/%d features (threshold=%.2f)",
+                            len(pruned_features), len(feature_cols),
+                            consensus_result.threshold,
+                        )
+                    else:
+                        logger.warning(
+                            "Consensus selected only %d features, falling back to threshold",
+                            len(consensus_result.selected),
+                        )
+                except Exception:
+                    logger.warning("Consensus selection failed, skipping", exc_info=True)
 
         if min_feature_importance > 0:
             pruned_features = [
@@ -883,6 +987,17 @@ class CryptoModelTrainer:
             regime_conformal=regime_conformal,
             tabpfn_expert=tabpfn_expert,
         )
+
+        # Save model config (target_mode, feature selection method, etc.)
+        model_config = {
+            "target_mode": target_mode,
+            "use_regressor": use_regressor,
+            "nan_filter": nan_filter,
+            "use_consensus": use_consensus,
+        }
+        config_path = self._output_dir / "model_config.json"
+        config_path.write_text(json.dumps(model_config, indent=2))
+        logger.info("Saved model_config.json: target_mode=%s", target_mode)
 
         # Save PSI reference distribution from training features (opt-in monitor)
         # Uses the training split only — never validation data.
@@ -1622,8 +1737,18 @@ class CryptoModelTrainer:
                         defi_data=defi_data,
                         onchain_data=onchain_data,
                     )
+                    # Compute BS baseline probability for edge residual target
+                    realized_vol = features.get("realized_vol_30d", 0.65)
+                    if realized_vol is None or np.isnan(realized_vol):
+                        realized_vol = 0.65  # Default BTC vol
+                    tte_years = days / 365.0
+                    bs_prob = self._bs_digital_prob(
+                        current_price, strike, realized_vol, tte_years,
+                    )
+
                     row: dict[str, Any] = {**features}
                     row["label"] = label
+                    row["bs_prob"] = bs_prob
                     row["as_of"] = as_of
                     row["asset"] = asset
                     row["strike"] = strike
@@ -1637,6 +1762,22 @@ class CryptoModelTrainer:
                         progress_cb(count, total * len(strike_pcts) * len(expiry_days))
 
         return rows
+
+    @staticmethod
+    def _bs_digital_prob(
+        spot: float, strike: float, vol: float, tte_years: float,
+        r: float = 0.045,
+    ) -> float:
+        """Black-Scholes digital option probability P(S > K at T).
+
+        Uses N(d2) where d2 = [ln(S/K) + (r - σ²/2)T] / (σ√T).
+        Returns 0.5 for degenerate inputs (vol=0, tte=0).
+        """
+        if vol <= 0 or tte_years <= 0 or spot <= 0 or strike <= 0:
+            return 0.5
+        sqrt_t = math.sqrt(tte_years)
+        d2 = (math.log(spot / strike) + (r - 0.5 * vol**2) * tte_years) / (vol * sqrt_t)
+        return 0.5 * math.erfc(-d2 / math.sqrt(2.0))
 
     def _compute_weights(
         self,
@@ -1656,6 +1797,59 @@ class CryptoModelTrainer:
         weights = np.exp(-decay * days_ago.values)
         result: np.ndarray = weights / weights.mean()  # Normalize to mean=1
         return result
+
+    @staticmethod
+    def _feature_availability_report(
+        df: pd.DataFrame,
+        feature_cols: list[str],
+    ) -> dict[str, dict[str, Any]]:
+        """Compute per-feature NaN availability and classify into tiers.
+
+        Tiers:
+            "always" — >95% populated
+            "usually" — 50-95% populated
+            "sometimes" — 5-50% populated
+            "rare" — <5% populated (ghost features)
+
+        Returns:
+            Dict mapping feature name → {available_pct, tier, non_null_count, total}.
+        """
+        if df.empty or not feature_cols:
+            return {}
+
+        total = len(df)
+        report: dict[str, dict[str, Any]] = {}
+
+        for col in feature_cols:
+            if col not in df.columns:
+                report[col] = {
+                    "available_pct": 0.0,
+                    "tier": "rare",
+                    "non_null_count": 0,
+                    "total": total,
+                }
+                continue
+
+            non_null = int(df[col].notna().sum())
+            pct = 100.0 * non_null / total if total > 0 else 0.0
+
+            if pct > 95.0:
+                tier = "always"
+            elif pct > 50.0:
+                tier = "usually"
+            elif pct > 5.0:
+                tier = "sometimes"
+            else:
+                tier = "rare"
+
+            report[col] = {
+                "available_pct": round(pct, 2),
+                "tier": tier,
+                "non_null_count": non_null,
+                "total": total,
+            }
+
+        return report
 
     def _merge_dollar_bar_features(
         self,
