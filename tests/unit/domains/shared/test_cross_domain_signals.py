@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import math
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import numpy as np
+import pandas as pd
 import pytest
 
 from sibyl.domains.shared.cross_domain_signals import CrossDomainSignalProvider
@@ -192,3 +196,176 @@ class TestGetEquitySignals:
             "vix_term_structure",
         }
         assert expected_keys <= set(result.keys())
+
+
+# ------------------------------------------------------------------ #
+#  Crypto vol spillover                                                #
+# ------------------------------------------------------------------ #
+
+
+class TestGetCryptoVolSpillover:
+    def test_returns_dict(self) -> None:
+        provider = CrossDomainSignalProvider(registry=None)
+        result = provider.get_crypto_vol_spillover()
+        assert isinstance(result, dict)
+
+    def test_delegates_to_bridge(self) -> None:
+        mock_signals = {
+            "btc_vol_zscore_30d": 1.5,
+            "btc_vol_term_structure": 0.9,
+            "btc_jump_ratio": 0.1,
+            "btc_regime_conviction": 0.3,
+            "btc_vol_of_vol": 0.2,
+            "crypto_vol_spillover": 1.8,
+            "btc_vol_momentum": -0.1,
+        }
+        with patch(
+            "sibyl.domains.shared.crypto_vol_bridge.CryptoVolatilityBridge",
+        ) as MockBridge:
+            MockBridge.return_value.compute_signals.return_value = mock_signals
+            provider = CrossDomainSignalProvider(registry=None)
+            result = provider.get_crypto_vol_spillover()
+
+        assert result == mock_signals
+
+    def test_exception_returns_empty(self) -> None:
+        with patch(
+            "sibyl.domains.shared.crypto_vol_bridge.CryptoVolatilityBridge",
+            side_effect=Exception("missing"),
+        ):
+            provider = CrossDomainSignalProvider(registry=None)
+            result = provider.get_crypto_vol_spillover()
+
+        assert result == {}
+
+
+class TestGetCryptoFearGreed:
+    def test_returns_float_or_none(self) -> None:
+        provider = CrossDomainSignalProvider(registry=None)
+        result = provider.get_crypto_fear_greed()
+        assert result is None or isinstance(result, float)
+
+    def test_delegates_to_bridge(self) -> None:
+        with patch(
+            "sibyl.domains.shared.crypto_vol_bridge.CryptoVolatilityBridge",
+        ) as MockBridge:
+            MockBridge.return_value.get_fear_greed.return_value = 0.42
+            provider = CrossDomainSignalProvider(registry=None)
+            result = provider.get_crypto_fear_greed()
+
+        assert result == 0.42
+
+    def test_exception_returns_none(self) -> None:
+        with patch(
+            "sibyl.domains.shared.crypto_vol_bridge.CryptoVolatilityBridge",
+            side_effect=Exception("missing"),
+        ):
+            provider = CrossDomainSignalProvider(registry=None)
+            result = provider.get_crypto_fear_greed()
+
+        assert result is None
+
+
+# ------------------------------------------------------------------ #
+#  Aggregate analyst sentiment                                         #
+# ------------------------------------------------------------------ #
+
+
+class TestGetAggregateAnalystSentiment:
+    def test_no_estimates_dir_returns_defaults(self, tmp_path: Path) -> None:
+        provider = CrossDomainSignalProvider(
+            registry=None,
+            prices_dir=str(tmp_path / "prices"),
+        )
+        result = provider.get_aggregate_analyst_sentiment()
+        assert result["equity_eps_revision_aggregate"] is None
+        assert result["equity_analyst_dispersion"] is None
+
+    def test_with_estimates(self, tmp_path: Path) -> None:
+        """Synthetic estimates parquets produce aggregate signals."""
+        estimates_dir = tmp_path / "estimates"
+        estimates_dir.mkdir(parents=True)
+
+        for i in range(15):
+            df = pd.DataFrame({
+                "date": pd.date_range("2025-01-01", periods=4, freq="QE"),
+                "estimated_eps_avg": [1.0, 1.1, 1.2, 1.3],
+                "eps_revision_pct": [0.5, -0.2, 0.8, 0.3 * (1 if i % 2 == 0 else -1)],
+            })
+            df.to_parquet(estimates_dir / f"TICK{i:02d}.parquet", index=False)
+
+        provider = CrossDomainSignalProvider(
+            registry=None,
+            prices_dir=str(tmp_path / "prices"),
+        )
+        # The estimates dir is inferred as prices_dir/../estimates
+        # Override by putting prices_dir at tmp_path level
+        provider._prices_dir = tmp_path / "prices"
+
+        result = provider.get_aggregate_analyst_sentiment()
+        # With 15 parquets, both should be non-None
+        assert result["equity_eps_revision_aggregate"] is not None
+        assert result["equity_analyst_dispersion"] is not None
+        # Revision aggregate is mean of +1/-1
+        assert -1.0 <= result["equity_eps_revision_aggregate"] <= 1.0
+        assert result["equity_analyst_dispersion"] >= 0.0
+
+    def test_too_few_estimates_returns_none(self, tmp_path: Path) -> None:
+        """With < 10 estimates, returns None."""
+        estimates_dir = tmp_path / "estimates"
+        estimates_dir.mkdir(parents=True)
+
+        for i in range(5):
+            df = pd.DataFrame({
+                "date": pd.date_range("2025-01-01", periods=2, freq="QE"),
+                "estimated_eps_avg": [1.0, 1.1],
+                "eps_revision_pct": [0.5, -0.2],
+            })
+            df.to_parquet(estimates_dir / f"TICK{i:02d}.parquet", index=False)
+
+        provider = CrossDomainSignalProvider(
+            registry=None,
+            prices_dir=str(tmp_path / "prices"),
+        )
+        provider._prices_dir = tmp_path / "prices"
+
+        result = provider.get_aggregate_analyst_sentiment()
+        assert result["equity_eps_revision_aggregate"] is None
+
+
+# ------------------------------------------------------------------ #
+#  Aggregate earnings surprise                                         #
+# ------------------------------------------------------------------ #
+
+
+class TestGetAggregateEarningsSurprise:
+    def test_no_earnings_dir_returns_defaults(self, tmp_path: Path) -> None:
+        provider = CrossDomainSignalProvider(
+            registry=None,
+            earnings_dir=str(tmp_path / "nonexistent"),
+        )
+        result = provider.get_aggregate_earnings_surprise()
+        assert result["earnings_beat_ratio"] is None
+        assert result["earnings_avg_surprise_pct"] is None
+
+    def test_with_earnings(self, tmp_path: Path) -> None:
+        """Synthetic earnings parquets produce beat ratio + surprise pct."""
+        earnings_dir = tmp_path / "earnings"
+        earnings_dir.mkdir(parents=True)
+
+        for i in range(20):
+            actual = 1.5 if i < 14 else 0.8  # 14 beats, 6 misses
+            df = pd.DataFrame({
+                "date": pd.date_range("2025-01-01", periods=1, freq="QE"),
+                "eps_estimated": [1.0],
+                "eps_actual": [actual],
+            })
+            df.to_parquet(earnings_dir / f"TICK{i:02d}.parquet", index=False)
+
+        provider = CrossDomainSignalProvider(
+            registry=None,
+            earnings_dir=str(earnings_dir),
+        )
+        result = provider.get_aggregate_earnings_surprise()
+        assert result["earnings_beat_ratio"] == pytest.approx(14.0 / 20.0)
+        assert result["earnings_avg_surprise_pct"] is not None
