@@ -24,9 +24,13 @@ Usage:
 from __future__ import annotations
 
 import logging
+import time
+from datetime import date
 from typing import Any
 
-from sibyl.domains.mlb.data.fetcher import TEAM_MAP, MLBFetcher
+import httpx
+
+from sibyl.domains.mlb.data.fetcher import MLB_API_BASE, TEAM_MAP, MLBFetcher
 from sibyl.domains.mlb.db import MLBDatabase
 
 logger = logging.getLogger(__name__)
@@ -58,6 +62,7 @@ class MLBIngestion:
         season: int,
         *,
         include_statcast: bool = False,
+        include_boxscores: bool = False,
     ) -> dict[str, int]:
         """Ingest all data for a season.
 
@@ -70,6 +75,9 @@ class MLBIngestion:
             include_statcast: When ``True``, also ingest advanced
                 batting and pitching stats via pybaseball/FanGraphs.
                 Requires the optional ``pybaseball`` dependency.
+            include_boxscores: When ``True``, also ingest per-game
+                pitching and batting lines from the MLB boxscore API
+                into ``mlb_game_pitching`` and ``mlb_game_batting``.
 
         Returns:
             A dict mapping table name → number of rows inserted.
@@ -91,6 +99,9 @@ class MLBIngestion:
                     "Install with: pip install 'sibyl[mlb]'"
                 )
                 counts["mlb_statcast"] = 0
+
+        if include_boxscores:
+            counts["mlb_boxscores"] = self._ingest_boxscores(season)
 
         logger.info(
             "Season %d ingestion complete: %s",
@@ -352,6 +363,261 @@ class MLBIngestion:
                 total += len(pitching_rows)
 
         return total
+
+    # ------------------------------------------------------------------
+    # Boxscore ingestion (per-game pitching/batting lines)
+    # ------------------------------------------------------------------
+
+    def _ingest_boxscores(self, season: int) -> int:
+        """Fetch and insert per-game pitching and batting lines.
+
+        For each completed game in ``mlb_games`` for the season, calls
+        the MLB Stats API boxscore endpoint, parses per-player pitching
+        and batting lines, and bulk-inserts into ``mlb_game_pitching``
+        and ``mlb_game_batting``.
+
+        Rate-limits API calls to ~3/second (0.33s sleep) and logs
+        progress every 100 games.  Individual game failures are logged
+        and skipped so a single bad response does not abort the batch.
+
+        Args:
+            season: MLB season year.
+
+        Returns:
+            Total number of rows inserted (pitching + batting combined).
+        """
+        # Fetch game_ids and game_dates from the DB for this season.
+        games_df = self._db.fetch_dataframe(
+            "SELECT game_id, game_date FROM mlb_games WHERE season = %s AND status = 'Final'",
+            (season,),
+        )
+        if games_df.empty:
+            logger.info("No completed games found for season %d — skipping boxscores", season)
+            return 0
+
+        game_rows = list(games_df.itertuples(index=False))
+
+        # Delete existing boxscore data for this season (idempotent).
+        self._delete_season("mlb_game_pitching", season)
+        self._delete_season("mlb_game_batting", season)
+
+        all_pitching: list[dict[str, Any]] = []
+        all_batting: list[dict[str, Any]] = []
+
+        client = httpx.Client(
+            base_url=MLB_API_BASE,
+            timeout=30.0,
+            headers={"Accept": "application/json"},
+        )
+        try:
+            for idx, row in enumerate(game_rows):
+                game_id = int(row.game_id)
+                game_date = row.game_date
+                if isinstance(game_date, str):
+                    game_date = date.fromisoformat(game_date)
+
+                try:
+                    resp = client.get(f"/game/{game_id}/boxscore")
+                    resp.raise_for_status()
+                    data = resp.json()
+                except Exception as exc:
+                    logger.warning(
+                        "Failed to fetch boxscore for game %d: %s", game_id, exc
+                    )
+                    time.sleep(0.33)
+                    continue
+
+                pitching_rows, batting_rows = self._parse_boxscore_response(
+                    game_id, season, game_date, data
+                )
+                all_pitching.extend(pitching_rows)
+                all_batting.extend(batting_rows)
+
+                if (idx + 1) % 100 == 0:
+                    logger.info(
+                        "Boxscore progress: %d/%d games fetched for season %d",
+                        idx + 1,
+                        len(game_rows),
+                        season,
+                    )
+
+                time.sleep(0.33)
+        finally:
+            client.close()
+
+        # Bulk insert pitching lines.
+        if all_pitching:
+            pitching_query = """
+                INSERT INTO mlb_game_pitching (
+                    game_id, season, game_date, player_id, team, is_home,
+                    is_starter, ip, hits, runs, earned_runs, walks,
+                    strikeouts, home_runs, pitches_thrown
+                ) VALUES (
+                    %(game_id)s, %(season)s, %(game_date)s, %(player_id)s,
+                    %(team)s, %(is_home)s, %(is_starter)s, %(ip)s, %(hits)s,
+                    %(runs)s, %(earned_runs)s, %(walks)s, %(strikeouts)s,
+                    %(home_runs)s, %(pitches_thrown)s
+                )
+                ON CONFLICT (game_id, player_id) DO NOTHING
+            """
+            self._db.execute_many_dicts(pitching_query, all_pitching)
+            logger.info(
+                "Inserted %d pitching lines for season %d", len(all_pitching), season
+            )
+
+        # Bulk insert batting lines.
+        if all_batting:
+            batting_query = """
+                INSERT INTO mlb_game_batting (
+                    game_id, season, game_date, player_id, team, is_home,
+                    at_bats, hits, home_runs, rbi, walks, strikeouts,
+                    plate_appearances
+                ) VALUES (
+                    %(game_id)s, %(season)s, %(game_date)s, %(player_id)s,
+                    %(team)s, %(is_home)s, %(at_bats)s, %(hits)s,
+                    %(home_runs)s, %(rbi)s, %(walks)s, %(strikeouts)s,
+                    %(plate_appearances)s
+                )
+                ON CONFLICT (game_id, player_id) DO NOTHING
+            """
+            self._db.execute_many_dicts(batting_query, all_batting)
+            logger.info(
+                "Inserted %d batting lines for season %d", len(all_batting), season
+            )
+
+        total = len(all_pitching) + len(all_batting)
+        logger.info(
+            "Boxscore ingestion complete for season %d: %d pitching + %d batting = %d total",
+            season,
+            len(all_pitching),
+            len(all_batting),
+            total,
+        )
+        return total
+
+    def _parse_boxscore_response(
+        self,
+        game_id: int,
+        season: int,
+        game_date: date,
+        data: dict[str, Any],
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        """Parse a boxscore API response into pitching and batting row lists.
+
+        Iterates over ``teams.home.players`` and ``teams.away.players``,
+        extracting pitching and batting stat lines for each player who
+        has data in those categories.
+
+        For pitching, the first pitcher encountered in the batting order
+        for each team side is marked ``is_starter=True``.
+
+        For batting, plate appearances (PA) are computed as
+        ``AB + BB + HBP + SF + SH`` when the component fields are
+        available in the API response.
+
+        Args:
+            game_id: MLB game primary key.
+            season: Season year.
+            game_date: Date the game was played.
+            data: Raw JSON dict from ``/game/{id}/boxscore``.
+
+        Returns:
+            Tuple of (pitching_rows, batting_rows) — each a list of dicts
+            ready for parameterised DB insert.
+        """
+        pitching_rows: list[dict[str, Any]] = []
+        batting_rows: list[dict[str, Any]] = []
+
+        teams_node = data.get("teams", {})
+
+        for side, is_home in [("home", True), ("away", False)]:
+            side_node = teams_node.get(side, {})
+            team_node = side_node.get("team", {})
+            team_id = int(team_node.get("id", 0))
+            team_abbr = TEAM_MAP.get(team_id, "UNK")
+
+            players = side_node.get("players", {})
+            pitchers_seen = 0
+
+            # The API also provides a batting/pitching order list.
+            # We use the pitchers list to determine starter status.
+            pitchers_list = side_node.get("pitchers", [])
+            starter_player_id = pitchers_list[0] if pitchers_list else None
+
+            for player_key, player_data in players.items():
+                person = player_data.get("person", {})
+                player_id = int(person.get("id", 0))
+                if not player_id:
+                    continue
+
+                stats = player_data.get("stats", {})
+
+                # ---- Pitching ----
+                pitching_stats = stats.get("pitching", {})
+                if pitching_stats and pitching_stats.get("inningsPitched") is not None:
+                    ip_str = pitching_stats.get("inningsPitched", "0")
+                    try:
+                        ip = float(ip_str)
+                    except (ValueError, TypeError):
+                        ip = 0.0
+
+                    is_starter = player_id == starter_player_id
+                    if not is_starter and pitchers_seen == 0 and not starter_player_id:
+                        # Fallback: first pitcher with IP is the starter.
+                        is_starter = True
+                    pitchers_seen += 1
+
+                    pitching_rows.append(
+                        {
+                            "game_id": game_id,
+                            "season": season,
+                            "game_date": game_date,
+                            "player_id": player_id,
+                            "team": team_abbr,
+                            "is_home": is_home,
+                            "is_starter": is_starter,
+                            "ip": ip,
+                            "hits": int(pitching_stats.get("hits", 0)),
+                            "runs": int(pitching_stats.get("runs", 0)),
+                            "earned_runs": int(pitching_stats.get("earnedRuns", 0)),
+                            "walks": int(pitching_stats.get("baseOnBalls", 0)),
+                            "strikeouts": int(pitching_stats.get("strikeOuts", 0)),
+                            "home_runs": int(pitching_stats.get("homeRuns", 0)),
+                            "pitches_thrown": int(
+                                pitching_stats.get("pitchesThrown", 0)
+                            ),
+                        }
+                    )
+
+                # ---- Batting ----
+                batting_stats = stats.get("batting", {})
+                if batting_stats and batting_stats.get("atBats") is not None:
+                    ab = int(batting_stats.get("atBats", 0))
+                    bb = int(batting_stats.get("baseOnBalls", 0))
+                    hbp = int(batting_stats.get("hitByPitch", 0))
+                    sf = int(batting_stats.get("sacFlies", 0))
+                    sh = int(batting_stats.get("sacBunts", 0))
+                    pa = ab + bb + hbp + sf + sh
+
+                    batting_rows.append(
+                        {
+                            "game_id": game_id,
+                            "season": season,
+                            "game_date": game_date,
+                            "player_id": player_id,
+                            "team": team_abbr,
+                            "is_home": is_home,
+                            "at_bats": ab,
+                            "hits": int(batting_stats.get("hits", 0)),
+                            "home_runs": int(batting_stats.get("homeRuns", 0)),
+                            "rbi": int(batting_stats.get("rbi", 0)),
+                            "walks": bb,
+                            "strikeouts": int(batting_stats.get("strikeOuts", 0)),
+                            "plate_appearances": pa,
+                        }
+                    )
+
+        return pitching_rows, batting_rows
 
     # ------------------------------------------------------------------
     # FanGraphs column name → schema mapping helpers

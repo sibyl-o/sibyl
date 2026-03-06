@@ -102,10 +102,10 @@ class TestMLBFeatureExtractor:
         assert names == sorted(names)
 
     def test_feature_names_count(self):
-        """Should have ~101 features across all 8 groups."""
+        """Should have ~151 features across all 12 groups."""
         ext = MLBFeatureExtractor()
         names = ext.feature_names()
-        assert len(names) >= 90, f"Expected >=90 features, got {len(names)}"
+        assert len(names) >= 140, f"Expected >=140 features, got {len(names)}"
 
     def test_core_feature_names_excludes_supplementary(self):
         ext = MLBFeatureExtractor()
@@ -158,6 +158,8 @@ class TestMLBFeatureExtractor:
             # Park factors from static JSON, keyed by home_team
             "park_factor_runs", "park_factor_hr", "park_factor_hits",
             "park_handedness_lr", "park_altitude",
+            # Weather dome flag derived from home_team (static lookup)
+            "is_dome",
         }
         ext = MLBFeatureExtractor()
         features = ext.extract(sample_game)

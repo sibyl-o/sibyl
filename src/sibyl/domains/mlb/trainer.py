@@ -112,11 +112,9 @@ class MLBModelTrainer:
         MLBFeatureExtractor.extract() call.
 
         Known limitation: pitching_df and batting_df are season-cumulative
-        aggregates with no date column. This means a model training on April
-        games may see a pitcher's full-season ERA (including future games).
-        In production inference, live stats are naturally point-in-time.
-        Fixing requires schema migration to add stats_as_of_date and
-        per-game stat snapshots.
+        aggregates with no date column. For point-in-time features, use
+        game-level boxscore data via _query_game_level_data() instead.
+        The rolling extractor computes leakage-free stats from game-level data.
         """
         result: dict[str, pd.DataFrame] = {}
 
@@ -138,6 +136,36 @@ class MLBModelTrainer:
 
         for key, df in result.items():
             logger.info("Supporting data %s: %d rows", key, len(df))
+
+        return result
+
+    def _query_game_level_data(
+        self, seasons: list[int],
+    ) -> dict[str, pd.DataFrame]:
+        """Query per-game boxscore tables for rolling feature computation.
+
+        Returns a dict with game_pitching_df and game_batting_df from the
+        mlb_game_pitching and mlb_game_batting tables. These provide
+        point-in-time data that avoids the leakage problem with
+        season-cumulative stats.
+        """
+        result: dict[str, pd.DataFrame] = {}
+
+        queries = {
+            "game_pitching_df": "SELECT * FROM mlb_game_pitching WHERE season = ANY(%s)",
+            "game_batting_df": "SELECT * FROM mlb_game_batting WHERE season = ANY(%s)",
+        }
+
+        for key, sql in queries.items():
+            try:
+                df = self.db.fetch_dataframe(sql, (seasons,))
+                result[key] = df if df is not None else pd.DataFrame()
+            except Exception:
+                logger.warning("Failed to query %s, using empty DataFrame", key)
+                result[key] = pd.DataFrame()
+
+        for key, df in result.items():
+            logger.info("Game-level data %s: %d rows", key, len(df))
 
         return result
 
@@ -180,6 +208,8 @@ class MLBModelTrainer:
                     statcast_df=supporting.get("statcast_df"),
                     rosters_df=supporting.get("rosters_df"),
                     standings_df=supporting.get("standings_df"),
+                    game_pitching_df=supporting.get("game_pitching_df"),
+                    game_batting_df=supporting.get("game_batting_df"),
                 )
                 features["game_id"] = row["game_id"]
                 return dict(features)
@@ -330,6 +360,7 @@ class MLBModelTrainer:
         tracker: Any = None,
         min_feature_importance: float = 0.0,
         tune: bool = False,
+        use_boruta: bool = False,
     ) -> dict[str, Any]:
         """Run the full training pipeline.
 
@@ -341,6 +372,8 @@ class MLBModelTrainer:
             tracker: Optional MLflow tracker for experiment logging
             min_feature_importance: Prune features below this threshold (0 = no pruning).
             tune: Run hyperparameter grid search with temporal CV.
+            use_boruta: Use Boruta-SHAP feature selection instead of simple
+                importance pruning. Produces more robust feature subsets.
 
         Returns:
             Dictionary with evaluation metrics
@@ -357,8 +390,13 @@ class MLBModelTrainer:
             raise ValueError(f"No games found for seasons {seasons}")
 
         # Step 2: Query supporting data
-        logger.info("Step 2/6: Querying supporting data...")
+        logger.info("Step 2/7: Querying supporting data...")
         supporting = self._query_supporting_data(seasons)
+
+        # Step 2b: Query game-level boxscore data (for rolling features)
+        logger.info("Step 2b/7: Querying game-level boxscore data...")
+        game_level = self._query_game_level_data(seasons)
+        supporting.update(game_level)
 
         # Step 3: Extract features
         logger.info("Step 3/6: Extracting features (this may take a while)...")
@@ -444,11 +482,49 @@ class MLBModelTrainer:
             for f, v in zip(feature_names, win_prob_model.feature_importances_)
         }
 
-        # Feature importance pruning
+        # Feature selection: Boruta-SHAP (preferred) or simple importance pruning
         pruned_features = feature_names
         n_pruned = 0
+        boruta_result = None
 
-        if min_feature_importance > 0:
+        if use_boruta:
+            try:
+                from sibyl.learning.boruta_shap import BorutaSHAPSelector
+                logger.info("Running Boruta-SHAP feature selection...")
+                selector = BorutaSHAPSelector(
+                    n_iterations=20,
+                    confirmation_threshold=0.6,
+                    mode="classification",
+                )
+                boruta_result = selector.run(
+                    X_train, y_train["home_win"], feature_names,
+                )
+                selected = boruta_result.selected_with_tentative
+                if len(selected) >= 10:
+                    pruned_features = selected
+                    n_pruned = len(feature_names) - len(pruned_features)
+                    logger.info(
+                        "Boruta-SHAP: %d confirmed, %d tentative, %d rejected "
+                        "(keeping %d features)",
+                        len(boruta_result.confirmed),
+                        len(boruta_result.tentative),
+                        len(boruta_result.rejected),
+                        len(pruned_features),
+                    )
+                else:
+                    logger.warning(
+                        "Boruta-SHAP selected only %d features, keeping all %d",
+                        len(selected), len(feature_names),
+                    )
+            except ImportError:
+                logger.warning(
+                    "shap not installed — falling back to importance pruning. "
+                    "Install with: pip install shap"
+                )
+            except Exception:
+                logger.warning("Boruta-SHAP failed, falling back", exc_info=True)
+
+        if not use_boruta and min_feature_importance > 0:
             pruned_features = [
                 f for f in feature_names
                 if feature_importance.get(f, 0) >= min_feature_importance
@@ -486,6 +562,28 @@ class MLBModelTrainer:
                     "Retrained with %d features (pruned %d)",
                     len(pruned_features), n_pruned,
                 )
+
+        # Retrain with selected features (Boruta or simple pruning)
+        if n_pruned > 0 and len(pruned_features) >= 5 and use_boruta:
+            logger.info("Retraining with %d Boruta-selected features...", len(pruned_features))
+            X_train_p = X_train[pruned_features]
+            X_val_es_p = X_val_es[pruned_features]
+            X_val_cal_p = X_val_cal[pruned_features]
+
+            spread_model, total_model, win_prob_model = self._train_three_models(
+                xgb, params, X_train_p, X_val_es_p, y_train, y_val_es, sample_weights,
+            )
+
+            metrics = {}
+            self._evaluate_models(
+                spread_model, total_model, win_prob_model,
+                X_val_cal_p, y_val_cal, metrics,
+            )
+
+            feature_importance = {
+                f: float(v)
+                for f, v in zip(pruned_features, win_prob_model.feature_importances_)
+            }
 
         # Fit Venn-ABERS on val_cal predictions (never seen during ES)
         pruning_retrained = n_pruned > 0 and len(pruned_features) >= 5
@@ -555,6 +653,16 @@ class MLBModelTrainer:
             "total_uncertainty": total_rmse,
             "training_time_seconds": round(time.time() - start_time, 1),
         }
+        if boruta_result is not None:
+            metadata["boruta"] = {
+                "n_confirmed": len(boruta_result.confirmed),
+                "n_tentative": len(boruta_result.tentative),
+                "n_rejected": len(boruta_result.rejected),
+                "shadow_threshold": boruta_result.shadow_threshold,
+                "n_iterations": boruta_result.n_iterations,
+                "confirmed_features": boruta_result.confirmed,
+                "tentative_features": boruta_result.tentative,
+            }
         with open(self.output_dir / "metadata.json", "w") as f:
             json.dump(metadata, f, indent=2, default=str)
 

@@ -1,13 +1,14 @@
 #!/usr/bin/env Rscript
 # Master orchestrator for MLB data ingestion.
 #
-# Calls all 6 ingestion scripts in dependency order:
+# Calls all 7 ingestion scripts in dependency order:
 #   1. Games (base table — other scripts reference game data)
 #   2. Standings
 #   3. Rosters
 #   4. Batting stats
 #   5. Pitching stats
 #   6. Statcast
+#   7. Boxscores (per-game pitching + batting for rolling features)
 #
 # Usage:
 #   Rscript ingest_all_mlb.R --seasons 2023,2024,2025
@@ -43,7 +44,8 @@ scripts <- c(
   "ingest_rosters.R",
   "ingest_batting.R",
   "ingest_pitching.R",
-  "ingest_statcast.R"
+  "ingest_statcast.R",
+  "ingest_boxscores.R"
 )
 
 cat("=== MLB Data Ingestion ===\n")

@@ -1,13 +1,18 @@
 """MLB feature extractor orchestrator.
 
-Calls all 8 sub-extractors and merges results into a single feature dict.
+Calls all 12 sub-extractors and merges results into a single feature dict.
 Exceptions in individual sub-extractors are caught and logged so a failure
 in one group never prevents the remaining groups from running.
 
-Feature groups (~101 features):
+Feature groups (~151 features):
     - Pitching (20): starter ERA/WHIP/K9/BB9/FIP/IP, bullpen ERA, diffs, statcast
     - Batting (28):  team OPS/SLG/OBP/AVG/HR/BB/SO rates, ISO, diffs, xwOBA,
                      barrel%, hard-hit%, exit velo, xwOBA diff
+    - Rolling (32):  point-in-time starter ERA/WHIP/K-BB (14g/30g), IP avg,
+                     pitch trend, rest days, team OPS/HR/BB/SO/ISO rolling, diffs
+    - Glicko-2 (7):  team ratings, rating diff, RD, win prob
+    - Weather (7):   temperature, wind, humidity, precip, dome, interaction
+    - Platoon (4):   starter throws, lineup LHB%, platoon advantage
     - Situational (15): home field, day/night, DH, interleague, win%, schedule
     - Momentum (12): win streaks, run diffs, Pythagorean win%, scoring trend
     - Injuries (5):  IL counts, starter health, IL diff
@@ -28,19 +33,23 @@ from typing import Any
 import pandas as pd
 
 from sibyl.domains.mlb.features.batting import BattingFeatureExtractor
+from sibyl.domains.mlb.features.glicko import Glicko2FeatureExtractor
 from sibyl.domains.mlb.features.injuries import InjuryFeatureExtractor
 from sibyl.domains.mlb.features.market import MarketFeatureExtractor
 from sibyl.domains.mlb.features.momentum import MomentumFeatureExtractor
 from sibyl.domains.mlb.features.park import ParkExtractor
 from sibyl.domains.mlb.features.pitching import PitchingFeatureExtractor
+from sibyl.domains.mlb.features.platoon import PlatoonFeatureExtractor
 from sibyl.domains.mlb.features.rest import RestExtractor
+from sibyl.domains.mlb.features.rolling import RollingFeatureExtractor
 from sibyl.domains.mlb.features.situational import SituationalFeatureExtractor
+from sibyl.domains.mlb.features.weather import WeatherFeatureExtractor
 
 logger = logging.getLogger(__name__)
 
 
 class MLBFeatureExtractor:
-    """Orchestrates all 8 MLB sub-extractors.
+    """Orchestrates all 12 MLB sub-extractors.
 
     Sub-extractor failures are caught and logged — the remaining groups
     still run and their features are included.  XGBoost handles NaN
@@ -56,6 +65,10 @@ class MLBFeatureExtractor:
         self._db = db
         self._pitching = PitchingFeatureExtractor()
         self._batting = BattingFeatureExtractor()
+        self._rolling = RollingFeatureExtractor()
+        self._glicko = Glicko2FeatureExtractor()
+        self._weather = WeatherFeatureExtractor()
+        self._platoon = PlatoonFeatureExtractor()
         self._situational = SituationalFeatureExtractor()
         self._momentum = MomentumFeatureExtractor()
         self._injuries = InjuryFeatureExtractor()
@@ -74,6 +87,9 @@ class MLBFeatureExtractor:
         rosters_df: pd.DataFrame | None = None,
         standings_df: pd.DataFrame | None = None,
         odds_df: pd.DataFrame | None = None,
+        game_pitching_df: pd.DataFrame | None = None,
+        game_batting_df: pd.DataFrame | None = None,
+        weather_df: pd.DataFrame | None = None,
     ) -> dict[str, float | None]:
         """Extract all features for a single game.
 
@@ -87,6 +103,9 @@ class MLBFeatureExtractor:
             rosters_df: Roster data with IL status.
             standings_df: Optional standings for games-back features.
             odds_df: Optional betting odds for market features.
+            game_pitching_df: Per-game pitching boxscores for rolling stats.
+            game_batting_df: Per-game batting boxscores for rolling stats.
+            weather_df: Pre-fetched weather data for game locations.
 
         Returns:
             Dict mapping feature_name -> float | None. Missing features
@@ -106,6 +125,34 @@ class MLBFeatureExtractor:
                 "batting",
                 self._batting.extract,
                 game, batting_df, statcast_df,
+            )
+        )
+        features.update(
+            self._safe_merge(
+                "rolling",
+                self._rolling.extract,
+                game, game_pitching_df, game_batting_df,
+            )
+        )
+        features.update(
+            self._safe_merge(
+                "glicko",
+                self._glicko.extract,
+                game, games_df,
+            )
+        )
+        features.update(
+            self._safe_merge(
+                "weather",
+                self._weather.extract,
+                game, weather_df,
+            )
+        )
+        features.update(
+            self._safe_merge(
+                "platoon",
+                self._platoon.extract,
+                game, rosters_df, game_batting_df,
             )
         )
         features.update(
@@ -160,9 +207,10 @@ class MLBFeatureExtractor:
     def core_feature_names(self) -> list[str]:
         """Return feature names that should be non-NaN for a complete game row.
 
-        Supplementary features (market, statcast, standings) require external
-        data sources that may be unavailable.  Core features are derived from
-        the game record + standard season stats.
+        Supplementary features (market, statcast, standings, weather) require
+        external data sources that may be unavailable.  Core features are
+        derived from the game record + standard season stats + game-level
+        boxscores.
         """
         supplementary = {
             # Market features (require odds API)
@@ -177,6 +225,9 @@ class MLBFeatureExtractor:
             "home_xwoba_diff", "away_xwoba_diff",
             # Standings (optional)
             "home_games_back", "away_games_back",
+            # Weather (require Open-Meteo API or pre-fetch)
+            "temperature_f", "wind_speed_mph", "wind_hr_component",
+            "humidity_pct", "precip_prob", "temp_wind_interaction",
         }
         return [n for n in self.feature_names() if n not in supplementary]
 
@@ -200,10 +251,13 @@ class MLBFeatureExtractor:
 
     def _empty_features(self) -> dict[str, None]:
         """Return all feature names mapped to None (canonical name source)."""
-        # Instantiate each sub-extractor to get its feature list
         all_names: list[str] = []
         all_names.extend(self._pitching._feature_names())
         all_names.extend(self._batting._feature_names())
+        all_names.extend(self._rolling._feature_names())
+        all_names.extend(self._glicko._feature_names())
+        all_names.extend(self._weather._feature_names())
+        all_names.extend(self._platoon._feature_names())
         all_names.extend(self._situational._feature_names())
         all_names.extend(self._momentum._feature_names())
         all_names.extend(self._injuries._feature_names())

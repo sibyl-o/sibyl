@@ -31,7 +31,8 @@ log_dir = "logs/trading"
 
 [domains.mlb]
 enabled = true
-model_dir = "models/mlb_v2"
+model_dir = "models/mlb_v3"
+bayesian_blend = 0.4              # 60% XGBoost + 40% Bayesian expert
 
 [trader]
 mode = "paper"

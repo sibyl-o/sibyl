@@ -3,10 +3,14 @@
 Loads 3 XGBoost model artifacts (win probability, spread, total runs) and
 dispatches predictions by contract type.  When the caller provides seasonal
 DataFrames (games_df, pitching_df, batting_df, etc.) via the ``**context``
-dict, the model extracts ~80 features via ``MLBFeatureExtractor`` and runs
+dict, the model extracts ~151 features via ``MLBFeatureExtractor`` (12
+sub-extractors including rolling, Glicko-2, weather, platoon) and runs
 full XGBoost inference.  Without DataFrames it falls back to 0.5 / 0.0
 (no-edge) — this is backward-compatible with paper trading where no DB
 is configured.
+
+v3: Adds game_pitching_df/game_batting_df/weather_df passthrough for
+rolling features, configurable Bayesian blend ratio.
 
 Uses math.erfc for normal CDF (no scipy dependency).
 
@@ -16,11 +20,12 @@ until a dedicated futures model is trained.
 Usage:
     from sibyl.domains.mlb.model import MLBPredictionModel
 
-    model = MLBPredictionModel(model_dir="path/to/mlb_v1")
+    model = MLBPredictionModel(model_dir="path/to/mlb_v3")
     model.load()
     prob = model.predict("KXMLB-26-WIN-NYY", metadata,
                          home_team="NYY", away_team="BOS",
-                         games_df=games_df, pitching_df=pitching_df)
+                         games_df=games_df, pitching_df=pitching_df,
+                         game_pitching_df=gp_df, game_batting_df=gb_df)
 """
 
 from __future__ import annotations
@@ -73,9 +78,15 @@ class MLBPredictionModel(PredictionModel):
         futures — 0.5 (uniform prior, no trained model)
     """
 
-    def __init__(self, model_dir: str = "", db: Any = None) -> None:
+    def __init__(
+        self,
+        model_dir: str = "",
+        db: Any = None,
+        bayesian_blend: float = 0.4,
+    ) -> None:
         self._model_dir = model_dir
         self._db = db
+        self._bayesian_blend = bayesian_blend  # 0.0=XGBoost only, 1.0=Bayes only
         self._win_prob_model: Any = None
         self._spread_model: Any = None
         self._total_model: Any = None
@@ -263,7 +274,7 @@ class MLBPredictionModel(PredictionModel):
         if self._beta_cal is not None:
             home_win_prob = self._beta_cal.transform(home_win_prob)
 
-        # Blend with Bayesian expert if available (60/40 XGBoost/Bayesian)
+        # Blend with Bayesian expert if available (configurable ratio)
         bayesian_prob = None
         if self._bayesian_expert is not None and self._bayesian_expert.is_fitted:
             try:
@@ -275,7 +286,8 @@ class MLBPredictionModel(PredictionModel):
                 bayesian_prob = self._bayesian_expert.predict_single(
                     bay_features, self._bayesian_expert.feature_names,
                 )
-                home_win_prob = 0.6 * home_win_prob + 0.4 * bayesian_prob
+                w = self._bayesian_blend
+                home_win_prob = (1.0 - w) * home_win_prob + w * bayesian_prob
             except Exception:
                 logger.warning("MLB Bayesian prediction failed", exc_info=True)
 
@@ -333,6 +345,9 @@ class MLBPredictionModel(PredictionModel):
             rosters_df=context.get("rosters_df"),
             standings_df=context.get("standings_df"),
             odds_df=context.get("odds_df"),
+            game_pitching_df=context.get("game_pitching_df"),
+            game_batting_df=context.get("game_batting_df"),
+            weather_df=context.get("weather_df"),
         )
 
     def _contract_probability(
