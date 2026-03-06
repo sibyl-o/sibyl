@@ -33,6 +33,27 @@ CPI_FEATURE_NAMES = [
     "vix",
 ]
 
+PAYROLLS_FEATURE_NAMES = [
+    "prior_payrolls_k",
+    "icsa_4wk_avg",
+    "icsa_change_4w",
+    "mfg_employment",
+    "ism_pmi",
+    "hy_spread",
+    "vix",
+    "dxy",
+    "unemployment_level",
+]
+
+GDP_FEATURE_NAMES = [
+    "prior_gdp_qoq",
+    "yield_curve",
+    "ism_pmi",
+    "icsa_level",
+    "hy_spread",
+    "vix",
+]
+
 GLOBAL_FEATURE_NAMES = [
     "fed_funds_rate",
     "breakeven_10y",
@@ -57,8 +78,10 @@ def _make_single_regime_artifact(
     n_draws: int = 100,
     mu_intercept: float = 3.0,
     sigma: float = 0.5,
+    indicator: str = "CPI",
+    model_type: str = "stan_single_regime_cpi",
 ) -> dict[str, Any]:
-    """Create a synthetic single-regime CPI artifact (padded to K=2)."""
+    """Create a synthetic single-regime artifact (padded to K=2)."""
     rng = np.random.default_rng(42)
     n_features = len(feature_names)
 
@@ -73,17 +96,18 @@ def _make_single_regime_artifact(
     regime_data = {"intercept": alpha_draws, **beta_draws}
     sigma_data = {"intercept": log_sigma_draws}
 
+    indicator_lower = indicator.lower()
     return {
-        "model_type": "stan_single_regime_cpi",
+        "model_type": model_type,
         "domain": "economics",
-        "indicator": "CPI",
+        "indicator": indicator,
         "version": 3,
         "is_distributional": True,
         "sigma_constant": True,
         "n_draws": n_draws,
         "n_regimes": 2,
         "n_regimes_actual": 1,
-        "regime_names": ["cpi_model", "cpi_model_dup"],
+        "regime_names": [f"{indicator_lower}_model", f"{indicator_lower}_model_dup"],
         "feature_names": feature_names,
         "regimes": [regime_data, regime_data],  # Padded
         "sigma_regimes": [sigma_data, sigma_data],  # Padded
@@ -147,7 +171,7 @@ def _make_global_artifact(
 
 @pytest.fixture
 def model_dir(tmp_path: Path) -> Path:
-    """Create a model directory with global + per-indicator CPI expert."""
+    """Create a model directory with global + per-indicator CPI/PAYROLLS/GDP experts."""
     # Global expert
     bayesian_dir = tmp_path / "bayesian"
     bayesian_dir.mkdir(parents=True)
@@ -159,6 +183,24 @@ def model_dir(tmp_path: Path) -> Path:
     cpi_dir.mkdir(parents=True)
     cpi_artifact = _make_single_regime_artifact(CPI_FEATURE_NAMES)
     (cpi_dir / "posterior.json").write_text(json.dumps(cpi_artifact))
+
+    # Per-indicator PAYROLLS expert
+    payrolls_dir = bayesian_dir / "per_indicator" / "payrolls"
+    payrolls_dir.mkdir(parents=True)
+    payrolls_artifact = _make_single_regime_artifact(
+        PAYROLLS_FEATURE_NAMES, mu_intercept=200.0, sigma=100.0,
+        indicator="PAYROLLS", model_type="stan_single_regime_payrolls",
+    )
+    (payrolls_dir / "posterior.json").write_text(json.dumps(payrolls_artifact))
+
+    # Per-indicator GDP expert
+    gdp_dir = bayesian_dir / "per_indicator" / "gdp"
+    gdp_dir.mkdir(parents=True)
+    gdp_artifact = _make_single_regime_artifact(
+        GDP_FEATURE_NAMES, mu_intercept=2.0, sigma=2.0,
+        indicator="GDP", model_type="stan_single_regime_gdp",
+    )
+    (gdp_dir / "posterior.json").write_text(json.dumps(gdp_artifact))
 
     return tmp_path
 
@@ -244,17 +286,128 @@ class TestSingleRegimeArtifactLoading:
         assert abs(probs[1] - 0.0) < 1e-6
 
 
+class TestPayrollsArtifactLoading:
+    """Test that PAYROLLS K=1 (padded to K=2) artifacts load correctly."""
+
+    def test_load_payrolls_artifact(self, tmp_path: Path) -> None:
+        d = tmp_path / "payrolls"
+        d.mkdir()
+        artifact = _make_single_regime_artifact(
+            PAYROLLS_FEATURE_NAMES, mu_intercept=200.0, sigma=100.0,
+            indicator="PAYROLLS", model_type="stan_single_regime_payrolls",
+        )
+        (d / "posterior.json").write_text(json.dumps(artifact))
+
+        expert = EconomicsBayesianExpert.load(d)
+        assert expert.is_fitted
+        assert expert.is_distributional
+        assert expert.feature_names == PAYROLLS_FEATURE_NAMES
+
+    def test_payrolls_predict_distribution(self, tmp_path: Path) -> None:
+        d = tmp_path / "payrolls"
+        d.mkdir()
+        artifact = _make_single_regime_artifact(
+            PAYROLLS_FEATURE_NAMES, mu_intercept=200.0, sigma=100.0,
+            indicator="PAYROLLS", model_type="stan_single_regime_payrolls",
+        )
+        (d / "posterior.json").write_text(json.dumps(artifact))
+
+        expert = EconomicsBayesianExpert.load(d)
+        features = {name: 0.0 for name in PAYROLLS_FEATURE_NAMES}
+        mu, sigma = expert.predict_distribution(features, PAYROLLS_FEATURE_NAMES)
+
+        # With zero features, mu ~ 200K, sigma ~ 100K
+        assert 150.0 < mu < 250.0, f"Expected mu near 200, got {mu}"
+        assert 50.0 < sigma < 200.0, f"Expected sigma near 100, got {sigma}"
+
+    def test_payrolls_bracket_pricing(self, tmp_path: Path) -> None:
+        d = tmp_path / "payrolls"
+        d.mkdir()
+        artifact = _make_single_regime_artifact(
+            PAYROLLS_FEATURE_NAMES, mu_intercept=200.0, sigma=100.0,
+            indicator="PAYROLLS", model_type="stan_single_regime_payrolls",
+        )
+        (d / "posterior.json").write_text(json.dumps(artifact))
+
+        expert = EconomicsBayesianExpert.load(d)
+        features = {name: 0.0 for name in PAYROLLS_FEATURE_NAMES}
+
+        # P(payrolls > 100K) should be high when mu ~ 200K
+        p_above = expert.predict_bracket(features, PAYROLLS_FEATURE_NAMES, lower=100.0)
+        assert p_above > 0.6, f"Expected P(payrolls > 100K) > 0.6, got {p_above}"
+
+        # P(payrolls > 500K) should be low
+        p_above_500 = expert.predict_bracket(features, PAYROLLS_FEATURE_NAMES, lower=500.0)
+        assert p_above_500 < 0.1, f"Expected P(payrolls > 500K) < 0.1, got {p_above_500}"
+
+
+class TestGDPArtifactLoading:
+    """Test that GDP K=1 (padded to K=2) artifacts load correctly."""
+
+    def test_load_gdp_artifact(self, tmp_path: Path) -> None:
+        d = tmp_path / "gdp"
+        d.mkdir()
+        artifact = _make_single_regime_artifact(
+            GDP_FEATURE_NAMES, mu_intercept=2.0, sigma=2.0,
+            indicator="GDP", model_type="stan_single_regime_gdp",
+        )
+        (d / "posterior.json").write_text(json.dumps(artifact))
+
+        expert = EconomicsBayesianExpert.load(d)
+        assert expert.is_fitted
+        assert expert.is_distributional
+        assert expert.feature_names == GDP_FEATURE_NAMES
+
+    def test_gdp_predict_distribution(self, tmp_path: Path) -> None:
+        d = tmp_path / "gdp"
+        d.mkdir()
+        artifact = _make_single_regime_artifact(
+            GDP_FEATURE_NAMES, mu_intercept=2.0, sigma=2.0,
+            indicator="GDP", model_type="stan_single_regime_gdp",
+        )
+        (d / "posterior.json").write_text(json.dumps(artifact))
+
+        expert = EconomicsBayesianExpert.load(d)
+        features = {name: 0.0 for name in GDP_FEATURE_NAMES}
+        mu, sigma = expert.predict_distribution(features, GDP_FEATURE_NAMES)
+
+        # With zero features, mu ~ 2%, sigma ~ 2%
+        assert 1.0 < mu < 3.0, f"Expected mu near 2.0, got {mu}"
+        assert 1.0 < sigma < 4.0, f"Expected sigma near 2.0, got {sigma}"
+
+    def test_gdp_bracket_pricing(self, tmp_path: Path) -> None:
+        d = tmp_path / "gdp"
+        d.mkdir()
+        artifact = _make_single_regime_artifact(
+            GDP_FEATURE_NAMES, mu_intercept=2.0, sigma=2.0,
+            indicator="GDP", model_type="stan_single_regime_gdp",
+        )
+        (d / "posterior.json").write_text(json.dumps(artifact))
+
+        expert = EconomicsBayesianExpert.load(d)
+        features = {name: 0.0 for name in GDP_FEATURE_NAMES}
+
+        # P(GDP > 0%) should be high when mu ~ 2%
+        p_above_0 = expert.predict_bracket(features, GDP_FEATURE_NAMES, lower=0.0)
+        assert p_above_0 > 0.7, f"Expected P(GDP > 0%) > 0.7, got {p_above_0}"
+
+        # P(GDP > 8%) should be low
+        p_above_8 = expert.predict_bracket(features, GDP_FEATURE_NAMES, lower=8.0)
+        assert p_above_8 < 0.05, f"Expected P(GDP > 8%) < 0.05, got {p_above_8}"
+
+
 class TestPerIndicatorModelLoading:
     """Test loading per-indicator experts from model directory."""
 
-    def test_model_loads_both_experts(self, model_dir: Path) -> None:
+    def test_model_loads_all_experts(self, model_dir: Path) -> None:
         from sibyl.domains.economics.model import EconomicsPredictionModel
 
         model = EconomicsPredictionModel(model_dir=str(model_dir))
         assert model._bayesian_expert is not None
         assert model._bayesian_expert.is_fitted
-        assert "CPI" in model._per_indicator_experts
-        assert model._per_indicator_experts["CPI"].is_fitted
+        for indicator in ("CPI", "PAYROLLS", "GDP"):
+            assert indicator in model._per_indicator_experts
+            assert model._per_indicator_experts[indicator].is_fitted
 
     def test_model_without_per_indicator(self, model_dir_global_only: Path) -> None:
         from sibyl.domains.economics.model import EconomicsPredictionModel
@@ -269,6 +422,20 @@ class TestPerIndicatorModelLoading:
         model = EconomicsPredictionModel(model_dir=str(model_dir))
         cpi_expert = model._per_indicator_experts["CPI"]
         assert cpi_expert.feature_names == CPI_FEATURE_NAMES
+
+    def test_per_indicator_has_payrolls_features(self, model_dir: Path) -> None:
+        from sibyl.domains.economics.model import EconomicsPredictionModel
+
+        model = EconomicsPredictionModel(model_dir=str(model_dir))
+        payrolls_expert = model._per_indicator_experts["PAYROLLS"]
+        assert payrolls_expert.feature_names == PAYROLLS_FEATURE_NAMES
+
+    def test_per_indicator_has_gdp_features(self, model_dir: Path) -> None:
+        from sibyl.domains.economics.model import EconomicsPredictionModel
+
+        model = EconomicsPredictionModel(model_dir=str(model_dir))
+        gdp_expert = model._per_indicator_experts["GDP"]
+        assert gdp_expert.feature_names == GDP_FEATURE_NAMES
 
     def test_global_has_global_features(self, model_dir: Path) -> None:
         from sibyl.domains.economics.model import EconomicsPredictionModel
@@ -311,8 +478,37 @@ class TestPerIndicatorRouting:
         assert result is not None
         assert "per_indicator_bayesian_cpi" in result.get("model_type", "")
 
-    def test_non_cpi_falls_through(self, model_dir: Path) -> None:
-        """GDP contract should NOT use CPI expert (no per-indicator for GDP)."""
+    def test_payrolls_bracket_routes_to_per_indicator(self, model_dir: Path) -> None:
+        """PAYROLLS bracket contract should use the PAYROLLS-specific expert."""
+        from sibyl.domains.base import ContractMetadata
+        from sibyl.domains.economics.model import EconomicsPredictionModel
+
+        model = EconomicsPredictionModel(model_dir=str(model_dir))
+
+        metadata = ContractMetadata(
+            domain="economics",
+            contract_type="binary",
+            raw_id="KXPAYROLLS-26APR-T150",
+            extra={"indicator": "PAYROLLS", "threshold": 150.0, "direction": "above"},
+        )
+
+        context = {
+            "macro_data": {},
+            "nowcast_data": {},
+            "fedwatch_data": None,
+            "fed_llm_data": None,
+        }
+
+        with patch.object(model._extractor, "extract", return_value={
+            name: 0.0 for name in PAYROLLS_FEATURE_NAMES
+        }):
+            result = model.predict_full("KXPAYROLLS-26APR-T150", metadata, context=context)
+
+        assert result is not None
+        assert "per_indicator_bayesian_payrolls" in result.get("model_type", "")
+
+    def test_gdp_bracket_routes_to_per_indicator(self, model_dir: Path) -> None:
+        """GDP bracket contract should use the GDP-specific expert."""
         from sibyl.domains.base import ContractMetadata
         from sibyl.domains.economics.model import EconomicsPredictionModel
 
@@ -333,11 +529,39 @@ class TestPerIndicatorRouting:
         }
 
         with patch.object(model._extractor, "extract", return_value={
-            name: 0.0 for name in GLOBAL_FEATURE_NAMES
+            name: 0.0 for name in GDP_FEATURE_NAMES
         }):
             result = model.predict_full("KXGDP-26Q1-T2.0", metadata, context=context)
 
-        # Should NOT have per_indicator model type
+        assert result is not None
+        assert "per_indicator_bayesian_gdp" in result.get("model_type", "")
+
+    def test_unknown_indicator_falls_through(self, model_dir: Path) -> None:
+        """Unknown indicator should NOT use any per-indicator expert."""
+        from sibyl.domains.base import ContractMetadata
+        from sibyl.domains.economics.model import EconomicsPredictionModel
+
+        model = EconomicsPredictionModel(model_dir=str(model_dir))
+
+        metadata = ContractMetadata(
+            domain="economics",
+            contract_type="binary",
+            raw_id="KXUNKNOWN-26Q1-T5.0",
+            extra={"indicator": "UNKNOWN", "threshold": 5.0, "direction": "above"},
+        )
+
+        context = {
+            "macro_data": {},
+            "nowcast_data": {},
+            "fedwatch_data": None,
+            "fed_llm_data": None,
+        }
+
+        with patch.object(model._extractor, "extract", return_value={
+            name: 0.0 for name in GLOBAL_FEATURE_NAMES
+        }):
+            result = model.predict_full("KXUNKNOWN-26Q1-T5.0", metadata, context=context)
+
         model_type = result.get("model_type", "")
         assert "per_indicator" not in model_type
 
