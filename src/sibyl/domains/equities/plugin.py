@@ -154,7 +154,7 @@ class EquitiesDomainPlugin(DomainPlugin):
             if not grades_df.empty:
                 from sibyl.domains.equities.data.grades_fetcher import GradesFetcher
 
-                ctx["grades_signals"] = GradesFetcher.compute_grade_signals(
+                ctx["grades_signals"] = GradesFetcher.compute_grades_signals(
                     grades_df.to_dict("records")
                 )
 

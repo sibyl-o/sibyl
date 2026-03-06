@@ -56,7 +56,7 @@ class CrossDomainSignalProvider:
         self._prices_dir = Path(prices_dir)
         self._earnings_dir = Path(earnings_dir)
         self._breadth_cache: tuple[float, float] | None = None
-        self._earnings_cache: tuple[float, dict[str, float]] | None = None
+        self._earnings_cache: tuple[float, dict[str, float | None]] | None = None
 
     # ------------------------------------------------------------------ #
     #  Economics → Equities                                                #

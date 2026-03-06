@@ -291,9 +291,9 @@ class EquitiesModelTrainer:
 
         if is_lambdarank and is_cross_sectional:
             logger.info("Step 6/8: Training LightGBM LambdaRank (NDCG)...")
-            model = self._train_lambdarank(
+            model = self._train_lambdarank(  # type: ignore[call-arg]
                 X_train, y_train, X_val_es, y_val_es,
-                sample_weights, feature_names,
+                sample_weights, list(feature_names),  # type: ignore[arg-type]
             )
         else:
             params = {
@@ -1457,10 +1457,12 @@ class EquitiesModelTrainer:
             if buy_dates:
                 most_recent = max(buy_dates)
                 ref = insider_df["date"].max()
+                ref_date: Any = ref
+                mr_date: Any = most_recent
                 if hasattr(ref, "date"):
-                    ref = ref.date()
-                    most_recent = most_recent.date()
-                signals["recency_days"] = (ref - most_recent).days
+                    ref_date = ref.date()
+                    mr_date = most_recent.date()
+                signals["recency_days"] = (ref_date - mr_date).days
             else:
                 signals["recency_days"] = None
         else:

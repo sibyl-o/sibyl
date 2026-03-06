@@ -294,7 +294,7 @@ class OptionsIVFetcher:
         put_iv = near_puts[0]["iv"] if near_puts else None
 
         if call_iv is not None and put_iv is not None:
-            return put_iv - call_iv
+            return float(put_iv - call_iv)
         return None
 
     async def fetch_and_cache(

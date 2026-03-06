@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -44,8 +45,8 @@ class EquitiesRegimeFeatureProvider:
     """
 
     def __init__(self) -> None:
-        self._hmm = None
-        self._corr_detector = None
+        self._hmm: Any = None
+        self._corr_detector: Any = None
         self._hmm_states: pd.Series | None = None  # date -> regime state
         self._fitted = False
         self._cache: dict[str, dict[str, float]] = {}  # date_str -> features

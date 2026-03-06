@@ -396,8 +396,8 @@ class SectorETFTrainer:
                     )
                     continue
 
-                features["_etf"] = etf
-                features["_date"] = dt
+                features["_etf"] = etf  # type: ignore[assignment]
+                features["_date"] = dt  # type: ignore[assignment]
                 features["_target"] = target
                 all_rows.append(features)
 
