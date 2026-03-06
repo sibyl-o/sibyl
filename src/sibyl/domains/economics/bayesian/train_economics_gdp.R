@@ -164,8 +164,8 @@ build_gdp_feature_matrix <- function(macro_data) {
     if (!is.na(dgs10) && !is.na(dgs2)) {
       X[i, "yield_curve"] <- dgs10 - dgs2
     }
-    # ism_pmi (IPMAN as proxy, quarterly average)
-    X[i, "ism_pmi"] <- quarterly_avg(macro_data[["IPMAN"]], d)
+    # ism_pmi (IPMAN as proxy — monthly series, use latest value not quarterly avg)
+    X[i, "ism_pmi"] <- latest_value(macro_data[["IPMAN"]], d)
     # icsa_level (quarterly average of initial claims)
     X[i, "icsa_level"] <- quarterly_avg(macro_data[["ICSA"]], d)
     # hy_spread (quarterly average)
