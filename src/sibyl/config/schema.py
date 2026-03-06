@@ -571,6 +571,8 @@ class TraderConfig:
     reconciliation_auto_fix_max_qty: int = 1
     reconciliation_escalation_threshold: int = 3
     allocation_path: str = ""  # Path to allocation.json for per-domain bankroll caps
+    paper_spread_cents: int = 6  # Realistic spread for paper mode (0 = zero spread)
+    paper_slippage_cents: int = 1  # Slippage cost model for paper mode
 
 
 @dataclass

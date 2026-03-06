@@ -205,6 +205,36 @@ class HMMRegimeDetector:
 
         return detector
 
+    def stability_check(self, min_spread: float = 0.001) -> bool:
+        """Check if HMM states are well-separated.
+
+        If the spread between the highest and lowest mean return across
+        states is too small, the HMM is not distinguishing regimes
+        meaningfully and a deterministic fallback should be used.
+
+        Args:
+            min_spread: Minimum absolute difference in mean returns
+                between the bull and bear states. Default 0.001 (0.1%).
+
+        Returns:
+            True if states are well-separated, False otherwise.
+        """
+        if not self._fitted or self._model is None or self._state_order is None:
+            return False
+
+        mean_returns = self._model.means_[:, 0]
+        spread = float(np.max(mean_returns) - np.min(mean_returns))
+        well_separated = spread >= min_spread
+
+        if not well_separated:
+            logger.warning(
+                "HMM states poorly separated (spread=%.6f < min_spread=%.6f), "
+                "recommend vol-percentile fallback",
+                spread, min_spread,
+            )
+
+        return well_separated
+
     @property
     def fitted(self) -> bool:
         """Whether the model has been fitted."""

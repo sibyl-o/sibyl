@@ -132,6 +132,7 @@ class LiveTrader:
         self._hawkes_estimator: Any = None
         self._timing_analyzer: Any = None
         self._maker_taker_optimizer: Any = None
+        self._fill_probability_model: Any = None
         self._execution_ml: Any = None
 
         # Signal registry: maps contract_id → prediction data for settlement pairing
@@ -372,9 +373,13 @@ class LiveTrader:
                 if self._vpin_estimator is not None and self._price_history is not None:
                     pc = self._price_history.last_price_change(contract_id)
                     if pc != 0.0:
+                        # Infer side from price direction for tick classification;
+                        # BVC mode ignores side and uses price_change instead.
+                        vpin_side = "buy" if pc > 0 else "sell"
                         self._vpin_estimator.update(
                             price_cents=md.last_price_cents,
                             volume=max(md.volume_24h // 100, 1),
+                            side=vpin_side,
                             price_change=pc,
                         )
                 # Feed flash crash detector with mid price and spread
@@ -453,6 +458,18 @@ class LiveTrader:
                     )
             except Exception:
                 logger.warning("PPO tuner update error", exc_info=True)
+
+        # Per-cycle execution quality summary
+        cycle_approved = sum(1 for s in self._cycle_signals if s.get("approved"))
+        cycle_blocked = sum(1 for s in self._cycle_signals if not s.get("approved"))
+        cycle_edges = [
+            s.get("edge_cents", 0) for s in self._cycle_signals if s.get("approved")
+        ]
+        cycle_avg_edge = sum(cycle_edges) / len(cycle_edges) if cycle_edges else 0.0
+        logger.info(
+            "cycle_summary: signals=%d approved=%d blocked=%d avg_edge=%.1f",
+            len(self._cycle_signals), cycle_approved, cycle_blocked, cycle_avg_edge,
+        )
 
         # Notify observer
         if self._on_cycle is not None:
@@ -537,9 +554,22 @@ class LiveTrader:
                 if self._maker_taker_optimizer is not None:
                     try:
                         spread = ob.spread_cents if ob and ob.spread_cents else 0
+                        # Use fill probability model if available
+                        fill_prob = 0.5
+                        if self._fill_probability_model is not None:
+                            try:
+                                fill_prob = self._fill_probability_model.predict(
+                                    spread_bps=float(spread) * 100.0,
+                                    depth_ratio=1.0,
+                                    mid_vol=0.01,
+                                    size_pct=0.05,
+                                    horizon_s=60.0,
+                                )
+                            except Exception:
+                                pass  # Fall back to default 0.5
                         decision = self._maker_taker_optimizer.recommend(
                             edge_cents=float(signal.edge_cents),
-                            fill_prob=0.5,
+                            fill_prob=fill_prob,
                             spread_cents=float(spread),
                             edge_half_life_hours=2.0,
                         )

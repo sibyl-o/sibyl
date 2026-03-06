@@ -296,8 +296,9 @@ class TestEdgeFilter:
         assert len(result) == 0
 
     @pytest.mark.asyncio
-    async def test_require_unanimous_edge_disabled(self) -> None:
-        """Setting require_unanimous_edge=False allows edge<=0."""
+    async def test_require_unanimous_edge_disabled_but_zero_edge_filtered(self) -> None:
+        """Setting require_unanimous_edge=False passes the edge check but the
+        post-combination zero-edge filter still blocks combined signals with edge=0."""
         sig1 = make_signal(strategy="s1", edge_cents=5, confidence=0.7)
         sig2 = make_signal(strategy="s2", edge_cents=0, confidence=0.6)
 
@@ -309,9 +310,52 @@ class TestEdgeFilter:
         )
 
         result = await ens.on_market_data("TEST-1", _md())
+        # Combined edge = min(5, 0) = 0 → filtered by zero-edge guard
+        assert len(result) == 0
+
+    @pytest.mark.asyncio
+    async def test_zero_edge_exit_signal_passes_filter(self) -> None:
+        """Exit signals with edge=0 pass the zero-edge filter."""
+        exit_sig = Signal(
+            contract_id="TEST-1",
+            side=Side.YES,
+            quantity=10,
+            price_cents=50,
+            edge_cents=0,
+            model_prob=0.5,
+            confidence=0.6,
+            strategy="s1",
+            metadata={"exit": True},
+        )
+        normal_sig = make_signal(strategy="s2", edge_cents=0, confidence=0.6)
+
+        s1 = FakeStrategy("s1", [exit_sig])
+        s2 = FakeStrategy("s2", [normal_sig])
+        ens = SignalEnsembleStrategy(
+            strategies=[s1, s2],
+            config=EnsembleConfig(require_unanimous_edge=False),
+        )
+
+        result = await ens.on_market_data("TEST-1", _md())
+        # Exit signals bypass the zero-edge filter
         assert len(result) == 1
-        # Edge is min of [5, 0] = 0
-        assert result[0].edge_cents == 0
+
+    @pytest.mark.asyncio
+    async def test_positive_edge_passes_zero_edge_filter(self) -> None:
+        """Signals with edge > 0 always pass the zero-edge filter."""
+        sig1 = make_signal(strategy="s1", edge_cents=3, confidence=0.7)
+        sig2 = make_signal(strategy="s2", edge_cents=5, confidence=0.6)
+
+        s1 = FakeStrategy("s1", [sig1])
+        s2 = FakeStrategy("s2", [sig2])
+        ens = SignalEnsembleStrategy(
+            strategies=[s1, s2],
+            config=EnsembleConfig(require_unanimous_edge=False),
+        )
+
+        result = await ens.on_market_data("TEST-1", _md())
+        assert len(result) == 1
+        assert result[0].edge_cents == 3  # min(3, 5)
 
     @pytest.mark.asyncio
     async def test_negative_edge_blocked(self) -> None:

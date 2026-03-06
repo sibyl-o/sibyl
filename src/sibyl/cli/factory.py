@@ -150,10 +150,10 @@ def create_market_client(config: SibylConfig, exchange: str, paper: bool) -> Mar
     if paper:
         from sibyl.markets.paper_client import PaperMarketClient
 
-        # Zero spread: orders fill at mid price for clean edge testing
         return PaperMarketClient(
             initial_balance_cents=config.risk.bankroll_cents,
-            default_spread_cents=0,
+            default_spread_cents=config.trader.paper_spread_cents,
+            ioc_mode=False,  # Maker orders rest on book for realistic fills
         )
 
     if exchange == "kalshi":
@@ -1190,6 +1190,7 @@ def create_live_trader(
         KALSHI_COSTS,
         KRAKEN_COSTS,
         POLYMARKET_COSTS,
+        CostModel,
         ExecutorConfig,
     )
 
@@ -1201,11 +1202,14 @@ def create_live_trader(
         "ibkr": IBKR_EQUITY_COSTS,
     }
 
-    # Paper mode: no price adjustment in executor (zero-spread paper client
-    # already represents ideal execution). The strategy's cost_model stays
-    # as KALSHI_COSTS so edge calculation still accounts for real-world fees.
+    # Paper mode: lightweight cost model using configured slippage.
+    # The strategy's cost_model stays as KALSHI_COSTS so edge calculation
+    # still accounts for real-world fees.
     if paper:
-        exec_cost_model = None
+        exec_cost_model = CostModel(
+            slippage_cents=config.trader.paper_slippage_cents,
+            exchange_fee_cents=0,
+        )
     else:
         exec_cost_model = _EXCHANGE_COSTS.get(exchange, KALSHI_COSTS)
 
@@ -1715,6 +1719,16 @@ def create_live_trader(
             )
         except Exception:
             logger.warning("Failed to create maker/taker optimizer", exc_info=True)
+
+    # Fill probability model (paired with maker/taker — provides dynamic fill_prob)
+    if config.maker_taker.enabled:
+        try:
+            from sibyl.execution.fill_probability import FillProbabilityModel
+
+            trader._fill_probability_model = FillProbabilityModel()
+            logger.info("Fill probability model initialized (untrained — uses default 0.5)")
+        except Exception:
+            logger.debug("FillProbabilityModel not available", exc_info=True)
 
     # Hawkes self-exciting point process (opt-in — order flow intensity)
     if config.hawkes.enabled:

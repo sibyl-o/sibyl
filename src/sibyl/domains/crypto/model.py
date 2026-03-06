@@ -96,6 +96,7 @@ class CryptoPredictionModel(PredictionModel):
         self._hmm_detector: Any = None
         self._neural_regime: Any = None
         self._dx_bridge: Any = None  # Optional DXBridge for regime export to OCaml
+        self._target_mode: str = "outcome"  # "outcome", "edge_residual", "edge_class"
         self._feature_history: deque[dict[str, float]] = deque(maxlen=30)
         self.calibration_tracker: BayesianCalibrationTracker | None = None
 
@@ -108,7 +109,18 @@ class CryptoPredictionModel(PredictionModel):
             if model_path.exists() and features_path.exists():
                 import xgboost as xgb
 
-                self._xgb_model = xgb.XGBClassifier()
+                # Load model config (target_mode, etc.) if available
+                config_path = Path(self._model_dir) / "model_config.json"
+                if config_path.exists():
+                    model_config = json.loads(config_path.read_text())
+                    self._target_mode = model_config.get("target_mode", "outcome")
+                    logger.info("Loaded model_config: target_mode=%s", self._target_mode)
+
+                # Use regressor for edge_residual mode, classifier otherwise
+                if self._target_mode == "edge_residual":
+                    self._xgb_model = xgb.XGBRegressor()
+                else:
+                    self._xgb_model = xgb.XGBClassifier()
                 self._xgb_model.load_model(str(model_path))
                 self._feature_names = json.loads(features_path.read_text())
 
@@ -988,7 +1000,14 @@ class CryptoPredictionModel(PredictionModel):
 
         # Ensemble prediction: average probabilities across all seed models
         ensemble_std = None
-        if len(self._ensemble_models) >= 2:
+        if self._target_mode == "edge_residual":
+            # Regressor: output is residual (actual - bs_prob).
+            # Add BS baseline to get final probability.
+            residual = float(self._xgb_model.predict(X)[0])
+            bs_result = self._predict_baseline(metadata, **context)
+            bs_prob = bs_result.get("probability", 0.5)
+            prob = max(0.01, min(0.99, bs_prob + residual))
+        elif len(self._ensemble_models) >= 2:
             ens_probs = [float(m.predict_proba(X)[0, 1]) for m in self._ensemble_models]
             prob = float(np.mean(ens_probs))
             ensemble_std = float(np.std(ens_probs))

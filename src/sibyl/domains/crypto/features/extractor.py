@@ -126,6 +126,7 @@ class CryptoFeatureExtractor:
         dollar_bar_data: dict[str, float] | None = None,
         ipc_vol_regime: dict | None = None,
         ipc_vol_arb: dict | None = None,
+        cross_domain_econ: dict[str, float] | None = None,
     ) -> dict[str, float]:
         """Extract features at a point in time.
 
@@ -342,6 +343,19 @@ class CryptoFeatureExtractor:
         # --- Logit diffusion features (4) ---
         features.update(self._logit_diffusion_features(close))
 
+        # --- Cross-domain economics features (6) ---
+        _ECON_KEYS = (
+            "econ_rate_momentum", "econ_yield_spread_change",
+            "econ_inflation_momentum", "econ_hawkish_prob",
+            "econ_cpi_surprise_z", "econ_fed_sentiment",
+        )
+        if cross_domain_econ is not None:
+            for key in _ECON_KEYS:
+                features[key] = cross_domain_econ.get(key, float("nan"))
+        else:
+            for key in _ECON_KEYS:
+                features[key] = float("nan")
+
         return features
 
     def feature_names(self) -> list[str]:
@@ -433,6 +447,10 @@ class CryptoFeatureExtractor:
             # Logit diffusion requires sufficient close price history
             "logit_sigma", "logit_jump_intensity",
             "logit_total_vol", "logit_post_jump",
+            # Cross-domain economics signals (require economics domain)
+            "econ_rate_momentum", "econ_yield_spread_change",
+            "econ_inflation_momentum", "econ_hawkish_prob",
+            "econ_cpi_surprise_z", "econ_fed_sentiment",
         }
         return [n for n in self.feature_names() if n not in supplementary]
 
@@ -557,6 +575,13 @@ class CryptoFeatureExtractor:
             "logit_jump_intensity",
             "logit_total_vol",
             "logit_post_jump",
+            # Cross-domain economics signals (FRED/economics model)
+            "econ_rate_momentum",
+            "econ_yield_spread_change",
+            "econ_inflation_momentum",
+            "econ_hawkish_prob",
+            "econ_cpi_surprise_z",
+            "econ_fed_sentiment",
         ]
         return {n: float("nan") for n in names}
 

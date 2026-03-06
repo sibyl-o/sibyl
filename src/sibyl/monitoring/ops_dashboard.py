@@ -409,6 +409,76 @@ class DashboardDataReader:
         except (json.JSONDecodeError, OSError):
             return {}
 
+    # -- execution quality ---------------------------------------------------
+
+    def read_execution_quality(self) -> dict[str, Any]:
+        """Aggregate execution quality metrics from trade logs and paper states.
+
+        Returns signal/order/fill counts, fill rate, edge distribution,
+        and risk breach breakdown.
+        """
+        trades = self.read_trade_log(limit=500)
+        states = self.read_paper_states()
+
+        signals = 0
+        orders = 0
+        fills = 0
+        blocked = 0
+        edges: list[float] = []
+        filled_edges: list[float] = []
+        breaches_by_layer: dict[str, int] = {}
+
+        for t in trades:
+            event = t.get("event", t.get("type", ""))
+            if event == "signal":
+                signals += 1
+                edge = t.get("edge_cents", t.get("data", {}).get("edge_cents"))
+                if edge is not None:
+                    edges.append(float(edge))
+            elif event in ("order", "order_placed"):
+                orders += 1
+            elif event in ("fill", "filled", "trade"):
+                fills += 1
+                edge = t.get("edge_cents", t.get("data", {}).get("edge_cents"))
+                if edge is not None:
+                    filled_edges.append(float(edge))
+            elif event in ("risk_blocked", "blocked"):
+                blocked += 1
+                layer = t.get("layer", t.get("data", {}).get("layer", "unknown"))
+                breaches_by_layer[layer] = breaches_by_layer.get(layer, 0) + 1
+
+        # Fall back to paper state totals if trade log is sparse
+        if orders == 0:
+            for s in states:
+                orders += s.get("order_count", 0)
+                fills += s.get("fill_count", s.get("trade_count", 0))
+
+        fill_rate = fills / orders if orders > 0 else 0.0
+        avg_edge = sum(edges) / len(edges) if edges else 0.0
+        avg_filled_edge = sum(filled_edges) / len(filled_edges) if filled_edges else 0.0
+        zero_edge_pct = (
+            sum(1 for e in edges if e <= 0) / len(edges) * 100
+            if edges else 0.0
+        )
+
+        return {
+            "signals": signals,
+            "orders": orders,
+            "fills": fills,
+            "blocked": blocked,
+            "fill_rate": round(fill_rate, 4),
+            "avg_edge_cents": round(avg_edge, 2),
+            "avg_filled_edge_cents": round(avg_filled_edge, 2),
+            "zero_edge_pct": round(zero_edge_pct, 1),
+            "breaches_by_layer": breaches_by_layer,
+            "edge_distribution": {
+                "count": len(edges),
+                "min": round(min(edges), 2) if edges else 0,
+                "max": round(max(edges), 2) if edges else 0,
+                "median": round(float(sorted(edges)[len(edges) // 2]), 2) if edges else 0,
+            },
+        }
+
     # -- allocation ----------------------------------------------------------
 
     def read_allocation(self) -> dict[str, Any]:
@@ -629,6 +699,10 @@ def create_app(project_root: Path | None = None) -> Any:
     @app.get("/api/allocation")
     async def api_allocation() -> dict[str, Any]:
         return reader.read_allocation()
+
+    @app.get("/api/execution-quality")
+    async def api_execution_quality() -> dict[str, Any]:
+        return reader.read_execution_quality()
 
     return app
 

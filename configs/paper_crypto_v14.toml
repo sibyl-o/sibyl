@@ -1,0 +1,117 @@
+# Sibyl -- Crypto Paper Trading: v14 (alpha overhaul)
+# Key changes vs v11:
+#   - VPIN side inference fix (BVC classification)
+#   - Zero-edge filter (signals with edge=0 blocked)
+#   - Resting orders (ioc_mode=false), realistic spread (6¢)
+#   - MakerTaker + Hawkes wiring
+#   - Edge residual target mode (XGBRegressor on label - BS prob)
+#   - Consensus feature selection (replaces Boruta)
+#   - NaN pre-filter (<5% availability features removed)
+#
+# Usage: uv run sibyl run --paper --config configs/paper_crypto_v14.toml --domain crypto
+
+paper_mode = true
+
+[risk]
+bankroll_cents = 1_000_000      # $10,000 paper bankroll
+max_daily_loss_pct = 0.10
+max_drawdown_pct = 0.10
+max_consecutive_errors = 10
+max_total_exposure_pct = 0.50
+max_position_pct = 0.10
+enforce_feature_health = false
+enforce_kill_switch = true
+enforce_position_limits = true
+enforce_vpin_gate = true
+vpin_bucket_volume = 500
+vpin_n_buckets = 100
+vpin_toxicity_threshold = 0.7
+vpin_scale_threshold = 0.5
+vpin_min_scale = 0.3
+vpin_classification = "bvc"
+
+[strategy.directional]
+enabled = true
+min_edge_cents = 5              # Lower bar — model now targets residual edge
+max_contracts_per_signal = 100
+kelly_fraction_cap = 0.15
+use_meta_labeling = true
+min_meta_prob = 0.40
+prediction_cache_seconds = 60
+cooldown_seconds = 30
+group_kelly_cap = 0.12
+portfolio_kelly_cap = 0.20
+cross_group_correlation = 0.70
+stop_loss_cents = 8
+partial_exit_enabled = true
+partial_exit_edge_cents = 3
+dynamic_exit_enabled = true
+dynamic_exit_ramp_hours = 24.0
+use_wasserstein_kelly = true
+wasserstein_default_radius = 0.05
+wasserstein_min_radius = 0.01
+
+[strategy.mean_reversion]
+enabled = true
+entry_z_threshold = 2.0
+exit_z_threshold = 0.5
+lookback_window = 50
+velocity_lookback = 5
+min_observations = 20
+min_days_to_expiry = 1.0
+reversion_confidence = 0.6
+kelly_fraction_cap = 0.10
+max_contracts_per_signal = 50
+cooldown_seconds = 120
+
+[maker_taker]
+enabled = true
+fee_cents = 1.0
+expected_queue_hours = 0.5
+
+[hawkes]
+enabled = true
+mu = 1.0
+alpha = 0.3
+beta = 1.0
+
+[monitoring]
+log_trades = true
+log_dir = "logs/trading_v14"
+
+[domains.crypto]
+enabled = true
+model_dir = "models/crypto_v14"
+price_interval = "1h"
+
+[trader]
+domain = "crypto"
+mode = "paper"
+poll_interval_seconds = 30.0
+auto_generate_contracts = true
+contract_refresh_interval_seconds = 3600.0
+checkpoint_path = "data/paper_state_v14.json"
+empty_cycle_warn_threshold = 10
+paper_spread_cents = 6
+paper_slippage_cents = 1
+
+[ppo_tuner]
+enabled = true
+update_every_n_cycles = 50
+model_path = "models/ppo_tuner_v14.zip"
+min_edge_floor = 2
+min_edge_ceiling = 12
+kelly_cap_floor = 0.05
+kelly_cap_ceiling = 0.25
+sharpe_window_hours = 24.0
+
+[monitor]
+enabled = true
+check_interval_seconds = 1800
+overrides_path = "data/monitor_overrides_v14.json"
+experiment_log_path = "data/monitor_experiment_v14.jsonl"
+min_edge_floor = 2
+min_edge_ceiling = 12
+kelly_cap_floor = 0.02
+kelly_cap_ceiling = 0.25
+cooldown_cycles = 2
