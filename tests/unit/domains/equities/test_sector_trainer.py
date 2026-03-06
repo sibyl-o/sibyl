@@ -268,6 +268,7 @@ class TestFitWithEarlyStopping:
 # ------------------------------------------------------------------ #
 
 
+@pytest.mark.timeout(120)
 class TestBuildFeatureMatrix:
     def test_produces_multiindex_dataframe(self) -> None:
         """Feature matrix should have (etf, date) MultiIndex."""
