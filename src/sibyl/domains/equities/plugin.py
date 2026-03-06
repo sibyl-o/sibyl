@@ -167,6 +167,11 @@ class EquitiesDomainPlugin(DomainPlugin):
                     growth_df.to_dict("records")
                 )
 
+            # Filing metadata (10-K/10-Q dates for filing frequency features)
+            filings_df = store.load_filing_meta(ticker)
+            if not filings_df.empty:
+                ctx["filings_data"] = filings_df
+
             # Tier 3: Supplementary
             options_df = store.load_options_flow(ticker)
             if not options_df.empty:

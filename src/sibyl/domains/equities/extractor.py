@@ -85,6 +85,7 @@ class EquitiesFeatureExtractor:
         peer_signals: dict | None = None,
         regime_features: dict | None = None,
         options_iv_features: dict | None = None,
+        filings_data: pd.DataFrame | None = None,
     ) -> dict[str, float]:
         """Extract all features at a point in time.
 
@@ -143,6 +144,7 @@ class EquitiesFeatureExtractor:
         features.update(self._grades_features(grades_signals))
         features.update(self._growth_features(growth_signals))
         features.update(self._peer_features(peer_signals))
+        features.update(self._filing_features(filings_data, as_of))
 
         # Final pass: Interactions (v6)
         features.update(self._interaction_features(features))
@@ -371,6 +373,12 @@ class EquitiesFeatureExtractor:
             "iv_realized_spread",
             "pc_ratio_volume",
             "pc_ratio_oi",
+            # --- Filing Metadata (5) ---
+            "filing_count_90d",
+            "filing_recency_days",
+            "has_recent_10k",
+            "has_recent_10q",
+            "filing_frequency",
         ]
         return {n: NAN for n in names}
 
@@ -2042,7 +2050,29 @@ class EquitiesFeatureExtractor:
         }
 
     # ================================================================== #
-    #  Category 17: Interaction Features (6)                             #
+    #  Category 18: Filing Metadata Features (5)                         #
+    # ================================================================== #
+
+    def _filing_features(
+        self, filings_df: pd.DataFrame | None, as_of: datetime | None,
+    ) -> dict[str, float]:
+        """Return SEC filing metadata features."""
+        try:
+            from sibyl.domains.equities.filing_analyzer import FilingAnalyzer
+
+            analyzer = FilingAnalyzer()
+            return analyzer.extract_metadata_features(filings_df, as_of)
+        except Exception:
+            return {
+                "filing_count_90d": NAN,
+                "filing_recency_days": NAN,
+                "has_recent_10k": NAN,
+                "has_recent_10q": NAN,
+                "filing_frequency": NAN,
+            }
+
+    # ================================================================== #
+    #  Category 19: Interaction Features (6)                             #
     # ================================================================== #
 
     def _interaction_features(self, features: dict[str, float]) -> dict[str, float]:
