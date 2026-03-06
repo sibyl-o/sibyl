@@ -85,6 +85,7 @@ class EquitiesFeatureExtractor:
         peer_signals: dict | None = None,
         regime_features: dict | None = None,
         options_iv_features: dict | None = None,
+        filings_data: pd.DataFrame | None = None,
     ) -> dict[str, float]:
         """Extract all features at a point in time.
 
@@ -143,6 +144,7 @@ class EquitiesFeatureExtractor:
         features.update(self._grades_features(grades_signals))
         features.update(self._growth_features(growth_signals))
         features.update(self._peer_features(peer_signals))
+        features.update(self._filing_features(filings_data, as_of))
 
         # Final pass: Interactions (v6)
         features.update(self._interaction_features(features))
@@ -225,6 +227,8 @@ class EquitiesFeatureExtractor:
             "revenue_per_share", "book_value_per_share",
             "earnings_surprise_avg", "earnings_surprise_streak",
             "revenue_beat_rate", "margin_expansion",
+            "tangible_book_per_share", "working_capital_per_share",
+            "ev_to_revenue",
             # --- LLM-derived (15) ---
             "llm_management_quality", "llm_moat_durability",
             "llm_revenue_quality", "llm_growth_trajectory",
@@ -263,6 +267,15 @@ class EquitiesFeatureExtractor:
             "macro_hy_spread",
             "macro_icsa_4wk_avg",
             "macro_icsa_change",
+            # --- Crypto Vol Spillover (8) ---
+            "macro_btc_vol_zscore",
+            "macro_btc_vol_term_structure",
+            "macro_btc_jump_ratio",
+            "macro_btc_regime_conviction",
+            "macro_btc_vol_of_vol",
+            "macro_crypto_vol_spillover",
+            "macro_btc_vol_momentum",
+            "macro_crypto_fear_greed",
             # --- News/Sentiment (3) ---
             "news_sentiment_avg_30d",
             "news_volume_zscore_30d",
@@ -323,6 +336,7 @@ class EquitiesFeatureExtractor:
             "earnings_acceleration",
             "revision_breadth",
             "revision_magnitude",
+            "eps_revision_trend",
             # --- Grades (3) ---
             "consensus_rating",
             "rating_change_30d",
@@ -365,6 +379,12 @@ class EquitiesFeatureExtractor:
             "iv_realized_spread",
             "pc_ratio_volume",
             "pc_ratio_oi",
+            # --- Filing Metadata (5) ---
+            "filing_count_90d",
+            "filing_recency_days",
+            "has_recent_10k",
+            "has_recent_10q",
+            "filing_frequency",
         ]
         return {n: NAN for n in names}
 
@@ -711,6 +731,8 @@ class EquitiesFeatureExtractor:
             "revenue_per_share", "book_value_per_share",
             "earnings_surprise_avg", "earnings_surprise_streak",
             "revenue_beat_rate", "margin_expansion",
+            "tangible_book_per_share", "working_capital_per_share",
+            "ev_to_revenue",
         ]
         out: dict[str, float] = {k: NAN for k in keys}
 
@@ -747,6 +769,9 @@ class EquitiesFeatureExtractor:
                 "payout_ratio": "payout_ratio",
                 "revenue_per_share": "revenue_per_share",
                 "book_value_per_share": "book_value_per_share",
+                "tangible_book_per_share": "tangible_book_per_share",
+                "working_capital_per_share": "working_capital_per_share",
+                "ev_to_revenue": "ev_to_revenue",
             }
 
             for feat, store_key in _map.items():
@@ -1015,6 +1040,15 @@ class EquitiesFeatureExtractor:
             "macro_hy_spread",
             "macro_icsa_4wk_avg",
             "macro_icsa_change",
+            # Crypto vol spillover
+            "macro_btc_vol_zscore",
+            "macro_btc_vol_term_structure",
+            "macro_btc_jump_ratio",
+            "macro_btc_regime_conviction",
+            "macro_btc_vol_of_vol",
+            "macro_crypto_vol_spillover",
+            "macro_btc_vol_momentum",
+            "macro_crypto_fear_greed",
         ]
         out: dict[str, float] = {k: NAN for k in keys}
 
@@ -1170,6 +1204,33 @@ class EquitiesFeatureExtractor:
                 out["macro_icsa_change"] = icsa_chg
         except Exception:
             logger.debug("ICSA feature extraction failed", exc_info=True)
+
+        # --- Crypto vol spillover ---
+        crypto_vol = cross_domain_signals.get("crypto_vol") if cross_domain_signals else None
+        if isinstance(crypto_vol, dict):
+            _vol_map = {
+                "macro_btc_vol_zscore": "btc_vol_zscore_30d",
+                "macro_btc_vol_term_structure": "btc_vol_term_structure",
+                "macro_btc_jump_ratio": "btc_jump_ratio",
+                "macro_btc_regime_conviction": "btc_regime_conviction",
+                "macro_btc_vol_of_vol": "btc_vol_of_vol",
+                "macro_crypto_vol_spillover": "crypto_vol_spillover",
+                "macro_btc_vol_momentum": "btc_vol_momentum",
+            }
+            for feat, sig_key in _vol_map.items():
+                val = crypto_vol.get(sig_key)
+                if val is not None:
+                    try:
+                        out[feat] = float(val)
+                    except (ValueError, TypeError):
+                        pass
+
+        crypto_fg = cross_domain_signals.get("crypto_fear_greed") if cross_domain_signals else None
+        if crypto_fg is not None:
+            try:
+                out["macro_crypto_fear_greed"] = float(crypto_fg)
+            except (ValueError, TypeError):
+                pass
 
         return out
 
@@ -1587,6 +1648,7 @@ class EquitiesFeatureExtractor:
         keys = [
             "sue_score", "earnings_revision_ratio", "estimate_dispersion",
             "earnings_acceleration", "revision_breadth", "revision_magnitude",
+            "eps_revision_trend",
         ]
         out: dict[str, float] = {k: NAN for k in keys}
 
@@ -1632,6 +1694,14 @@ class EquitiesFeatureExtractor:
                 rr_f = float(rev_rev)
                 if not math.isnan(rr_f):
                     out["earnings_acceleration"] = rr_f
+
+            # EPS revision trend: direction of consecutive estimate changes
+            eps_trend = estimates_data.get("eps_revision_trend")
+            if eps_trend is not None:
+                import math
+                trend_f = float(eps_trend)
+                if not math.isnan(trend_f):
+                    out["eps_revision_trend"] = trend_f
 
         except Exception:
             logger.warning("Earnings momentum feature extraction failed", exc_info=True)
@@ -1986,7 +2056,29 @@ class EquitiesFeatureExtractor:
         }
 
     # ================================================================== #
-    #  Category 17: Interaction Features (6)                             #
+    #  Category 18: Filing Metadata Features (5)                         #
+    # ================================================================== #
+
+    def _filing_features(
+        self, filings_df: pd.DataFrame | None, as_of: datetime | None,
+    ) -> dict[str, float]:
+        """Return SEC filing metadata features."""
+        try:
+            from sibyl.domains.equities.filing_analyzer import FilingAnalyzer
+
+            analyzer = FilingAnalyzer()
+            return analyzer.extract_metadata_features(filings_df, as_of)
+        except Exception:
+            return {
+                "filing_count_90d": NAN,
+                "filing_recency_days": NAN,
+                "has_recent_10k": NAN,
+                "has_recent_10q": NAN,
+                "filing_frequency": NAN,
+            }
+
+    # ================================================================== #
+    #  Category 19: Interaction Features (6)                             #
     # ================================================================== #
 
     def _interaction_features(self, features: dict[str, float]) -> dict[str, float]:

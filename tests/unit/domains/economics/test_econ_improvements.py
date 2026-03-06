@@ -569,10 +569,10 @@ class TestSectorExtractorFedWatch:
 
 
 class TestFeatureCounts:
-    def test_economics_feature_count_is_61(self, extractor):
-        """After expansion: 57 → 61 features."""
+    def test_economics_feature_count_is_67(self, extractor):
+        """After expansion: 57 → 61 → 67 features."""
         names = extractor.feature_names()
-        assert len(names) == 61
+        assert len(names) == 67
 
     def test_new_fmp_features_present(self, extractor):
         names = extractor.feature_names()
@@ -585,12 +585,12 @@ class TestFeatureCounts:
         assert "equity_earnings_surprise_pct" in names
 
     def test_extract_includes_new_features(self, extractor):
-        """All 61 features returned by extract()."""
+        """All 67 features returned by extract()."""
         features = extractor.extract(
             macro=None,
             as_of=_AS_OF,
         )
-        assert len(features) == 61
+        assert len(features) == 67
         assert "fmp_defensive_rotation" in features
         assert "fmp_sector_dispersion" in features
         assert "equity_earnings_beat_ratio" in features
@@ -672,3 +672,57 @@ class TestMarketBreadth:
             prices_dir="/nonexistent",
         )
         assert provider._compute_sector_breadth() is None
+
+
+# -- Crypto vol + analyst aggregate features -----------------------------------
+
+
+class TestCryptoVolFeatures:
+    def test_crypto_vol_features_present(self, extractor):
+        names = extractor.feature_names()
+        assert "crypto_btc_vol_zscore" in names
+        assert "crypto_regime_conviction" in names
+        assert "crypto_vol_spillover" in names
+        assert "crypto_fear_greed" in names
+
+    def test_analyst_aggregate_features_present(self, extractor):
+        names = extractor.feature_names()
+        assert "equity_eps_revision_aggregate" in names
+        assert "equity_analyst_dispersion" in names
+
+    def test_crypto_signals_populate(self, extractor):
+        """Crypto vol features populated from crypto_signals dict."""
+        features = extractor.extract(
+            macro=None,
+            as_of=_AS_OF,
+            crypto_signals={
+                "btc_vol_zscore_30d": 1.5,
+                "btc_regime_conviction": -0.3,
+                "crypto_vol_spillover": 2.1,
+                "fear_greed": 0.25,
+            },
+        )
+        assert features["crypto_btc_vol_zscore"] == pytest.approx(1.5)
+        assert features["crypto_regime_conviction"] == pytest.approx(-0.3)
+        assert features["crypto_vol_spillover"] == pytest.approx(2.1)
+        assert features["crypto_fear_greed"] == pytest.approx(0.25)
+
+    def test_analyst_aggregate_populate(self, extractor):
+        """Analyst aggregate features populated from dict."""
+        features = extractor.extract(
+            macro=None,
+            as_of=_AS_OF,
+            analyst_aggregate={
+                "equity_eps_revision_aggregate": 0.6,
+                "equity_analyst_dispersion": 0.15,
+            },
+        )
+        assert features["equity_eps_revision_aggregate"] == pytest.approx(0.6)
+        assert features["equity_analyst_dispersion"] == pytest.approx(0.15)
+
+    def test_none_crypto_signals_returns_nan(self, extractor):
+        """None crypto_signals → NaN features."""
+        import math
+        features = extractor.extract(macro=None, as_of=_AS_OF)
+        assert math.isnan(features["crypto_btc_vol_zscore"])
+        assert math.isnan(features["crypto_fear_greed"])

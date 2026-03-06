@@ -133,7 +133,44 @@ class EquitiesDomainPlugin(DomainPlugin):
 
             estimates_df = store.load_estimates(ticker)
             if not estimates_df.empty:
-                ctx["estimates_data"] = estimates_df.sort_values("date").iloc[-1].to_dict()
+                sorted_est = estimates_df.sort_values("date")
+                latest = sorted_est.iloc[-1].to_dict()
+
+                # Compute revision trend from last 4 quarters
+                recent = sorted_est.tail(4)
+                eps_vals = recent["estimated_eps_avg"].dropna()
+                if len(eps_vals) >= 2:
+                    diffs = eps_vals.diff().dropna()
+                    up = (diffs > 0).sum()
+                    down = (diffs < 0).sum()
+                    latest["eps_revision_trend"] = float(up - down)
+                else:
+                    latest["eps_revision_trend"] = 0.0
+
+                ctx["estimates_data"] = latest
+
+            # Grades signals (analyst upgrades/downgrades)
+            grades_df = store.load_grades(ticker)
+            if not grades_df.empty:
+                from sibyl.domains.equities.data.grades_fetcher import GradesFetcher
+
+                ctx["grades_signals"] = GradesFetcher.compute_grade_signals(
+                    grades_df.to_dict("records")
+                )
+
+            # Growth signals (revenue/EPS/FCF trajectory)
+            growth_df = store.load_growth(ticker)
+            if not growth_df.empty:
+                from sibyl.domains.equities.data.growth_fetcher import GrowthFetcher
+
+                ctx["growth_signals"] = GrowthFetcher.compute_growth_signals(
+                    growth_df.to_dict("records")
+                )
+
+            # Filing metadata (10-K/10-Q dates for filing frequency features)
+            filings_df = store.load_filing_meta(ticker)
+            if not filings_df.empty:
+                ctx["filings_data"] = filings_df
 
             # Tier 3: Supplementary
             options_df = store.load_options_flow(ticker)
@@ -212,6 +249,15 @@ class EquitiesDomainPlugin(DomainPlugin):
                 fed_sent = xd_provider.get_fed_sentiment()
                 if fed_sent is not None:
                     xd["fed_sentiment"] = fed_sent
+
+                # Crypto vol spillover signals
+                crypto_vol = xd_provider.get_crypto_vol_spillover()
+                if crypto_vol:
+                    xd["crypto_vol"] = crypto_vol
+                crypto_fg = xd_provider.get_crypto_fear_greed()
+                if crypto_fg is not None:
+                    xd["crypto_fear_greed"] = crypto_fg
+
                 if xd:
                     ctx["cross_domain_signals"] = xd
             except Exception:

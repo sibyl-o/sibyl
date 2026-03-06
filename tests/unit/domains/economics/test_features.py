@@ -31,7 +31,7 @@ def _make_macro(n: int = 60) -> dict[str, pd.DataFrame]:
 
 class TestFeatureCount:
     def test_feature_count(self, extractor):
-        assert len(extractor.feature_names()) == 61
+        assert len(extractor.feature_names()) == 67
 
 
 class TestRatesFeatures:

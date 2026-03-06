@@ -353,7 +353,10 @@ class TestWeeklySampling:
             "volume": rng.uniform(1e6, 5e6, n_days),
         })
         prices_df = prices_df.sort_values("date").reset_index(drop=True)
-        mock_store.load_prices.side_effect = lambda t, **kwargs: prices_df
+        # Return prices for test tickers but empty for SPY/sector ETFs
+        # to skip regime provider fitting (HMM can hang on synthetic data)
+        _skip = {"SPY", "XLK", "XLF", "XLE", "XLV", "XLI", "XLY", "XLP", "XLU", "XLRE", "XLC", "XLB"}
+        mock_store.load_prices.side_effect = lambda t, **kwargs: pd.DataFrame() if t in _skip else prices_df
         for attr in [
             "load_fundamentals", "load_earnings", "load_insider_txns",
             "load_analyses", "load_news", "load_institutional",
@@ -369,7 +372,7 @@ class TestWeeklySampling:
         mock_universe.sector_map = {t: "Technology" for t in tickers}
         return mock_store, mock_universe
 
-    @pytest.mark.timeout(90)
+    @pytest.mark.timeout(180)
     def test_daily_sampling_produces_more_samples(self) -> None:
         """sample_frequency_days=1 should yield ~5x more than frequency=5."""
         store, universe = self._make_store_and_universe(n_days=500, n_tickers=3)

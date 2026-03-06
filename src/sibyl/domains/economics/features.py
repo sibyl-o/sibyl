@@ -4,7 +4,7 @@ Extracts features from FRED macro data, nowcast estimates, consensus data,
 FedWatch probabilities, LLM-analyzed Fed statements, and economic calendar
 events for predicting Fed rate decisions, CPI readings, GDP, and payrolls.
 
-Feature groups (61 total):
+Feature groups (67 total):
     - Rates (5): fed_funds_rate, yield_10y, yield_2y, yield_curve, rate_momentum
     - Volatility (3): vix, vix_change_7d, vix_level (categorical)
     - Calendar (4): days_to_fomc, is_fomc_week, days_to_cpi, post_fomc_hours
@@ -29,6 +29,9 @@ Feature groups (61 total):
     - Equity-derived (6): equity_sector_rotation_score, equity_credit_spread_proxy,
                            equity_market_breadth, equity_vix_term_structure,
                            equity_earnings_beat_ratio, equity_earnings_surprise_pct
+    - Crypto Vol (4): crypto_btc_vol_zscore, crypto_regime_conviction,
+                       crypto_vol_spillover, crypto_fear_greed
+    - Analyst Aggregate (2): equity_eps_revision_aggregate, equity_analyst_dispersion
 """
 
 from __future__ import annotations
@@ -69,6 +72,8 @@ class EconomicsFeatureExtractor:
         fed_llm_data: dict | None = None,
         fmp_macro_data: dict | None = None,
         equity_signals: dict | None = None,
+        crypto_signals: dict | None = None,
+        analyst_aggregate: dict | None = None,
     ) -> dict[str, float]:
         """Extract features at a point in time.
 
@@ -81,6 +86,8 @@ class EconomicsFeatureExtractor:
             consensus_data: Dict with consensus estimate info.
             fedwatch_data: Dict with FedWatch features (from FedWatchFetcher).
             fed_llm_data: Dict with LLM-analyzed Fed statement features.
+            crypto_signals: Dict with crypto vol spillover + fear/greed.
+            analyst_aggregate: Dict with aggregate analyst sentiment.
 
         Returns:
             Dict of feature_name -> value.
@@ -104,6 +111,8 @@ class EconomicsFeatureExtractor:
         features.update(self._fed_llm_features(fed_llm_data))
         features.update(self._fmp_macro_features(fmp_macro_data))
         features.update(self._equity_signal_features(equity_signals))
+        features.update(self._crypto_vol_features(crypto_signals))
+        features.update(self._analyst_aggregate_features(analyst_aggregate))
 
         return features
 
@@ -154,6 +163,11 @@ class EconomicsFeatureExtractor:
             "equity_sector_rotation_score", "equity_credit_spread_proxy",
             "equity_market_breadth", "equity_vix_term_structure",
             "equity_earnings_beat_ratio", "equity_earnings_surprise_pct",
+            # Crypto vol spillover (4)
+            "crypto_btc_vol_zscore", "crypto_regime_conviction",
+            "crypto_vol_spillover", "crypto_fear_greed",
+            # Analyst aggregate (2)
+            "equity_eps_revision_aggregate", "equity_analyst_dispersion",
         ]
         return {n: float("nan") for n in names}
 
@@ -707,4 +721,52 @@ class EconomicsFeatureExtractor:
                 except (TypeError, ValueError):
                     pass
 
+        return features
+
+    def _crypto_vol_features(
+        self, crypto_signals: dict | None,
+    ) -> dict[str, float]:
+        """Crypto volatility spillover features for economics regime conditioning."""
+        features: dict[str, float] = {
+            "crypto_btc_vol_zscore": float("nan"),
+            "crypto_regime_conviction": float("nan"),
+            "crypto_vol_spillover": float("nan"),
+            "crypto_fear_greed": float("nan"),
+        }
+        if crypto_signals is None:
+            return features
+
+        _map = {
+            "crypto_btc_vol_zscore": "btc_vol_zscore_30d",
+            "crypto_regime_conviction": "btc_regime_conviction",
+            "crypto_vol_spillover": "crypto_vol_spillover",
+            "crypto_fear_greed": "fear_greed",
+        }
+        for feat, sig_key in _map.items():
+            val = crypto_signals.get(sig_key)
+            if val is not None:
+                try:
+                    features[feat] = float(val)
+                except (TypeError, ValueError):
+                    pass
+        return features
+
+    def _analyst_aggregate_features(
+        self, analyst_aggregate: dict | None,
+    ) -> dict[str, float]:
+        """Aggregate analyst estimate signals from equities universe."""
+        features: dict[str, float] = {
+            "equity_eps_revision_aggregate": float("nan"),
+            "equity_analyst_dispersion": float("nan"),
+        }
+        if analyst_aggregate is None:
+            return features
+
+        for key in features:
+            val = analyst_aggregate.get(key)
+            if val is not None:
+                try:
+                    features[key] = float(val)
+                except (TypeError, ValueError):
+                    pass
         return features
