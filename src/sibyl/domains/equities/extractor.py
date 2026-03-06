@@ -1523,12 +1523,12 @@ class EquitiesFeatureExtractor:
 
             # KBAR: Candlestick shape features (latest bar)
             if len(close) > 0:
-                c, o, h, l = close[-1], opn[-1], high[-1], low[-1]
-                hl_range = h - l
+                c, o, h, lo = close[-1], opn[-1], high[-1], low[-1]
+                hl_range = h - lo
                 if hl_range > 0:
                     body = abs(c - o)
                     upper = h - max(c, o)
-                    lower = min(c, o) - l
+                    lower = min(c, o) - lo
                     out["kbar_upper_shadow"] = float(upper / hl_range)
                     out["kbar_lower_shadow"] = float(lower / hl_range)
                     out["kbar_body_ratio"] = float(body / hl_range)
@@ -2087,7 +2087,7 @@ class EquitiesFeatureExtractor:
         # High F-score + High 1m Momentum often leads to strong breakouts
         f_score = features.get("piotroski_f_score", NAN)
         mom_1m = features.get("ret_1m", NAN)
-        
+
         qual_mom = NAN
         if not np.isnan(f_score) and not np.isnan(mom_1m):
             # Scale F-score (0-9) to roughly match returns scale for interaction
@@ -2097,7 +2097,7 @@ class EquitiesFeatureExtractor:
         # High EPS growth + High 3m Momentum (fundamental validation)
         eps_growth = features.get("earnings_growth_yoy", NAN)
         mom_3m = features.get("ret_3m", NAN)
-        
+
         growth_mom = NAN
         if not np.isnan(eps_growth) and not np.isnan(mom_3m):
             growth_mom = eps_growth * mom_3m

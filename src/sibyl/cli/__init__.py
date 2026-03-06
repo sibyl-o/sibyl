@@ -575,7 +575,9 @@ def ingest(
     backfill: bool = typer.Option(False, help="Backfill mode for QBR/news (all weeks in range)"),
     tickers: str | None = typer.Option(None, help="Comma-separated stock tickers (equities only)"),
     include_boxscores: bool = typer.Option(False, help="Include per-game boxscores (MLB only)"),
-    include_statcast: bool = typer.Option(False, help="Include Statcast batting/pitching (MLB only)"),
+    include_statcast: bool = typer.Option(
+        False, help="Include Statcast batting/pitching (MLB only)",
+    ),
 ) -> None:
     """Ingest data for a domain."""
     import asyncio
@@ -586,7 +588,11 @@ def ingest(
         return
 
     if domain == "mlb":
-        _ingest_mlb(seasons, console, include_boxscores=include_boxscores, include_statcast=include_statcast)
+        _ingest_mlb(
+            seasons, console,
+            include_boxscores=include_boxscores,
+            include_statcast=include_statcast,
+        )
         return
 
     if domain == "nhl":

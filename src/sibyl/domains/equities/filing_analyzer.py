@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import logging
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import pandas as pd
 
@@ -100,7 +100,7 @@ class FilingAnalyzer:
             return features
 
         if as_of is None:
-            as_of = datetime.now(timezone.utc)
+            as_of = datetime.now(UTC)
 
         try:
             dates = pd.to_datetime(filings_df["date"], utc=True)

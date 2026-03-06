@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from sibyl.domains.equities.bayesian_expert import EquitiesBayesianExpert
     from sibyl.domains.equities.extractor import EquitiesFeatureExtractor
+    from sibyl.learning.dirichlet_stacker import DirichletStacker
 
 import numpy as np
 
@@ -351,7 +352,7 @@ class EquitiesPredictionModel(PredictionModel):
                     macro_features, bayesian_feature_names,
                 )
                 expert_probs["bayesian"] = bayesian_prob
-                
+
                 if hasattr(self, "_stacker") and self._stacker is not None:
                     prob = self._stacker.combine(expert_probs, ticker)
                 else:

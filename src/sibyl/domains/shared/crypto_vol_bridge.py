@@ -80,8 +80,8 @@ class CryptoVolatilityBridge:
                 return result
 
             close = df["close"].values.astype(float)
-            high = df["high"].values.astype(float)
-            low = df["low"].values.astype(float)
+            _high = df["high"].values.astype(float)  # noqa: F841
+            _low = df["low"].values.astype(float)  # noqa: F841
 
             log_returns = np.diff(np.log(close))
 

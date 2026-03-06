@@ -18,7 +18,6 @@ Requires ``ALPACA_API_KEY`` and ``ALPACA_SECRET_KEY`` env vars.
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import os
 from datetime import date, timedelta

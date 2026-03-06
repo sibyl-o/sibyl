@@ -255,8 +255,8 @@ class SectorETFTrainer:
         spy = store.load_prices(BENCHMARK)
         if spy.empty:
             raise ValueError(
-                f"Missing SPY price data. Run: "
-                f"uv run python scripts/ingest_alpaca_etfs.py"
+                "Missing SPY price data. Run: "
+                "uv run python scripts/ingest_alpaca_etfs.py"
             )
 
         logger.info(

@@ -62,12 +62,12 @@ class FmpPeerFetcher:
             profile = resp.json()
             if not profile:
                 return []
-            
+
             industry = profile[0].get("industry")
             sector = profile[0].get("sector")
             if not industry:
                 return []
-                
+
         except Exception as exc:
             logger.debug("FMP profile fetch failed for %s: %s", ticker, exc)
             return []
@@ -85,15 +85,15 @@ class FmpPeerFetcher:
             )
             resp.raise_for_status()
             screen_results = resp.json()
-            
+
             peers = [
-                s.get("symbol") for s in screen_results 
+                s.get("symbol") for s in screen_results
                 if s.get("symbol") != ticker
             ]
-            
+
             logger.info("Found %d industry peers for %s (%s)", len(peers), ticker, industry)
             return peers[:10]
-            
+
         except Exception as exc:
             logger.debug("FMP screener fetch failed for %s: %s", ticker, exc)
             return []

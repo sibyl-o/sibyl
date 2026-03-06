@@ -440,8 +440,8 @@ class EquitiesModelTrainer:
         sector_etf_dict: dict[str, Any] = {}
         try:
             from sibyl.domains.equities.regime_features import (
-                EquitiesRegimeFeatureProvider,
                 SECTOR_ETFS,
+                EquitiesRegimeFeatureProvider,
             )
 
             spy_prices = store.load_prices("SPY")
@@ -463,26 +463,27 @@ class EquitiesModelTrainer:
         all_rows: list[dict[str, Any]] = []
         ticker_returns: dict[str, pd.Series] = {}  # ticker -> date-indexed fwd returns
         ticker_daily_vol: dict[str, pd.Series] = {}  # ticker -> date-indexed trailing vol
-        
+
         # v6: Cross-ticker context for peer momentum
         ticker_rets_1m: dict[str, pd.Series] = {}
         ticker_rets_3m: dict[str, pd.Series] = {}
         ticker_pe: dict[str, pd.Series] = {}
         ticker_peers: dict[str, list[str]] = {}
-        
+
         total = len(tickers)
         logger.info("Pre-calculating cross-ticker data...")
         for t in tickers:
             p = store.load_prices(t)
-            if p.empty: continue
+            if p.empty:
+                continue
             c = p.sort_values("date").set_index("date")["close"]
             ticker_rets_1m[t] = c.pct_change(21)
             ticker_rets_3m[t] = c.pct_change(63)
-            
+
             f = store.load_fundamentals(t)
             if not f.empty:
                 ticker_pe[t] = f.sort_values("date").set_index("date")["pe"]
-                
+
             peers_df = store.load_peers(t)
             if not peers_df.empty:
                 ticker_peers[t] = peers_df["peer"].tolist()
@@ -537,7 +538,10 @@ class EquitiesModelTrainer:
             fwd_return = closes.shift(-horizon) / closes - 1.0
             fwd_return = fwd_return.dropna()
             if fwd_return.empty:
-                logger.warning("Skipping %s: no forward returns (len=%d, horizon=%d)", ticker, len(closes), horizon)
+                logger.warning(
+                    "Skipping %s: no forward returns (len=%d, horizon=%d)",
+                    ticker, len(closes), horizon,
+                )
                 continue
             ticker_returns[ticker] = fwd_return
 
@@ -713,24 +717,29 @@ class EquitiesModelTrainer:
                         if p in ticker_rets_1m:
                             # Use PIT value for each peer
                             p_m1 = ticker_rets_1m[p][ticker_rets_1m[p].index <= dt]
-                            if not p_m1.empty: m1_rets.append(p_m1.iloc[-1])
-                            
+                            if not p_m1.empty:
+                                m1_rets.append(p_m1.iloc[-1])
+
                             p_m3 = ticker_rets_3m[p][ticker_rets_3m[p].index <= dt]
-                            if not p_m3.empty: m3_rets.append(p_m3.iloc[-1])
-                            
+                            if not p_m3.empty:
+                                m3_rets.append(p_m3.iloc[-1])
+
                             if p in ticker_pe:
                                 p_pe = ticker_pe[p][ticker_pe[p].index <= dt]
-                                if not p_pe.empty: pe_values.append(p_pe.iloc[-1])
-                    
+                                if not p_pe.empty:
+                                    pe_values.append(p_pe.iloc[-1])
+
                     if m1_rets or m3_rets or pe_values:
                         peer_signals = {
-                            "avg_momentum_1m": np.mean(m1_rets) if m1_rets else NAN,
-                            "avg_momentum_3m": np.mean(m3_rets) if m3_rets else NAN,
+                            "avg_momentum_1m": np.mean(m1_rets) if m1_rets else np.nan,
+                            "avg_momentum_3m": np.mean(m3_rets) if m3_rets else np.nan,
                         }
                         if pe_values:
                             own_pe = fund_dict.get("pe") if fund_dict else None
                             if own_pe is not None and np.mean(pe_values) > 0:
-                                peer_signals["relative_valuation"] = float(own_pe) / np.mean(pe_values)
+                                peer_signals["relative_valuation"] = (
+                                    float(own_pe) / np.mean(pe_values)
+                                )
 
                 # Regime features (point-in-time, shared across tickers)
                 regime_feats = None
@@ -1423,7 +1432,11 @@ class EquitiesModelTrainer:
                 "title": str(row.get("title", "")),
                 "insider_name": str(row.get("insider_name", "")),
                 "date": str(row.get("date", ""))[:10],
-                "value": float(row["value"]) if "value" in row.index and pd.notna(row.get("value")) else 0.0,
+                "value": (
+                    float(row["value"])
+                    if "value" in row.index and pd.notna(row.get("value"))
+                    else 0.0
+                ),
             })
 
         signals = InsiderFetcher.compute_insider_signals(txns)

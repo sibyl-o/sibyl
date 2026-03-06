@@ -97,7 +97,7 @@ class EquitiesRegimeFeatureProvider:
             full_spy = spy_prices.sort_values("date").copy()
             prices_arr = full_spy["close"].values
             if len(prices_arr) >= 8:
-                result = self._hmm.predict(prices_arr)
+                self._hmm.predict(prices_arr)
                 # Build per-date state series using rolling windows
                 self._hmm_states = self._build_state_series(full_spy, prices_arr)
         except Exception:

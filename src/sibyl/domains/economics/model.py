@@ -364,7 +364,6 @@ class EconomicsPredictionModel(PredictionModel):
         adjustments: list[float] = []
 
         dxy = features.get("dxy", float("nan"))
-        vix = features.get("vix", float("nan"))
         breakeven_10y = features.get("breakeven_10y", float("nan"))
         cpinow = features.get("cpinow_estimate", float("nan"))
         prior_cpi = features.get("prior_cpi_yoy", float("nan"))

@@ -55,7 +55,7 @@ class PlatoonFeatureExtractor:
 
         season = game.get("season")
         home_team = game.get("home_team")
-        away_team = game.get("away_team")
+        _away_team = game.get("away_team")  # noqa: F841
         home_sid = game.get("home_starter_id")
         away_sid = game.get("away_starter_id")
 
