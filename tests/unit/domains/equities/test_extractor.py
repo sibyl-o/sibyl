@@ -51,7 +51,7 @@ class TestFeatureNames:
 
     def test_feature_names_count(self, extractor: EquitiesFeatureExtractor) -> None:
         names = extractor.feature_names()
-        assert len(names) == 203
+        assert len(names) == 207
 
     def test_feature_names_are_strings(self, extractor: EquitiesFeatureExtractor) -> None:
         names = extractor.feature_names()
@@ -69,7 +69,7 @@ class TestEmptyFeatures:
 
     def test_correct_count(self, extractor: EquitiesFeatureExtractor) -> None:
         features = extractor._empty_features()
-        assert len(features) == 203
+        assert len(features) == 207
 
 
 # ------------------------------------------------------------------ #
@@ -80,7 +80,7 @@ class TestEmptyFeatures:
 class TestExtractNoData:
     def test_no_args_all_nan(self, extractor: EquitiesFeatureExtractor) -> None:
         features = extractor.extract()
-        assert len(features) == 203
+        assert len(features) == 207
         assert all(np.isnan(v) for v in features.values())
 
     def test_none_prices_all_nan_technical(
@@ -932,6 +932,57 @@ class TestPriceTargetFeatures:
         features = extractor.extract(prices=prices, price_target_data=pt_data)
         assert features["analyst_count"] == 12.0
         assert not np.isnan(features["analyst_target_upside"])
+
+
+# ------------------------------------------------------------------ #
+#  Interaction features                                                #
+# ------------------------------------------------------------------ #
+
+
+class TestInteractionFeatures:
+    def test_correct_count(self, extractor: EquitiesFeatureExtractor) -> None:
+        features = extractor._interaction_features({})
+        assert len(features) == 6
+
+    def test_all_nan_when_missing(self, extractor: EquitiesFeatureExtractor) -> None:
+        features = extractor._interaction_features({})
+        assert all(np.isnan(v) for v in features.values())
+
+    def test_momentum_vix_interaction(self, extractor: EquitiesFeatureExtractor) -> None:
+        features = extractor._interaction_features({
+            "ret_3m": 0.10,
+            "macro_vix_zscore": 2.0,
+        })
+        assert abs(features["momentum_vix_interaction"] - 0.20) < 1e-10
+
+    def test_value_yield_interaction(self, extractor: EquitiesFeatureExtractor) -> None:
+        features = extractor._interaction_features({
+            "pe_ratio": 20.0,
+            "macro_yield_curve": 1.5,
+        })
+        assert abs(features["value_yield_interaction"] - (1.0 / 20.0) * 1.5) < 1e-10
+
+    def test_quality_spread_interaction(self, extractor: EquitiesFeatureExtractor) -> None:
+        features = extractor._interaction_features({
+            "roe": 0.25,
+            "macro_hy_spread": 4.0,
+        })
+        assert abs(features["quality_spread_interaction"] - 1.0) < 1e-10
+
+    def test_leverage_rate_interaction(self, extractor: EquitiesFeatureExtractor) -> None:
+        features = extractor._interaction_features({
+            "debt_to_equity": 1.5,
+            "macro_rate_momentum": -0.10,
+        })
+        assert abs(features["leverage_rate_interaction"] - (-0.15)) < 1e-10
+
+    def test_value_yield_skips_zero_pe(self, extractor: EquitiesFeatureExtractor) -> None:
+        """PE of 0 would cause division by zero — should return NaN."""
+        features = extractor._interaction_features({
+            "pe_ratio": 0.0,
+            "macro_yield_curve": 1.5,
+        })
+        assert np.isnan(features["value_yield_interaction"])
 
 
 # ------------------------------------------------------------------ #

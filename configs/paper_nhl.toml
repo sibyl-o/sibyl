@@ -8,16 +8,16 @@ bankroll_cents = 100_000        # $1,000 paper bankroll
 max_daily_loss_pct = 0.05
 max_drawdown_pct = 0.10
 max_consecutive_errors = 10
-max_total_exposure_pct = 0.50
-enforce_feature_health = false  # Disable for paper (no live data pipeline)
+max_total_exposure_pct = 0.25     # Conservative: don't risk half bankroll in one night
+enforce_feature_health = false    # Disable for paper (no live data pipeline)
 enforce_kill_switch = true
 enforce_position_limits = true
 
 [strategy.directional]
 enabled = true
-min_edge_cents = 5
-max_contracts_per_signal = 50
-kelly_fraction_cap = 0.25
+min_edge_cents = 8                # 58% acc after ~4.5% vig needs higher bar
+max_contracts_per_signal = 20     # Reduce concentration risk
+kelly_fraction_cap = 0.12         # ~5% real edge × 0.12 Kelly ≈ 0.6% per bet
 use_meta_labeling = true
 min_meta_prob = 0.40
 

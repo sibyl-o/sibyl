@@ -45,8 +45,12 @@ macro_vix_zscore
 macro_dxy_ret_21d
 macro_icsa_4wk_avg
 
-# Interaction
+# Interaction (regime-adaptive)
 quality_momentum_interaction
+momentum_vix_interaction
+value_yield_interaction
+quality_spread_interaction
+leverage_rate_interaction
 
 # --- NEW in v2 ---
 

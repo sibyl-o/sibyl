@@ -338,9 +338,13 @@ class EquitiesFeatureExtractor:
             "peer_avg_momentum_1m",
             "peer_avg_momentum_3m",
             "peer_relative_valuation",
-            # --- Interaction Signals (2) ---
+            # --- Interaction Signals (6) ---
             "quality_momentum_interaction",
             "growth_momentum_interaction",
+            "momentum_vix_interaction",
+            "value_yield_interaction",
+            "quality_spread_interaction",
+            "leverage_rate_interaction",
             # --- Regime (5) ---
             "regime_state",
             "regime_prob_bull",
@@ -1976,7 +1980,7 @@ class EquitiesFeatureExtractor:
         }
 
     # ================================================================== #
-    #  Category 17: Interaction Features (2)                             #
+    #  Category 17: Interaction Features (6)                             #
     # ================================================================== #
 
     def _interaction_features(self, features: dict[str, float]) -> dict[str, float]:
@@ -2000,7 +2004,42 @@ class EquitiesFeatureExtractor:
         if not np.isnan(eps_growth) and not np.isnan(mom_3m):
             growth_mom = eps_growth * mom_3m
 
+        # 3. Momentum × VIX interaction
+        # Momentum alpha flips with vol regime (momentum crash in high-vol)
+        vix_z = features.get("macro_vix_zscore", NAN)
+        mom_vix = NAN
+        if not np.isnan(mom_3m) and not np.isnan(vix_z):
+            mom_vix = mom_3m * vix_z
+
+        # 4. Value × Yield Curve interaction
+        # Value alpha linked to rates regime (Asness et al. 2013)
+        pe = features.get("pe_ratio", NAN)
+        yc = features.get("macro_yield_curve", NAN)
+        val_yc = NAN
+        if not np.isnan(pe) and pe > 0 and not np.isnan(yc):
+            val_yc = (1.0 / pe) * yc
+
+        # 5. Quality × Credit Spread interaction
+        # Quality outperforms in credit stress (flight-to-quality)
+        roe = features.get("roe", NAN)
+        hy_spread = features.get("macro_hy_spread", NAN)
+        qual_spread = NAN
+        if not np.isnan(roe) and not np.isnan(hy_spread):
+            qual_spread = roe * hy_spread
+
+        # 6. Leverage × Rate Momentum interaction
+        # Leverage risk cycles with rates (highly leveraged firms suffer in hikes)
+        dte = features.get("debt_to_equity", NAN)
+        rate_mom = features.get("macro_rate_momentum", NAN)
+        lev_rate = NAN
+        if not np.isnan(dte) and not np.isnan(rate_mom):
+            lev_rate = dte * rate_mom
+
         return {
             "quality_momentum_interaction": qual_mom,
             "growth_momentum_interaction": growth_mom,
+            "momentum_vix_interaction": mom_vix,
+            "value_yield_interaction": val_yc,
+            "quality_spread_interaction": qual_spread,
+            "leverage_rate_interaction": lev_rate,
         }
