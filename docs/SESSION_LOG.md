@@ -6,8 +6,8 @@
 
 > Note: Per-session entries below are complete through Phase 5. Sessions after Phase 5 (Phase 6, equities training, sector ETF, NHL audit, MLB v3, crypto alpha overhaul, etc.) are tracked in MEMORY.md session history.
 
-- 500 source files (452 Python + 39 R + 4 SQL + 5 Stan) + 34 deploy files, ~136K LOC src, ~144K LOC tests
-- 9949 unit tests + 113 integration tests (all passing, 113 deselected)
+- 503 source files (455 Python + 39 R + 4 SQL + 5 Stan) + 34 deploy files, ~137K LOC src, ~145K LOC tests
+- 10010 unit tests + 113 integration tests (all passing, 113 deselected)
 - Integration tests excluded by default (`addopts`), opt-in via `uv run pytest -m integration`
 - ruff src/ tests/: 0 errors
 - 7 domains: NFL (19 DB tables + 1 view, XGBoost + 5-seed ensemble), Crypto (BS baseline + XGBoost + diverse ensemble (XGB+LGB+CB) + beta calibration + DirichletStacker + MetaLabeler + options-implied 3rd expert, parquet store, EWMA correlation tracker), Economics (rule-based + Bayesian HMM, FRED), MLB (6 DB tables, XGBoost win/spread/total + beta calibration, ~80 features), NHL (5 DB tables, XGBoost win/puck_line/total + beta calibration, ~80+ features, 7 sub-extractors), Weather (bias-corrected GFS, normal CDF, Open-Meteo + NWS + GFS Ensemble), Equities (Claude LLM analyst, XGBoost outperformance, Polygon/FMP/SEC EDGAR data, Alpaca brokerage)
@@ -19,7 +19,7 @@
 - Online learning wired: SettlementBus → PerModelTracker + refit triggers + CalibrationDriftDetector → DriftGate in RiskManager; PCA drift in FeatureHealthChecker; Venn-ABERS prediction intervals in all 4 XGBoost domain models; DirichletStacker for crypto ML+BS combination; ClaudeTradeReviewer post-settlement analysis
 - Portfolio: PortfolioOrchestrator (HRP + EntropyPooling + CorrelationRegime → allocation.json), BlackLitterman allocator, `sibyl allocate` CLI
 - Integrations: MLflow experiment tracking, DuckDB query engine, Prefect workflow orchestration (all optional)
-- Research registry: 193 ML enhancement items tracked (168 implemented, 24 proposed, 1 superseded) across 17 categories, `sibyl research` CLI
+- Research registry: 193 ML enhancement items tracked (171 implemented, 21 proposed, 1 superseded) across 17 categories, `sibyl research` CLI
 
 ## Per-Session Changelog
 
@@ -507,3 +507,13 @@ Edge residual model with bug fixes for regressor mode:
 - **Fresh data**: All crypto parquets refreshed (OHLCV, derivatives, IV, macro, on-chain, DeFi). CoinMetrics NVTAdj/SplyActPct/CapRealUSD 403 (free tier), CryptoQuant 401 (no key) — handled by NaN filter.
 - **v14 results**: 84.5% acc, 0.941 AUC, 0.323 RMSE, PBO 0.000, 32/82 features (consensus selection), 5 ensemble members (3 XGBoost + 1 LightGBM + 1 CatBoost) + 3 DL experts (ChronosLite, NeuralRegime, iTransformer). Top features: month_cos, stablecoin_tvl_ratio, fed_funds_rate.
 - 63 files changed. Stats: 500 source files, 9925 unit tests + 113 integration (1441 crypto tests passing).
+
+### Strategy Pivot — Phase 1+2
+Economics parser extension, ForecastEx scanner, VRP strategy, economics backtest:
+- **Economics parser** (`domains/economics/parser.py`): 3 new contract patterns — KXFEDDECISION (hold/cut/hike), KXFEDCOMBO (rate change + dissent), KXLCPIMAXYOY (annual CPI ceiling). 3 new model prediction methods. ECONOMICS_PREFIXES expanded. Market scanner classifier updated.
+- **ForecastEx Weather Scanner** (`domains/weather/forecastex_scanner.py`): Offline/online dual-mode IBKR ForecastEx weather contract discovery. `kalshi_to_fx()`/`fx_to_kalshi()` ticker conversion. Weather parser updated with FX- prefix support for ForecastEx exchange tagging.
+- **VRP Harvest Strategy** (`trading/vrp_harvest.py`): Systematic variance risk premium harvesting. VIX panic circuit breaker (35), VIX-damped Kelly (full at VIX<20, linear decay to 0.3 at VIX=35). `sell_put` (VRP≥4) and `sell_spread` (VRP≥6) signal types.
+- **Economics Backtest** (`domains/economics/backtest.py`): Historical macro event replay. 10 known FOMC decisions (2024-2025) with outcomes. Brier, log loss, ECE, simulated P&L scoring.
+- **Edge Scan Script** (`scripts/economics_edge_scan.py`): Live Kalshi economics contract edge comparison (model prob vs market mid).
+- **VRP History Script** (`scripts/analyze_vrp_history.py`): Historical VRP analysis from local VIX/SPY parquets.
+- 3 new source files, 3 new test files, 2 new scripts. +85 tests. Stats: 503 source files (455 Python), 10010 unit tests + 113 integration.

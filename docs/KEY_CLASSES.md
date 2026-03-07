@@ -4,7 +4,7 @@
 
 ## Strategy Hierarchy
 
-- `TradingStrategy` (ABC) → `DirectionalStrategy`, `MarketMaker`, `HybridStrategy`, `ArbitrageStrategy`, `StatArbStrategy`, `CrossExchangeArbStrategy`, `LongshotFaderStrategy`, `MeanReversionStrategy`, `IntraMarketMicroArbStrategy`; `update_bankroll(equity_cents)` method for dynamic Kelly sizing (LiveTrader propagates equity on mark-to-market + fill)
+- `TradingStrategy` (ABC) → `DirectionalStrategy`, `MarketMaker`, `HybridStrategy`, `ArbitrageStrategy`, `StatArbStrategy`, `CrossExchangeArbStrategy`, `LongshotFaderStrategy`, `MeanReversionStrategy`, `IntraMarketMicroArbStrategy`, `VRPHarvestStrategy`; `update_bankroll(equity_cents)` method for dynamic Kelly sizing (LiveTrader propagates equity on mark-to-market + fill)
 - `SignalEnsembleStrategy` — multi-strategy voting wrapper: wraps N child strategies, runs in parallel, combines via confidence-weighted majority vote, agreement filtering as alpha source
 - `EnsembleConfig` — min_agreement (strict majority), combination_method (confidence/equal weighted), require_unanimous_edge
 - `ThompsonStrategySelector` — multi-armed bandit strategy switching via Beta posteriors, SettlementBus subscriber, save/load JSON state
@@ -21,6 +21,8 @@
 - `MeanReversionStrategy` — Bollinger-band Z-score mean-reversion: per-contract deque ring buffer (lookback=50), Z-score entry/exit (|z|>2.0 entry, |z|<0.5 exit), velocity deceleration filter, time decay, cold-start protection (min_observations=20)
 - `MeanReversionConfig` — lookback_periods, z_entry_threshold, z_exit_threshold, min_observations, use_velocity_filter, use_time_decay
 - `IntraMarketMicroArbStrategy` — detects YES+NO < $1 mispricing within single contracts, emits paired buy signals
+- `VRPHarvestStrategy` — systematic VRP harvesting: VIX panic circuit breaker (35), VIX-damped Kelly (full at VIX<20, decay to 0.3 at VIX=35), `sell_put` (VRP≥4) and `sell_spread` (VRP≥6) signals, percentile-scaled base Kelly, max_kelly cap
+- `VRPHarvestConfig` — fat_threshold=4.0, spread_threshold=6.0, panic_vix=35.0, calm_vix=20.0, base_kelly=0.10, max_kelly=0.25
 - `PPOStrategyTuner` — PPO reinforcement learning agent for online tuning of DirectionalStrategy parameters (min_edge_cents, kelly_fraction_cap): Gymnasium TradingEnv (7-dim obs, Discrete(5) actions, delta-Sharpe reward), offline training from JSONL trade logs, online inference-only in LiveTrader poll cycle, safety clamping with configurable floor/ceiling bounds
 - `PPOTunerConfig` — RL tuner config: update_every_n_cycles=50, edge floor/ceiling [3,15], kelly floor/ceiling [0.05,0.25], edge_step_cents=1, kelly_step=0.02, model_path, offline_log_dir, training_steps
 - `RegimeExecutionTactics` — regime-conditional multiplicative scaling of min_edge and kelly_cap: per-regime multipliers (default bull=0.8/neutral=1.0/bear=1.5 for edge, bull=1.2/neutral=1.0/bear=0.6 for kelly), composable with regime_kelly_caps via min()
@@ -56,9 +58,9 @@
 
 ## Domain Plugins
 
-- `DomainPlugin` (ABC) → `NFLDomainPlugin`, `CryptoDomainPlugin`, `EconomicsDomainPlugin`, `MLBDomainPlugin`, `NHLDomainPlugin`, `WeatherDomainPlugin`
+- `DomainPlugin` (ABC) → `NFLDomainPlugin`, `CryptoDomainPlugin`, `EconomicsDomainPlugin`, `MLBDomainPlugin`, `NHLDomainPlugin`, `WeatherDomainPlugin`, `EquitiesDomainPlugin`
 - `PredictionModel` (ABC) → `NFLPredictionModel` (XGBoost game-level), `NFLFuturesModel` (Elo+MC), `CryptoPredictionModel` (XGBoost ML + BS fallback, Platt calibration, Dirichlet stacking, options-implied 3rd expert, TFT 5th expert), `EconomicsPredictionModel` (rule-based, FRED data), `MLBPredictionModel` (XGBoost win/spread/total), `NHLPredictionModel` (XGBoost win/puck_line/total), `WeatherPredictionModel` (bias-corrected GFS normal CDF)
-- `ContractParser` (ABC) — maps contract IDs to domains (10 NFL patterns + crypto KXBTC/KXETH + Polymarket token IDs + economics KXCPI/KXGDP/KXRATECUTCOUNT/KXPAYROLLS + MLB KXMLB-* + NHL KXNHLGAME-*/KXNHL-* + weather KXHIGH-*/KXLOW-*/KXSNOW-*)
+- `ContractParser` (ABC) — maps contract IDs to domains (10 NFL patterns + crypto KXBTC/KXETH + Polymarket token IDs + economics KXCPI/KXGDP/KXRATECUTCOUNT/KXPAYROLLS/KXFEDDECISION/KXFEDCOMBO/KXLCPIMAXYOY + MLB KXMLB-* + NHL KXNHLGAME-*/KXNHL-* + weather KXHIGH-*/KXLOW-*/KXSNOW-*/KXRAIN-*/KXWIND-* + equities)
 - `DomainPlugin.get_feature_groups()` — feature group definitions for FeatureHealthChecker (all 5 domains implement)
 
 ## Sport-Specific
@@ -89,6 +91,11 @@
 - `OpenMeteoFetcher` — GFS forecast via Open-Meteo API (free, no key), file-based cache per city-date
 - `NWSFetcher` — NWS observations API (settlement source), C-to-F conversion
 - `BiasCorrector` — per-city per-season GFS bias model: train from (forecast, observed) pairs, save/load JSON, conservative defaults
+- `ForecastExWeatherScanner` — offline/online dual-mode IBKR ForecastEx weather contract discovery: `generate_candidates()` from contract_generator, `scan()` validates via IBKR get_market_data, `kalshi_to_fx()`/`fx_to_kalshi()` ticker conversion
+- `ForecastExWeatherResult` — dataclass: ticker, kalshi_ticker, parsed metadata, optional market data (bid/ask/last/volume), live_validated flag
+- `EconomicsBacktester` — historical macro event replay: parses events → model predict_full() → Brier/log_loss/ECE/PnL scoring, `generate_fed_events()` with 10 known FOMC decisions (2024-2025)
+- `EconomicsBacktestEvent` — dataclass: contract_id, outcome (0/1), event_date, market_mid_cents
+- `EconomicsBacktestResult` — dataclass: n_events, accuracy, brier_score, log_loss, calibration_error (ECE), total_pnl_cents, by_indicator breakdown
 
 ## Risk Hierarchy
 

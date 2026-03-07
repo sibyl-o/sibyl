@@ -76,7 +76,7 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 
 > Full class catalog with descriptions: `docs/KEY_CLASSES.md`
 
-- `TradingStrategy` → DirectionalStrategy, MarketMaker, HybridStrategy, ArbitrageStrategy, StatArbStrategy, CrossExchangeArbStrategy, LongshotFaderStrategy, MeanReversionStrategy, IntraMarketMicroArbStrategy, VRPHarvestStrategy
+- `TradingStrategy` → DirectionalStrategy, MarketMaker, HybridStrategy, ArbitrageStrategy, StatArbStrategy, CrossExchangeArbStrategy, LongshotFaderStrategy, MeanReversionStrategy, IntraMarketMicroArbStrategy, VRPHarvestStrategy, VRPHarvestStrategy
 - `MarketClient` → KalshiClient, PolymarketClient, AlpacaClient, KrakenClient, IBKRClient, PaperMarketClient
 - `DomainPlugin` → NFL, Crypto, Economics, MLB, NHL, Weather, Equities
 - `PredictionModel` → NFLPredictionModel (XGBoost), NFLFuturesModel (Elo+MC), CryptoPredictionModel (XGBoost+BS+Dirichlet+options+TFT), EconomicsPredictionModel (rule-based+Bayesian), MLBPredictionModel (XGBoost), NHLPredictionModel (XGBoost), WeatherPredictionModel (GFS+CDF), EquitiesPredictionModel (XGBoost+Claude)
@@ -177,8 +177,8 @@ Dev: pytest, ruff, mypy
 
 ## Stats
 
-- 500 source files (452 Python + 39 R + 4 SQL + 5 Stan) + 34 deploy files, ~135K LOC src, ~144K LOC tests
-- 9949 unit tests + 113 integration tests (all passing)
+- 503 source files (455 Python + 39 R + 4 SQL + 5 Stan) + 34 deploy files, ~137K LOC src, ~145K LOC tests
+- 10010 unit tests + 113 integration tests (all passing)
 - Exchanges: Kalshi (live, $100), Polymarket (waitlist), Alpaca (paper), Kraken (new), IBKR/ForecastEx (new)
 - 7 domains: NFL, Crypto, Economics, MLB, NHL, Weather, Equities
 - Trained models: NFL v3 (418 features, 61.8% acc, 0.661 AUC), Crypto v11 (31 features from 129, 87.45% acc, 0.963 AUC, PBO 0.838, +ChronosLite +NeuralRegime +HMM passthrough +liquidity features), Economics Bayesian v3 (15 features, 6000 draws, Rhat 1.004, ESS 1757, 0 divergences, CPI per-indicator model) — production; Crypto v6-v10 experimental/deprecated, Crypto v12 (32 features from 129, 76.21% acc, 0.879 AUC, PBO 0.810, all 6 DL expert artifacts) — experimental, Crypto v13 (60 features from 129, 76.4% acc, 0.883 AUC) — experimental, Crypto v14 (32 features from 82, 84.5% acc, 0.941 AUC, 0.323 RMSE, PBO 0.000, edge_residual mode, 5 ensemble + 3 DL experts) — experimental, Weather v1 (bias-corrected GFS), Economics Bayesian v1/v2 — deprecated

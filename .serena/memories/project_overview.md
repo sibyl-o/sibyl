@@ -31,9 +31,9 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 - **TOML config**: Cascade: `/etc/sibyl/config.toml` → `~/.config/sibyl/` → `./sibyl.toml` → explicit path → `SIBYL_CONFIG` env var
 - **systemd ready**: LiveTrader has sd_notify watchdog, SIGTERM/SIGUSR1 signal handlers
 
-## Stats (as of 2026-03-06)
-- 500 source files (452 Python + 39 R + 4 SQL + 5 Stan) + 34 deploy files
-- 9925 unit tests + 113 integration tests (all passing)
+## Stats (as of 2026-03-07)
+- 503 source files (455 Python + 39 R + 4 SQL + 5 Stan) + 34 deploy files
+- 10010 unit tests + 113 integration tests (all passing)
 - 7 domains: NFL, Crypto, Economics, MLB, NHL, Weather, Equities
 - Research registry: 193 items (168 implemented, 24 proposed, 1 superseded) across 17 categories
 - Crypto features: 170 (with 12 LLM signals, 4 logit diffusion, 3 eSSVI, 6 cross-domain econ), DirichletStacker: up to 11 experts (ml, bs, options, tabpfn, tft, chronos_lite, patch_tst, mamba, itransformer, kan, bayesian)
@@ -44,7 +44,7 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 - Exchanges: Kalshi (live, $100), Polymarket (waitlist), Alpaca (paper), Kraken (new), IBKR/ForecastEx (new)
 - Production models: NFL v3 (418 features, 61.8% acc, 0.661 AUC), Crypto v11 (31 features from 129, 87.45% acc, 0.963 AUC), Economics Bayesian v3 (15 features, Rhat 1.004, ESS 1757)
 - MLB v3 code ready (151 features, 12 sub-extractors, inference pipeline wired, needs training)
-- Experimental: Crypto v12 (32/129, 0.879 AUC, PBO 0.810), v13 (60/129, 0.883 AUC, 7-expert stacker), Weather v2 (42 features, 4-season bias, ensemble uncertainty)
+- Experimental: Crypto v12 (32/129, 0.879 AUC, PBO 0.810), v13 (60/129, 0.883 AUC, 7-expert stacker), v14 (32/82, 0.941 AUC, PBO 0.000, edge_residual mode, 5 ensemble + 3 DL experts), Weather v2 (42 features, 4-season bias, ensemble uncertainty)
 - Portfolio: PortfolioOrchestrator (HRP + EntropyPooling + CorrelationRegime → allocation.json), BlackLitterman allocator, `sibyl allocate` CLI
 - Claude-in-the-loop: ClaudeTradeReviewer (SettlementBus), ClaudeTradingOverseer, ClaudeBriefingGenerator
 - OpsDashboard: FastAPI web UI (port 8271), 11 API endpoints (incl. execution-quality), systemd user service on dev machine

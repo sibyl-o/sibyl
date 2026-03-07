@@ -61,7 +61,10 @@ async def _scan(args: argparse.Namespace, console: Console) -> None:
     from sibyl.domains.economics.parser import EconomicsContractParser
     from sibyl.exchanges.kalshi.client import KalshiClient
 
-    client = KalshiClient.from_env()
+    from sibyl.exchanges.kalshi.auth import KalshiAuth
+
+    auth = KalshiAuth.from_env()
+    client = KalshiClient(auth=auth)
     parser = EconomicsContractParser()
     model = EconomicsPredictionModel(model_dir=args.model_dir)
     scanner = EconomicsMarketScanner(client, parser)

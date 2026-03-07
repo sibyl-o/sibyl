@@ -1,14 +1,14 @@
 # Tests
 
-Test suite for Sibyl. 400+ unit test files + 15 integration test files, covering 9151 unit tests and 94 integration tests.
+Test suite for Sibyl. 490+ unit test files + 15 integration test files, covering 10010 unit tests and 113 integration tests.
 
 ## Stats
 
 ```
-  9151 Unit Tests       ████████████████████████████████████████  99%
-    94 Integration      █░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   1%
+ 10010 Unit Tests       ████████████████████████████████████████  99%
+   113 Integration      █░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   1%
   ─────────────────────────────────────────────────────────────────
-  9245 Total Tests       400+ unit files, 15 integration files
+ 10123 Total Tests       490+ unit files, 15 integration files
                          All passing, 0 ruff errors
 ```
 
@@ -38,7 +38,7 @@ Test suite for Sibyl. 400+ unit test files + 15 integration test files, covering
       ├── domains/                    All 7 domain plugins
       │   ├── crypto/                 59 files (model, parser, features, data, cross-exchange)
       │   │   └── data/               Fetcher tests (derivatives, IV, macro, fear & greed)
-      │   ├── economics/              5 files (model, parser, features, plugin, bayesian)
+      │   ├── economics/              6 files (model, parser, features, plugin, bayesian, backtest)
       │   ├── mlb/                    17 files (model, trainer, 6 sub-extractors, DB, API)
       │   ├── nfl/                    14 files + features/ + futures/ + ingestion/
       │   │   ├── features/           8 sub-extractor tests
@@ -48,7 +48,7 @@ Test suite for Sibyl. 400+ unit test files + 15 integration test files, covering
       │   │   └── features/           8 sub-extractor tests
       │   ├── equities/               12 files (model, trainer, plugin, features, data, backtest)
       │   ├── shared/                 CPCV, Glicko-2, target permutation, TailGAN
-      │   └── weather/                5 files (model, parser, fetcher, plugin, bayesian)
+      │   └── weather/                7 files (model, parser, fetcher, plugin, bayesian, forecastex_scanner)
       ├── exchanges/                  Kalshi + Polymarket + Alpaca + Kraken + IBKR client tests
       │   ├── kalshi/
       │   ├── polymarket/
