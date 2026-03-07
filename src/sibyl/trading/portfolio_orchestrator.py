@@ -212,6 +212,87 @@ class PortfolioOrchestrator:
             return None
 
     @staticmethod
+    def extract_returns_from_checkpoints(
+        checkpoint_paths: dict[str, str],
+        min_history_days: int = 30,
+    ) -> pd.DataFrame:
+        """Extract daily return series from paper trading checkpoint files.
+
+        Reads each domain's checkpoint JSON (same format as compare_paper.py)
+        and computes daily returns from the pnl_history equity curve.
+
+        Args:
+            checkpoint_paths: domain_name -> path to checkpoint JSON.
+            min_history_days: Minimum data points required per domain.
+
+        Returns:
+            DataFrame with domain names as columns, dates as index.
+            If a domain has insufficient history, it gets zero returns.
+        """
+        domains = list(checkpoint_paths.keys())
+        domain_returns: dict[str, pd.Series] = {}
+
+        for domain, ckpt_path in checkpoint_paths.items():
+            path = Path(ckpt_path)
+            if not path.exists():
+                logger.warning("Checkpoint not found for %s: %s", domain, ckpt_path)
+                continue
+
+            try:
+                data = json.loads(path.read_text())
+            except Exception:
+                logger.warning("Cannot read checkpoint for %s", domain, exc_info=True)
+                continue
+
+            history = data.get("pnl_history", [])
+            if len(history) < 2:
+                logger.info("Insufficient history for %s (%d points)", domain, len(history))
+                continue
+
+            # Build equity time series
+            timestamps = []
+            equities = []
+            for entry in history:
+                ts = entry.get("ts")
+                eq = entry.get("equity_cents")
+                if ts is not None and eq is not None:
+                    try:
+                        timestamps.append(pd.Timestamp(ts).normalize())
+                        equities.append(eq)
+                    except Exception:
+                        continue
+
+            if len(timestamps) < 2:
+                continue
+
+            eq_series = pd.Series(equities, index=timestamps, dtype=float)
+            # Aggregate to daily (take last equity per day)
+            daily_eq = eq_series.groupby(eq_series.index).last()
+            daily_eq = daily_eq.sort_index()
+
+            if len(daily_eq) < 2:
+                continue
+
+            # Compute daily returns
+            daily_returns = daily_eq.pct_change().dropna()
+            daily_returns = daily_returns.replace([np.inf, -np.inf], 0.0)
+            domain_returns[domain] = daily_returns
+
+        if not domain_returns:
+            return pd.DataFrame(columns=domains)
+
+        # Combine into single DataFrame
+        returns_df = pd.DataFrame(domain_returns)
+        # Fill missing dates with 0 (no activity = 0 return)
+        for d in domains:
+            if d not in returns_df.columns:
+                returns_df[d] = 0.0
+        returns_df = returns_df.fillna(0.0)
+        returns_df = returns_df[domains]  # Preserve order
+
+        return returns_df
+
+    @staticmethod
     def extract_returns(
         log_path: str,
         domains: list[str],

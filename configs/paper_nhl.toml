@@ -36,4 +36,5 @@ poll_interval_seconds = 60.0    # NHL games are ~2.5 hours
 auto_generate_contracts = true
 contract_refresh_interval_seconds = 3600.0  # Refresh game list every hour
 checkpoint_path = "data/paper_nhl_state.json"
+allocation_path = "data/allocation.json"
 empty_cycle_warn_threshold = 10

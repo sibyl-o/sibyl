@@ -40,4 +40,5 @@ poll_interval_seconds = 300.0        # 5 min — weather markets are slow
 auto_generate_contracts = true
 contract_refresh_interval_seconds = 3600.0
 checkpoint_path = "data/paper_state_weather_v2.json"
+allocation_path = "data/allocation.json"
 empty_cycle_warn_threshold = 10

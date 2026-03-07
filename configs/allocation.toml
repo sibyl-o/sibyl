@@ -1,0 +1,30 @@
+# Sibyl — Cross-Domain Portfolio Allocation
+#
+# Computes HRP weights across active paper trading domains.
+# Consumed by LiveTrader via allocation_path config.
+#
+# Usage:
+#   sibyl allocate --checkpoint-dir data/ --domains crypto,nhl,weather,economics
+
+[allocation]
+# Active domains (currently paper trading)
+domains = ["crypto", "nhl", "weather", "economics"]
+
+# Total bankroll across all domains (in cents)
+total_bankroll_cents = 3_200_000  # $32,000
+
+# Checkpoint directory for paper trading state files
+checkpoint_dir = "data/"
+
+# Output allocation file
+output_path = "data/allocation.json"
+
+# Allocation constraints
+min_weight = 0.05    # No domain below 5%
+max_weight = 0.60    # No domain above 60%
+min_history_days = 30  # Days of history needed for HRP
+
+# Features
+use_entropy_pooling = false  # Enable when > 30 days history
+correlation_regime_scaling = true
+high_corr_exposure_factor = 0.7

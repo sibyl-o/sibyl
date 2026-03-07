@@ -335,3 +335,158 @@ class EconomicsBacktester:
                 ))
 
         return events
+
+    @staticmethod
+    def generate_cpi_events() -> list[EconomicsBacktestEvent]:
+        """Generate historical CPI release events (2024-2025).
+
+        Uses threshold contracts: KXCPI-YYMM-T{X} settles YES if CPI YoY >= X%.
+        Actual CPI YoY values sourced from BLS.
+        """
+        # (release_date, report_month, actual_yoy_pct, description)
+        cpi_history = [
+            ("2024-01-11", "JAN", 3.1, "Dec 2023 CPI: 3.1% YoY"),
+            ("2024-02-13", "FEB", 3.2, "Jan 2024 CPI: 3.2% YoY"),
+            ("2024-03-12", "MAR", 3.5, "Feb 2024 CPI: 3.5% YoY"),
+            ("2024-04-10", "APR", 3.5, "Mar 2024 CPI: 3.5% YoY"),
+            ("2024-05-15", "MAY", 3.4, "Apr 2024 CPI: 3.4% YoY"),
+            ("2024-06-12", "JUN", 3.3, "May 2024 CPI: 3.3% YoY"),
+            ("2024-07-11", "JUL", 3.0, "Jun 2024 CPI: 3.0% YoY"),
+            ("2024-08-14", "AUG", 2.9, "Jul 2024 CPI: 2.9% YoY"),
+            ("2024-09-11", "SEP", 2.5, "Aug 2024 CPI: 2.5% YoY"),
+            ("2024-10-10", "OCT", 2.4, "Sep 2024 CPI: 2.4% YoY"),
+            ("2024-11-13", "NOV", 2.6, "Oct 2024 CPI: 2.6% YoY"),
+            ("2024-12-11", "DEC", 2.7, "Nov 2024 CPI: 2.7% YoY"),
+            ("2025-01-15", "JAN", 2.9, "Dec 2024 CPI: 2.9% YoY"),
+            ("2025-02-12", "FEB", 3.0, "Jan 2025 CPI: 3.0% YoY"),
+            ("2025-03-12", "MAR", 2.8, "Feb 2025 CPI: 2.8% YoY"),
+        ]
+
+        # Standard Kalshi CPI thresholds
+        thresholds = [2.0, 2.5, 3.0, 3.5, 4.0]
+
+        events: list[EconomicsBacktestEvent] = []
+        for date_str, month, actual, desc in cpi_history:
+            dt = datetime.strptime(date_str, "%Y-%m-%d").replace(tzinfo=UTC)
+            yy = dt.year % 100
+
+            for thresh in thresholds:
+                ticker = f"KXCPI-{yy}{month}-T{thresh}"
+                outcome = 1 if actual >= thresh else 0
+                # Market mid: higher for lower thresholds (more likely YES)
+                if actual - thresh > 0.5:
+                    mid = 85
+                elif actual - thresh > 0:
+                    mid = 65
+                elif actual - thresh > -0.3:
+                    mid = 40
+                else:
+                    mid = 15
+                events.append(EconomicsBacktestEvent(
+                    contract_id=ticker,
+                    outcome=outcome,
+                    event_date=dt,
+                    market_mid_cents=mid,
+                    description=f"{desc} (>={thresh}%?)",
+                ))
+
+        return events
+
+    @staticmethod
+    def generate_gdp_events() -> list[EconomicsBacktestEvent]:
+        """Generate historical GDP advance estimate events (2024-2025).
+
+        Uses threshold contracts: KXGDP-YYQ{n}-T{X} settles YES if GDP >= X%.
+        Actual GDP advance estimates sourced from BEA.
+        """
+        # (release_date, quarter, actual_pct, description)
+        gdp_history = [
+            ("2024-01-25", "Q4", 3.3, "2023 Q4 GDP advance: 3.3%"),
+            ("2024-04-25", "Q1", 1.6, "2024 Q1 GDP advance: 1.6%"),
+            ("2024-07-25", "Q2", 2.8, "2024 Q2 GDP advance: 2.8%"),
+            ("2024-10-30", "Q3", 2.8, "2024 Q3 GDP advance: 2.8%"),
+            ("2025-01-30", "Q4", 2.3, "2024 Q4 GDP advance: 2.3%"),
+        ]
+
+        thresholds = [1.0, 1.5, 2.0, 2.5, 3.0]
+        quarter_num = {"Q1": 1, "Q2": 2, "Q3": 3, "Q4": 4}
+
+        events: list[EconomicsBacktestEvent] = []
+        for date_str, quarter, actual, desc in gdp_history:
+            dt = datetime.strptime(date_str, "%Y-%m-%d").replace(tzinfo=UTC)
+            yy = dt.year % 100
+            qn = quarter_num[quarter]
+
+            for thresh in thresholds:
+                ticker = f"KXGDP-{yy}Q{qn}-T{thresh}"
+                outcome = 1 if actual >= thresh else 0
+                if actual - thresh > 1.0:
+                    mid = 85
+                elif actual - thresh > 0:
+                    mid = 60
+                elif actual - thresh > -0.5:
+                    mid = 35
+                else:
+                    mid = 15
+                events.append(EconomicsBacktestEvent(
+                    contract_id=ticker,
+                    outcome=outcome,
+                    event_date=dt,
+                    market_mid_cents=mid,
+                    description=f"{desc} (>={thresh}%?)",
+                ))
+
+        return events
+
+    @staticmethod
+    def generate_payrolls_events() -> list[EconomicsBacktestEvent]:
+        """Generate historical Non-Farm Payrolls release events (2024-2025).
+
+        Uses threshold contracts: KXPAYROLLS-YYMM-T{X} settles YES if NFP >= XK.
+        Actual NFP values sourced from BLS (initial prints).
+        """
+        # (release_date, month, actual_k, description)
+        payrolls_history = [
+            ("2024-01-05", "JAN", 216, "Dec 2023 NFP: +216K"),
+            ("2024-02-02", "FEB", 353, "Jan 2024 NFP: +353K"),
+            ("2024-03-08", "MAR", 275, "Feb 2024 NFP: +275K"),
+            ("2024-04-05", "APR", 303, "Mar 2024 NFP: +303K"),
+            ("2024-05-03", "MAY", 175, "Apr 2024 NFP: +175K"),
+            ("2024-06-07", "JUN", 272, "May 2024 NFP: +272K"),
+            ("2024-07-05", "JUL", 206, "Jun 2024 NFP: +206K"),
+            ("2024-08-02", "AUG", 114, "Jul 2024 NFP: +114K"),
+            ("2024-09-06", "SEP", 142, "Aug 2024 NFP: +142K"),
+            ("2024-10-04", "OCT", 254, "Sep 2024 NFP: +254K"),
+            ("2024-11-01", "NOV", 12, "Oct 2024 NFP: +12K (hurricane)"),
+            ("2024-12-06", "DEC", 227, "Nov 2024 NFP: +227K"),
+            ("2025-01-10", "JAN", 256, "Dec 2024 NFP: +256K"),
+            ("2025-02-07", "FEB", 143, "Jan 2025 NFP: +143K"),
+        ]
+
+        thresholds = [100, 150, 200, 250, 300]
+
+        events: list[EconomicsBacktestEvent] = []
+        for date_str, month, actual_k, desc in payrolls_history:
+            dt = datetime.strptime(date_str, "%Y-%m-%d").replace(tzinfo=UTC)
+            yy = dt.year % 100
+
+            for thresh in thresholds:
+                ticker = f"KXPAYROLLS-{yy}{month}-T{thresh}"
+                outcome = 1 if actual_k >= thresh else 0
+                if actual_k - thresh > 100:
+                    mid = 80
+                elif actual_k - thresh > 0:
+                    mid = 60
+                elif actual_k - thresh > -50:
+                    mid = 35
+                else:
+                    mid = 15
+                events.append(EconomicsBacktestEvent(
+                    contract_id=ticker,
+                    outcome=outcome,
+                    event_date=dt,
+                    market_mid_cents=mid,
+                    description=f"{desc} (>={thresh}K?)",
+                ))
+
+        return events

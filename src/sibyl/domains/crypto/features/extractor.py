@@ -1,6 +1,6 @@
 """Crypto feature extractor for ML model training.
 
-Computes ~152 features from OHLCV + supplementary data for a given point in time.
+Computes ~160 features from OHLCV + supplementary data for a given point in time.
 
 Feature groups:
     - Momentum (8): returns at 1h, 4h, 1d, 3d, 7d, 14d, 30d, 90d
@@ -91,6 +91,12 @@ class CryptoFeatureExtractor:
         )
 
         self._realized_extractor = RealizedMeasuresExtractor(interval=interval)
+
+        from sibyl.domains.crypto.features.microstructure_features import (
+            MicrostructureFeatureExtractor,
+        )
+
+        self._micro_extractor = MicrostructureFeatureExtractor(interval=interval)
 
         from sibyl.domains.shared.fomc_analysis import FOMCMinutesAnalyzer
 
@@ -195,6 +201,9 @@ class CryptoFeatureExtractor:
 
         # --- Microstructure features (3) ---
         features.update(self._microstructure_features(close, high, low))
+
+        # --- Market microstructure features (8) ---
+        features.update(self._micro_extractor.extract(close, high, low, volume))
 
         # --- Derivatives features (4) ---
         features.update(self._derivatives_features(funding_rates, open_interest, as_of))
@@ -473,6 +482,11 @@ class CryptoFeatureExtractor:
             "hour_sin", "dow_sin", "month_sin",
             # Microstructure (151 Trading Strategies)
             "ibs", "return_skewness", "sma_cross",
+            # Market microstructure (execution-layer adapted)
+            "micro_kyle_lambda", "micro_kyle_lambda_zscore",
+            "micro_hawkes_intensity", "micro_hawkes_branching",
+            "micro_trade_imbalance", "micro_spread_info_share",
+            "micro_vpin", "micro_order_flow_toxicity",
             # Derivatives
             "funding_rate", "funding_rate_7d_avg",
             "oi_change_1d", "oi_change_7d",

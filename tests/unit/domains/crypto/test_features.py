@@ -66,7 +66,7 @@ class TestExtract:
         assert set(features.keys()) == set(expected_names)
 
     def test_feature_count(self, extractor):
-        assert len(extractor.feature_names()) == 170
+        assert len(extractor.feature_names()) == 178
 
     def test_insufficient_data_returns_nan(self, extractor):
         prices = _make_prices(1)

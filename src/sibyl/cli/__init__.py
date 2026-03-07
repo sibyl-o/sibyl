@@ -1821,10 +1821,7 @@ def backtest(
         )
         raise typer.Exit(1)
     elif domain == "economics":
-        console.print(
-            "[yellow]Economics is rule-based — backtest not applicable.[/]"
-        )
-        raise typer.Exit(1)
+        _backtest_economics()
     else:
         console.print(f"[red]Unknown domain: {domain}[/]")
         raise typer.Exit(1)
@@ -1944,6 +1941,82 @@ def _backtest_nfl(
         raise typer.Exit(1) from e
 
     console.print(report.summary())
+
+
+def _backtest_economics() -> None:
+    """Run economics model backtest against historical macro events."""
+    from sibyl.domains.economics.backtest import EconomicsBacktester
+    from sibyl.domains.economics.model import EconomicsPredictionModel
+
+    console.print("[bold green]Sibyl Backtest[/] — ECONOMICS domain")
+    console.print()
+
+    try:
+        model = EconomicsPredictionModel()
+    except Exception as e:
+        console.print(f"[red]Cannot load economics model: {e}[/]")
+        raise typer.Exit(1) from e
+
+    backtester = EconomicsBacktester(model=model)
+
+    # Combine all event generators
+    events = EconomicsBacktester.generate_fed_events()
+    events.extend(EconomicsBacktester.generate_cpi_events())
+    events.extend(EconomicsBacktester.generate_gdp_events())
+    events.extend(EconomicsBacktester.generate_payrolls_events())
+
+    console.print(f"  Events: [cyan]{len(events)}[/] (Fed + CPI + GDP + Payrolls)")
+    console.print()
+
+    result = backtester.run(events)
+
+    # Summary table
+    table = Table(title="Economics Backtest Results")
+    table.add_column("Metric", style="bold")
+    table.add_column("Value", justify="right")
+    table.add_row("Events", str(result.n_events))
+    table.add_row("Accuracy", f"{result.accuracy:.1%}")
+    table.add_row("Brier Score", f"{result.brier_score:.4f}")
+    table.add_row("Log Loss", f"{result.log_loss:.4f}")
+    table.add_row("ECE", f"{result.calibration_error:.4f}")
+    table.add_row("Total P&L", f"{result.total_pnl_cents:+d}¢")
+    console.print(table)
+
+    # Per-indicator breakdown
+    if result.by_indicator:
+        console.print()
+        ind_table = Table(title="By Indicator")
+        ind_table.add_column("Indicator", style="bold")
+        ind_table.add_column("N", justify="right")
+        ind_table.add_column("Accuracy", justify="right")
+        ind_table.add_column("Brier", justify="right")
+        ind_table.add_column("P&L", justify="right")
+        for ind in sorted(result.by_indicator):
+            stats = result.by_indicator[ind]
+            ind_table.add_row(
+                ind,
+                str(stats["n_events"]),
+                f"{stats['accuracy']:.1%}",
+                f"{stats['brier_score']:.4f}",
+                f"{stats['pnl_cents']:+d}¢",
+            )
+        console.print(ind_table)
+
+    # Calibration bins
+    if result.calibration_bins:
+        console.print()
+        cal_table = Table(title="Calibration Bins")
+        cal_table.add_column("Bin", style="bold")
+        cal_table.add_column("N", justify="right")
+        cal_table.add_column("Mean Pred", justify="right")
+        cal_table.add_column("Mean Outcome", justify="right")
+        cal_table.add_column("Gap", justify="right")
+        for label in sorted(result.calibration_bins):
+            n, mp, mo = result.calibration_bins[label]
+            cal_table.add_row(
+                label, str(n), f"{mp:.3f}", f"{mo:.3f}", f"{abs(mp - mo):.3f}",
+            )
+        console.print(cal_table)
 
 
 @app.command()
@@ -4123,6 +4196,9 @@ def allocate(
         help="Comma-separated domain list",
     ),
     entropy_views: bool = typer.Option(False, help="Apply entropy pooling views"),
+    checkpoint_dir: str | None = typer.Option(
+        None, help="Read returns from paper checkpoint JSONs in this directory",
+    ),
 ) -> None:
     """Compute cross-domain portfolio allocation using HRP."""
     from sibyl.trading.portfolio_orchestrator import (
@@ -4140,12 +4216,32 @@ def allocate(
     )
     orch = PortfolioOrchestrator(config)
 
-    console.print(f"[bold]Extracting returns from[/] {log_path}")
-    returns = PortfolioOrchestrator.extract_returns(
-        log_path=log_path,
-        domains=domain_list,
-        bankroll_cents=total_bankroll,
-    )
+    if checkpoint_dir is not None:
+        # Auto-discover checkpoint files from directory
+        from pathlib import Path
+        ckpt_dir = Path(checkpoint_dir)
+        checkpoint_paths = _discover_checkpoints(ckpt_dir, domain_list)
+
+        if checkpoint_paths:
+            console.print(f"[bold]Extracting returns from checkpoints in[/] {checkpoint_dir}")
+            for domain, path in sorted(checkpoint_paths.items()):
+                console.print(f"  {domain}: [cyan]{path}[/]")
+            returns = PortfolioOrchestrator.extract_returns_from_checkpoints(
+                checkpoint_paths=checkpoint_paths,
+            )
+        else:
+            console.print("[yellow]No checkpoint files found, using empty returns[/]")
+            returns = PortfolioOrchestrator.extract_returns(
+                log_path=log_path, domains=domain_list,
+                bankroll_cents=total_bankroll,
+            )
+    else:
+        console.print(f"[bold]Extracting returns from[/] {log_path}")
+        returns = PortfolioOrchestrator.extract_returns(
+            log_path=log_path,
+            domains=domain_list,
+            bankroll_cents=total_bankroll,
+        )
 
     if returns.empty or len(returns) < config.min_history_days:
         from datetime import UTC, datetime
@@ -4186,6 +4282,42 @@ def allocate(
         f"Correlation regime: [bold]{regime_labels.get(result.correlation_regime, '?')}[/]  "
         f"Exposure factor: [bold]{result.exposure_factor:.0%}[/]"
     )
+
+
+def _discover_checkpoints(
+    ckpt_dir: "Path", domains: list[str],
+) -> dict[str, str]:
+    """Auto-discover paper trading checkpoint files in a directory.
+
+    Matches patterns: paper_state_{domain}.json, paper_{domain}_state.json,
+    paper_{domain}_state.json, paper_state_{model_name}.json
+    """
+    from pathlib import Path
+
+    # Map known checkpoint filenames to domains
+    domain_patterns: dict[str, list[str]] = {
+        "crypto": ["paper_state_v11.json", "paper_state_v14.json", "paper_state_v13.json"],
+        "nhl": ["paper_nhl_state.json"],
+        "weather": ["paper_state_weather_v2.json", "paper_state_weather_v1.json"],
+        "economics": ["paper_economics_state.json"],
+        "vrp": ["paper_vrp_state.json"],
+    }
+
+    found: dict[str, str] = {}
+    for domain in domains:
+        patterns = domain_patterns.get(domain, [])
+        # Also try generic patterns
+        patterns.extend([
+            f"paper_state_{domain}.json",
+            f"paper_{domain}_state.json",
+        ])
+        for pattern in patterns:
+            path = ckpt_dir / pattern
+            if path.exists():
+                found[domain] = str(path)
+                break
+
+    return found
 
 
 @app.command()

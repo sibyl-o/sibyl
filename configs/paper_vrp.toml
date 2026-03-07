@@ -1,0 +1,40 @@
+# Sibyl — VRP Harvest Paper Trading Configuration
+#
+# Sells volatility when VRP (VIX - Realized Vol) is elevated.
+# Uses Alpaca paper mode for options execution.
+#
+# Usage:
+#   uv run python scripts/paper_vrp.py
+
+[vrp]
+# Capital allocation
+bankroll_dollars = 5000
+max_contracts = 2
+
+# VRP thresholds (vol points)
+fat_threshold = 4.0         # Min VRP for sell_put
+spread_threshold = 6.0      # VRP for sell_spread (wider premium)
+
+# VIX circuit breakers
+panic_vix = 35.0            # No signals above this
+calm_vix = 20.0             # Full Kelly below this
+
+# Kelly sizing
+base_kelly = 0.10
+max_kelly = 0.25
+
+# Strike selection
+delta_low = -0.20           # 20-delta put (further OTM)
+delta_high = -0.15          # 15-delta put (closer to ATM)
+dte_min = 30
+dte_max = 45
+
+# Exit rules
+profit_take_pct = 0.50      # Close at 50% profit
+stop_loss_pct = 2.0         # Close at 200% loss
+
+# Poll interval (seconds)
+poll_interval = 300         # 5 minutes
+
+# Checkpoint
+checkpoint_path = "data/paper_vrp_state.json"

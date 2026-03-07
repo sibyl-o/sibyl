@@ -82,6 +82,7 @@ poll_interval_seconds = 30.0
 auto_generate_contracts = true
 contract_refresh_interval_seconds = 3600.0
 checkpoint_path = "data/paper_state_v11.json"
+allocation_path = "data/allocation.json"
 empty_cycle_warn_threshold = 10
 
 [ppo_tuner]

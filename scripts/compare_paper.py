@@ -16,6 +16,7 @@ MODELS = [
     ("NHL", "data/paper_nhl_state.json", "models/nhl_v1"),
     ("Weath", "data/paper_state_weather_v2.json", "models/weather_v2"),
     ("Econ", "data/paper_economics_state.json", "models/economics_bayesian_v3"),
+    ("VRP", "data/paper_vrp_state.json", None),
 ]
 
 

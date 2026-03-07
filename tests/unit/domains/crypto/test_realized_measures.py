@@ -140,7 +140,7 @@ class TestRealizedMeasuresInExtractor:
         from sibyl.domains.crypto.features.extractor import CryptoFeatureExtractor
 
         ext = CryptoFeatureExtractor()
-        assert len(ext.feature_names()) == 170
+        assert len(ext.feature_names()) == 178
 
     def test_features_in_output(self):
         from sibyl.domains.crypto.features.extractor import CryptoFeatureExtractor

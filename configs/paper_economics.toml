@@ -43,6 +43,7 @@ data_dir = "data/crypto"        # Shares FRED parquet with crypto pipeline
 mode = "paper"
 poll_interval_seconds = 60.0    # 1 min poll — macro contracts don't need sub-minute updates
 checkpoint_path = "data/paper_economics_state.json"
+allocation_path = "data/allocation.json"
 empty_cycle_warn_threshold = 20
 
 # Economics contract IDs — typical Kalshi macro contracts

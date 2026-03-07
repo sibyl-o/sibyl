@@ -396,7 +396,7 @@ class TestLiquidityInExtractor:
     def test_feature_count_97(self):
         """Total feature count should be 155."""
         extractor = CryptoFeatureExtractor()
-        assert len(extractor.feature_names()) == 170
+        assert len(extractor.feature_names()) == 178
 
     def test_liquidity_in_supplementary(self):
         """Liquidity features should NOT be in core_feature_names()."""
