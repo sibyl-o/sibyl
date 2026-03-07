@@ -1,4 +1,8 @@
-"""Robustness gate for equities models: rolling OOS windows + sector slices."""
+"""Robustness gate for equities models: rolling OOS windows + sector slices.
+
+Supports both cross_sectional (rank IC) and binary (AUC/accuracy) models.
+Model mode is auto-detected from metadata.json.
+"""
 
 from __future__ import annotations
 
@@ -10,6 +14,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 from scipy.stats import spearmanr
+from sklearn.metrics import accuracy_score, brier_score_loss, roc_auc_score
 import xgboost as xgb
 
 from sibyl.domains.equities.cross_sectional import compute_rank_ic
@@ -71,6 +76,18 @@ def _sector_ic_per_date(
     return float(np.mean(vals)) if vals else 0.0
 
 
+def _binary_metrics(pred_proba: np.ndarray, actual: np.ndarray) -> dict:
+    """Compute accuracy, AUC, Brier for binary predictions."""
+    pred_label = (pred_proba >= 0.5).astype(int)
+    acc = float(accuracy_score(actual, pred_label))
+    try:
+        auc = float(roc_auc_score(actual, pred_proba))
+    except ValueError:
+        auc = 0.5  # single class in window
+    brier = float(brier_score_loss(actual, pred_proba))
+    return {"accuracy": round(acc, 6), "auc": round(auc, 6), "brier": round(brier, 6)}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Equities robustness gate")
     parser.add_argument(
@@ -110,6 +127,8 @@ def main() -> None:
             continue
 
         model_meta = _load_model_metadata(mdir)
+        model_mode = str(model_meta.get("mode", "cross_sectional"))
+        is_binary = model_mode == "binary"
         sample_frequency_days = (
             args.sample_frequency_days
             if args.sample_frequency_days is not None
@@ -123,7 +142,7 @@ def main() -> None:
         tickers = _load_tickers(args.universe_file, args.max_tickers)
         cfg = EquitiesTrainerConfig(
             data_dir=args.data_dir,
-            mode="cross_sectional",
+            mode=model_mode,
             sample_frequency_days=sample_frequency_days,
             target_horizon_days=target_horizon_days,
             target_winsor_pct=target_winsor_pct,
@@ -147,12 +166,16 @@ def main() -> None:
             results.append({"model_dir": model_dir, "status": "missing_features"})
             continue
 
-        model = xgb.XGBRegressor()
+        if is_binary:
+            model = xgb.XGBClassifier()
+        else:
+            model = xgb.XGBRegressor()
         model.load_model(model_file)
 
         model_result: dict = {
             "model_dir": model_dir,
             "status": "ok",
+            "mode": model_mode,
             "n_features_used": len(keep),
             "sample_frequency_days": sample_frequency_days,
             "target_horizon_days": target_horizon_days,
@@ -175,8 +198,13 @@ def main() -> None:
             Xw = feature_df[mask][keep]
             yw = target[mask]
             dw = Xw.index.get_level_values("date").values
-            pred = model.predict(Xw)
-            overall = compute_rank_ic(pred, yw.values, dw)
+
+            if is_binary:
+                pred_proba = model.predict_proba(Xw)[:, 1]
+                overall_metrics = _binary_metrics(pred_proba, yw.values)
+            else:
+                pred = model.predict(Xw)
+                overall = compute_rank_ic(pred, yw.values, dw)
 
             # Sector slices: top-N sectors by sample count in this window
             tw = ticker_index[mask]
@@ -194,32 +222,56 @@ def main() -> None:
                 smask = np.array([sector_map.get(t, "Unknown") == s for t in tw], dtype=bool)
                 if smask.sum() < 50:
                     continue
-                sec_pred = pred[smask]
-                sec_actual = yw.values[smask]
-                sec_dates = dw[smask]
-                sec_rank_ic = _sector_ic_per_date(sec_pred, sec_actual, sec_dates)
-                q = np.quantile(sec_pred, [0.2, 0.8])
-                low = sec_actual[sec_pred <= q[0]]
-                high = sec_actual[sec_pred >= q[1]]
-                sec_ls = float(high.mean() - low.mean()) if len(low) and len(high) else 0.0
-                sector_rows.append(
-                    {
-                        "sector": s,
-                        "n": int(smask.sum()),
-                        "rank_ic": round(sec_rank_ic, 6),
-                        "long_short_return": round(sec_ls, 6),
-                    }
-                )
-                if sec_rank_ic > 0 and sec_ls > 0:
-                    positive_sector_count += 1
 
-            if overall.rank_ic > 0 and overall.long_short_return > 0:
-                window_passes += 1
+                if is_binary:
+                    sec_proba = pred_proba[smask]
+                    sec_actual = yw.values[smask]
+                    sec_metrics = _binary_metrics(sec_proba, sec_actual)
+                    sector_rows.append(
+                        {"sector": s, "n": int(smask.sum()), **sec_metrics}
+                    )
+                    if sec_metrics["auc"] > 0.50:
+                        positive_sector_count += 1
+                else:
+                    sec_pred = pred[smask]
+                    sec_actual = yw.values[smask]
+                    sec_dates = dw[smask]
+                    sec_rank_ic = _sector_ic_per_date(sec_pred, sec_actual, sec_dates)
+                    q = np.quantile(sec_pred, [0.2, 0.8])
+                    low = sec_actual[sec_pred <= q[0]]
+                    high = sec_actual[sec_pred >= q[1]]
+                    sec_ls = float(high.mean() - low.mean()) if len(low) and len(high) else 0.0
+                    sector_rows.append(
+                        {
+                            "sector": s,
+                            "n": int(smask.sum()),
+                            "rank_ic": round(sec_rank_ic, 6),
+                            "long_short_return": round(sec_ls, 6),
+                        }
+                    )
+                    if sec_rank_ic > 0 and sec_ls > 0:
+                        positive_sector_count += 1
+
+            if is_binary:
+                if overall_metrics["auc"] > 0.50:
+                    window_passes += 1
+            else:
+                if overall.rank_ic > 0 and overall.long_short_return > 0:
+                    window_passes += 1
             if positive_sector_count >= 3:
                 sector_score += 1
 
-            model_result["windows"].append(
-                {
+            if is_binary:
+                window_data = {
+                    "window": idx,
+                    "start": str(start),
+                    "end": str(end),
+                    "n": int(mask.sum()),
+                    "overall": overall_metrics,
+                    "sector_slices": sector_rows,
+                }
+            else:
+                window_data = {
                     "window": idx,
                     "start": str(start),
                     "end": str(end),
@@ -232,7 +284,7 @@ def main() -> None:
                     },
                     "sector_slices": sector_rows,
                 }
-            )
+            model_result["windows"].append(window_data)
 
         model_result["gate"] = {
             "window_passes": window_passes,

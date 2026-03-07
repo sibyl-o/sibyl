@@ -1,0 +1,52 @@
+{
+  "domain": "equities",
+  "mode": "binary",
+  "target": "outperformance_21d",
+  "n_features": 22,
+  "n_features_original": 234,
+  "n_features_pruned": 212,
+  "target_horizon_days": 21,
+  "sample_frequency_days": 5,
+  "sector_neutral": true,
+  "vol_adjust": true,
+  "nan_threshold": 0.5,
+  "model_type": "xgboost",
+  "train_years": 1,
+  "val_years": 1,
+  "test_months": 12,
+  "xgb_params": {
+    "max_depth": 6,
+    "learning_rate": 0.05,
+    "subsample": 0.8,
+    "colsample_bytree": 0.8,
+    "reg_alpha": 0.1,
+    "reg_lambda": 1.5
+  },
+  "n_estimators": 500,
+  "use_boruta": true,
+  "metrics": {
+    "accuracy": 0.5145,
+    "auc": 0.5081,
+    "brier": 0.2499,
+    "n_test": 21602,
+    "test_positive_rate": 0.496,
+    "calibration_curve": {
+      "fraction_positive": [
+        0.496
+      ],
+      "mean_predicted": [
+        0.4947
+      ]
+    }
+  },
+  "regime_weight_alpha": 0.0,
+  "training_time_seconds": 1059.8,
+  "trained_at": "2026-03-07T00:18:23.712913+00:00",
+  "boruta": {
+    "n_confirmed": 22,
+    "n_rejected": 115,
+    "n_tentative": 6,
+    "shadow_threshold": 0.019892129814252257,
+    "n_iterations": 20
+  }
+}
