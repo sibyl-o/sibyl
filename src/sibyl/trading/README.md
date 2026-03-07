@@ -43,6 +43,7 @@ MarketData update
 | `LongshotFaderStrategy` | Structural bias | Fades favorite-longshot bias (Becker 2025 + Burgi 2025). TTE decay, split crypto/economics categories, half-Kelly. |
 | `MeanReversionStrategy` | Mean-reversion | Bollinger-band Z-score mean-reversion with deque ring buffer, velocity deceleration filter, time decay. |
 | `IntraMarketMicroArbStrategy` | Micro-arb | Detects YES+NO < $1 mispricing within single contracts, emits paired buy signals. |
+| `VRPHarvestStrategy` | Vol selling | VRP-based volatility premium harvesting. VIX panic circuit breaker, VIX-damped Kelly, sell_put/sell_spread signals. |
 
 ### LongshotFaderStrategy Details
 
@@ -193,6 +194,7 @@ Cost is deducted from edge before sizing: `effective_edge = edge - cost_model.pe
 | `hrp_allocator.py` | `HRPAllocator`: Hierarchical Risk Parity (Lopez de Prado 2016), correlation-distance clustering |
 | `wasserstein_kelly.py` | `wasserstein_kelly()`, `estimate_radius()`: DRO Kelly sizing |
 | `mean_reversion.py` | `MeanReversionStrategy`: Bollinger Z-score, velocity filter, time decay, cold-start |
+| `vrp_harvest.py` | `VRPHarvestStrategy`: VRP-based vol selling, VIX panic circuit breaker, VIX-damped Kelly sizing |
 | `microarb.py` | `IntraMarketMicroArbStrategy`: YES+NO < $1 mispricing detection |
 | `claude_signal_validator.py` | Claude-powered signal validation (optional, uses anthropic API) |
 | `covariance_denoising.py` | `denoise_covariance()`, `detone_covariance()`: Marchenko-Pastur RMT covariance denoising |

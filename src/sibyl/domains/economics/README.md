@@ -122,6 +122,7 @@ Direction: `T` = above, `B` = below. Fed decision actions: `H` = hold, `C` = cut
 | `contract_generator.py` | `generate_paper_contracts()` -- upcoming macro event IDs |
 | `bayesian_expert.py` | `EconomicsBayesianExpert` -- regime-switching Stan model, online updating |
 | `bayesian_update_subscriber.py` | `BayesianUpdateSubscriber` -- SettlementBus subscriber for online regime learning |
+| `backtest.py` | `EconomicsBacktester` -- historical event replay with Brier/calibration/PnL scoring |
 | `prediction_cache.py` | Feature cache with 48h TTL for expensive API calls |
 | `data/nowcast_fetcher.py` | GDPNow + CPI nowcast with FRED fallbacks |
 | `data/fedwatch_fetcher.py` | FedWatch probabilities with Kalshi fallback |

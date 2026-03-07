@@ -121,6 +121,51 @@ class TestParseInvalid:
         assert parser.parse("KXHIGH-26JAN15-CHI") is None
 
 
+class TestForecastExPrefix:
+    """Test FX- prefix support for ForecastEx weather contracts."""
+
+    def test_can_handle_fx_high(self, parser: WeatherContractParser) -> None:
+        assert parser.can_handle("FX-KXHIGH-26JAN15-CHI-T35")
+
+    def test_can_handle_fx_low(self, parser: WeatherContractParser) -> None:
+        assert parser.can_handle("FX-KXLOW-26JAN15-NYC-T20")
+
+    def test_can_handle_fx_snow(self, parser: WeatherContractParser) -> None:
+        assert parser.can_handle("FX-KXSNOW-26JAN15-CHI-S6")
+
+    def test_can_handle_fx_rain(self, parser: WeatherContractParser) -> None:
+        assert parser.can_handle("FX-KXRAIN-26JAN15-NYC-R0.5")
+
+    def test_can_handle_fx_wind(self, parser: WeatherContractParser) -> None:
+        assert parser.can_handle("FX-KXWIND-26JAN15-CHI-W25")
+
+    def test_can_handle_fx_case_insensitive(self, parser: WeatherContractParser) -> None:
+        assert parser.can_handle("fx-kxhigh-26jan15-chi-t35")
+
+    def test_parse_fx_high(self, parser: WeatherContractParser) -> None:
+        meta = parser.parse("FX-KXHIGH-26JAN15-CHI-T35")
+        assert meta is not None
+        assert meta.domain == "weather"
+        assert meta.contract_type == "daily_high"
+        assert meta.extra["city"] == "CHI"
+        assert meta.extra["threshold"] == 35
+        assert meta.raw_id == "FX-KXHIGH-26JAN15-CHI-T35"
+        assert meta.extra["exchange"] == "forecastex"
+
+    def test_parse_fx_snow(self, parser: WeatherContractParser) -> None:
+        meta = parser.parse("FX-KXSNOW-26FEB01-BOS-S2.5")
+        assert meta is not None
+        assert meta.contract_type == "snowfall"
+        assert meta.extra["threshold"] == 2.5
+        assert meta.extra["exchange"] == "forecastex"
+
+    def test_kalshi_no_exchange_tag(self, parser: WeatherContractParser) -> None:
+        """Regular Kalshi tickers should NOT have exchange tag."""
+        meta = parser.parse("KXHIGH-26JAN15-CHI-T35")
+        assert meta is not None
+        assert "exchange" not in meta.extra
+
+
 class TestAllMonths:
     """Verify all 12 month abbreviations parse correctly."""
 

@@ -37,6 +37,9 @@ _SNOW_PREFIX = "KXSNOW"
 _RAIN_PREFIX = "KXRAIN"
 _WIND_PREFIX = "KXWIND"
 
+# ForecastEx prefix — IBKR routes weather contracts as FX-KXHIGH-...
+_FX_PREFIX = "FX-"
+
 # Patterns
 # KXHIGH-26JAN15-CHI-T35
 _HIGH_PATTERN = re.compile(
@@ -77,8 +80,11 @@ class WeatherContractParser(ContractParser):
     """
 
     def can_handle(self, contract_id: str) -> bool:
-        """Check if this is a weather contract."""
+        """Check if this is a weather contract (Kalshi or ForecastEx)."""
         uid = contract_id.upper()
+        # Strip ForecastEx prefix for checking
+        if uid.startswith(_FX_PREFIX):
+            uid = uid[len(_FX_PREFIX):]
         return (
             uid.startswith(_HIGH_PREFIX)
             or uid.startswith(_LOW_PREFIX)
@@ -88,28 +94,42 @@ class WeatherContractParser(ContractParser):
         )
 
     def parse(self, contract_id: str) -> ContractMetadata | None:
-        """Parse a weather contract ID into metadata."""
-        m = _HIGH_PATTERN.match(contract_id)
-        if m:
-            return self._parse_temp(m, contract_id, "daily_high")
+        """Parse a weather contract ID into metadata.
 
-        m = _LOW_PATTERN.match(contract_id)
-        if m:
-            return self._parse_temp(m, contract_id, "daily_low")
+        Supports both Kalshi (KXHIGH-...) and ForecastEx (FX-KXHIGH-...) formats.
+        """
+        # Strip ForecastEx prefix before regex matching
+        raw_id = contract_id
+        ticker = contract_id
+        if ticker.upper().startswith(_FX_PREFIX):
+            ticker = ticker[len(_FX_PREFIX):]
 
-        m = _SNOW_PATTERN.match(contract_id)
-        if m:
-            return self._parse_snow(m, contract_id)
+        result: ContractMetadata | None = None
 
-        m = _RAIN_PATTERN.match(contract_id)
+        m = _HIGH_PATTERN.match(ticker)
         if m:
-            return self._parse_rain(m, contract_id)
+            result = self._parse_temp(m, raw_id, "daily_high")
+        if result is None:
+            m = _LOW_PATTERN.match(ticker)
+            if m:
+                result = self._parse_temp(m, raw_id, "daily_low")
+        if result is None:
+            m = _SNOW_PATTERN.match(ticker)
+            if m:
+                result = self._parse_snow(m, raw_id)
+        if result is None:
+            m = _RAIN_PATTERN.match(ticker)
+            if m:
+                result = self._parse_rain(m, raw_id)
+        if result is None:
+            m = _WIND_PATTERN.match(ticker)
+            if m:
+                result = self._parse_wind(m, raw_id)
 
-        m = _WIND_PATTERN.match(contract_id)
-        if m:
-            return self._parse_wind(m, contract_id)
-
-        return None
+        # Tag ForecastEx exchange if FX- prefix was present
+        if result is not None and raw_id.upper().startswith(_FX_PREFIX):
+            result.extra["exchange"] = "forecastex"
+        return result
 
     @staticmethod
     def _parse_date(yy: str, mon_str: str, dd: str) -> tuple[int, str]:

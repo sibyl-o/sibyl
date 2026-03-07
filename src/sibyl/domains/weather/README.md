@@ -177,11 +177,12 @@ When no live Kalshi markets, paper mode generates synthetic contracts:
 | File | Purpose |
 |------|---------|
 | `plugin.py` | `WeatherDomainPlugin` -- forecast service integration, ensemble support, extended context fields |
-| `parser.py` | `WeatherContractParser` -- 4 regex patterns (high/low/snow/precip) |
+| `parser.py` | `WeatherContractParser` -- 5 regex patterns (high/low/snow/precip/wind), FX- prefix for ForecastEx |
 | `model.py` | `WeatherPredictionModel` -- XGBoost + bias-corrected GFS, normal CDF, log-normal snow/precip, logistic snow gate, PAVA monotonicity, horizon scaling, ensemble sigma |
 | `feature_extractor.py` | `WeatherFeatureExtractor` -- 42 features, ensemble uncertainty, monthly normals |
 | `trainer.py` | `WeatherTrainer` -- XGBoost training, group-aware split, Optuna tuning, learned precip sigma |
 | `market_scanner.py` | `WeatherMarketScanner` -- Kalshi KXHIGH/KXLOW/KXSNOW/KXRAIN discovery, min_edge/min_hours_to_expiry |
+| `forecastex_scanner.py` | `ForecastExWeatherScanner` -- IBKR ForecastEx weather contract discovery (FX- prefix), offline+online modes |
 | `contract_generator.py` | `generate_paper_contracts()` -- synthetic contract IDs for paper mode |
 | `bias_trainer.py` | `train_bias()` -- bootstrap bias corrections from historical data |
 | `data/forecast_service.py` | `WeatherForecastService` -- sync-access forecast cache (async refresh), ensemble option |
