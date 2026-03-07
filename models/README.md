@@ -53,6 +53,7 @@ graph LR
     v10 --> v11["v11\n31 features\n87.5% acc"]:::prod
     v11 --> v12["v12\n32 features\n76.2% acc\n(all 6 DL artifacts)"]:::exp
     v11 --> v13["v13\n60 features\n76.4% acc\n(7-expert stacker)"]:::exp
+    v11 --> v14["v14\n32 features\n84.5% acc\n(edge_residual)"]:::exp
 
     classDef prod fill:#2d6a4f,stroke:#1b4332,color:#d8f3dc
     classDef exp fill:#92400e,stroke:#78350f,color:#fde68a
@@ -69,7 +70,8 @@ graph LR
                                                   └──▶ v10 ──▶ v11 [PRODUCTION]
                                                        (118→32)   (129→31, 87.5% acc, 0.963 AUC)
                                                                    ├──▶ v12 [EXPERIMENTAL]
-                                                                   └──▶ v13 [EXPERIMENTAL]
+                                                                   ├──▶ v13 [EXPERIMENTAL]
+                                                                   └──▶ v14 [EXPERIMENTAL]
 ```
 
 | Version | Features | Accuracy | AUC | Brier | What Changed |
@@ -88,6 +90,7 @@ graph LR
 | **v11** | **31** | **87.45%** | **0.963** | **0.106** | +LLM signals, iTransformer, HMM passthrough, momentum fix (129→31 Boruta), PBO=0.838 |
 | v12 | 32 | 76.21% | 0.879 | -- | All 6 DL expert artifacts, PBO=0.810 |
 | v13 | 60 | 76.39% | 0.883 | -- | 7-expert stacker, less aggressive pruning |
+| v14 | 32 | 84.49% | 0.941 | 0.104 | Edge residual mode (XGBRegressor), consensus selection (82→32), PBO=0.000, RMSE=0.323 |
 
 ### NFL Model Lineage
 
@@ -178,9 +181,9 @@ graph LR
 ```mermaid
 xychart-beta
     title "Crypto Model Metrics by Version"
-    x-axis ["v1", "v2", "v3", "v4", "v5", "v6", "v7", "v8", "v9", "v10", "v11", "v12", "v13"]
+    x-axis ["v1", "v2", "v3", "v4", "v5", "v6", "v7", "v8", "v9", "v10", "v11", "v12", "v13", "v14"]
     y-axis "Score" 0.7 --> 1.0
-    line "AUC" [0.872, 0.883, 0.885, 0.883, 0.892, 0.893, 0.890, 0.872, 0.879, 0.883, 0.963, 0.879, 0.883]
+    line "AUC" [0.872, 0.883, 0.885, 0.883, 0.892, 0.893, 0.890, 0.872, 0.879, 0.883, 0.963, 0.879, 0.883, 0.941]
     line "Accuracy" [0.784, 0.796, 0.799, 0.794, 0.808, 0.808, 0.767, 0.748, 0.775, 0.770, 0.875, 0.762, 0.764]
 ```
 
@@ -189,9 +192,9 @@ xychart-beta
 ```mermaid
 xychart-beta
     title "Crypto Brier Score by Version"
-    x-axis ["v1", "v2", "v3", "v4", "v5", "v6", "v7", "v8", "v9", "v10", "v11", "v12", "v13"]
+    x-axis ["v1", "v2", "v3", "v4", "v5", "v6", "v7", "v8", "v9", "v10", "v11", "v12", "v13", "v14"]
     y-axis "Brier" 0.10 --> 0.17
-    line "Brier" [0.152, 0.144, 0.143, 0.145, 0.134, 0.133, 0.159, 0.163, 0.152, 0.154, 0.106, 0.155, 0.155]
+    line "Brier" [0.152, 0.144, 0.143, 0.145, 0.134, 0.133, 0.159, 0.163, 0.152, 0.154, 0.106, 0.155, 0.155, 0.104]
 ```
 
 ### Feature Count vs Accuracy
@@ -311,7 +314,7 @@ Each model version is a directory containing JSON artifacts:
   │   └── metadata.json          ← Training config + metrics
   │
   ├── crypto_v1/ ... crypto_v10/ ← Deprecated/experimental crypto versions
-  ├── crypto_v12/, crypto_v13/   ← Experimental crypto versions
+  ├── crypto_v12/, crypto_v13/, crypto_v14/ ← Experimental crypto versions
   ├── economics_bayesian_v1/     ← Deprecated: original 2-regime HMM
   ├── economics_bayesian_v2/     ← Deprecated: distributional model
   ├── economics_bayesian_v3/     ← Production: improved MCMC + CPI model

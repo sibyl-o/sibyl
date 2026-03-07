@@ -496,3 +496,14 @@ Robustness gate binary model support + 4 training variants:
 - **v10d_all** (1yr, heavy reg): 22 features, 50.4% acc, 0.500 AUC — at random.
 - Confirmed: 1yr > 2yr (regime drift), binary > cross-sectional, 0.508 AUC insufficient for production.
 - 1 modified file + 4 model dirs. Stats: 500 source files, 9925 unit tests + 113 integration.
+
+### Crypto v14 Training
+Edge residual model with bug fixes for regressor mode:
+- **CatBoost fix**: `bootstrap_type="Bernoulli"` for `subsample` compatibility (Bayesian bootstrap doesn't support it).
+- **Regressor predict fix**: `XGBRegressor.predict()` instead of `predict_proba()[:, 1]` throughout trainer.
+- **Metrics reconstitution**: For edge_residual mode, reconstitute probabilities from residuals (`clip(pred + bs_prob, 0, 1)`) for AUC/Brier/accuracy against original binary labels. Added RMSE as regression-specific metric.
+- **PBO model factory**: Use `XGBRegressor` when `use_regressor=True` in CPCV diagnostic.
+- **CatBoost ensemble**: Swap `CatBoostClassifier` → `CatBoostRegressor` for edge_residual. Fallback XGBoost also uses `_ens_cls`/`_ens_metric`.
+- **Fresh data**: All crypto parquets refreshed (OHLCV, derivatives, IV, macro, on-chain, DeFi). CoinMetrics NVTAdj/SplyActPct/CapRealUSD 403 (free tier), CryptoQuant 401 (no key) — handled by NaN filter.
+- **v14 results**: 84.5% acc, 0.941 AUC, 0.323 RMSE, PBO 0.000, 32/82 features (consensus selection), 5 ensemble members (3 XGBoost + 1 LightGBM + 1 CatBoost) + 3 DL experts (ChronosLite, NeuralRegime, iTransformer). Top features: month_cos, stablecoin_tvl_ratio, fed_funds_rate.
+- 63 files changed. Stats: 500 source files, 9925 unit tests + 113 integration (1441 crypto tests passing).
