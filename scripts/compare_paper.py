@@ -10,11 +10,12 @@ from pathlib import Path
 import numpy as np
 
 MODELS = [
-    ("v8", "data/paper_state_v8.json", "models/crypto_v8"),
-    ("v9", "data/paper_state_v9.json", "models/crypto_v9"),
-    ("v10", "data/paper_state_v10.json", "models/crypto_v10"),
     ("v11", "data/paper_state_v11.json", "models/crypto_v11"),
+    ("v14", "data/paper_state_v14.json", "models/crypto_v14"),
     ("v13", "data/paper_state_v13.json", "models/crypto_v13"),
+    ("NHL", "data/paper_nhl_state.json", "models/nhl_v1"),
+    ("Weath", "data/paper_state_weather_v2.json", "models/weather_v2"),
+    ("Econ", "data/paper_economics_state.json", "models/economics_bayesian_v3"),
 ]
 
 
@@ -26,12 +27,31 @@ def load_checkpoint(path: str) -> dict | None:
         return json.load(f)
 
 
-def load_metrics(model_dir: str) -> dict | None:
-    p = Path(model_dir) / "metrics.json"
-    if not p.exists():
+def load_metrics(model_dir: str | None) -> dict | None:
+    if model_dir is None:
         return None
-    with open(p) as f:
-        return json.load(f)
+    # Try metrics.json first (crypto trainer), then metadata.json (sports/weather)
+    p = Path(model_dir) / "metrics.json"
+    if p.exists():
+        with open(p) as f:
+            return json.load(f)
+    p = Path(model_dir) / "metadata.json"
+    if p.exists():
+        with open(p) as f:
+            meta = json.load(f)
+            # Sports/weather store metrics nested or at top level
+            if "metrics" in meta:
+                merged = dict(meta["metrics"])
+                # Normalize key names
+                if "win_accuracy" in merged:
+                    merged.setdefault("accuracy", merged["win_accuracy"])
+                if "win_auc" in merged:
+                    merged.setdefault("auc", merged["win_auc"])
+                merged.setdefault("n_features", meta.get("n_features", meta.get("n_features_final")))
+                return merged
+            # Weather stores at top level
+            return meta
+    return None
 
 
 def fmt_pnl(cents: float) -> str:

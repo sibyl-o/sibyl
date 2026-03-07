@@ -50,6 +50,17 @@ empty_cycle_warn_threshold = 20
 # Non-bracket contracts use rule-based + global Bayesian
 # Bracket contracts (-T suffix) exercise CDF pricing + per-indicator experts
 contract_ids = [
+    # Fed decision contracts — FedWatch blending + FOMC dissent base rates
+    "KXFEDDECISION-26MAR-H0",    # Hold at March FOMC
+    "KXFEDDECISION-26MAR-C1",    # Cut 25bp at March FOMC
+    "KXFEDDECISION-26MAY-H0",    # Hold at May FOMC
+    "KXFEDDECISION-26MAY-C1",    # Cut 25bp at May FOMC
+    "KXFEDDECISION-26JUN-C1",    # Cut 25bp at June FOMC
+    # Fed combo — rate + dissent threshold
+    "KXFEDCOMBO-26MAR-0-T0",     # Hold + no dissents at March
+    # CPI max YoY — annual peak CPI
+    "KXLCPIMAXYOY-26-P3",        # Max CPI YoY >= 3.0% in 2026
+    "KXLCPIMAXYOY-26-P3.5",      # Max CPI YoY >= 3.5% in 2026
     # Rate cuts (non-bracket — global Bayesian)
     "KXRATECUTCOUNT-26DEC31",
     # CPI bracket contracts — routed to per-indicator CPI expert
