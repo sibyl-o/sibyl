@@ -1,29 +1,28 @@
 # Model Registry
 
-Local model registry for Sibyl's prediction models. 24 registered models across 7 domains (crypto, economics, equities, MLB, NFL, NHL, weather), backed by a JSON catalog (`registry.json`) with full metrics, features, and lineage tracking.
+Local model registry for Sibyl's prediction models. 44 registered models across 7 domains (crypto, economics, equities, MLB, NFL, NHL, weather), backed by a JSON catalog (`registry.json`) with full metrics, features, and lineage tracking.
 
 ## Status at a Glance
 
 ```
-   3 Production    ████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  13%
-   9 Experimental  ██████████████░░░░░░░░░░░░░░░░░░░░░░░░░  38%
-   2 Staging       ███░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   8%
-  10 Deprecated    ████████████████░░░░░░░░░░░░░░░░░░░░░░░  42%
+   3 Production    ███░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   7%
+  29 Experimental  █████████████████████████░░░░░░░░░░░░░░░  66%
+  12 Deprecated    ██████████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  27%
   ─────────────────────────────────────────────────────────
-  24 Total Models  7 domains (crypto, economics, equities, MLB, NFL, NHL, weather)
+  44 Total Models  7 domains (crypto 14, equities 21, economics 3, NFL 2, MLB 2, NHL 1, weather 1)
 ```
 
 ## Production Models
 
 The three models currently serving live predictions:
 
-| | Crypto v11 | NFL v3 | Economics Bayesian v1 |
+| | Crypto v11 | NFL v3 | Economics Bayesian v3 |
 |---|---|---|---|
 | **Status** | Production | Production | Production |
 | **Accuracy** | 87.45% | 61.76% | -- |
 | **AUC** | 0.963 | 0.661 | -- |
 | **Brier** | 0.106 | 0.229 | -- |
-| **Features** | 31 (from 129) | 418 | 17 (FRED) |
+| **Features** | 31 (from 129) | 418 | 15 (FRED) |
 | **Assets** | BTC, ETH | -- | -- |
 | **Training set** | ~160K samples | 1,349 games | 310 weekly rows |
 | **Validation** | 2025 | 272 (2025 season) | -- |
@@ -32,7 +31,8 @@ The three models currently serving live predictions:
 | **Ensemble** | XGBoost x5 | 5-seed XGB | -- |
 | **Stacking** | DirichletStacker (up to 11 experts) | -- | -- |
 | **PBO** | 0.838 | -- | -- |
-| **Description** | +LLM signals, iTransformer, HMM passthrough, Boruta pruning | 3 sub-models, 418 features | Regime-switching Stan, Rhat 1.003 |
+| **MCMC** | -- | -- | Rhat 1.004, ESS 1757, 0 divergences |
+| **Description** | +LLM signals, iTransformer, HMM passthrough, Boruta pruning | 3 sub-models, 418 features | Improved MCMC + per-indicator CPI K=1 model |
 
 ## Version Evolution
 
@@ -126,17 +126,50 @@ graph LR
 
 ### Equities Model Lineage
 
-| Version | Features | Description | Status |
-|---------|:--------:|-------------|--------|
-| **v0** | **108** | XGBoost outperformance + Claude LLM analyst + Bayesian sector-regime blend, awaiting first training run | Staging |
+```
+  v0 (placeholder) ──▶ v1 ──▶ v2 ──▶ v3 ──▶ v4 (90d target)
+                                       │
+                                       └──▶ v5 ──▶ v6 ──▶ v7 (cross-sectional rank)
+                                                           ├──▶ v7_5d, v7_63d (horizon variants)
+                                                           ├──▶ v7a_short, v7b_aggressive (param variants)
+                                                           └──▶ v7_final ──▶ v8_5d, v8_10d, v8_21d
+                                                                             └──▶ v9 ──▶ v10a_binary
+                                                                                       ──▶ v10b_short
+                                                                                       ──▶ v10c_reg
+```
+
+| Version | Target | Features | Key Metric | Status |
+|---------|--------|:--------:|------------|--------|
+| v0 | -- | 108 | -- (placeholder, no artifacts) | Deprecated |
+| v1 | outperformance_30d | 40 | AUC 0.490 | Experimental |
+| v2 | outperformance_30d | 63 | AUC 0.477 | Experimental |
+| v3 | outperformance_30d | 71 | AUC 0.467 | Experimental |
+| v4 | outperformance_90d | 63 | AUC 0.494 | Experimental |
+| v5 | cross_sectional_rank_21d | 24 | IC -0.018 | Experimental |
+| v6 | cross_sectional_rank_21d | 27 | IC -0.002 | Experimental |
+| v7 | cross_sectional_rank_21d | 26 | IC -0.054 | Experimental |
+| v7_final | cross_sectional_rank_21d | 24 | IC 0.053 | Experimental |
+| v7a_short | cross_sectional_rank_21d | 24 | IC 0.053 | Experimental |
+| v7b_aggressive | cross_sectional_rank_21d | 24 | IC 0.027 | Experimental |
+| v7_5d | cross_sectional_rank_5d | 42 | IC 0.001 | Experimental |
+| v7_63d | cross_sectional_rank_63d | 32 | IC -0.001 | Experimental |
+| v8_5d | cross_sectional_rank_5d | 46 | IC 0.020 | Experimental |
+| v8_10d | cross_sectional_rank_10d | 46 | IC 0.005 | Experimental |
+| v8_21d | cross_sectional_rank_21d | 23 | IC 0.026 | Experimental |
+| v9 | cross_sectional_rank_21d | 32 | IC 0.018 | Experimental |
+| v10a_binary | outperformance_21d | 28 | AUC 0.492 | Experimental |
+| v10b_short | outperformance_21d | 22 | AUC 0.508 | Experimental |
+| v10c_reg | cross_sectional_rank_21d | 32 | IC 0.005 | Experimental |
+
+> **Key insight**: equities prediction remains near-random across all formulations (AUC ~0.50, IC ~0.00). The v7_final and v8_21d cross-sectional rank models show the most promise (IC 0.053 and 0.026) but are not actionable. The efficient market hypothesis remains a formidable adversary for short-horizon outperformance targets.
 
 ### Economics Model Lineage
 
 | Version | Features | Description | Status |
 |---------|:--------:|-------------|--------|
-| **Bayesian v1** | **17** | 2-regime HMM Stan, 4000 draws, Rhat 1.003, regime-switching on FRED macro data | Production |
-| Bayesian v2 | 15 | Distributional model, constant sigma, Rhat 1.008, 0 divergences | Deprecated |
-| **Bayesian v3** | **57** | v2 + improved MCMC (treedepth=14, adapt_delta=0.97) + per-indicator CPI K=1 model | Staging |
+| Bayesian v1 | 17 | 2-regime HMM Stan, 4000 draws, Rhat 1.003 | Deprecated |
+| Bayesian v2 | 15 | Distributional model, constant sigma, Rhat 1.008 | Deprecated |
+| **Bayesian v3** | **15** | Improved MCMC (6000 draws, treedepth=14, adapt_delta=0.97), Rhat 1.004, ESS 1757, per-indicator CPI K=1 model | **Production** |
 
 ## Metrics Progression
 
@@ -261,7 +294,7 @@ Each model version is a directory containing JSON artifacts:
 
 ```
   models/
-  ├── registry.json              ← Master catalog (24 models)
+  ├── registry.json              ← Master catalog (44 models)
   │
   ├── crypto_v11/                ← Production crypto model
   │   ├── model.json             ← XGBoost model (JSON dump)
@@ -279,11 +312,15 @@ Each model version is a directory containing JSON artifacts:
   │
   ├── crypto_v1/ ... crypto_v10/ ← Deprecated/experimental crypto versions
   ├── crypto_v12/, crypto_v13/   ← Experimental crypto versions
-  ├── economics_bayesian_v1/     ← Production economics Bayesian model
-  │   └── bayesian/posterior.json← Stan regime-switching posterior
-  ├── economics_bayesian_v2/     ← Deprecated distributional model
-  ├── economics_bayesian_v3/     ← Staging: v2 + improved MCMC + CPI model
-  ├── equities_v0/               ← Staging: awaiting first training run
+  ├── economics_bayesian_v1/     ← Deprecated: original 2-regime HMM
+  ├── economics_bayesian_v2/     ← Deprecated: distributional model
+  ├── economics_bayesian_v3/     ← Production: improved MCMC + CPI model
+  ├── equities_v1/ ... equities_v6/ ← Experimental outperformance models
+  ├── equities_v7*/              ← Cross-sectional rank variants (5 variants)
+  ├── equities_v8*/              ← Horizon sweep variants (5d/10d/21d)
+  ├── equities_v9/               ← Cross-sectional rank, 2yr train window
+  ├── equities_v10*/             ← Binary/short/regression variants
+  ├── sector_etf_v1/             ← Sector rotation ETF model
   ├── mlb_v1/, mlb_v2/           ← Experimental MLB versions
   ├── nhl_v1/                    ← Experimental NHL version
   ├── weather_v2/                ← Experimental weather version
