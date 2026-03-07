@@ -15,6 +15,8 @@ Utility and diagnostic scripts for development, debugging, and Polymarket wallet
 | `swap_usdc_to_usdce.py` | Swap native USDC to USDC.e via ParaSwap (Polymarket requires USDC.e) | `uv run python scripts/swap_usdc_to_usdce.py` |
 | `compare_paper.py` | Compare paper trading results across model versions | `uv run python scripts/compare_paper.py` |
 | `migrate_registry.py` | Migrate research registry from single JSON to per-category files | `uv run python scripts/migrate_registry.py` |
+| `economics_edge_scan.py` | Live edge comparison: model prob vs Kalshi market price for economics contracts | `uv run python scripts/economics_edge_scan.py --min-edge 3` |
+| `analyze_vrp_history.py` | Historical VRP analysis from local VIX+SPY parquets (regime patterns, signal frequency) | `uv run python scripts/analyze_vrp_history.py` |
 
 ## Categories
 

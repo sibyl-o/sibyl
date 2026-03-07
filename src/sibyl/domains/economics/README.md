@@ -7,12 +7,14 @@ Macro indicator contracts on Kalshi: Fed rate decisions, CPI, GDP, and payrolls.
 ```
 Contract ID ──▶ EconomicsContractParser
                      │
-        ┌────────────┼────────────┬───────────────┐
-        ▼            ▼            ▼               ▼
-    KXCPI-*     KXGDP-*    KXRATECUTCOUNT-*   KXPAYROLLS-*
-    cpi         gdp         rate_cuts          payrolls
-        │            │            │               │
-        └────────────┼────────────┴───────────────┘
+        ┌──────┬─────┼──────┬────────────┬───────────────┐
+        ▼      ▼     ▼      ▼            ▼               ▼
+    KXCPI-* KXGDP-* KXRATE* KXPAYROLLS-* KXFEDDECISION-* KXFEDCOMBO-*
+    cpi     gdp     rate_cuts payrolls    fed_decision     fed_combo
+        │      │     │      │            │               │
+        │      │     │      │    ┌───────┘  KXLCPIMAXYOY-*
+        │      │     │      │    │          cpi_max_yoy
+        └──────┴─────┼──────┴────┴──────────┘
                      ▼
           EconomicsPredictionModel
           (rule-based + Bayesian, 50/50 blend)
@@ -58,7 +60,7 @@ Max confidence capped at 0.65 -- macro events have high inherent uncertainty.
 
 FRED series used (17): DFF, DGS10, DGS2, VIXCLS, DTWEXBGS, ICSA, CCSA, MANEMP, IPMAN, T10YIE, T5YIFR, BAMLH0A0HYM2, UNRATE, CPIAUCSL, GDPC1, PAYEMS, PCE
 
-## Contract Parser Patterns (4 + generic fallback)
+## Contract Parser Patterns (7 + generic fallback)
 
 | Pattern | Type | Example |
 |---------|------|---------|
@@ -69,8 +71,11 @@ FRED series used (17): DFF, DGS10, DGS2, VIXCLS, DTWEXBGS, ICSA, CCSA, MANEMP, I
 | `KXRATECUTCOUNT-{YY}{MON}{DD}` | rate_cuts | `KXRATECUTCOUNT-26DEC31` |
 | `KXPAYROLLS-{YY}{MON}` | payrolls | `KXPAYROLLS-26FEB` |
 | `KXPAYROLLS-{YY}{MON}-{T\|B}{VALUE}` | payrolls (threshold) | `KXPAYROLLS-26FEB-T200` |
+| `KXFEDDECISION-{YY}{MON}-{H\|C\|I}{N}` | fed_decision | `KXFEDDECISION-26MAR-H0` |
+| `KXFEDCOMBO-{YY}{MON}-{CHG}-T{N}` | fed_combo | `KXFEDCOMBO-26MAR-0-T0` |
+| `KXLCPIMAXYOY-{YY}-P{VALUE}` | cpi_max_yoy | `KXLCPIMAXYOY-27-P3.5` |
 
-Direction: `T` = above, `B` = below. Generic fallback catches any unrecognized suffix.
+Direction: `T` = above, `B` = below. Fed decision actions: `H` = hold, `C` = cut, `I` = hike (N × 25bp). Fed combo: rate change (N × 25bp, signed) + dissent threshold. CPI max YoY: annual ceiling exceedance. Generic fallback catches any unrecognized suffix.
 
 ## Contract Generator
 
@@ -111,8 +116,8 @@ Direction: `T` = above, `B` = below. Generic fallback catches any unrecognized s
 | File | Purpose |
 |------|---------|
 | `plugin.py` | `EconomicsDomainPlugin` -- feature health groups, macro data injection |
-| `parser.py` | `EconomicsContractParser` -- 4 indicator patterns + generic fallback |
-| `model.py` | `EconomicsPredictionModel` -- rule-based + Bayesian blend, distribution model |
+| `parser.py` | `EconomicsContractParser` -- 7 indicator patterns + generic fallback (10 prefixes) |
+| `model.py` | `EconomicsPredictionModel` -- rule-based + Bayesian blend, distribution model, fed_decision/fed_combo/cpi_max_yoy |
 | `features.py` | `EconomicsFeatureExtractor` -- 57 features across 12 groups |
 | `contract_generator.py` | `generate_paper_contracts()` -- upcoming macro event IDs |
 | `bayesian_expert.py` | `EconomicsBayesianExpert` -- regime-switching Stan model, online updating |
