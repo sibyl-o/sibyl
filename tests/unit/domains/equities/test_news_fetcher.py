@@ -79,7 +79,8 @@ class TestFetchNews:
         assert articles == []
 
     @pytest.mark.asyncio
-    async def test_requires_api_key(self):
+    async def test_requires_api_key(self, monkeypatch):
+        monkeypatch.delenv("POLYGON_API_KEY", raising=False)
         f = EquityNewsFetcher(api_key="")
         with pytest.raises(ValueError, match="POLYGON_API_KEY"):
             await f.fetch_news("AAPL")
