@@ -479,3 +479,20 @@ Shared macro data infrastructure and bidirectional cross-domain signal sharing:
 - **FMP financial scores**: Altman Z, Piotroski F, interest coverage → equities (+4 features).
 - Economics features: 50→57 (+3 FMP macro, +4 equity-derived). Equities features: 110→123 (+6 cross-domain, +4 financial scores, +3 FMP technical).
 - 5 new modules, 3 new test files. +88 tests. Stats: 464 source files, 9151 unit tests + 94 integration.
+
+### Crypto Alpha Overhaul — Full Pipeline Fix
+10-step overhaul across 3 workstreams:
+- **Execution**: VPIN BVC side inference fix, zero-edge signal filter, paper resting orders (6¢ spread, 1¢ slippage), MakerTaker+Hawkes wiring, cycle summary logging.
+- **Signal quality**: NaN 4-tier audit + --nan-filter, edge residual target (XGBRegressor on label-BS_prob, --target-mode), consensus feature selector (10-model voting, --consensus), vol-percentile regime fallback + HMM stability_check, 6 cross-domain econ features (164→170).
+- **Monitoring**: /api/execution-quality endpoint, v14 training config + script.
+- 2 new modules (consensus_selector, vol_regime). +183 tests. Stats: 500 source files, 9925 unit tests + 113 integration.
+
+### Equities v10 Regime Drift Experiment
+Robustness gate binary model support + 4 training variants:
+- **Robustness gate**: Auto-detect mode from metadata.json, XGBClassifier for binary, AUC/accuracy/Brier per window, sector AUC > 0.50 threshold.
+- **v10a_binary** (2yr, default): 28 features, 48.9% acc, 0.492 AUC — below random.
+- **v10b_short** (1yr, default): 22 features, 51.4% acc, 0.508 AUC — best, barely above random.
+- **v10c_reg** (2yr, heavy reg): 32 features, IC=0.005 — noise.
+- **v10d_all** (1yr, heavy reg): 22 features, 50.4% acc, 0.500 AUC — at random.
+- Confirmed: 1yr > 2yr (regime drift), binary > cross-sectional, 0.508 AUC insufficient for production.
+- 1 modified file + 4 model dirs. Stats: 500 source files, 9925 unit tests + 113 integration.
