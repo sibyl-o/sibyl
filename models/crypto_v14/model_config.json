@@ -1,0 +1,6 @@
+{
+  "target_mode": "edge_residual",
+  "use_regressor": true,
+  "nan_filter": true,
+  "use_consensus": true
+}

@@ -788,18 +788,24 @@ class CryptoModelTrainer:
 
         # Seed 46: CatBoost (ordered boosting, different regularization)
         try:
-            from catboost import CatBoostClassifier
+            if use_regressor:
+                from catboost import CatBoostRegressor as _CatBoostCls
+                _cb_metric = "RMSE"
+            else:
+                from catboost import CatBoostClassifier as _CatBoostCls
+                _cb_metric = "Logloss"
 
-            cb_model = CatBoostClassifier(
+            cb_model = _CatBoostCls(
                 iterations=params.get("n_estimators", 300),
                 depth=params.get("max_depth", 5),
                 learning_rate=params.get("learning_rate", 0.05),
                 l2_leaf_reg=params.get("reg_lambda", 1.0),
                 subsample=params.get("subsample", 0.8),
+                bootstrap_type="Bernoulli",
                 random_seed=46,
                 verbose=0,
                 early_stopping_rounds=15,
-                eval_metric="Logloss",
+                eval_metric=_cb_metric,
             )
             with log_timing(logger, "ensemble_catboost"):
                 cb_model.fit(
@@ -811,10 +817,10 @@ class CryptoModelTrainer:
             logger.info("CatBoost ensemble member trained (seed 46)")
         except ImportError:
             logger.debug("catboost not installed, skipping CatBoost ensemble member")
-            ens_46 = xgb.XGBClassifier(
+            ens_46 = _ens_cls(
                 **params,
                 early_stopping_rounds=15,
-                eval_metric="logloss",
+                eval_metric=_ens_metric,
                 random_state=46,
             )
             ens_46.fit(
@@ -832,8 +838,12 @@ class CryptoModelTrainer:
         )
 
         # Evaluate on val_cal_calibrate (held out from both ES and pruning)
-        y_pred_proba_cal = model.predict_proba(X_val_cal)[:, 1]
-        y_pred_cal = (y_pred_proba_cal >= 0.5).astype(int)
+        if use_regressor:
+            y_pred_proba_cal = model.predict(X_val_cal)
+            y_pred_cal = (y_pred_proba_cal >= 0.0).astype(int)
+        else:
+            y_pred_proba_cal = model.predict_proba(X_val_cal)[:, 1]
+            y_pred_cal = (y_pred_proba_cal >= 0.5).astype(int)
 
         # All calibrators fitted on val_cal_calibrate — never seen during
         # early stopping OR feature pruning evaluation (no double-dipping)
@@ -922,11 +932,29 @@ class CryptoModelTrainer:
         # Venn-ABERS interval width monitoring
         va_width_metrics = self._compute_va_width_metrics(venn_abers, y_pred_proba_cal)
 
-        metrics = {
-            "accuracy": float(accuracy_score(y_val_cal, y_pred_cal)),
-            "auc": float(roc_auc_score(y_val_cal, y_pred_proba_cal)),
-            "brier": float(brier_score_loss(y_val_cal, y_pred_proba_cal)),
-            "log_loss": float(log_loss(y_val_cal, y_pred_proba_cal)),
+        if use_regressor:
+            # Edge residual mode: convert predictions back to probabilities
+            # for classification metrics against original binary labels
+            _bs_cal = val_cal_calibrate_df["bs_prob"].values
+            _pred_prob = np.clip(y_pred_proba_cal + _bs_cal, 0.0, 1.0)
+            _true_labels = val_cal_calibrate_df["label"].values
+            _pred_labels = (_pred_prob >= 0.5).astype(int)
+            _rmse = float(np.sqrt(np.mean((y_pred_proba_cal - y_val_cal) ** 2)))
+            metrics = {
+                "accuracy": float(accuracy_score(_true_labels, _pred_labels)),
+                "auc": float(roc_auc_score(_true_labels, _pred_prob)),
+                "brier": float(brier_score_loss(_true_labels, _pred_prob)),
+                "log_loss": float(log_loss(_true_labels, np.clip(_pred_prob, 1e-15, 1 - 1e-15))),
+                "rmse": _rmse,
+            }
+        else:
+            metrics = {
+                "accuracy": float(accuracy_score(y_val_cal, y_pred_cal)),
+                "auc": float(roc_auc_score(y_val_cal, y_pred_proba_cal)),
+                "brier": float(brier_score_loss(y_val_cal, y_pred_proba_cal)),
+                "log_loss": float(log_loss(y_val_cal, y_pred_proba_cal)),
+            }
+        metrics.update({
             "n_train": len(train_df),
             "n_val": len(val_df),
             "n_val_es": len(val_es_df),
@@ -940,7 +968,7 @@ class CryptoModelTrainer:
             "assets": assets,
             "decay_halflife_days": halflife,
             **va_width_metrics,
-        }
+        })
 
         if tune:
             metrics["tuned_params"] = best_params
@@ -959,9 +987,12 @@ class CryptoModelTrainer:
                     _pbo_y = samples["label"].values
                     _pbo_ts = samples["as_of"].values
 
+                    _pbo_cls = _xgb.XGBRegressor if use_regressor else _xgb.XGBClassifier
+                    _pbo_metric = "rmse" if use_regressor else "logloss"
+
                     def _model_factory():
-                        return _xgb.XGBClassifier(
-                            **params, eval_metric="logloss", random_state=42,
+                        return _pbo_cls(
+                            **params, eval_metric=_pbo_metric, random_state=42,
                         )
 
                     splitter = CPCVSplitter(n_groups=6, n_test_groups=2)

@@ -1,0 +1,992 @@
+{
+  "ret_1h": {
+    "available_pct": 100.0,
+    "tier": "always",
+    "non_null_count": 168160,
+    "total": 168160
+  },
+  "ret_4h": {
+    "available_pct": 100.0,
+    "tier": "always",
+    "non_null_count": 168160,
+    "total": 168160
+  },
+  "ret_1d": {
+    "available_pct": 100.0,
+    "tier": "always",
+    "non_null_count": 168160,
+    "total": 168160
+  },
+  "ret_3d": {
+    "available_pct": 100.0,
+    "tier": "always",
+    "non_null_count": 168160,
+    "total": 168160
+  },
+  "ret_7d": {
+    "available_pct": 100.0,
+    "tier": "always",
+    "non_null_count": 168160,
+    "total": 168160
+  },
+  "ret_14d": {
+    "available_pct": 100.0,
+    "tier": "always",
+    "non_null_count": 168160,
+    "total": 168160
+  },
+  "ret_30d": {
+    "available_pct": 100.0,
+    "tier": "always",
+    "non_null_count": 168160,
+    "total": 168160
+  },
+  "ret_90d": {
+    "available_pct": 100.0,
+    "tier": "always",
+    "non_null_count": 168160,
+    "total": 168160
+  },
+  "vol_1d": {
+    "available_pct": 100.0,
+    "tier": "always",
+    "non_null_count": 168160,
+    "total": 168160
+  },
+  "vol_7d": {
+    "available_pct": 100.0,
+    "tier": "always",
+    "non_null_count": 168160,
+    "total": 168160
+  },
+  "vol_30d": {
+    "available_pct": 100.0,
+    "tier": "always",
+    "non_null_count": 168160,
+    "total": 168160
+  },
+  "vol_90d": {
+    "available_pct": 100.0,
+    "tier": "always",
+    "non_null_count": 168160,
+    "total": 168160
+  },
+  "vol_of_vol": {
+    "available_pct": 100.0,
+    "tier": "always",
+    "non_null_count": 168160,
+    "total": 168160
+  },
+  "parkinson_vol": {
+    "available_pct": 100.0,
+    "tier": "always",
+    "non_null_count": 168160,
+    "total": 168160
+  },
+  "vol_ratio_1d": {
+    "available_pct": 100.0,
+    "tier": "always",
+    "non_null_count": 168160,
+    "total": 168160
+  },
+  "vol_ratio_7d": {
+    "available_pct": 100.0,
+    "tier": "always",
+    "non_null_count": 168160,
+    "total": 168160
+  },
+  "vol_trend": {
+    "available_pct": 100.0,
+    "tier": "always",
+    "non_null_count": 168160,
+    "total": 168160
+  },
+  "relative_volume": {
+    "available_pct": 100.0,
+    "tier": "always",
+    "non_null_count": 168160,
+    "total": 168160
+  },
+  "moneyness": {
+    "available_pct": 100.0,
+    "tier": "always",
+    "non_null_count": 168160,
+    "total": 168160
+  },
+  "tte_days": {
+    "available_pct": 100.0,
+    "tier": "always",
+    "non_null_count": 168160,
+    "total": 168160
+  },
+  "norm_distance": {
+    "available_pct": 100.0,
+    "tier": "always",
+    "non_null_count": 168160,
+    "total": 168160
+  },
+  "iv_rv_gap": {
+    "available_pct": 0.0,
+    "tier": "rare",
+    "non_null_count": 0,
+    "total": 168160
+  },
+  "rsi_14": {
+    "available_pct": 100.0,
+    "tier": "always",
+    "non_null_count": 168160,
+    "total": 168160
+  },
+  "trend_strength": {
+    "available_pct": 100.0,
+    "tier": "always",
+    "non_null_count": 168160,
+    "total": 168160
+  },
+  "drawdown_from_ath": {
+    "available_pct": 100.0,
+    "tier": "always",
+    "non_null_count": 168160,
+    "total": 168160
+  },
+  "hour_sin": {
+    "available_pct": 100.0,
+    "tier": "always",
+    "non_null_count": 168160,
+    "total": 168160
+  },
+  "dow_sin": {
+    "available_pct": 100.0,
+    "tier": "always",
+    "non_null_count": 168160,
+    "total": 168160
+  },
+  "month_sin": {
+    "available_pct": 100.0,
+    "tier": "always",
+    "non_null_count": 168160,
+    "total": 168160
+  },
+  "ibs": {
+    "available_pct": 100.0,
+    "tier": "always",
+    "non_null_count": 168160,
+    "total": 168160
+  },
+  "return_skewness": {
+    "available_pct": 100.0,
+    "tier": "always",
+    "non_null_count": 168160,
+    "total": 168160
+  },
+  "sma_cross": {
+    "available_pct": 100.0,
+    "tier": "always",
+    "non_null_count": 168160,
+    "total": 168160
+  },
+  "funding_rate": {
+    "available_pct": 2.43,
+    "tier": "rare",
+    "non_null_count": 4080,
+    "total": 168160
+  },
+  "funding_rate_7d_avg": {
+    "available_pct": 2.43,
+    "tier": "rare",
+    "non_null_count": 4080,
+    "total": 168160
+  },
+  "oi_change_1d": {
+    "available_pct": 0.0,
+    "tier": "rare",
+    "non_null_count": 0,
+    "total": 168160
+  },
+  "oi_change_7d": {
+    "available_pct": 0.0,
+    "tier": "rare",
+    "non_null_count": 0,
+    "total": 168160
+  },
+  "funding_term_premium": {
+    "available_pct": 2.43,
+    "tier": "rare",
+    "non_null_count": 4080,
+    "total": 168160
+  },
+  "funding_annualized_basis": {
+    "available_pct": 2.43,
+    "tier": "rare",
+    "non_null_count": 4080,
+    "total": 168160
+  },
+  "funding_extreme": {
+    "available_pct": 2.43,
+    "tier": "rare",
+    "non_null_count": 4080,
+    "total": 168160
+  },
+  "liquidation_risk_score": {
+    "available_pct": 100.0,
+    "tier": "always",
+    "non_null_count": 168160,
+    "total": 168160
+  },
+  "post_liquidation_bounce": {
+    "available_pct": 100.0,
+    "tier": "always",
+    "non_null_count": 168160,
+    "total": 168160
+  },
+  "implied_vol": {
+    "available_pct": 0.0,
+    "tier": "rare",
+    "non_null_count": 0,
+    "total": 168160
+  },
+  "vix": {
+    "available_pct": 100.0,
+    "tier": "always",
+    "non_null_count": 168160,
+    "total": 168160
+  },
+  "vix_change_7d": {
+    "available_pct": 100.0,
+    "tier": "always",
+    "non_null_count": 168160,
+    "total": 168160
+  },
+  "dxy": {
+    "available_pct": 100.0,
+    "tier": "always",
+    "non_null_count": 168160,
+    "total": 168160
+  },
+  "yield_10y": {
+    "available_pct": 100.0,
+    "tier": "always",
+    "non_null_count": 168160,
+    "total": 168160
+  },
+  "yield_curve": {
+    "available_pct": 100.0,
+    "tier": "always",
+    "non_null_count": 168160,
+    "total": 168160
+  },
+  "yield_curve_spread": {
+    "available_pct": 0.0,
+    "tier": "rare",
+    "non_null_count": 0,
+    "total": 168160
+  },
+  "fed_balance_sheet_change_4w": {
+    "available_pct": 0.0,
+    "tier": "rare",
+    "non_null_count": 0,
+    "total": 168160
+  },
+  "m2_growth_rate": {
+    "available_pct": 0.0,
+    "tier": "rare",
+    "non_null_count": 0,
+    "total": 168160
+  },
+  "hy_spread_change_4w": {
+    "available_pct": 0.0,
+    "tier": "rare",
+    "non_null_count": 0,
+    "total": 168160
+  },
+  "fed_funds_rate": {
+    "available_pct": 100.0,
+    "tier": "always",
+    "non_null_count": 168160,
+    "total": 168160
+  },
+  "fed_funds_rate_change_60d": {
+    "available_pct": 100.0,
+    "tier": "always",
+    "non_null_count": 168160,
+    "total": 168160
+  },
+  "vrp_regime": {
+    "available_pct": 0.0,
+    "tier": "rare",
+    "non_null_count": 0,
+    "total": 168160
+  },
+  "vrp_zscore": {
+    "available_pct": 0.0,
+    "tier": "rare",
+    "non_null_count": 0,
+    "total": 168160
+  },
+  "vrp_momentum": {
+    "available_pct": 0.0,
+    "tier": "rare",
+    "non_null_count": 0,
+    "total": 168160
+  },
+  "days_to_fomc": {
+    "available_pct": 100.0,
+    "tier": "always",
+    "non_null_count": 168160,
+    "total": 168160
+  },
+  "is_fomc_week": {
+    "available_pct": 100.0,
+    "tier": "always",
+    "non_null_count": 168160,
+    "total": 168160
+  },
+  "days_to_cpi": {
+    "available_pct": 100.0,
+    "tier": "always",
+    "non_null_count": 168160,
+    "total": 168160
+  },
+  "post_fomc_hours": {
+    "available_pct": 100.0,
+    "tier": "always",
+    "non_null_count": 168160,
+    "total": 168160
+  },
+  "hours_to_fomc": {
+    "available_pct": 100.0,
+    "tier": "always",
+    "non_null_count": 168160,
+    "total": 168160
+  },
+  "is_fomc_day": {
+    "available_pct": 100.0,
+    "tier": "always",
+    "non_null_count": 168160,
+    "total": 168160
+  },
+  "btc_eth_spread": {
+    "available_pct": 100.0,
+    "tier": "always",
+    "non_null_count": 168160,
+    "total": 168160
+  },
+  "btc_eth_spread_zscore": {
+    "available_pct": 100.0,
+    "tier": "always",
+    "non_null_count": 168160,
+    "total": 168160
+  },
+  "pivot_distance": {
+    "available_pct": 100.0,
+    "tier": "always",
+    "non_null_count": 168160,
+    "total": 168160
+  },
+  "donchian_position": {
+    "available_pct": 100.0,
+    "tier": "always",
+    "non_null_count": 168160,
+    "total": 168160
+  },
+  "contrarian_signal": {
+    "available_pct": 100.0,
+    "tier": "always",
+    "non_null_count": 168160,
+    "total": 168160
+  },
+  "smart_money_indicator": {
+    "available_pct": 0.0,
+    "tier": "rare",
+    "non_null_count": 0,
+    "total": 168160
+  },
+  "fear_greed_index": {
+    "available_pct": 0.0,
+    "tier": "rare",
+    "non_null_count": 0,
+    "total": 168160
+  },
+  "fear_greed_change_7d": {
+    "available_pct": 0.0,
+    "tier": "rare",
+    "non_null_count": 0,
+    "total": 168160
+  },
+  "days_to_deribit_expiry": {
+    "available_pct": 100.0,
+    "tier": "always",
+    "non_null_count": 168160,
+    "total": 168160
+  },
+  "expiry_week_flag": {
+    "available_pct": 100.0,
+    "tier": "always",
+    "non_null_count": 168160,
+    "total": 168160
+  },
+  "iv_term_structure_slope": {
+    "available_pct": 100.0,
+    "tier": "always",
+    "non_null_count": 168160,
+    "total": 168160
+  },
+  "iv_skew_25d": {
+    "available_pct": 0.0,
+    "tier": "rare",
+    "non_null_count": 0,
+    "total": 168160
+  },
+  "btc_eth_iv_divergence": {
+    "available_pct": 0.0,
+    "tier": "rare",
+    "non_null_count": 0,
+    "total": 168160
+  },
+  "iv_term_structure": {
+    "available_pct": 0.0,
+    "tier": "rare",
+    "non_null_count": 0,
+    "total": 168160
+  },
+  "dealer_gamma_net": {
+    "available_pct": 0.0,
+    "tier": "rare",
+    "non_null_count": 0,
+    "total": 168160
+  },
+  "gamma_flip_distance": {
+    "available_pct": 0.0,
+    "tier": "rare",
+    "non_null_count": 0,
+    "total": 168160
+  },
+  "max_pain_distance": {
+    "available_pct": 0.0,
+    "tier": "rare",
+    "non_null_count": 0,
+    "total": 168160
+  },
+  "total_options_oi": {
+    "available_pct": 0.0,
+    "tier": "rare",
+    "non_null_count": 0,
+    "total": 168160
+  },
+  "net_vega": {
+    "available_pct": 0.0,
+    "tier": "rare",
+    "non_null_count": 0,
+    "total": 168160
+  },
+  "atm_theta_avg": {
+    "available_pct": 0.0,
+    "tier": "rare",
+    "non_null_count": 0,
+    "total": 168160
+  },
+  "hmm_regime": {
+    "available_pct": 0.0,
+    "tier": "rare",
+    "non_null_count": 0,
+    "total": 168160
+  },
+  "hmm_bull_prob": {
+    "available_pct": 0.0,
+    "tier": "rare",
+    "non_null_count": 0,
+    "total": 168160
+  },
+  "hmm_bear_prob": {
+    "available_pct": 0.0,
+    "tier": "rare",
+    "non_null_count": 0,
+    "total": 168160
+  },
+  "entropy_returns_20d": {
+    "available_pct": 100.0,
+    "tier": "always",
+    "non_null_count": 168160,
+    "total": 168160
+  },
+  "entropy_volume_20d": {
+    "available_pct": 100.0,
+    "tier": "always",
+    "non_null_count": 168160,
+    "total": 168160
+  },
+  "renyi_entropy_q2": {
+    "available_pct": 100.0,
+    "tier": "always",
+    "non_null_count": 168160,
+    "total": 168160
+  },
+  "vol_surface_atm_level": {
+    "available_pct": 0.0,
+    "tier": "rare",
+    "non_null_count": 0,
+    "total": 168160
+  },
+  "vol_surface_skew": {
+    "available_pct": 0.0,
+    "tier": "rare",
+    "non_null_count": 0,
+    "total": 168160
+  },
+  "vol_surface_curvature": {
+    "available_pct": 0.0,
+    "tier": "rare",
+    "non_null_count": 0,
+    "total": 168160
+  },
+  "vol_surface_min_variance_moneyness": {
+    "available_pct": 0.0,
+    "tier": "rare",
+    "non_null_count": 0,
+    "total": 168160
+  },
+  "vol_surface_smile_width": {
+    "available_pct": 0.0,
+    "tier": "rare",
+    "non_null_count": 0,
+    "total": 168160
+  },
+  "vol_surface_term_slope": {
+    "available_pct": 0.0,
+    "tier": "rare",
+    "non_null_count": 0,
+    "total": 168160
+  },
+  "vol_surface_power_law_gamma": {
+    "available_pct": 0.0,
+    "tier": "rare",
+    "non_null_count": 0,
+    "total": 168160
+  },
+  "vol_surface_vol_of_vol": {
+    "available_pct": 0.0,
+    "tier": "rare",
+    "non_null_count": 0,
+    "total": 168160
+  },
+  "amihud_illiquidity_20d": {
+    "available_pct": 100.0,
+    "tier": "always",
+    "non_null_count": 168160,
+    "total": 168160
+  },
+  "amihud_illiquidity_60d": {
+    "available_pct": 100.0,
+    "tier": "always",
+    "non_null_count": 168160,
+    "total": 168160
+  },
+  "roll_spread_20d": {
+    "available_pct": 100.0,
+    "tier": "always",
+    "non_null_count": 168160,
+    "total": 168160
+  },
+  "roll_spread_60d": {
+    "available_pct": 100.0,
+    "tier": "always",
+    "non_null_count": 168160,
+    "total": 168160
+  },
+  "realized_vol": {
+    "available_pct": 100.0,
+    "tier": "always",
+    "non_null_count": 168160,
+    "total": 168160
+  },
+  "realized_kernel": {
+    "available_pct": 100.0,
+    "tier": "always",
+    "non_null_count": 168160,
+    "total": 168160
+  },
+  "bipower_var": {
+    "available_pct": 100.0,
+    "tier": "always",
+    "non_null_count": 168160,
+    "total": 168160
+  },
+  "jump_ratio": {
+    "available_pct": 100.0,
+    "tier": "always",
+    "non_null_count": 168160,
+    "total": 168160
+  },
+  "jump_detected": {
+    "available_pct": 100.0,
+    "tier": "always",
+    "non_null_count": 168160,
+    "total": 168160
+  },
+  "nvt_ratio": {
+    "available_pct": 0.0,
+    "tier": "rare",
+    "non_null_count": 0,
+    "total": 168160
+  },
+  "mvrv_zscore": {
+    "available_pct": 0.0,
+    "tier": "rare",
+    "non_null_count": 0,
+    "total": 168160
+  },
+  "active_addresses_change_7d": {
+    "available_pct": 0.0,
+    "tier": "rare",
+    "non_null_count": 0,
+    "total": 168160
+  },
+  "realized_cap_change_30d": {
+    "available_pct": 0.0,
+    "tier": "rare",
+    "non_null_count": 0,
+    "total": 168160
+  },
+  "supply_active_pct": {
+    "available_pct": 0.0,
+    "tier": "rare",
+    "non_null_count": 0,
+    "total": 168160
+  },
+  "exchange_reserve_change_pct": {
+    "available_pct": 0.0,
+    "tier": "rare",
+    "non_null_count": 0,
+    "total": 168160
+  },
+  "exchange_netflow_ratio": {
+    "available_pct": 0.0,
+    "tier": "rare",
+    "non_null_count": 0,
+    "total": 168160
+  },
+  "exchange_inflow_zscore_7d": {
+    "available_pct": 0.0,
+    "tier": "rare",
+    "non_null_count": 0,
+    "total": 168160
+  },
+  "miner_outflow_zscore_7d": {
+    "available_pct": 0.0,
+    "tier": "rare",
+    "non_null_count": 0,
+    "total": 168160
+  },
+  "exchange_whale_ratio": {
+    "available_pct": 0.0,
+    "tier": "rare",
+    "non_null_count": 0,
+    "total": 168160
+  },
+  "hour_cos": {
+    "available_pct": 100.0,
+    "tier": "always",
+    "non_null_count": 168160,
+    "total": 168160
+  },
+  "dow_cos": {
+    "available_pct": 100.0,
+    "tier": "always",
+    "non_null_count": 168160,
+    "total": 168160
+  },
+  "month_cos": {
+    "available_pct": 100.0,
+    "tier": "always",
+    "non_null_count": 168160,
+    "total": 168160
+  },
+  "hour_return_zscore": {
+    "available_pct": 100.0,
+    "tier": "always",
+    "non_null_count": 168160,
+    "total": 168160
+  },
+  "dow_return_zscore": {
+    "available_pct": 100.0,
+    "tier": "always",
+    "non_null_count": 168160,
+    "total": 168160
+  },
+  "month_return_zscore": {
+    "available_pct": 100.0,
+    "tier": "always",
+    "non_null_count": 168160,
+    "total": 168160
+  },
+  "fomc_hawkish_score": {
+    "available_pct": 0.0,
+    "tier": "rare",
+    "non_null_count": 0,
+    "total": 168160
+  },
+  "fomc_surprise_delta": {
+    "available_pct": 0.0,
+    "tier": "rare",
+    "non_null_count": 0,
+    "total": 168160
+  },
+  "news_sentiment_score": {
+    "available_pct": 0.0,
+    "tier": "rare",
+    "non_null_count": 0,
+    "total": 168160
+  },
+  "news_sentiment_volume": {
+    "available_pct": 0.0,
+    "tier": "rare",
+    "non_null_count": 0,
+    "total": 168160
+  },
+  "llm_news_sentiment": {
+    "available_pct": 0.0,
+    "tier": "rare",
+    "non_null_count": 0,
+    "total": 168160
+  },
+  "llm_news_confidence": {
+    "available_pct": 0.0,
+    "tier": "rare",
+    "non_null_count": 0,
+    "total": 168160
+  },
+  "llm_event_count": {
+    "available_pct": 0.0,
+    "tier": "rare",
+    "non_null_count": 0,
+    "total": 168160
+  },
+  "llm_regime_risk_on": {
+    "available_pct": 0.0,
+    "tier": "rare",
+    "non_null_count": 0,
+    "total": 168160
+  },
+  "llm_regime_risk_off": {
+    "available_pct": 0.0,
+    "tier": "rare",
+    "non_null_count": 0,
+    "total": 168160
+  },
+  "llm_regime_regulatory_fear": {
+    "available_pct": 0.0,
+    "tier": "rare",
+    "non_null_count": 0,
+    "total": 168160
+  },
+  "llm_regime_neutral": {
+    "available_pct": 0.0,
+    "tier": "rare",
+    "non_null_count": 0,
+    "total": 168160
+  },
+  "llm_event_severity": {
+    "available_pct": 0.0,
+    "tier": "rare",
+    "non_null_count": 0,
+    "total": 168160
+  },
+  "llm_event_type_encoded": {
+    "available_pct": 0.0,
+    "tier": "rare",
+    "non_null_count": 0,
+    "total": 168160
+  },
+  "llm_event_recency_hours": {
+    "available_pct": 0.0,
+    "tier": "rare",
+    "non_null_count": 0,
+    "total": 168160
+  },
+  "llm_social_sentiment": {
+    "available_pct": 0.0,
+    "tier": "rare",
+    "non_null_count": 0,
+    "total": 168160
+  },
+  "llm_social_momentum": {
+    "available_pct": 0.0,
+    "tier": "rare",
+    "non_null_count": 0,
+    "total": 168160
+  },
+  "stablecoin_supply_change_7d": {
+    "available_pct": 100.0,
+    "tier": "always",
+    "non_null_count": 168160,
+    "total": 168160
+  },
+  "stablecoin_supply_zscore_30d": {
+    "available_pct": 100.0,
+    "tier": "always",
+    "non_null_count": 168160,
+    "total": 168160
+  },
+  "eth_tvl_change_7d": {
+    "available_pct": 100.0,
+    "tier": "always",
+    "non_null_count": 168160,
+    "total": 168160
+  },
+  "stablecoin_tvl_ratio": {
+    "available_pct": 100.0,
+    "tier": "always",
+    "non_null_count": 168160,
+    "total": 168160
+  },
+  "hash_rate_change_30d": {
+    "available_pct": 6.71,
+    "tier": "sometimes",
+    "non_null_count": 11280,
+    "total": 168160
+  },
+  "mempool_size_zscore_7d": {
+    "available_pct": 7.35,
+    "tier": "sometimes",
+    "non_null_count": 12360,
+    "total": 168160
+  },
+  "tx_count_change_7d": {
+    "available_pct": 7.25,
+    "tier": "sometimes",
+    "non_null_count": 12200,
+    "total": 168160
+  },
+  "reddit_engagement_ratio": {
+    "available_pct": 0.0,
+    "tier": "rare",
+    "non_null_count": 0,
+    "total": 168160
+  },
+  "social_volume_change_pct": {
+    "available_pct": 0.0,
+    "tier": "rare",
+    "non_null_count": 0,
+    "total": 168160
+  },
+  "social_sentiment_composite": {
+    "available_pct": 0.0,
+    "tier": "rare",
+    "non_null_count": 0,
+    "total": 168160
+  },
+  "adverse_selection_5m": {
+    "available_pct": 0.0,
+    "tier": "rare",
+    "non_null_count": 0,
+    "total": 168160
+  },
+  "dollar_bar_duration_var": {
+    "available_pct": 0.0,
+    "tier": "rare",
+    "non_null_count": 0,
+    "total": 168160
+  },
+  "dollar_bar_volume_clock": {
+    "available_pct": 0.0,
+    "tier": "rare",
+    "non_null_count": 0,
+    "total": 168160
+  },
+  "dollar_bar_return_autocorr": {
+    "available_pct": 0.0,
+    "tier": "rare",
+    "non_null_count": 0,
+    "total": 168160
+  },
+  "dollar_bar_buy_imbalance": {
+    "available_pct": 0.0,
+    "tier": "rare",
+    "non_null_count": 0,
+    "total": 168160
+  },
+  "ocaml_vol_regime": {
+    "available_pct": 0.0,
+    "tier": "rare",
+    "non_null_count": 0,
+    "total": 168160
+  },
+  "ocaml_vol_percentile": {
+    "available_pct": 0.0,
+    "tier": "rare",
+    "non_null_count": 0,
+    "total": 168160
+  },
+  "vol_arb_mean_zscore": {
+    "available_pct": 0.0,
+    "tier": "rare",
+    "non_null_count": 0,
+    "total": 168160
+  },
+  "vol_arb_net_skew": {
+    "available_pct": 0.0,
+    "tier": "rare",
+    "non_null_count": 0,
+    "total": 168160
+  },
+  "logit_sigma": {
+    "available_pct": 100.0,
+    "tier": "always",
+    "non_null_count": 168160,
+    "total": 168160
+  },
+  "logit_jump_intensity": {
+    "available_pct": 100.0,
+    "tier": "always",
+    "non_null_count": 168160,
+    "total": 168160
+  },
+  "logit_total_vol": {
+    "available_pct": 100.0,
+    "tier": "always",
+    "non_null_count": 168160,
+    "total": 168160
+  },
+  "logit_post_jump": {
+    "available_pct": 100.0,
+    "tier": "always",
+    "non_null_count": 168160,
+    "total": 168160
+  },
+  "econ_rate_momentum": {
+    "available_pct": 0.0,
+    "tier": "rare",
+    "non_null_count": 0,
+    "total": 168160
+  },
+  "econ_yield_spread_change": {
+    "available_pct": 0.0,
+    "tier": "rare",
+    "non_null_count": 0,
+    "total": 168160
+  },
+  "econ_inflation_momentum": {
+    "available_pct": 0.0,
+    "tier": "rare",
+    "non_null_count": 0,
+    "total": 168160
+  },
+  "econ_hawkish_prob": {
+    "available_pct": 0.0,
+    "tier": "rare",
+    "non_null_count": 0,
+    "total": 168160
+  },
+  "econ_cpi_surprise_z": {
+    "available_pct": 0.0,
+    "tier": "rare",
+    "non_null_count": 0,
+    "total": 168160
+  },
+  "econ_fed_sentiment": {
+    "available_pct": 0.0,
+    "tier": "rare",
+    "non_null_count": 0,
+    "total": 168160
+  }
+}
