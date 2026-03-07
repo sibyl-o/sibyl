@@ -1,0 +1,1727 @@
+{
+  "timestamp": "20260307T182115Z",
+  "n_events": 183,
+  "accuracy": 0.7595628415300546,
+  "brier_score": 0.19753527806072924,
+  "log_loss": 0.6398493970947507,
+  "calibration_error": 0.19643611081389428,
+  "total_pnl_cents": -325,
+  "min_edge_cents": 3.0,
+  "by_indicator": {
+    "FED_DECISION": {
+      "n_events": 13,
+      "accuracy": 0.5384615384615384,
+      "brier_score": 0.31466346153846153,
+      "pnl_cents": 50
+    },
+    "CPI": {
+      "n_events": 75,
+      "accuracy": 0.8533333333333334,
+      "brier_score": 0.17831999999999998,
+      "pnl_cents": 200
+    },
+    "GDP": {
+      "n_events": 25,
+      "accuracy": 0.8,
+      "brier_score": 0.17140533135250458,
+      "pnl_cents": -165
+    },
+    "PAYROLLS": {
+      "n_events": 70,
+      "accuracy": 0.6857142857142857,
+      "brier_score": 0.20570282287572622,
+      "pnl_cents": -410
+    }
+  },
+  "calibration_bins": {
+    "60-70%": {
+      "n": 29,
+      "mean_pred": 0.6267133918949056,
+      "mean_outcome": 0.7586206896551724
+    },
+    "10-20%": {
+      "n": 20,
+      "mean_pred": 0.16788931179924388,
+      "mean_outcome": 0.4
+    },
+    "20-30%": {
+      "n": 2,
+      "mean_pred": 0.25,
+      "mean_outcome": 1.0
+    },
+    "90-100%": {
+      "n": 15,
+      "mean_pred": 0.98,
+      "mean_outcome": 1.0
+    },
+    "50-60%": {
+      "n": 20,
+      "mean_pred": 0.5,
+      "mean_outcome": 0.9
+    },
+    "0-10%": {
+      "n": 59,
+      "mean_pred": 0.0292744359501245,
+      "mean_outcome": 0.2033898305084746
+    },
+    "80-90%": {
+      "n": 19,
+      "mean_pred": 0.8298533560007959,
+      "mean_outcome": 0.9473684210526315
+    },
+    "30-40%": {
+      "n": 19,
+      "mean_pred": 0.35922692816040713,
+      "mean_outcome": 0.631578947368421
+    }
+  },
+  "trades": [
+    {
+      "contract_id": "KXFEDDECISION-24JAN-H0",
+      "indicator": "FED_DECISION",
+      "model_prob": 0.6,
+      "market_prob": 0.5,
+      "outcome": 1,
+      "edge_cents": 10.0,
+      "pnl_cents": 50
+    },
+    {
+      "contract_id": "KXFEDDECISION-24MAR-H0",
+      "indicator": "FED_DECISION",
+      "model_prob": 0.6,
+      "market_prob": 0.5,
+      "outcome": 1,
+      "edge_cents": 10.0,
+      "pnl_cents": 50
+    },
+    {
+      "contract_id": "KXFEDDECISION-24MAY-H0",
+      "indicator": "FED_DECISION",
+      "model_prob": 0.6,
+      "market_prob": 0.5,
+      "outcome": 1,
+      "edge_cents": 10.0,
+      "pnl_cents": 50
+    },
+    {
+      "contract_id": "KXFEDDECISION-24JUN-H0",
+      "indicator": "FED_DECISION",
+      "model_prob": 0.6,
+      "market_prob": 0.5,
+      "outcome": 1,
+      "edge_cents": 10.0,
+      "pnl_cents": 50
+    },
+    {
+      "contract_id": "KXFEDDECISION-24JUL-H0",
+      "indicator": "FED_DECISION",
+      "model_prob": 0.6,
+      "market_prob": 0.5,
+      "outcome": 1,
+      "edge_cents": 10.0,
+      "pnl_cents": 50
+    },
+    {
+      "contract_id": "KXFEDDECISION-24SEP-H0",
+      "indicator": "FED_DECISION",
+      "model_prob": 0.6,
+      "market_prob": 0.5,
+      "outcome": 0,
+      "edge_cents": 10.0,
+      "pnl_cents": -50
+    },
+    {
+      "contract_id": "KXFEDDECISION-24SEP-C2",
+      "indicator": "FED_DECISION",
+      "model_prob": 0.125,
+      "market_prob": 0.5,
+      "outcome": 1,
+      "edge_cents": -37.5,
+      "pnl_cents": -50
+    },
+    {
+      "contract_id": "KXFEDDECISION-24NOV-H0",
+      "indicator": "FED_DECISION",
+      "model_prob": 0.6,
+      "market_prob": 0.5,
+      "outcome": 0,
+      "edge_cents": 10.0,
+      "pnl_cents": -50
+    },
+    {
+      "contract_id": "KXFEDDECISION-24NOV-C1",
+      "indicator": "FED_DECISION",
+      "model_prob": 0.25,
+      "market_prob": 0.5,
+      "outcome": 1,
+      "edge_cents": -25.0,
+      "pnl_cents": -50
+    },
+    {
+      "contract_id": "KXFEDDECISION-24DEC-H0",
+      "indicator": "FED_DECISION",
+      "model_prob": 0.6,
+      "market_prob": 0.5,
+      "outcome": 0,
+      "edge_cents": 10.0,
+      "pnl_cents": -50
+    },
+    {
+      "contract_id": "KXFEDDECISION-24DEC-C1",
+      "indicator": "FED_DECISION",
+      "model_prob": 0.25,
+      "market_prob": 0.5,
+      "outcome": 1,
+      "edge_cents": -25.0,
+      "pnl_cents": -50
+    },
+    {
+      "contract_id": "KXFEDDECISION-25JAN-H0",
+      "indicator": "FED_DECISION",
+      "model_prob": 0.6,
+      "market_prob": 0.5,
+      "outcome": 1,
+      "edge_cents": 10.0,
+      "pnl_cents": 50
+    },
+    {
+      "contract_id": "KXFEDDECISION-25MAR-H0",
+      "indicator": "FED_DECISION",
+      "model_prob": 0.6,
+      "market_prob": 0.5,
+      "outcome": 1,
+      "edge_cents": 10.0,
+      "pnl_cents": 50
+    },
+    {
+      "contract_id": "KXCPI-24JAN-T2.0",
+      "indicator": "CPI",
+      "model_prob": 0.98,
+      "market_prob": 0.85,
+      "outcome": 1,
+      "edge_cents": 13.0,
+      "pnl_cents": 15
+    },
+    {
+      "contract_id": "KXCPI-24JAN-T2.5",
+      "indicator": "CPI",
+      "model_prob": 0.5,
+      "market_prob": 0.85,
+      "outcome": 1,
+      "edge_cents": -35.0,
+      "pnl_cents": -15
+    },
+    {
+      "contract_id": "KXCPI-24JAN-T3.0",
+      "indicator": "CPI",
+      "model_prob": 0.02,
+      "market_prob": 0.65,
+      "outcome": 1,
+      "edge_cents": -63.0,
+      "pnl_cents": -35
+    },
+    {
+      "contract_id": "KXCPI-24JAN-T3.5",
+      "indicator": "CPI",
+      "model_prob": 0.02,
+      "market_prob": 0.15,
+      "outcome": 0,
+      "edge_cents": -13.0,
+      "pnl_cents": 15
+    },
+    {
+      "contract_id": "KXCPI-24JAN-T4.0",
+      "indicator": "CPI",
+      "model_prob": 0.02,
+      "market_prob": 0.15,
+      "outcome": 0,
+      "edge_cents": -13.0,
+      "pnl_cents": 15
+    },
+    {
+      "contract_id": "KXCPI-24FEB-T2.0",
+      "indicator": "CPI",
+      "model_prob": 0.98,
+      "market_prob": 0.85,
+      "outcome": 1,
+      "edge_cents": 13.0,
+      "pnl_cents": 15
+    },
+    {
+      "contract_id": "KXCPI-24FEB-T2.5",
+      "indicator": "CPI",
+      "model_prob": 0.5,
+      "market_prob": 0.85,
+      "outcome": 1,
+      "edge_cents": -35.0,
+      "pnl_cents": -15
+    },
+    {
+      "contract_id": "KXCPI-24FEB-T3.0",
+      "indicator": "CPI",
+      "model_prob": 0.02,
+      "market_prob": 0.65,
+      "outcome": 1,
+      "edge_cents": -63.0,
+      "pnl_cents": -35
+    },
+    {
+      "contract_id": "KXCPI-24FEB-T3.5",
+      "indicator": "CPI",
+      "model_prob": 0.02,
+      "market_prob": 0.4,
+      "outcome": 0,
+      "edge_cents": -38.0,
+      "pnl_cents": 40
+    },
+    {
+      "contract_id": "KXCPI-24FEB-T4.0",
+      "indicator": "CPI",
+      "model_prob": 0.02,
+      "market_prob": 0.15,
+      "outcome": 0,
+      "edge_cents": -13.0,
+      "pnl_cents": 15
+    },
+    {
+      "contract_id": "KXCPI-24MAR-T2.0",
+      "indicator": "CPI",
+      "model_prob": 0.98,
+      "market_prob": 0.85,
+      "outcome": 1,
+      "edge_cents": 13.0,
+      "pnl_cents": 15
+    },
+    {
+      "contract_id": "KXCPI-24MAR-T2.5",
+      "indicator": "CPI",
+      "model_prob": 0.5,
+      "market_prob": 0.85,
+      "outcome": 1,
+      "edge_cents": -35.0,
+      "pnl_cents": -15
+    },
+    {
+      "contract_id": "KXCPI-24MAR-T3.0",
+      "indicator": "CPI",
+      "model_prob": 0.02,
+      "market_prob": 0.65,
+      "outcome": 1,
+      "edge_cents": -63.0,
+      "pnl_cents": -35
+    },
+    {
+      "contract_id": "KXCPI-24MAR-T3.5",
+      "indicator": "CPI",
+      "model_prob": 0.02,
+      "market_prob": 0.4,
+      "outcome": 1,
+      "edge_cents": -38.0,
+      "pnl_cents": -60
+    },
+    {
+      "contract_id": "KXCPI-24MAR-T4.0",
+      "indicator": "CPI",
+      "model_prob": 0.02,
+      "market_prob": 0.15,
+      "outcome": 0,
+      "edge_cents": -13.0,
+      "pnl_cents": 15
+    },
+    {
+      "contract_id": "KXCPI-24APR-T2.0",
+      "indicator": "CPI",
+      "model_prob": 0.98,
+      "market_prob": 0.85,
+      "outcome": 1,
+      "edge_cents": 13.0,
+      "pnl_cents": 15
+    },
+    {
+      "contract_id": "KXCPI-24APR-T2.5",
+      "indicator": "CPI",
+      "model_prob": 0.5,
+      "market_prob": 0.85,
+      "outcome": 1,
+      "edge_cents": -35.0,
+      "pnl_cents": -15
+    },
+    {
+      "contract_id": "KXCPI-24APR-T3.0",
+      "indicator": "CPI",
+      "model_prob": 0.02,
+      "market_prob": 0.65,
+      "outcome": 1,
+      "edge_cents": -63.0,
+      "pnl_cents": -35
+    },
+    {
+      "contract_id": "KXCPI-24APR-T3.5",
+      "indicator": "CPI",
+      "model_prob": 0.02,
+      "market_prob": 0.4,
+      "outcome": 1,
+      "edge_cents": -38.0,
+      "pnl_cents": -60
+    },
+    {
+      "contract_id": "KXCPI-24APR-T4.0",
+      "indicator": "CPI",
+      "model_prob": 0.02,
+      "market_prob": 0.15,
+      "outcome": 0,
+      "edge_cents": -13.0,
+      "pnl_cents": 15
+    },
+    {
+      "contract_id": "KXCPI-24MAY-T2.0",
+      "indicator": "CPI",
+      "model_prob": 0.98,
+      "market_prob": 0.85,
+      "outcome": 1,
+      "edge_cents": 13.0,
+      "pnl_cents": 15
+    },
+    {
+      "contract_id": "KXCPI-24MAY-T2.5",
+      "indicator": "CPI",
+      "model_prob": 0.5,
+      "market_prob": 0.85,
+      "outcome": 1,
+      "edge_cents": -35.0,
+      "pnl_cents": -15
+    },
+    {
+      "contract_id": "KXCPI-24MAY-T3.0",
+      "indicator": "CPI",
+      "model_prob": 0.02,
+      "market_prob": 0.65,
+      "outcome": 1,
+      "edge_cents": -63.0,
+      "pnl_cents": -35
+    },
+    {
+      "contract_id": "KXCPI-24MAY-T3.5",
+      "indicator": "CPI",
+      "model_prob": 0.02,
+      "market_prob": 0.4,
+      "outcome": 0,
+      "edge_cents": -38.0,
+      "pnl_cents": 40
+    },
+    {
+      "contract_id": "KXCPI-24MAY-T4.0",
+      "indicator": "CPI",
+      "model_prob": 0.02,
+      "market_prob": 0.15,
+      "outcome": 0,
+      "edge_cents": -13.0,
+      "pnl_cents": 15
+    },
+    {
+      "contract_id": "KXCPI-24JUN-T2.0",
+      "indicator": "CPI",
+      "model_prob": 0.98,
+      "market_prob": 0.85,
+      "outcome": 1,
+      "edge_cents": 13.0,
+      "pnl_cents": 15
+    },
+    {
+      "contract_id": "KXCPI-24JUN-T2.5",
+      "indicator": "CPI",
+      "model_prob": 0.5,
+      "market_prob": 0.85,
+      "outcome": 1,
+      "edge_cents": -35.0,
+      "pnl_cents": -15
+    },
+    {
+      "contract_id": "KXCPI-24JUN-T3.0",
+      "indicator": "CPI",
+      "model_prob": 0.02,
+      "market_prob": 0.65,
+      "outcome": 1,
+      "edge_cents": -63.0,
+      "pnl_cents": -35
+    },
+    {
+      "contract_id": "KXCPI-24JUN-T3.5",
+      "indicator": "CPI",
+      "model_prob": 0.02,
+      "market_prob": 0.4,
+      "outcome": 0,
+      "edge_cents": -38.0,
+      "pnl_cents": 40
+    },
+    {
+      "contract_id": "KXCPI-24JUN-T4.0",
+      "indicator": "CPI",
+      "model_prob": 0.02,
+      "market_prob": 0.15,
+      "outcome": 0,
+      "edge_cents": -13.0,
+      "pnl_cents": 15
+    },
+    {
+      "contract_id": "KXCPI-24JUL-T2.0",
+      "indicator": "CPI",
+      "model_prob": 0.98,
+      "market_prob": 0.85,
+      "outcome": 1,
+      "edge_cents": 13.0,
+      "pnl_cents": 15
+    },
+    {
+      "contract_id": "KXCPI-24JUL-T2.5",
+      "indicator": "CPI",
+      "model_prob": 0.5,
+      "market_prob": 0.65,
+      "outcome": 1,
+      "edge_cents": -15.0,
+      "pnl_cents": -35
+    },
+    {
+      "contract_id": "KXCPI-24JUL-T3.0",
+      "indicator": "CPI",
+      "model_prob": 0.02,
+      "market_prob": 0.4,
+      "outcome": 1,
+      "edge_cents": -38.0,
+      "pnl_cents": -60
+    },
+    {
+      "contract_id": "KXCPI-24JUL-T3.5",
+      "indicator": "CPI",
+      "model_prob": 0.02,
+      "market_prob": 0.15,
+      "outcome": 0,
+      "edge_cents": -13.0,
+      "pnl_cents": 15
+    },
+    {
+      "contract_id": "KXCPI-24JUL-T4.0",
+      "indicator": "CPI",
+      "model_prob": 0.02,
+      "market_prob": 0.15,
+      "outcome": 0,
+      "edge_cents": -13.0,
+      "pnl_cents": 15
+    },
+    {
+      "contract_id": "KXCPI-24AUG-T2.0",
+      "indicator": "CPI",
+      "model_prob": 0.98,
+      "market_prob": 0.85,
+      "outcome": 1,
+      "edge_cents": 13.0,
+      "pnl_cents": 15
+    },
+    {
+      "contract_id": "KXCPI-24AUG-T2.5",
+      "indicator": "CPI",
+      "model_prob": 0.5,
+      "market_prob": 0.65,
+      "outcome": 1,
+      "edge_cents": -15.0,
+      "pnl_cents": -35
+    },
+    {
+      "contract_id": "KXCPI-24AUG-T3.0",
+      "indicator": "CPI",
+      "model_prob": 0.02,
+      "market_prob": 0.4,
+      "outcome": 0,
+      "edge_cents": -38.0,
+      "pnl_cents": 40
+    },
+    {
+      "contract_id": "KXCPI-24AUG-T3.5",
+      "indicator": "CPI",
+      "model_prob": 0.02,
+      "market_prob": 0.15,
+      "outcome": 0,
+      "edge_cents": -13.0,
+      "pnl_cents": 15
+    },
+    {
+      "contract_id": "KXCPI-24AUG-T4.0",
+      "indicator": "CPI",
+      "model_prob": 0.02,
+      "market_prob": 0.15,
+      "outcome": 0,
+      "edge_cents": -13.0,
+      "pnl_cents": 15
+    },
+    {
+      "contract_id": "KXCPI-24SEP-T2.0",
+      "indicator": "CPI",
+      "model_prob": 0.98,
+      "market_prob": 0.65,
+      "outcome": 1,
+      "edge_cents": 33.0,
+      "pnl_cents": 35
+    },
+    {
+      "contract_id": "KXCPI-24SEP-T2.5",
+      "indicator": "CPI",
+      "model_prob": 0.5,
+      "market_prob": 0.4,
+      "outcome": 1,
+      "edge_cents": 10.0,
+      "pnl_cents": 60
+    },
+    {
+      "contract_id": "KXCPI-24SEP-T3.0",
+      "indicator": "CPI",
+      "model_prob": 0.02,
+      "market_prob": 0.15,
+      "outcome": 0,
+      "edge_cents": -13.0,
+      "pnl_cents": 15
+    },
+    {
+      "contract_id": "KXCPI-24SEP-T3.5",
+      "indicator": "CPI",
+      "model_prob": 0.02,
+      "market_prob": 0.15,
+      "outcome": 0,
+      "edge_cents": -13.0,
+      "pnl_cents": 15
+    },
+    {
+      "contract_id": "KXCPI-24SEP-T4.0",
+      "indicator": "CPI",
+      "model_prob": 0.02,
+      "market_prob": 0.15,
+      "outcome": 0,
+      "edge_cents": -13.0,
+      "pnl_cents": 15
+    },
+    {
+      "contract_id": "KXCPI-24OCT-T2.0",
+      "indicator": "CPI",
+      "model_prob": 0.98,
+      "market_prob": 0.65,
+      "outcome": 1,
+      "edge_cents": 33.0,
+      "pnl_cents": 35
+    },
+    {
+      "contract_id": "KXCPI-24OCT-T2.5",
+      "indicator": "CPI",
+      "model_prob": 0.5,
+      "market_prob": 0.4,
+      "outcome": 0,
+      "edge_cents": 10.0,
+      "pnl_cents": -40
+    },
+    {
+      "contract_id": "KXCPI-24OCT-T3.0",
+      "indicator": "CPI",
+      "model_prob": 0.02,
+      "market_prob": 0.15,
+      "outcome": 0,
+      "edge_cents": -13.0,
+      "pnl_cents": 15
+    },
+    {
+      "contract_id": "KXCPI-24OCT-T3.5",
+      "indicator": "CPI",
+      "model_prob": 0.02,
+      "market_prob": 0.15,
+      "outcome": 0,
+      "edge_cents": -13.0,
+      "pnl_cents": 15
+    },
+    {
+      "contract_id": "KXCPI-24OCT-T4.0",
+      "indicator": "CPI",
+      "model_prob": 0.02,
+      "market_prob": 0.15,
+      "outcome": 0,
+      "edge_cents": -13.0,
+      "pnl_cents": 15
+    },
+    {
+      "contract_id": "KXCPI-24NOV-T2.0",
+      "indicator": "CPI",
+      "model_prob": 0.98,
+      "market_prob": 0.85,
+      "outcome": 1,
+      "edge_cents": 13.0,
+      "pnl_cents": 15
+    },
+    {
+      "contract_id": "KXCPI-24NOV-T2.5",
+      "indicator": "CPI",
+      "model_prob": 0.5,
+      "market_prob": 0.65,
+      "outcome": 1,
+      "edge_cents": -15.0,
+      "pnl_cents": -35
+    },
+    {
+      "contract_id": "KXCPI-24NOV-T3.0",
+      "indicator": "CPI",
+      "model_prob": 0.02,
+      "market_prob": 0.15,
+      "outcome": 0,
+      "edge_cents": -13.0,
+      "pnl_cents": 15
+    },
+    {
+      "contract_id": "KXCPI-24NOV-T3.5",
+      "indicator": "CPI",
+      "model_prob": 0.02,
+      "market_prob": 0.15,
+      "outcome": 0,
+      "edge_cents": -13.0,
+      "pnl_cents": 15
+    },
+    {
+      "contract_id": "KXCPI-24NOV-T4.0",
+      "indicator": "CPI",
+      "model_prob": 0.02,
+      "market_prob": 0.15,
+      "outcome": 0,
+      "edge_cents": -13.0,
+      "pnl_cents": 15
+    },
+    {
+      "contract_id": "KXCPI-24DEC-T2.0",
+      "indicator": "CPI",
+      "model_prob": 0.98,
+      "market_prob": 0.85,
+      "outcome": 1,
+      "edge_cents": 13.0,
+      "pnl_cents": 15
+    },
+    {
+      "contract_id": "KXCPI-24DEC-T2.5",
+      "indicator": "CPI",
+      "model_prob": 0.5,
+      "market_prob": 0.65,
+      "outcome": 1,
+      "edge_cents": -15.0,
+      "pnl_cents": -35
+    },
+    {
+      "contract_id": "KXCPI-24DEC-T3.0",
+      "indicator": "CPI",
+      "model_prob": 0.02,
+      "market_prob": 0.4,
+      "outcome": 0,
+      "edge_cents": -38.0,
+      "pnl_cents": 40
+    },
+    {
+      "contract_id": "KXCPI-24DEC-T3.5",
+      "indicator": "CPI",
+      "model_prob": 0.02,
+      "market_prob": 0.15,
+      "outcome": 0,
+      "edge_cents": -13.0,
+      "pnl_cents": 15
+    },
+    {
+      "contract_id": "KXCPI-24DEC-T4.0",
+      "indicator": "CPI",
+      "model_prob": 0.02,
+      "market_prob": 0.15,
+      "outcome": 0,
+      "edge_cents": -13.0,
+      "pnl_cents": 15
+    },
+    {
+      "contract_id": "KXCPI-25JAN-T2.0",
+      "indicator": "CPI",
+      "model_prob": 0.98,
+      "market_prob": 0.85,
+      "outcome": 1,
+      "edge_cents": 13.0,
+      "pnl_cents": 15
+    },
+    {
+      "contract_id": "KXCPI-25JAN-T2.5",
+      "indicator": "CPI",
+      "model_prob": 0.5,
+      "market_prob": 0.65,
+      "outcome": 1,
+      "edge_cents": -15.0,
+      "pnl_cents": -35
+    },
+    {
+      "contract_id": "KXCPI-25JAN-T3.0",
+      "indicator": "CPI",
+      "model_prob": 0.02,
+      "market_prob": 0.4,
+      "outcome": 0,
+      "edge_cents": -38.0,
+      "pnl_cents": 40
+    },
+    {
+      "contract_id": "KXCPI-25JAN-T3.5",
+      "indicator": "CPI",
+      "model_prob": 0.02,
+      "market_prob": 0.15,
+      "outcome": 0,
+      "edge_cents": -13.0,
+      "pnl_cents": 15
+    },
+    {
+      "contract_id": "KXCPI-25JAN-T4.0",
+      "indicator": "CPI",
+      "model_prob": 0.02,
+      "market_prob": 0.15,
+      "outcome": 0,
+      "edge_cents": -13.0,
+      "pnl_cents": 15
+    },
+    {
+      "contract_id": "KXCPI-25FEB-T2.0",
+      "indicator": "CPI",
+      "model_prob": 0.98,
+      "market_prob": 0.85,
+      "outcome": 1,
+      "edge_cents": 13.0,
+      "pnl_cents": 15
+    },
+    {
+      "contract_id": "KXCPI-25FEB-T2.5",
+      "indicator": "CPI",
+      "model_prob": 0.5,
+      "market_prob": 0.65,
+      "outcome": 1,
+      "edge_cents": -15.0,
+      "pnl_cents": -35
+    },
+    {
+      "contract_id": "KXCPI-25FEB-T3.0",
+      "indicator": "CPI",
+      "model_prob": 0.02,
+      "market_prob": 0.4,
+      "outcome": 1,
+      "edge_cents": -38.0,
+      "pnl_cents": -60
+    },
+    {
+      "contract_id": "KXCPI-25FEB-T3.5",
+      "indicator": "CPI",
+      "model_prob": 0.02,
+      "market_prob": 0.15,
+      "outcome": 0,
+      "edge_cents": -13.0,
+      "pnl_cents": 15
+    },
+    {
+      "contract_id": "KXCPI-25FEB-T4.0",
+      "indicator": "CPI",
+      "model_prob": 0.02,
+      "market_prob": 0.15,
+      "outcome": 0,
+      "edge_cents": -13.0,
+      "pnl_cents": 15
+    },
+    {
+      "contract_id": "KXCPI-25MAR-T2.0",
+      "indicator": "CPI",
+      "model_prob": 0.98,
+      "market_prob": 0.85,
+      "outcome": 1,
+      "edge_cents": 13.0,
+      "pnl_cents": 15
+    },
+    {
+      "contract_id": "KXCPI-25MAR-T2.5",
+      "indicator": "CPI",
+      "model_prob": 0.5,
+      "market_prob": 0.65,
+      "outcome": 1,
+      "edge_cents": -15.0,
+      "pnl_cents": -35
+    },
+    {
+      "contract_id": "KXCPI-25MAR-T3.0",
+      "indicator": "CPI",
+      "model_prob": 0.02,
+      "market_prob": 0.4,
+      "outcome": 0,
+      "edge_cents": -38.0,
+      "pnl_cents": 40
+    },
+    {
+      "contract_id": "KXCPI-25MAR-T3.5",
+      "indicator": "CPI",
+      "model_prob": 0.02,
+      "market_prob": 0.15,
+      "outcome": 0,
+      "edge_cents": -13.0,
+      "pnl_cents": 15
+    },
+    {
+      "contract_id": "KXCPI-25MAR-T4.0",
+      "indicator": "CPI",
+      "model_prob": 0.02,
+      "market_prob": 0.15,
+      "outcome": 0,
+      "edge_cents": -13.0,
+      "pnl_cents": 15
+    },
+    {
+      "contract_id": "KXGDP-24Q4-T1.0",
+      "indicator": "GDP",
+      "model_prob": 0.8413,
+      "market_prob": 0.85,
+      "outcome": 1,
+      "edge_cents": -0.9,
+      "pnl_cents": 0
+    },
+    {
+      "contract_id": "KXGDP-24Q4-T1.5",
+      "indicator": "GDP",
+      "model_prob": 0.6915,
+      "market_prob": 0.85,
+      "outcome": 1,
+      "edge_cents": -15.9,
+      "pnl_cents": -15
+    },
+    {
+      "contract_id": "KXGDP-24Q4-T2.0",
+      "indicator": "GDP",
+      "model_prob": 0.5,
+      "market_prob": 0.85,
+      "outcome": 1,
+      "edge_cents": -35.0,
+      "pnl_cents": -15
+    },
+    {
+      "contract_id": "KXGDP-24Q4-T2.5",
+      "indicator": "GDP",
+      "model_prob": 0.3085,
+      "market_prob": 0.6,
+      "outcome": 1,
+      "edge_cents": -29.1,
+      "pnl_cents": -40
+    },
+    {
+      "contract_id": "KXGDP-24Q4-T3.0",
+      "indicator": "GDP",
+      "model_prob": 0.1587,
+      "market_prob": 0.6,
+      "outcome": 1,
+      "edge_cents": -44.1,
+      "pnl_cents": -40
+    },
+    {
+      "contract_id": "KXGDP-24Q1-T1.0",
+      "indicator": "GDP",
+      "model_prob": 0.8413,
+      "market_prob": 0.6,
+      "outcome": 1,
+      "edge_cents": 24.1,
+      "pnl_cents": 40
+    },
+    {
+      "contract_id": "KXGDP-24Q1-T1.5",
+      "indicator": "GDP",
+      "model_prob": 0.6915,
+      "market_prob": 0.6,
+      "outcome": 1,
+      "edge_cents": 9.1,
+      "pnl_cents": 40
+    },
+    {
+      "contract_id": "KXGDP-24Q1-T2.0",
+      "indicator": "GDP",
+      "model_prob": 0.5,
+      "market_prob": 0.35,
+      "outcome": 0,
+      "edge_cents": 15.0,
+      "pnl_cents": -35
+    },
+    {
+      "contract_id": "KXGDP-24Q1-T2.5",
+      "indicator": "GDP",
+      "model_prob": 0.3085,
+      "market_prob": 0.15,
+      "outcome": 0,
+      "edge_cents": 15.9,
+      "pnl_cents": -15
+    },
+    {
+      "contract_id": "KXGDP-24Q1-T3.0",
+      "indicator": "GDP",
+      "model_prob": 0.1587,
+      "market_prob": 0.15,
+      "outcome": 0,
+      "edge_cents": 0.9,
+      "pnl_cents": 0
+    },
+    {
+      "contract_id": "KXGDP-24Q2-T1.0",
+      "indicator": "GDP",
+      "model_prob": 0.8413,
+      "market_prob": 0.85,
+      "outcome": 1,
+      "edge_cents": -0.9,
+      "pnl_cents": 0
+    },
+    {
+      "contract_id": "KXGDP-24Q2-T1.5",
+      "indicator": "GDP",
+      "model_prob": 0.6915,
+      "market_prob": 0.85,
+      "outcome": 1,
+      "edge_cents": -15.9,
+      "pnl_cents": -15
+    },
+    {
+      "contract_id": "KXGDP-24Q2-T2.0",
+      "indicator": "GDP",
+      "model_prob": 0.5,
+      "market_prob": 0.6,
+      "outcome": 1,
+      "edge_cents": -10.0,
+      "pnl_cents": -40
+    },
+    {
+      "contract_id": "KXGDP-24Q2-T2.5",
+      "indicator": "GDP",
+      "model_prob": 0.3085,
+      "market_prob": 0.6,
+      "outcome": 1,
+      "edge_cents": -29.1,
+      "pnl_cents": -40
+    },
+    {
+      "contract_id": "KXGDP-24Q2-T3.0",
+      "indicator": "GDP",
+      "model_prob": 0.1587,
+      "market_prob": 0.35,
+      "outcome": 0,
+      "edge_cents": -19.1,
+      "pnl_cents": 35
+    },
+    {
+      "contract_id": "KXGDP-24Q3-T1.0",
+      "indicator": "GDP",
+      "model_prob": 0.8413,
+      "market_prob": 0.85,
+      "outcome": 1,
+      "edge_cents": -0.9,
+      "pnl_cents": 0
+    },
+    {
+      "contract_id": "KXGDP-24Q3-T1.5",
+      "indicator": "GDP",
+      "model_prob": 0.6915,
+      "market_prob": 0.85,
+      "outcome": 1,
+      "edge_cents": -15.9,
+      "pnl_cents": -15
+    },
+    {
+      "contract_id": "KXGDP-24Q3-T2.0",
+      "indicator": "GDP",
+      "model_prob": 0.5,
+      "market_prob": 0.6,
+      "outcome": 1,
+      "edge_cents": -10.0,
+      "pnl_cents": -40
+    },
+    {
+      "contract_id": "KXGDP-24Q3-T2.5",
+      "indicator": "GDP",
+      "model_prob": 0.3085,
+      "market_prob": 0.6,
+      "outcome": 1,
+      "edge_cents": -29.1,
+      "pnl_cents": -40
+    },
+    {
+      "contract_id": "KXGDP-24Q3-T3.0",
+      "indicator": "GDP",
+      "model_prob": 0.1587,
+      "market_prob": 0.35,
+      "outcome": 0,
+      "edge_cents": -19.1,
+      "pnl_cents": 35
+    },
+    {
+      "contract_id": "KXGDP-25Q4-T1.0",
+      "indicator": "GDP",
+      "model_prob": 0.8413,
+      "market_prob": 0.85,
+      "outcome": 1,
+      "edge_cents": -0.9,
+      "pnl_cents": 0
+    },
+    {
+      "contract_id": "KXGDP-25Q4-T1.5",
+      "indicator": "GDP",
+      "model_prob": 0.6915,
+      "market_prob": 0.6,
+      "outcome": 1,
+      "edge_cents": 9.1,
+      "pnl_cents": 40
+    },
+    {
+      "contract_id": "KXGDP-25Q4-T2.0",
+      "indicator": "GDP",
+      "model_prob": 0.5,
+      "market_prob": 0.6,
+      "outcome": 1,
+      "edge_cents": -10.0,
+      "pnl_cents": -40
+    },
+    {
+      "contract_id": "KXGDP-25Q4-T2.5",
+      "indicator": "GDP",
+      "model_prob": 0.3085,
+      "market_prob": 0.35,
+      "outcome": 0,
+      "edge_cents": -4.1,
+      "pnl_cents": 35
+    },
+    {
+      "contract_id": "KXGDP-25Q4-T3.0",
+      "indicator": "GDP",
+      "model_prob": 0.1587,
+      "market_prob": 0.15,
+      "outcome": 0,
+      "edge_cents": 0.9,
+      "pnl_cents": 0
+    },
+    {
+      "contract_id": "KXPAYROLLS-24JAN-T100",
+      "indicator": "PAYROLLS",
+      "model_prob": 0.8257,
+      "market_prob": 0.8,
+      "outcome": 1,
+      "edge_cents": 2.6,
+      "pnl_cents": 0
+    },
+    {
+      "contract_id": "KXPAYROLLS-24JAN-T150",
+      "indicator": "PAYROLLS",
+      "model_prob": 0.6227,
+      "market_prob": 0.6,
+      "outcome": 1,
+      "edge_cents": 2.3,
+      "pnl_cents": 0
+    },
+    {
+      "contract_id": "KXPAYROLLS-24JAN-T200",
+      "indicator": "PAYROLLS",
+      "model_prob": 0.3773,
+      "market_prob": 0.6,
+      "outcome": 1,
+      "edge_cents": -22.3,
+      "pnl_cents": -40
+    },
+    {
+      "contract_id": "KXPAYROLLS-24JAN-T250",
+      "indicator": "PAYROLLS",
+      "model_prob": 0.1743,
+      "market_prob": 0.35,
+      "outcome": 0,
+      "edge_cents": -17.6,
+      "pnl_cents": 35
+    },
+    {
+      "contract_id": "KXPAYROLLS-24JAN-T300",
+      "indicator": "PAYROLLS",
+      "model_prob": 0.0591,
+      "market_prob": 0.15,
+      "outcome": 0,
+      "edge_cents": -9.1,
+      "pnl_cents": 15
+    },
+    {
+      "contract_id": "KXPAYROLLS-24FEB-T100",
+      "indicator": "PAYROLLS",
+      "model_prob": 0.8257,
+      "market_prob": 0.8,
+      "outcome": 1,
+      "edge_cents": 2.6,
+      "pnl_cents": 0
+    },
+    {
+      "contract_id": "KXPAYROLLS-24FEB-T150",
+      "indicator": "PAYROLLS",
+      "model_prob": 0.6227,
+      "market_prob": 0.8,
+      "outcome": 1,
+      "edge_cents": -17.7,
+      "pnl_cents": -20
+    },
+    {
+      "contract_id": "KXPAYROLLS-24FEB-T200",
+      "indicator": "PAYROLLS",
+      "model_prob": 0.3773,
+      "market_prob": 0.8,
+      "outcome": 1,
+      "edge_cents": -42.3,
+      "pnl_cents": -20
+    },
+    {
+      "contract_id": "KXPAYROLLS-24FEB-T250",
+      "indicator": "PAYROLLS",
+      "model_prob": 0.1743,
+      "market_prob": 0.8,
+      "outcome": 1,
+      "edge_cents": -62.6,
+      "pnl_cents": -20
+    },
+    {
+      "contract_id": "KXPAYROLLS-24FEB-T300",
+      "indicator": "PAYROLLS",
+      "model_prob": 0.0591,
+      "market_prob": 0.6,
+      "outcome": 1,
+      "edge_cents": -54.1,
+      "pnl_cents": -40
+    },
+    {
+      "contract_id": "KXPAYROLLS-24MAR-T100",
+      "indicator": "PAYROLLS",
+      "model_prob": 0.8257,
+      "market_prob": 0.8,
+      "outcome": 1,
+      "edge_cents": 2.6,
+      "pnl_cents": 0
+    },
+    {
+      "contract_id": "KXPAYROLLS-24MAR-T150",
+      "indicator": "PAYROLLS",
+      "model_prob": 0.6227,
+      "market_prob": 0.8,
+      "outcome": 1,
+      "edge_cents": -17.7,
+      "pnl_cents": -20
+    },
+    {
+      "contract_id": "KXPAYROLLS-24MAR-T200",
+      "indicator": "PAYROLLS",
+      "model_prob": 0.3773,
+      "market_prob": 0.6,
+      "outcome": 1,
+      "edge_cents": -22.3,
+      "pnl_cents": -40
+    },
+    {
+      "contract_id": "KXPAYROLLS-24MAR-T250",
+      "indicator": "PAYROLLS",
+      "model_prob": 0.1743,
+      "market_prob": 0.6,
+      "outcome": 1,
+      "edge_cents": -42.6,
+      "pnl_cents": -40
+    },
+    {
+      "contract_id": "KXPAYROLLS-24MAR-T300",
+      "indicator": "PAYROLLS",
+      "model_prob": 0.0591,
+      "market_prob": 0.35,
+      "outcome": 0,
+      "edge_cents": -29.1,
+      "pnl_cents": 35
+    },
+    {
+      "contract_id": "KXPAYROLLS-24APR-T100",
+      "indicator": "PAYROLLS",
+      "model_prob": 0.8257,
+      "market_prob": 0.8,
+      "outcome": 1,
+      "edge_cents": 2.6,
+      "pnl_cents": 0
+    },
+    {
+      "contract_id": "KXPAYROLLS-24APR-T150",
+      "indicator": "PAYROLLS",
+      "model_prob": 0.6227,
+      "market_prob": 0.8,
+      "outcome": 1,
+      "edge_cents": -17.7,
+      "pnl_cents": -20
+    },
+    {
+      "contract_id": "KXPAYROLLS-24APR-T200",
+      "indicator": "PAYROLLS",
+      "model_prob": 0.3773,
+      "market_prob": 0.8,
+      "outcome": 1,
+      "edge_cents": -42.3,
+      "pnl_cents": -20
+    },
+    {
+      "contract_id": "KXPAYROLLS-24APR-T250",
+      "indicator": "PAYROLLS",
+      "model_prob": 0.1743,
+      "market_prob": 0.6,
+      "outcome": 1,
+      "edge_cents": -42.6,
+      "pnl_cents": -40
+    },
+    {
+      "contract_id": "KXPAYROLLS-24APR-T300",
+      "indicator": "PAYROLLS",
+      "model_prob": 0.0591,
+      "market_prob": 0.6,
+      "outcome": 1,
+      "edge_cents": -54.1,
+      "pnl_cents": -40
+    },
+    {
+      "contract_id": "KXPAYROLLS-24MAY-T100",
+      "indicator": "PAYROLLS",
+      "model_prob": 0.8257,
+      "market_prob": 0.6,
+      "outcome": 1,
+      "edge_cents": 22.6,
+      "pnl_cents": 40
+    },
+    {
+      "contract_id": "KXPAYROLLS-24MAY-T150",
+      "indicator": "PAYROLLS",
+      "model_prob": 0.6227,
+      "market_prob": 0.6,
+      "outcome": 1,
+      "edge_cents": 2.3,
+      "pnl_cents": 0
+    },
+    {
+      "contract_id": "KXPAYROLLS-24MAY-T200",
+      "indicator": "PAYROLLS",
+      "model_prob": 0.3773,
+      "market_prob": 0.35,
+      "outcome": 0,
+      "edge_cents": 2.7,
+      "pnl_cents": 0
+    },
+    {
+      "contract_id": "KXPAYROLLS-24MAY-T250",
+      "indicator": "PAYROLLS",
+      "model_prob": 0.1743,
+      "market_prob": 0.15,
+      "outcome": 0,
+      "edge_cents": 2.4,
+      "pnl_cents": 0
+    },
+    {
+      "contract_id": "KXPAYROLLS-24MAY-T300",
+      "indicator": "PAYROLLS",
+      "model_prob": 0.0591,
+      "market_prob": 0.15,
+      "outcome": 0,
+      "edge_cents": -9.1,
+      "pnl_cents": 15
+    },
+    {
+      "contract_id": "KXPAYROLLS-24JUN-T100",
+      "indicator": "PAYROLLS",
+      "model_prob": 0.8257,
+      "market_prob": 0.8,
+      "outcome": 1,
+      "edge_cents": 2.6,
+      "pnl_cents": 0
+    },
+    {
+      "contract_id": "KXPAYROLLS-24JUN-T150",
+      "indicator": "PAYROLLS",
+      "model_prob": 0.6227,
+      "market_prob": 0.8,
+      "outcome": 1,
+      "edge_cents": -17.7,
+      "pnl_cents": -20
+    },
+    {
+      "contract_id": "KXPAYROLLS-24JUN-T200",
+      "indicator": "PAYROLLS",
+      "model_prob": 0.3773,
+      "market_prob": 0.6,
+      "outcome": 1,
+      "edge_cents": -22.3,
+      "pnl_cents": -40
+    },
+    {
+      "contract_id": "KXPAYROLLS-24JUN-T250",
+      "indicator": "PAYROLLS",
+      "model_prob": 0.1743,
+      "market_prob": 0.6,
+      "outcome": 1,
+      "edge_cents": -42.6,
+      "pnl_cents": -40
+    },
+    {
+      "contract_id": "KXPAYROLLS-24JUN-T300",
+      "indicator": "PAYROLLS",
+      "model_prob": 0.0591,
+      "market_prob": 0.35,
+      "outcome": 0,
+      "edge_cents": -29.1,
+      "pnl_cents": 35
+    },
+    {
+      "contract_id": "KXPAYROLLS-24JUL-T100",
+      "indicator": "PAYROLLS",
+      "model_prob": 0.8257,
+      "market_prob": 0.8,
+      "outcome": 1,
+      "edge_cents": 2.6,
+      "pnl_cents": 0
+    },
+    {
+      "contract_id": "KXPAYROLLS-24JUL-T150",
+      "indicator": "PAYROLLS",
+      "model_prob": 0.6227,
+      "market_prob": 0.6,
+      "outcome": 1,
+      "edge_cents": 2.3,
+      "pnl_cents": 0
+    },
+    {
+      "contract_id": "KXPAYROLLS-24JUL-T200",
+      "indicator": "PAYROLLS",
+      "model_prob": 0.3773,
+      "market_prob": 0.6,
+      "outcome": 1,
+      "edge_cents": -22.3,
+      "pnl_cents": -40
+    },
+    {
+      "contract_id": "KXPAYROLLS-24JUL-T250",
+      "indicator": "PAYROLLS",
+      "model_prob": 0.1743,
+      "market_prob": 0.35,
+      "outcome": 0,
+      "edge_cents": -17.6,
+      "pnl_cents": 35
+    },
+    {
+      "contract_id": "KXPAYROLLS-24JUL-T300",
+      "indicator": "PAYROLLS",
+      "model_prob": 0.0591,
+      "market_prob": 0.15,
+      "outcome": 0,
+      "edge_cents": -9.1,
+      "pnl_cents": 15
+    },
+    {
+      "contract_id": "KXPAYROLLS-24AUG-T100",
+      "indicator": "PAYROLLS",
+      "model_prob": 0.8257,
+      "market_prob": 0.6,
+      "outcome": 1,
+      "edge_cents": 22.6,
+      "pnl_cents": 40
+    },
+    {
+      "contract_id": "KXPAYROLLS-24AUG-T150",
+      "indicator": "PAYROLLS",
+      "model_prob": 0.6227,
+      "market_prob": 0.35,
+      "outcome": 0,
+      "edge_cents": 27.3,
+      "pnl_cents": -35
+    },
+    {
+      "contract_id": "KXPAYROLLS-24AUG-T200",
+      "indicator": "PAYROLLS",
+      "model_prob": 0.3773,
+      "market_prob": 0.15,
+      "outcome": 0,
+      "edge_cents": 22.7,
+      "pnl_cents": -15
+    },
+    {
+      "contract_id": "KXPAYROLLS-24AUG-T250",
+      "indicator": "PAYROLLS",
+      "model_prob": 0.1743,
+      "market_prob": 0.15,
+      "outcome": 0,
+      "edge_cents": 2.4,
+      "pnl_cents": 0
+    },
+    {
+      "contract_id": "KXPAYROLLS-24AUG-T300",
+      "indicator": "PAYROLLS",
+      "model_prob": 0.0591,
+      "market_prob": 0.15,
+      "outcome": 0,
+      "edge_cents": -9.1,
+      "pnl_cents": 15
+    },
+    {
+      "contract_id": "KXPAYROLLS-24SEP-T100",
+      "indicator": "PAYROLLS",
+      "model_prob": 0.8257,
+      "market_prob": 0.6,
+      "outcome": 1,
+      "edge_cents": 22.6,
+      "pnl_cents": 40
+    },
+    {
+      "contract_id": "KXPAYROLLS-24SEP-T150",
+      "indicator": "PAYROLLS",
+      "model_prob": 0.6227,
+      "market_prob": 0.35,
+      "outcome": 0,
+      "edge_cents": 27.3,
+      "pnl_cents": -35
+    },
+    {
+      "contract_id": "KXPAYROLLS-24SEP-T200",
+      "indicator": "PAYROLLS",
+      "model_prob": 0.3773,
+      "market_prob": 0.15,
+      "outcome": 0,
+      "edge_cents": 22.7,
+      "pnl_cents": -15
+    },
+    {
+      "contract_id": "KXPAYROLLS-24SEP-T250",
+      "indicator": "PAYROLLS",
+      "model_prob": 0.1743,
+      "market_prob": 0.15,
+      "outcome": 0,
+      "edge_cents": 2.4,
+      "pnl_cents": 0
+    },
+    {
+      "contract_id": "KXPAYROLLS-24SEP-T300",
+      "indicator": "PAYROLLS",
+      "model_prob": 0.0591,
+      "market_prob": 0.15,
+      "outcome": 0,
+      "edge_cents": -9.1,
+      "pnl_cents": 15
+    },
+    {
+      "contract_id": "KXPAYROLLS-24OCT-T100",
+      "indicator": "PAYROLLS",
+      "model_prob": 0.8257,
+      "market_prob": 0.8,
+      "outcome": 1,
+      "edge_cents": 2.6,
+      "pnl_cents": 0
+    },
+    {
+      "contract_id": "KXPAYROLLS-24OCT-T150",
+      "indicator": "PAYROLLS",
+      "model_prob": 0.6227,
+      "market_prob": 0.8,
+      "outcome": 1,
+      "edge_cents": -17.7,
+      "pnl_cents": -20
+    },
+    {
+      "contract_id": "KXPAYROLLS-24OCT-T200",
+      "indicator": "PAYROLLS",
+      "model_prob": 0.3773,
+      "market_prob": 0.6,
+      "outcome": 1,
+      "edge_cents": -22.3,
+      "pnl_cents": -40
+    },
+    {
+      "contract_id": "KXPAYROLLS-24OCT-T250",
+      "indicator": "PAYROLLS",
+      "model_prob": 0.1743,
+      "market_prob": 0.6,
+      "outcome": 1,
+      "edge_cents": -42.6,
+      "pnl_cents": -40
+    },
+    {
+      "contract_id": "KXPAYROLLS-24OCT-T300",
+      "indicator": "PAYROLLS",
+      "model_prob": 0.0591,
+      "market_prob": 0.35,
+      "outcome": 0,
+      "edge_cents": -29.1,
+      "pnl_cents": 35
+    },
+    {
+      "contract_id": "KXPAYROLLS-24NOV-T100",
+      "indicator": "PAYROLLS",
+      "model_prob": 0.8257,
+      "market_prob": 0.15,
+      "outcome": 0,
+      "edge_cents": 67.6,
+      "pnl_cents": -15
+    },
+    {
+      "contract_id": "KXPAYROLLS-24NOV-T150",
+      "indicator": "PAYROLLS",
+      "model_prob": 0.6227,
+      "market_prob": 0.15,
+      "outcome": 0,
+      "edge_cents": 47.3,
+      "pnl_cents": -15
+    },
+    {
+      "contract_id": "KXPAYROLLS-24NOV-T200",
+      "indicator": "PAYROLLS",
+      "model_prob": 0.3773,
+      "market_prob": 0.15,
+      "outcome": 0,
+      "edge_cents": 22.7,
+      "pnl_cents": -15
+    },
+    {
+      "contract_id": "KXPAYROLLS-24NOV-T250",
+      "indicator": "PAYROLLS",
+      "model_prob": 0.1743,
+      "market_prob": 0.15,
+      "outcome": 0,
+      "edge_cents": 2.4,
+      "pnl_cents": 0
+    },
+    {
+      "contract_id": "KXPAYROLLS-24NOV-T300",
+      "indicator": "PAYROLLS",
+      "model_prob": 0.0591,
+      "market_prob": 0.15,
+      "outcome": 0,
+      "edge_cents": -9.1,
+      "pnl_cents": 15
+    },
+    {
+      "contract_id": "KXPAYROLLS-24DEC-T100",
+      "indicator": "PAYROLLS",
+      "model_prob": 0.8257,
+      "market_prob": 0.8,
+      "outcome": 1,
+      "edge_cents": 2.6,
+      "pnl_cents": 0
+    },
+    {
+      "contract_id": "KXPAYROLLS-24DEC-T150",
+      "indicator": "PAYROLLS",
+      "model_prob": 0.6227,
+      "market_prob": 0.6,
+      "outcome": 1,
+      "edge_cents": 2.3,
+      "pnl_cents": 0
+    },
+    {
+      "contract_id": "KXPAYROLLS-24DEC-T200",
+      "indicator": "PAYROLLS",
+      "model_prob": 0.3773,
+      "market_prob": 0.6,
+      "outcome": 1,
+      "edge_cents": -22.3,
+      "pnl_cents": -40
+    },
+    {
+      "contract_id": "KXPAYROLLS-24DEC-T250",
+      "indicator": "PAYROLLS",
+      "model_prob": 0.1743,
+      "market_prob": 0.35,
+      "outcome": 0,
+      "edge_cents": -17.6,
+      "pnl_cents": 35
+    },
+    {
+      "contract_id": "KXPAYROLLS-24DEC-T300",
+      "indicator": "PAYROLLS",
+      "model_prob": 0.0591,
+      "market_prob": 0.15,
+      "outcome": 0,
+      "edge_cents": -9.1,
+      "pnl_cents": 15
+    },
+    {
+      "contract_id": "KXPAYROLLS-25JAN-T100",
+      "indicator": "PAYROLLS",
+      "model_prob": 0.8257,
+      "market_prob": 0.8,
+      "outcome": 1,
+      "edge_cents": 2.6,
+      "pnl_cents": 0
+    },
+    {
+      "contract_id": "KXPAYROLLS-25JAN-T150",
+      "indicator": "PAYROLLS",
+      "model_prob": 0.6227,
+      "market_prob": 0.8,
+      "outcome": 1,
+      "edge_cents": -17.7,
+      "pnl_cents": -20
+    },
+    {
+      "contract_id": "KXPAYROLLS-25JAN-T200",
+      "indicator": "PAYROLLS",
+      "model_prob": 0.3773,
+      "market_prob": 0.6,
+      "outcome": 1,
+      "edge_cents": -22.3,
+      "pnl_cents": -40
+    },
+    {
+      "contract_id": "KXPAYROLLS-25JAN-T250",
+      "indicator": "PAYROLLS",
+      "model_prob": 0.1743,
+      "market_prob": 0.6,
+      "outcome": 1,
+      "edge_cents": -42.6,
+      "pnl_cents": -40
+    },
+    {
+      "contract_id": "KXPAYROLLS-25JAN-T300",
+      "indicator": "PAYROLLS",
+      "model_prob": 0.0591,
+      "market_prob": 0.35,
+      "outcome": 0,
+      "edge_cents": -29.1,
+      "pnl_cents": 35
+    },
+    {
+      "contract_id": "KXPAYROLLS-25FEB-T100",
+      "indicator": "PAYROLLS",
+      "model_prob": 0.8257,
+      "market_prob": 0.6,
+      "outcome": 1,
+      "edge_cents": 22.6,
+      "pnl_cents": 40
+    },
+    {
+      "contract_id": "KXPAYROLLS-25FEB-T150",
+      "indicator": "PAYROLLS",
+      "model_prob": 0.6227,
+      "market_prob": 0.35,
+      "outcome": 0,
+      "edge_cents": 27.3,
+      "pnl_cents": -35
+    },
+    {
+      "contract_id": "KXPAYROLLS-25FEB-T200",
+      "indicator": "PAYROLLS",
+      "model_prob": 0.3773,
+      "market_prob": 0.15,
+      "outcome": 0,
+      "edge_cents": 22.7,
+      "pnl_cents": -15
+    },
+    {
+      "contract_id": "KXPAYROLLS-25FEB-T250",
+      "indicator": "PAYROLLS",
+      "model_prob": 0.1743,
+      "market_prob": 0.15,
+      "outcome": 0,
+      "edge_cents": 2.4,
+      "pnl_cents": 0
+    },
+    {
+      "contract_id": "KXPAYROLLS-25FEB-T300",
+      "indicator": "PAYROLLS",
+      "model_prob": 0.0591,
+      "market_prob": 0.15,
+      "outcome": 0,
+      "edge_cents": -9.1,
+      "pnl_cents": 15
+    }
+  ]
+}
