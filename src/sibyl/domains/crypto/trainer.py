@@ -654,12 +654,20 @@ class CryptoModelTrainer:
             X_val_cal_prune = X_val_cal_prune[:, pruned_idx]
             X_val_cal = X_val_cal[:, pruned_idx]
 
-            model = xgb.XGBClassifier(
-                **params,
-                early_stopping_rounds=15,
-                eval_metric="logloss",
-                random_state=42,
-            )
+            if use_regressor:
+                model = xgb.XGBRegressor(
+                    **params,
+                    early_stopping_rounds=15,
+                    eval_metric="rmse",
+                    random_state=42,
+                )
+            else:
+                model = xgb.XGBClassifier(
+                    **params,
+                    early_stopping_rounds=15,
+                    eval_metric="logloss",
+                    random_state=42,
+                )
             with log_timing(logger, "xgboost_refit", n_features=len(pruned_features)):
                 model.fit(
                     X_train_p, y_train,
@@ -697,10 +705,12 @@ class CryptoModelTrainer:
             _X_val_es_ens = X_val_es
 
         # Seed 43: XGBoost with same params
-        ens_43 = xgb.XGBClassifier(
+        _ens_cls = xgb.XGBRegressor if use_regressor else xgb.XGBClassifier
+        _ens_metric = "rmse" if use_regressor else "logloss"
+        ens_43 = _ens_cls(
             **params,
             early_stopping_rounds=15,
-            eval_metric="logloss",
+            eval_metric=_ens_metric,
             random_state=43,
         )
         with log_timing(logger, "ensemble_seed_43"):
@@ -717,10 +727,10 @@ class CryptoModelTrainer:
         shallow_params["max_depth"] = 3
         shallow_params["learning_rate"] = 0.03
         shallow_params["n_estimators"] = 500
-        ens_44 = xgb.XGBClassifier(
+        ens_44 = _ens_cls(
             **shallow_params,
             early_stopping_rounds=20,
-            eval_metric="logloss",
+            eval_metric=_ens_metric,
             random_state=44,
         )
         with log_timing(logger, "ensemble_seed_44"):
@@ -736,7 +746,8 @@ class CryptoModelTrainer:
         try:
             import lightgbm as lgb
 
-            lgb_model = lgb.LGBMClassifier(
+            _lgb_cls = lgb.LGBMRegressor if use_regressor else lgb.LGBMClassifier
+            lgb_model = _lgb_cls(
                 n_estimators=params.get("n_estimators", 300),
                 max_depth=params.get("max_depth", 5),
                 learning_rate=params.get("learning_rate", 0.05),
@@ -761,10 +772,10 @@ class CryptoModelTrainer:
         except ImportError:
             logger.debug("lightgbm not installed, skipping LightGBM ensemble member")
             # Fallback: use another XGBoost seed
-            ens_45 = xgb.XGBClassifier(
+            ens_45 = _ens_cls(
                 **params,
                 early_stopping_rounds=15,
-                eval_metric="logloss",
+                eval_metric=_ens_metric,
                 random_state=45,
             )
             ens_45.fit(
