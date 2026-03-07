@@ -30,6 +30,7 @@ from sibyl.domains.base import ContractMetadata, ContractParser
 ECONOMICS_PREFIXES = (
     "KXCPI", "KXGDP", "KXRATECUTCOUNT", "KXPAYROLLS",
     "KXRETAIL", "KXPCE", "KXUNEMPLOYMENT",
+    "KXFEDDECISION", "KXFEDCOMBO", "KXLCPIMAXYOY",
 )
 
 _MONTH_MAP = {
@@ -86,9 +87,30 @@ _UNEMPLOYMENT_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
+_MONTHS_RE = r"(?:JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)"
+
+# KXFEDDECISION-26MAR-H0  (H=hold, C=cut, I=hike, digit=basis_points/25)
+_FEDDECISION_PATTERN = re.compile(
+    rf"KXFEDDECISION-(\d{{2}})({_MONTHS_RE})-([HCI])(\d+)$",
+    re.IGNORECASE,
+)
+
+# KXFEDCOMBO-26MAR-0-T0  (rate_change in bps/25, dissent threshold)
+_FEDCOMBO_PATTERN = re.compile(
+    rf"KXFEDCOMBO-(\d{{2}})({_MONTHS_RE})-([-+]?\d+)-T(\d+)$",
+    re.IGNORECASE,
+)
+
+# KXLCPIMAXYOY-27-P3  or  KXLCPIMAXYOY-27-P3.5
+_CPIMAXYOY_PATTERN = re.compile(
+    r"KXLCPIMAXYOY-(\d{2})-P([\d.]+)$",
+    re.IGNORECASE,
+)
+
 # Generic fallback for any economics contract
 _GENERIC_PATTERN = re.compile(
-    r"(KXCPI|KXGDP|KXRATECUTCOUNT|KXPAYROLLS|KXRETAIL|KXPCE|KXUNEMPLOYMENT)-(.+)$",
+    r"(KXCPI|KXGDP|KXRATECUTCOUNT|KXPAYROLLS|KXRETAIL|KXPCE|KXUNEMPLOYMENT"
+    r"|KXFEDDECISION|KXFEDCOMBO|KXLCPIMAXYOY)-(.+)$",
     re.IGNORECASE,
 )
 
@@ -192,6 +214,64 @@ class EconomicsContractParser(ContractParser):
                 direction=direction, threshold=threshold,
             )
 
+        # Fed decision contracts (hold/cut/hike)
+        m = _FEDDECISION_PATTERN.match(upper)
+        if m:
+            year = 2000 + int(m.group(1))
+            month = _MONTH_MAP[m.group(2)]
+            action_code = m.group(3).upper()
+            basis_points = int(m.group(4)) * 25
+            action_map = {"H": "hold", "C": "cut", "I": "hike"}
+            return ContractMetadata(
+                domain="economics",
+                contract_type="fed_decision",
+                raw_id=contract_id,
+                extra={
+                    "indicator": "FED_DECISION",
+                    "year": year,
+                    "month": month,
+                    "action": action_map[action_code],
+                    "basis_points": basis_points,
+                },
+            )
+
+        # Fed combo contracts (rate decision + dissent threshold)
+        m = _FEDCOMBO_PATTERN.match(upper)
+        if m:
+            year = 2000 + int(m.group(1))
+            month = _MONTH_MAP[m.group(2)]
+            rate_change = int(m.group(3)) * 25
+            dissent_threshold = int(m.group(4))
+            return ContractMetadata(
+                domain="economics",
+                contract_type="fed_combo",
+                raw_id=contract_id,
+                extra={
+                    "indicator": "FED_COMBO",
+                    "year": year,
+                    "month": month,
+                    "rate_change": rate_change,
+                    "dissent_threshold": dissent_threshold,
+                },
+            )
+
+        # CPI max YoY contracts (annual ceiling)
+        m = _CPIMAXYOY_PATTERN.match(upper)
+        if m:
+            year = 2000 + int(m.group(1))
+            threshold = float(m.group(2))
+            return ContractMetadata(
+                domain="economics",
+                contract_type="cpi_max_yoy",
+                raw_id=contract_id,
+                extra={
+                    "indicator": "CPI_MAX_YOY",
+                    "year": year,
+                    "threshold": threshold,
+                    "direction": "above",
+                },
+            )
+
         # Generic fallback
         m = _GENERIC_PATTERN.match(upper)
         if m:
@@ -202,6 +282,9 @@ class EconomicsContractParser(ContractParser):
                 "KXRATECUTCOUNT": "RATE_CUTS", "KXPAYROLLS": "PAYROLLS",
                 "KXRETAIL": "RETAIL", "KXPCE": "PCE",
                 "KXUNEMPLOYMENT": "UNEMPLOYMENT",
+                "KXFEDDECISION": "FED_DECISION",
+                "KXFEDCOMBO": "FED_COMBO",
+                "KXLCPIMAXYOY": "CPI_MAX_YOY",
             }
             return ContractMetadata(
                 domain="economics",

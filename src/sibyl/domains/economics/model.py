@@ -225,24 +225,32 @@ class EconomicsPredictionModel(PredictionModel):
                     indicator, exc_info=True,
                 )
 
-        # Try distribution-based pricing first (for bracket contracts)
-        dist_prob = self._predict_distribution(
-            indicator, features, threshold, direction,
-        )
-
-        if dist_prob is not None:
-            prob = dist_prob
-        # Fall back to rule-based estimators
-        elif indicator == "RATE_CUTS":
-            prob = self._predict_rate_cuts(features, threshold)
-        elif indicator == "CPI":
-            prob = self._predict_cpi(features, threshold, direction)
-        elif indicator == "GDP":
-            prob = self._predict_gdp(features, threshold, direction)
-        elif indicator == "PAYROLLS":
-            prob = self._predict_payrolls(features, threshold, direction)
+        # Non-bracket indicators: route directly (not CDF-priceable)
+        if indicator == "FED_DECISION":
+            prob = self._predict_fed_decision(features, metadata.extra)
+        elif indicator == "FED_COMBO":
+            prob = self._predict_fed_combo(features, metadata.extra)
+        elif indicator == "CPI_MAX_YOY":
+            prob = self._predict_cpi_max_yoy(features, metadata.extra)
         else:
-            prob = _BASE_PROB
+            # Try distribution-based pricing first (for bracket contracts)
+            dist_prob = self._predict_distribution(
+                indicator, features, threshold, direction,
+            )
+
+            if dist_prob is not None:
+                prob = dist_prob
+            # Fall back to rule-based estimators
+            elif indicator == "RATE_CUTS":
+                prob = self._predict_rate_cuts(features, threshold)
+            elif indicator == "CPI":
+                prob = self._predict_cpi(features, threshold, direction)
+            elif indicator == "GDP":
+                prob = self._predict_gdp(features, threshold, direction)
+            elif indicator == "PAYROLLS":
+                prob = self._predict_payrolls(features, threshold, direction)
+            else:
+                prob = _BASE_PROB
 
         # Use FedWatch as informed prior for rate contracts
         if indicator == "RATE_CUTS":
@@ -250,6 +258,16 @@ class EconomicsPredictionModel(PredictionModel):
             if not math.isnan(fedwatch_cut):
                 # Blend: 40% our model + 60% FedWatch (market is usually right)
                 prob = 0.4 * prob + 0.6 * fedwatch_cut
+        elif indicator == "FED_DECISION":
+            action = metadata.extra.get("action", "hold")
+            if action == "hold":
+                fw_hold = features.get("fedwatch_hold_prob", float("nan"))
+                if not math.isnan(fw_hold):
+                    prob = 0.3 * prob + 0.7 * fw_hold
+            elif action == "cut":
+                fw_cut = features.get("fedwatch_cut_prob", float("nan"))
+                if not math.isnan(fw_cut):
+                    prob = 0.3 * prob + 0.7 * fw_cut
 
         # Clamp to [0.02, 0.98] — never be absolutely certain about macro events
         prob = max(0.02, min(0.98, prob))
@@ -583,4 +601,166 @@ class EconomicsPredictionModel(PredictionModel):
         if direction == "below":
             prob = 1.0 - prob
 
+        return prob
+
+    def _predict_fed_decision(
+        self, features: dict[str, float], extra: dict,
+    ) -> float:
+        """Predict probability of a specific Fed decision (hold/cut/hike).
+
+        Uses yield curve, rate momentum, VIX, and fed funds rate level
+        to estimate the likelihood of each action type.
+        """
+        action = extra.get("action", "hold")
+        basis_points = extra.get("basis_points", 0)
+
+        yield_curve = features.get("yield_curve", float("nan"))
+        rate_momentum = features.get("rate_momentum", float("nan"))
+        vix = features.get("vix", float("nan"))
+        ff_rate = features.get("fed_funds_rate", float("nan"))
+
+        if action == "hold":
+            prob = 0.60  # Base: Fed holds more often than not
+            if not math.isnan(rate_momentum):
+                if abs(rate_momentum) < 0.10:
+                    prob += 0.10  # Stable rates → hold likely
+                elif abs(rate_momentum) > 0.25:
+                    prob -= 0.15  # Active policy → hold less likely
+            if not math.isnan(vix) and vix < 20:
+                prob += 0.05  # Calm markets → hold likely
+            if not math.isnan(yield_curve) and -0.3 < yield_curve < 0.5:
+                prob += 0.05  # Flat-ish curve → no urgency
+            return prob
+
+        elif action == "cut":
+            prob = 0.25  # Base: cuts happen ~25% of meetings
+            if not math.isnan(yield_curve) and yield_curve < -0.5:
+                prob += 0.15
+            elif not math.isnan(yield_curve) and yield_curve < 0:
+                prob += 0.08
+            if not math.isnan(rate_momentum) and rate_momentum < -0.25:
+                prob += 0.10
+            if not math.isnan(ff_rate) and ff_rate > 5.0:
+                prob += 0.08
+            if not math.isnan(vix) and vix > 30:
+                prob += 0.08
+            # 50bp cut is roughly half as likely as 25bp
+            if basis_points >= 50:
+                prob *= 0.5
+            return prob
+
+        else:  # hike
+            prob = 0.15  # Base: hikes are less common in current regime
+            if not math.isnan(rate_momentum) and rate_momentum > 0.25:
+                prob += 0.12
+            if not math.isnan(ff_rate) and ff_rate < 3.0:
+                prob += 0.08  # Low rates → room to hike
+            breakeven = features.get("breakeven_10y", float("nan"))
+            if not math.isnan(breakeven) and breakeven > 3.0:
+                prob += 0.10  # High inflation expectations → hike pressure
+            if basis_points >= 50:
+                prob *= 0.5
+            return prob
+
+    def _predict_fed_combo(
+        self, features: dict[str, float], extra: dict,
+    ) -> float:
+        """Predict probability of a combined Fed decision + dissent outcome.
+
+        P(combo) ≈ P(rate_decision) × P(dissents ≤ threshold).
+        Dissent probability uses a historical base rate: ~85% of meetings
+        have 0-1 dissents, ~95% have ≤ 2.
+        """
+        rate_change = extra.get("rate_change", 0)
+        dissent_threshold = extra.get("dissent_threshold", 0)
+
+        # Map rate_change to equivalent fed_decision action
+        if rate_change == 0:
+            action = "hold"
+            bp = 0
+        elif rate_change < 0:
+            action = "cut"
+            bp = abs(rate_change)
+        else:
+            action = "hike"
+            bp = rate_change
+
+        synthetic_extra = {"action": action, "basis_points": bp}
+        p_decision = self._predict_fed_decision(features, synthetic_extra)
+
+        # Dissent probability: historical FOMC dissent rates
+        # 0 dissents: ~70%, ≤1: ~85%, ≤2: ~95%, ≤3: ~99%
+        dissent_probs = {0: 0.70, 1: 0.85, 2: 0.95, 3: 0.99}
+        p_dissent = dissent_probs.get(
+            dissent_threshold,
+            1.0 if dissent_threshold > 3 else 0.50,
+        )
+
+        # Adjust dissent probability based on how unusual the decision is
+        fed_dissent = features.get("fed_dissent_count", float("nan"))
+        if not math.isnan(fed_dissent):
+            if fed_dissent >= 2:
+                p_dissent *= 0.85  # Recent dissent → more likely again
+
+        return p_decision * p_dissent
+
+    def _predict_cpi_max_yoy(
+        self, features: dict[str, float], extra: dict,
+    ) -> float:
+        """Predict P(max CPI YoY > threshold over remaining year).
+
+        Uses: P = 1 - (1 - p_single)^effective_N
+        where p_single is the monthly exceedance probability,
+        effective_N adjusts for CPI autocorrelation (~3 months).
+        """
+        threshold = extra.get("threshold", 3.0)
+        year = extra.get("year", 2027)
+
+        # Estimate monthly exceedance probability from current CPI data
+        prior_cpi = features.get("prior_cpi_yoy", float("nan"))
+        cpinow = features.get("cpinow_estimate", float("nan"))
+        breakeven = features.get("breakeven_10y", float("nan"))
+
+        # Use best available CPI estimate
+        if not math.isnan(cpinow):
+            current_cpi = cpinow
+        elif not math.isnan(prior_cpi):
+            current_cpi = prior_cpi
+        else:
+            current_cpi = 2.5  # Assume ~target
+
+        # If current CPI already above threshold, very likely to exceed
+        if current_cpi >= threshold:
+            return 0.92
+
+        # Distance from threshold in standard deviations
+        # CPI monthly volatility ≈ 0.3-0.4pp
+        cpi_vol = 0.35
+        z = (threshold - current_cpi) / cpi_vol
+
+        # Breakeven inflation adjusts our CPI drift estimate
+        drift = 0.0
+        if not math.isnan(breakeven):
+            if breakeven > 2.8:
+                drift = 0.05  # Market expects higher inflation
+            elif breakeven < 1.8:
+                drift = -0.05
+
+        # Single-month exceedance: P(CPI > threshold) ≈ Φ(-z + drift)
+        p_single = 0.5 * math.erfc((z - drift) / math.sqrt(2))
+        p_single = max(0.01, min(0.95, p_single))
+
+        # Remaining months in the year (approximate)
+        from datetime import datetime as dt
+        now = dt.now()
+        if year > now.year:
+            remaining_months = 12
+        else:
+            remaining_months = max(1, 12 - now.month)
+
+        # Autocorrelation correction: CPI readings are ~3-month autocorrelated
+        effective_n = max(1.0, remaining_months / 3.0)
+
+        # P(max > threshold) = 1 - (1 - p_single)^effective_N
+        prob = 1.0 - (1.0 - p_single) ** effective_n
         return prob

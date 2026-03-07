@@ -150,6 +150,107 @@ class TestParseGenericFallback:
         assert meta.extra["indicator"] == "GDP"
 
 
+class TestParseFedDecision:
+    def test_hold(self, parser):
+        meta = parser.parse("KXFEDDECISION-26MAR-H0")
+        assert meta is not None
+        assert meta.domain == "economics"
+        assert meta.contract_type == "fed_decision"
+        assert meta.extra["indicator"] == "FED_DECISION"
+        assert meta.extra["year"] == 2026
+        assert meta.extra["month"] == 3
+        assert meta.extra["action"] == "hold"
+        assert meta.extra["basis_points"] == 0
+
+    def test_cut_25bp(self, parser):
+        meta = parser.parse("KXFEDDECISION-26MAR-C1")
+        assert meta is not None
+        assert meta.extra["action"] == "cut"
+        assert meta.extra["basis_points"] == 25
+
+    def test_cut_50bp(self, parser):
+        meta = parser.parse("KXFEDDECISION-26JUN-C2")
+        assert meta is not None
+        assert meta.extra["action"] == "cut"
+        assert meta.extra["basis_points"] == 50
+
+    def test_hike(self, parser):
+        meta = parser.parse("KXFEDDECISION-26SEP-I1")
+        assert meta is not None
+        assert meta.extra["action"] == "hike"
+        assert meta.extra["basis_points"] == 25
+
+    def test_case_insensitive(self, parser):
+        meta = parser.parse("kxfeddecision-26mar-h0")
+        assert meta is not None
+        assert meta.extra["action"] == "hold"
+
+    def test_can_handle(self, parser):
+        assert parser.can_handle("KXFEDDECISION-26MAR-H0")
+
+
+class TestParseFedCombo:
+    def test_hold_zero_dissents(self, parser):
+        meta = parser.parse("KXFEDCOMBO-26MAR-0-T0")
+        assert meta is not None
+        assert meta.domain == "economics"
+        assert meta.contract_type == "fed_combo"
+        assert meta.extra["indicator"] == "FED_COMBO"
+        assert meta.extra["year"] == 2026
+        assert meta.extra["month"] == 3
+        assert meta.extra["rate_change"] == 0
+        assert meta.extra["dissent_threshold"] == 0
+
+    def test_cut_with_dissents(self, parser):
+        meta = parser.parse("KXFEDCOMBO-26JUN--1-T2")
+        assert meta is not None
+        assert meta.extra["rate_change"] == -25
+        assert meta.extra["dissent_threshold"] == 2
+
+    def test_hike_positive_change(self, parser):
+        meta = parser.parse("KXFEDCOMBO-26DEC-+1-T1")
+        assert meta is not None
+        assert meta.extra["rate_change"] == 25
+        assert meta.extra["dissent_threshold"] == 1
+
+    def test_can_handle(self, parser):
+        assert parser.can_handle("KXFEDCOMBO-26MAR-0-T0")
+
+    def test_case_insensitive(self, parser):
+        meta = parser.parse("kxfedcombo-26mar-0-t0")
+        assert meta is not None
+
+
+class TestParseCPIMaxYoY:
+    def test_integer_threshold(self, parser):
+        meta = parser.parse("KXLCPIMAXYOY-27-P3")
+        assert meta is not None
+        assert meta.domain == "economics"
+        assert meta.contract_type == "cpi_max_yoy"
+        assert meta.extra["indicator"] == "CPI_MAX_YOY"
+        assert meta.extra["year"] == 2027
+        assert meta.extra["threshold"] == 3.0
+        assert meta.extra["direction"] == "above"
+
+    def test_decimal_threshold(self, parser):
+        meta = parser.parse("KXLCPIMAXYOY-27-P3.5")
+        assert meta is not None
+        assert meta.extra["threshold"] == 3.5
+
+    def test_high_threshold(self, parser):
+        meta = parser.parse("KXLCPIMAXYOY-28-P5")
+        assert meta is not None
+        assert meta.extra["year"] == 2028
+        assert meta.extra["threshold"] == 5.0
+
+    def test_can_handle(self, parser):
+        assert parser.can_handle("KXLCPIMAXYOY-27-P3")
+
+    def test_case_insensitive(self, parser):
+        meta = parser.parse("kxlcpimaxyoy-27-p3")
+        assert meta is not None
+
+
 class TestParseInvalid:
     def test_totally_invalid(self, parser):
         assert parser.parse("INVALID-CONTRACT") is None

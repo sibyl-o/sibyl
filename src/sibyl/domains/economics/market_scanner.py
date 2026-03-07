@@ -34,6 +34,10 @@ ECONOMICS_SERIES_TICKERS: list[str] = [
     "KXRETAIL",
     "KXPCE",
     "KXUNEMPLOYMENT",
+    # Fed decision & CPI annual ceiling
+    "KXFEDDECISION",
+    "KXFEDCOMBO",
+    "KXLCPIMAXYOY",
 ]
 
 
@@ -220,6 +224,9 @@ class EconomicsMarketScanner:
                 "UNEMPLOYMENT": "unemployment",
                 "PCE": "pce",
                 "RETAIL": "retail",
+                "FED_DECISION": "fed_decision",
+                "FED_COMBO": "fed_combo",
+                "CPI_MAX_YOY": "cpi_max_yoy",
             }
             if indicator in mapping:
                 return mapping[indicator]
@@ -240,6 +247,12 @@ class EconomicsMarketScanner:
             return "pce"
         if upper.startswith("KXRETAIL"):
             return "retail"
+        if upper.startswith("KXFEDDECISION"):
+            return "fed_decision"
+        if upper.startswith("KXFEDCOMBO"):
+            return "fed_combo"
+        if upper.startswith("KXLCPIMAXYOY"):
+            return "cpi_max_yoy"
 
         # Title keyword fallback
         title_lower = title.lower()
@@ -251,5 +264,11 @@ class EconomicsMarketScanner:
             return "rate_cuts"
         if "payroll" in title_lower or "nonfarm" in title_lower:
             return "payrolls"
+        if "fed" in title_lower and "decision" in title_lower:
+            return "fed_decision"
+        if "fed" in title_lower and "combo" in title_lower:
+            return "fed_combo"
+        if "cpi" in title_lower and "max" in title_lower and "yoy" in title_lower:
+            return "cpi_max_yoy"
 
         return "other"

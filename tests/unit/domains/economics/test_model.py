@@ -242,6 +242,69 @@ class TestConfidence:
         assert result["confidence"] > 0.2
 
 
+class TestFedDecisionPrediction:
+    def test_hold_returns_valid(self, model):
+        macro = _make_macro()
+        meta = _make_meta("FED_DECISION", action="hold", basis_points=0)
+        prob = model.predict("KXFEDDECISION-26MAR-H0", meta, macro=macro, as_of=_AS_OF)
+        assert 0.02 <= prob <= 0.98
+
+    def test_cut_returns_valid(self, model):
+        macro = _make_macro()
+        meta = _make_meta("FED_DECISION", action="cut", basis_points=25)
+        prob = model.predict("KXFEDDECISION-26MAR-C1", meta, macro=macro, as_of=_AS_OF)
+        assert 0.02 <= prob <= 0.98
+
+    def test_hike_returns_valid(self, model):
+        macro = _make_macro()
+        meta = _make_meta("FED_DECISION", action="hike", basis_points=25)
+        prob = model.predict("KXFEDDECISION-26MAR-I1", meta, macro=macro, as_of=_AS_OF)
+        assert 0.02 <= prob <= 0.98
+
+    def test_50bp_cut_less_likely_than_25bp(self, model):
+        """50bp cut should be less likely than 25bp cut."""
+        macro = _make_macro()
+        meta_25 = _make_meta("FED_DECISION", action="cut", basis_points=25)
+        meta_50 = _make_meta("FED_DECISION", action="cut", basis_points=50)
+        prob_25 = model.predict("KXTEST-C1", meta_25, macro=macro, as_of=_AS_OF)
+        prob_50 = model.predict("KXTEST-C2", meta_50, macro=macro, as_of=_AS_OF)
+        assert prob_25 > prob_50
+
+
+class TestFedComboPrediction:
+    def test_combo_returns_valid(self, model):
+        macro = _make_macro()
+        meta = _make_meta("FED_COMBO", rate_change=0, dissent_threshold=0)
+        prob = model.predict("KXFEDCOMBO-26MAR-0-T0", meta, macro=macro, as_of=_AS_OF)
+        assert 0.02 <= prob <= 0.98
+
+    def test_combo_leq_decision(self, model):
+        """Joint probability (combo) should be ≤ marginal (decision only)."""
+        macro = _make_macro()
+        meta_decision = _make_meta("FED_DECISION", action="hold", basis_points=0)
+        meta_combo = _make_meta("FED_COMBO", rate_change=0, dissent_threshold=0)
+        prob_decision = model.predict("KXTEST-D", meta_decision, macro=macro, as_of=_AS_OF)
+        prob_combo = model.predict("KXTEST-C", meta_combo, macro=macro, as_of=_AS_OF)
+        assert prob_combo <= prob_decision + 0.01  # Small tolerance for clamp/blend
+
+
+class TestCPIMaxYoYPrediction:
+    def test_returns_valid(self, model):
+        macro = _make_macro()
+        meta = _make_meta("CPI_MAX_YOY", year=2027, threshold=3.0, direction="above")
+        prob = model.predict("KXLCPIMAXYOY-27-P3", meta, macro=macro, as_of=_AS_OF)
+        assert 0.02 <= prob <= 0.98
+
+    def test_higher_threshold_lower_prob(self, model):
+        """Higher CPI threshold → lower probability of exceeding."""
+        macro = _make_macro()
+        meta_low = _make_meta("CPI_MAX_YOY", year=2027, threshold=2.0, direction="above")
+        meta_high = _make_meta("CPI_MAX_YOY", year=2027, threshold=5.0, direction="above")
+        prob_low = model.predict("KXTEST-P2", meta_low, macro=macro, as_of=_AS_OF)
+        prob_high = model.predict("KXTEST-P5", meta_high, macro=macro, as_of=_AS_OF)
+        assert prob_low > prob_high
+
+
 class TestNoData:
     def test_no_macro_returns_base_prob(self, model):
         """Without macro data, should return ~0.5 base probability."""
