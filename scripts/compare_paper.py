@@ -49,7 +49,8 @@ def load_metrics(model_dir: str | None) -> dict | None:
                     merged.setdefault("auc", merged["win_auc"])
                 merged.setdefault("n_features", meta.get("n_features", meta.get("n_features_final")))
                 return merged
-            # Weather stores at top level
+            # Weather stores at top level — normalize n_features
+            meta.setdefault("n_features", meta.get("n_features_final"))
             return meta
     return None
 
