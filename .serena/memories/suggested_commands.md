@@ -80,6 +80,9 @@ uv run sibyl train crypto --sample-uniqueness             # De Prado AFML Ch.4 u
 uv run sibyl train crypto --frac-diff                     # Fractional differencing (training-time)
 uv run sibyl train crypto --kan                           # KAN (Kolmogorov-Arnold Network) expert
 uv run sibyl train crypto --rfe-stability                 # Bootstrap RFE stability selection
+uv run sibyl train crypto --target-mode edge_residual     # Edge residual target (XGBRegressor on label-BS_prob)
+uv run sibyl train crypto --nan-filter                    # Pre-filter features with <5% availability
+uv run sibyl train crypto --consensus                     # Consensus feature selector (10-model voting)
 uv run sibyl train crypto --pretrain                      # MAE self-supervised pretraining (Phase 0.5)
 uv run sibyl backtest crypto              # Walk-forward backtest (includes Dirichlet combined)
 uv run sibyl backtest nfl --train-start 2022 --start-year 2024  # NFL walk-forward backtest

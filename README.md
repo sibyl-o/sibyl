@@ -373,7 +373,7 @@ Every trade signal passes through 6 sequential risk layers. Layers 1-5 fail-clos
        F&G ········ index        Sentiment · social
                          │
                          ▼
-     CryptoFeatureExtractor (164 features, 25+ groups)
+     CryptoFeatureExtractor (170 features, 25+ groups)
        momentum(8) · volatility(6) · volume(4)
        regime(3) · contract(4) · calendar(3) · micro(3)
        derivs(7) · macro(9) · VRP(3) · events(6)

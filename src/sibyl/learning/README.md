@@ -181,4 +181,6 @@ States sorted by mean return for consistency across refits. Requires `hmmlearn` 
 | `rfe_stability.py` | `RFEStabilitySelector`: bootstrap-aggregated RFE, keeps features selected in >70% of runs, complements BorutaSHAP |
 | `neural_regime.py` | `NeuralRegimeDetector`: LSTM soft regime assignment (~13K params), HMM distillation |
 | `bayesian_expert.py` | `BayesianExpert`: ABC for R/Stan posterior → Python prior integration. Domain subclasses in `domains/*/bayesian_expert.py` |
+| `consensus_selector.py` | `ConsensusFeatureSelector`: 10-model rank-based voting (threshold=0.7, top-50%), more stable than Boruta |
+| `vol_regime.py` | `VolPercentileRegime`: deterministic P33/P67 rolling vol regime classification (HMM fallback) |
 | `refit_trigger.py` | Also contains `ExecutionQualityRefitTrigger`: wraps `ExecutionQualityTrigger` for edge capture ratio monitoring |

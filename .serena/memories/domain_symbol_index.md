@@ -27,8 +27,8 @@ Quick-reference for navigating the Sibyl codebase. All paths relative to `src/si
 | `CryptoDomainPlugin` | `domains/crypto/plugin.py` | Spot price context, price service |
 | `CryptoContractParser` | `domains/crypto/parser.py` | KXBTC/KXETH patterns (numeric + alpha formats) |
 | `CryptoPredictionModel` | `domains/crypto/model.py` | XGBoost ML + BS fallback + Platt calibration + DirichletStacker (ML+BS combination) |
-| `CryptoFeatureExtractor` | `domains/crypto/features/extractor.py` | ~88 features: momentum, vol, volume, regime, calendar, microstructure, derivatives, IV, macro, VRP, event calendar, cross-asset, S/R, contrarian, fear & greed, on-chain, DeFi, funding, liquidation, FOMC, GEX, IV skew, options expiry, HMM regime, SVI vol surface, entropy, sentiment |
-| `CryptoModelTrainer` | `domains/crypto/trainer.py` | Early stopping, pruning, tuning, DuckDB fast path, 3-way val split, DirichletStacker fitting |
+| `CryptoFeatureExtractor` | `domains/crypto/features/extractor.py` | 170 features: momentum, vol, volume, regime, calendar, microstructure, derivatives, IV, macro, VRP, event calendar, cross-asset, S/R, contrarian, fear & greed, on-chain, DeFi, funding, liquidation, FOMC, GEX, IV skew, options expiry, HMM regime, SVI vol surface, entropy, sentiment, LLM signals, eSSVI, logit diffusion, cross-domain econ |
+| `CryptoModelTrainer` | `domains/crypto/trainer.py` | Early stopping, pruning, tuning, DuckDB fast path, 4-way val split, DirichletStacker fitting, 3 target modes (outcome/edge_residual/edge_class), consensus selector, NaN pre-filter |
 | `CryptoBacktester` | `domains/crypto/backtest.py` | Walk-forward backtesting |
 | `generate_paper_contracts()` | `domains/crypto/contract_generator.py` | Pure function for contract auto-rotation |
 | `CryptoMarketScanner` | `domains/crypto/market_scanner.py` | Kalshi crypto market discovery |
@@ -69,8 +69,8 @@ Quick-reference for navigating the Sibyl codebase. All paths relative to `src/si
 | `MLBDomainPlugin` | `domains/mlb/plugin.py` | Season/date context, DB-backed |
 | `MLBContractParser` | `domains/mlb/parser.py` | KXMLB-YY-WIN/SPREAD/TOTAL/WS/PENNANT/DIV |
 | `MLBPredictionModel` | `domains/mlb/model.py` | XGBoost win/spread/total with math.erfc CDF |
-| `MLBFeatureExtractor` | `domains/mlb/features/extractor.py` | 6 sub-extractors (~80 features) |
-| Sub-extractors | `domains/mlb/features/` | `pitching`, `batting`, `situational`, `momentum`, `injuries`, `market` |
+| `MLBFeatureExtractor` | `domains/mlb/features/extractor.py` | 12 sub-extractors (~151 features) |
+| Sub-extractors | `domains/mlb/features/` | `pitching`, `batting`, `situational`, `momentum`, `injuries`, `market`, `rolling`, `glicko2`, `weather`, `platoon`, `rest`, `statcast` |
 | `MLBModelTrainer` | `domains/mlb/trainer.py` | XGBoost training, 3-way val split, temporal CV, pruning, Platt, Venn-ABERS |
 | `MLBDatabase` | `domains/mlb/db.py` | psycopg2 pool, `fetch_dataframe()` |
 | `MLBStatsAPI` | `domains/mlb/data/fetcher.py` | MLB Stats API client (httpx) |
@@ -84,8 +84,8 @@ Quick-reference for navigating the Sibyl codebase. All paths relative to `src/si
 | `NHLDomainPlugin` | `domains/nhl/plugin.py` | Season/date context, DB-backed |
 | `NHLContractParser` | `domains/nhl/parser.py` | KXNHLGAME-* (game) + KXNHL-* (futures) |
 | `NHLPredictionModel` | `domains/nhl/model.py` | XGBoost win/puck_line/total with math.erfc CDF |
-| `NHLFeatureExtractor` | `domains/nhl/features/extractor.py` | 7 sub-extractors (~80+ features) |
-| Sub-extractors | `domains/nhl/features/` | `goaltending`, `offense`, `defense`, `situational`, `momentum`, `matchup`, `market` |
+| `NHLFeatureExtractor` | `domains/nhl/features/extractor.py` | 8 sub-extractors (~89 features) |
+| Sub-extractors | `domains/nhl/features/` | `goaltending`, `offense`, `defense`, `situational`, `momentum`, `matchup`, `market`, `fatigue` |
 | `NHLModelTrainer` | `domains/nhl/trainer.py` | XGBoost training, 3-way val split, temporal CV, pruning, Platt, Venn-ABERS |
 | `NHLDatabase` | `domains/nhl/db.py` | psycopg2 pool, `fetch_dataframe()` |
 | `NHLStatsAPI` | `domains/nhl/data/fetcher.py` | NHL Stats API client (api-web.nhle.com, no auth) |
@@ -140,6 +140,9 @@ Quick-reference for navigating the Sibyl codebase. All paths relative to `src/si
 | `TabPFNExpert` | `learning/tabpfn_expert.py` | TabPFN zero-shot probabilistic classifier (4th DirichletStacker expert) |
 | `LaSCalRecalibrator` | `learning/lascal.py` | Bayesian label-shift recalibration (P_t/P_s ratio) |
 | `MarchenkoPasturDenoiser` | `trading/covariance_denoising.py` | RMT eigenvalue clipping for covariance matrices |
+| `ConsensusFeatureSelector` | `learning/consensus_selector.py` | 10-model rank-based voting, threshold=0.7 (Boruta alternative) |
+| `VolPercentileRegime` | `learning/vol_regime.py` | Deterministic P33/P67 regime classification (HMM fallback) |
+| `RFEStabilitySelector` | `learning/rfe_stability.py` | Bootstrap RFE feature selection |
 
 ## Trading (`trading/`) — Additional
 
