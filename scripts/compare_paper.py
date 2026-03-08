@@ -17,7 +17,35 @@ MODELS = [
     ("Weath", "data/paper_state_weather_v2.json", "models/weather_v2"),
     ("Econ", "data/paper_economics_state.json", "models/economics_bayesian_v3"),
     ("VRP", "data/paper_vrp_state.json", None),
+    ("DX-Edge", "data/dx_edge_harvest_checkpoint.json", None),
 ]
+
+
+def _normalize_ocaml_checkpoint(raw: dict) -> dict:
+    """Convert OCaml sibyl-dx checkpoint to Python paper checkpoint format."""
+    initial = raw.get("pnl_tracker_state", {}).get("initial_equity_cents", 1_000_000)
+    total_equity = raw.get("total_equity_cents", initial)
+    realized = total_equity - initial  # approximate (no unrealized breakdown)
+    positions = {}
+    for p in raw.get("positions", []):
+        key = p.get("instrument", {}).get("ticker", f"pos_{len(positions)}")
+        positions[key] = {
+            "quantity": p.get("quantity", 0),
+            "fills_fifo": [[p.get("avg_price_cents", 50), abs(p.get("quantity", 0))]],
+        }
+    pnl_state = raw.get("pnl_tracker_state", {})
+    return {
+        "initial_equity_cents": initial,
+        "realized_pnl_cents": pnl_state.get("realized_pnl_cents", realized),
+        "unrealized_pnl_cents": pnl_state.get("unrealized_pnl_cents", 0),
+        "trade_count": raw.get("total_orders", 0),
+        "winning_trades": pnl_state.get("winning_trades", 0),
+        "positions": positions,
+        "pnl_history": pnl_state.get("pnl_history", []),
+        "drawdown": pnl_state.get("drawdown", {}),
+        "kill_switch": raw.get("kill_switch_state", {}),
+        "start_time": raw.get("saved_at"),
+    }
 
 
 def load_checkpoint(path: str) -> dict | None:
@@ -25,7 +53,11 @@ def load_checkpoint(path: str) -> dict | None:
     if not p.exists():
         return None
     with open(p) as f:
-        return json.load(f)
+        raw = json.load(f)
+    # Detect OCaml checkpoint by presence of total_equity_cents (no initial_equity_cents)
+    if "total_equity_cents" in raw and "initial_equity_cents" not in raw:
+        return _normalize_ocaml_checkpoint(raw)
+    return raw
 
 
 def load_metrics(model_dir: str | None) -> dict | None:
