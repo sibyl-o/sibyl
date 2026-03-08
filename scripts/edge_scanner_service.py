@@ -57,7 +57,7 @@ class EdgeScannerService:
         )
 
         self._running = True
-        self._scan_cycle = 0
+        self._cycle_count = 0
         self._arb_enabled = arb_enabled
         self._domains: list[DomainAdapter] = []
         self._client: Any = None
@@ -259,8 +259,8 @@ class EdgeScannerService:
                 )
                 edges.append(edge)
 
-        self._scan_cycle += 1
-        self._bridge.write_edges(edges, scan_cycle=self._scan_cycle)
+        self._cycle_count += 1
+        self._bridge.write_edges(edges, scan_cycle=self._cycle_count)
         self._bridge.write_heartbeat()
 
         return len(edges)
@@ -378,7 +378,7 @@ class EdgeScannerService:
                         max_quantity=10,
                     ))
 
-        self._bridge.write_arb_opportunities(arb_opps, scan_cycle=self._scan_cycle)
+        self._bridge.write_arb_opportunities(arb_opps, scan_cycle=self._cycle_count)
 
         if arb_opps:
             logger.info(
@@ -415,7 +415,7 @@ class EdgeScannerService:
                         arb_msg = f", {n_arbs} arb opps"
                     logger.info(
                         "Cycle %d: %d edges%s written to IPC",
-                        self._scan_cycle, n_edges, arb_msg,
+                        self._cycle_count, n_edges, arb_msg,
                     )
                 except Exception:
                     logger.exception("Scan cycle failed")
