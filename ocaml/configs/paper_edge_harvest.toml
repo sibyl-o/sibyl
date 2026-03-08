@@ -16,7 +16,7 @@ max_position_per_contract = 10
 kelly_fraction_cap = 0.10
 bankroll_cents = 10000
 exit_edge_cents = 0
-scan_stale_seconds = 120.0
+scan_stale_seconds = 1800.0
 
 [risk]
 max_abs_delta = 100.0

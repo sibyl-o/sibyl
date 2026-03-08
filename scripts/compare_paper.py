@@ -17,7 +17,7 @@ MODELS = [
     ("Weath", "data/paper_state_weather_v2.json", "models/weather_v2"),
     ("Econ", "data/paper_economics_state.json", "models/economics_bayesian_v3"),
     ("VRP", "data/paper_vrp_state.json", None),
-    ("DX-Edge", "data/dx_edge_harvest_checkpoint.json", None),
+    ("DX-Edge", "ocaml/data/dx_edge_harvest_checkpoint.json", None),
 ]
 
 
@@ -28,7 +28,12 @@ def _normalize_ocaml_checkpoint(raw: dict) -> dict:
     realized = total_equity - initial  # approximate (no unrealized breakdown)
     positions = {}
     for p in raw.get("positions", []):
-        key = p.get("instrument", {}).get("ticker", f"pos_{len(positions)}")
+        # OCaml instrument: ["Binary", {"contract_id": "..."}]
+        inst = p.get("instrument", [])
+        if isinstance(inst, list) and len(inst) >= 2 and isinstance(inst[1], dict):
+            key = inst[1].get("contract_id", f"pos_{len(positions)}")
+        else:
+            key = f"pos_{len(positions)}"
         positions[key] = {
             "quantity": p.get("quantity", 0),
             "fills_fifo": [[p.get("avg_price_cents", 50), abs(p.get("quantity", 0))]],
