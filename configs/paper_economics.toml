@@ -11,21 +11,22 @@ bankroll_cents = 1_000_000      # $10,000 paper bankroll
 max_daily_loss_pct = 0.05       # Tighter than crypto — macro events are infrequent
 max_drawdown_pct = 0.08
 max_consecutive_errors = 10
-max_total_exposure_pct = 0.30   # Lower exposure — fewer contracts available
-max_position_pct = 0.10
+max_total_exposure_pct = 0.50   # Was 0.30 — allow more capital deployment
+max_position_pct = 0.15         # Was 0.10 — slightly larger per-contract
 enforce_feature_health = false
 enforce_kill_switch = true
 enforce_position_limits = true
 
 [strategy.directional]
 enabled = true
-min_edge_cents = 5
+min_edge_cents = 8              # Was 5 — must clear variable RT fees (~6¢ at 50¢)
 max_contracts_per_signal = 50
-kelly_fraction_cap = 0.10       # Conservative — rule-based model has lower confidence
+kelly_fraction_cap = 0.20       # Was 0.10 — half-Kelly on calibrated model
 use_meta_labeling = false
 min_meta_prob = 0.40
+use_lascal_recalibration = true # Online calibration correction (fixes 19.6% ECE)
 prediction_cache_seconds = 300  # 5 min cache — macro data changes slowly
-cooldown_seconds = 300          # 5 min cooldown — no need for rapid re-evaluation
+cooldown_seconds = 120          # Was 300 — faster re-evaluation
 group_kelly_cap = 0.10
 portfolio_kelly_cap = 0.15
 cross_group_correlation = 0.50  # Moderate correlation between macro indicators
@@ -41,10 +42,12 @@ data_dir = "data/crypto"        # Shares FRED parquet with crypto pipeline
 
 [trader]
 mode = "paper"
-poll_interval_seconds = 60.0    # 1 min poll — macro contracts don't need sub-minute updates
+poll_interval_seconds = 15.0    # Was 60 — 4× faster for tighter execution
 checkpoint_path = "data/paper_economics_state.json"
 allocation_path = "data/allocation.json"
 empty_cycle_warn_threshold = 20
+auto_discover_contracts = true   # Auto-discover active Kalshi economics contracts
+contract_refresh_interval_seconds = 3600.0  # Re-scan every hour
 
 # Economics contract IDs — typical Kalshi macro contracts
 # These are manually specified since economics doesn't auto-generate contracts

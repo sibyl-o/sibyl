@@ -17,9 +17,9 @@ enforce_vpin_gate = false
 
 [strategy.directional]
 enabled = true
-min_edge_cents = 5
+min_edge_cents = 8              # Was 5 — must clear variable RT fees
 max_contracts_per_signal = 50
-kelly_fraction_cap = 0.08
+kelly_fraction_cap = 0.15       # Was 0.08 — less conservative
 use_meta_labeling = false
 prediction_cache_seconds = 300
 cooldown_seconds = 120

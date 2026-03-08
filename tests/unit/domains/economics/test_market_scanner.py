@@ -179,3 +179,43 @@ class TestClassifyIndicator:
 
     def test_unknown(self):
         assert EconomicsMarketScanner._classify_indicator("UNKNOWN-123", "something", None) == "other"
+
+
+class TestAutoDiscover:
+    """auto_discover() returns parseable active tickers."""
+
+    @pytest.mark.asyncio
+    async def test_returns_parseable_tickers(self, scanner, mock_client):
+        mock_client.get_events.return_value = [{"event_ticker": "KXCPI-26MAR"}]
+        mock_client.get_markets.return_value = [
+            {
+                "ticker": "KXCPI-26MAR-T3.5",
+                "title": "CPI above 3.5%",
+                "status": "active",
+                "market_type": "binary",
+                "yes_bid": 40, "yes_ask": 45, "last_price": 42,
+                "volume": 200, "open_interest": 100, "expiry": "2026-03-15",
+            },
+        ]
+        tickers = await scanner.auto_discover()
+        assert isinstance(tickers, list)
+        # KXCPI-26MAR-T3.5 is parseable by EconomicsContractParser
+        assert "KXCPI-26MAR-T3.5" in tickers
+
+    @pytest.mark.asyncio
+    async def test_empty_when_no_markets(self, scanner, mock_client):
+        tickers = await scanner.auto_discover()
+        assert tickers == []
+
+    @pytest.mark.asyncio
+    async def test_excludes_unparseable(self, scanner, mock_client):
+        mock_client.get_events.return_value = [{"event_ticker": "KXCPI-26MAR"}]
+        mock_client.get_markets.return_value = [
+            {
+                "ticker": "RANDOM-UNKNOWN-TICKER",
+                "title": "Unknown",
+                "status": "active",
+            },
+        ]
+        tickers = await scanner.auto_discover()
+        assert tickers == []

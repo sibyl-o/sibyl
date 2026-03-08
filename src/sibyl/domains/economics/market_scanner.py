@@ -105,6 +105,17 @@ class EconomicsMarketScanner:
         self._client = client
         self._parser = parser or EconomicsContractParser()
 
+    async def auto_discover(self) -> list[str]:
+        """Discover active economics contract tickers on Kalshi.
+
+        Convenience wrapper around :meth:`scan` that returns just the
+        ticker strings for open, parseable contracts — ready to feed
+        directly into a paper or live trader's ``contract_ids`` list.
+        """
+        summary = await self.scan(status="open", include_inactive=False)
+        # Only return contracts the parser can handle (parseable)
+        return [m.ticker for m in summary.active if m.parsed is not None]
+
     async def scan(
         self,
         *,

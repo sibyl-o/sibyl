@@ -106,6 +106,13 @@ class PaperEconomicsTrader:
         if not self._contract_ids:
             logger.warning("No contract_ids in config, will discover via scanner")
 
+        # Auto-discovery settings
+        self._auto_discover = trader_cfg.get("auto_discover_contracts", False)
+        self._refresh_interval = trader_cfg.get(
+            "contract_refresh_interval_seconds", 3600.0
+        )
+        self._last_discovery_time: float = 0.0
+
         self._running = True
 
         # Lazily initialized components
@@ -114,6 +121,7 @@ class PaperEconomicsTrader:
         self._model: Any = None
         self._macro_provider: Any = None
         self._plugin: Any = None
+        self._scanner: Any = None
 
         # Load or initialize state
         self._state = self._load_state()
@@ -172,6 +180,7 @@ class PaperEconomicsTrader:
 
     async def _init_components(self) -> None:
         """Initialize Kalshi client, parser, model, and macro data."""
+        from sibyl.domains.economics.market_scanner import EconomicsMarketScanner
         from sibyl.domains.economics.model import EconomicsPredictionModel
         from sibyl.domains.economics.parser import EconomicsContractParser
         from sibyl.domains.economics.plugin import EconomicsDomainPlugin
@@ -186,6 +195,9 @@ class PaperEconomicsTrader:
 
         # Parser
         self._parser = EconomicsContractParser()
+
+        # Scanner (for auto-discovery)
+        self._scanner = EconomicsMarketScanner(self._client, self._parser)
 
         # Model
         self._model = EconomicsPredictionModel(model_dir=self._model_dir)
@@ -203,10 +215,33 @@ class PaperEconomicsTrader:
             macro_data=macro,
         )
 
+        # Auto-discover contracts on startup
+        if self._auto_discover:
+            await self._refresh_contracts()
+
     async def _close_components(self) -> None:
         """Clean up async resources."""
         if self._client is not None:
             await self._client.close()
+
+    async def _refresh_contracts(self) -> None:
+        """Auto-discover active economics contracts from Kalshi."""
+        try:
+            discovered = await self._scanner.auto_discover()
+            if discovered:
+                # Merge: keep config contracts + add newly discovered ones
+                existing = set(self._contract_ids)
+                new_tickers = [t for t in discovered if t not in existing]
+                self._contract_ids = list(existing | set(discovered))
+                self._last_discovery_time = time.monotonic()
+                logger.info(
+                    "Auto-discovered %d contracts (%d new), total %d",
+                    len(discovered), len(new_tickers), len(self._contract_ids),
+                )
+            else:
+                logger.warning("Auto-discovery returned 0 contracts")
+        except Exception:
+            logger.warning("Contract auto-discovery failed", exc_info=True)
 
     # -------------------------------------------------------------------
     # Market data fetching
@@ -582,6 +617,12 @@ class PaperEconomicsTrader:
 
     async def _evaluate_cycle(self) -> tuple[list[dict], int]:
         """Single evaluation cycle. Returns (edges, trades_this_cycle)."""
+        # Periodic contract refresh
+        if self._auto_discover:
+            elapsed = time.monotonic() - self._last_discovery_time
+            if elapsed >= self._refresh_interval:
+                await self._refresh_contracts()
+
         edges: list[dict] = []
         trades_this_cycle = 0
         market_prices: dict[str, dict] = {}

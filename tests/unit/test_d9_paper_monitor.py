@@ -36,8 +36,8 @@ class TestCostModelEdge:
 
     def test_kalshi_costs_preset(self):
         assert KALSHI_COSTS.slippage_cents == 1
-        assert KALSHI_COSTS.exchange_fee_cents == 1
-        assert KALSHI_COSTS.round_trip_cost_cents(50) == 4
+        # Variable fee at 50¢: RT = 2 × (1 + 1.75) = 5.5 → 6¢
+        assert KALSHI_COSTS.round_trip_cost_cents(50) == 6
 
 
 # ─── DirectionalStrategy cost-aware edge ─────────────────────────────

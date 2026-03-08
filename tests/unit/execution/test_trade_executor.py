@@ -12,6 +12,7 @@ from sibyl.execution.trade_executor import (
     POLYMARKET_COSTS,
     CostModel,
     ExecutorConfig,
+    KalshiCostModel,
     TradeExecutor,
 )
 from sibyl.markets.base import (
@@ -426,10 +427,48 @@ class TestCostModel:
         assert model.net_edge_cents(gross_edge_cents=5, price_cents=50) == 0
 
     def test_kalshi_preset(self):
-        """KALSHI_COSTS preset: 1¢ slippage, 1¢ fee, 0% pct."""
+        """KALSHI_COSTS preset: KalshiCostModel with variable fees."""
+        assert isinstance(KALSHI_COSTS, KalshiCostModel)
         assert KALSHI_COSTS.slippage_cents == 1
-        assert KALSHI_COSTS.exchange_fee_cents == 1
-        assert KALSHI_COSTS.exchange_fee_pct == 0.0
+        assert KALSHI_COSTS.taker_rate == 0.07
+
+    def test_kalshi_variable_fee_at_50c(self):
+        """Max fee at 50¢: 0.07 × 0.5 × 0.5 × 100 = 1.75¢/side."""
+        fee = KALSHI_COSTS._variable_fee_cents(50)
+        assert abs(fee - 1.75) < 0.01
+        # Per-side: 1¢ slippage + 1.75¢ fee ≈ 3¢
+        assert KALSHI_COSTS.per_side_cost_cents(50) == 3
+        # Round-trip: 2 × 2.75 = 5.5 → 6¢
+        assert KALSHI_COSTS.round_trip_cost_cents(50) == 6
+
+    def test_kalshi_variable_fee_at_95c(self):
+        """Low fee at 95¢ (deep ITM): 0.07 × 0.95 × 0.05 × 100 = 0.33¢."""
+        fee = KALSHI_COSTS._variable_fee_cents(95)
+        assert abs(fee - 0.3325) < 0.01
+        # Per-side: 1 + 0.33 ≈ 1¢ (rounds)
+        assert KALSHI_COSTS.per_side_cost_cents(95) == 1
+
+    def test_kalshi_variable_fee_at_5c(self):
+        """Low fee at 5¢ (deep OTM): symmetric to 95¢."""
+        fee = KALSHI_COSTS._variable_fee_cents(5)
+        assert abs(fee - 0.3325) < 0.01
+
+    def test_kalshi_fee_monotonicity_toward_50(self):
+        """Fee increases as price moves toward 50¢."""
+        fees = [KALSHI_COSTS._variable_fee_cents(p) for p in range(5, 50)]
+        for i in range(len(fees) - 1):
+            assert fees[i] <= fees[i + 1]
+
+    def test_kalshi_fee_cents_quantity(self):
+        """fee_cents scales by quantity."""
+        assert KALSHI_COSTS.fee_cents(50, 10) == 20  # round(1.75) = 2 × 10
+
+    def test_kalshi_net_edge_variable(self):
+        """Net edge uses variable round-trip cost."""
+        # At 50¢: RT = 6¢, so 10¢ gross → 4¢ net
+        assert KALSHI_COSTS.net_edge_cents(10, 50) == 4
+        # At 95¢: RT = 3¢, so 10¢ gross → 7¢ net
+        assert KALSHI_COSTS.net_edge_cents(10, 95) == 7
 
     def test_polymarket_preset(self):
         """POLYMARKET_COSTS preset: 1¢ slippage, 0¢ fixed, 0.1% pct."""

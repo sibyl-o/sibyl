@@ -20,8 +20,8 @@ panic_vix = 35.0            # No signals above this
 calm_vix = 20.0             # Full Kelly below this
 
 # Kelly sizing
-base_kelly = 0.10
-max_kelly = 0.25
+base_kelly = 0.15               # Was 0.10
+max_kelly = 0.30                # Was 0.25
 
 # Strike selection
 delta_low = -0.20           # 20-delta put (further OTM)

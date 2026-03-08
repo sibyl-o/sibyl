@@ -170,8 +170,43 @@ class DynamicCostModel(CostModel):
         return max(0, gross_edge_cents - entry_cost - exit_cost)
 
 
+# ---------------------------------------------------------------------------
+# Kalshi variable fee model: taker fee = 0.07 × P × (1-P) per side
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class KalshiCostModel(CostModel):
+    """Kalshi variable fee: taker = 0.07 × P × (1-P) per side.
+
+    At 50¢ contracts the fee is 1.75¢/side (max). At 95¢ it's 0.33¢/side.
+    This replaces the old flat 1¢/side approximation.
+    """
+
+    taker_rate: float = 0.07
+
+    def _variable_fee_cents(self, price_cents: int) -> float:
+        """Raw variable fee in cents (not rounded) for one side."""
+        p = price_cents / 100.0
+        return self.taker_rate * p * (1.0 - p) * 100.0
+
+    def per_side_cost_cents(self, price_cents: int) -> int:
+        """Total cost per side: slippage + variable taker fee."""
+        return round(self.slippage_cents + self._variable_fee_cents(price_cents))
+
+    def round_trip_cost_cents(self, price_cents: int) -> int:
+        """Round-trip cost: entry fee at entry price + exit fee at entry price."""
+        per_side = self.slippage_cents + self._variable_fee_cents(price_cents)
+        return round(2.0 * per_side)
+
+    def fee_cents(self, fill_price_cents: int, quantity: int) -> int:
+        """Total fee for a fill (variable fee × quantity)."""
+        per_contract = round(self._variable_fee_cents(fill_price_cents))
+        return per_contract * quantity
+
+
 # Pre-configured cost models for known exchanges
-KALSHI_COSTS = CostModel(slippage_cents=1, exchange_fee_cents=1, exchange_fee_pct=0.0)
+KALSHI_COSTS = KalshiCostModel(slippage_cents=1, exchange_fee_cents=0, exchange_fee_pct=0.0)
 POLYMARKET_COSTS = CostModel(slippage_cents=1, exchange_fee_cents=0, exchange_fee_pct=0.001)
 ALPACA_COSTS = CostModel(slippage_cents=1, exchange_fee_cents=0, exchange_fee_pct=0.0)
 KRAKEN_COSTS = CostModel(slippage_cents=2, exchange_fee_cents=0, exchange_fee_pct=0.0026)
@@ -181,7 +216,7 @@ FORECASTEX_COSTS = CostModel(slippage_cents=1, exchange_fee_cents=1, exchange_fe
 
 # Dynamic (order-book-aware) cost models for known exchanges
 KALSHI_DYNAMIC_COSTS = DynamicCostModel(
-    slippage_cents=1, exchange_fee_cents=1, exchange_fee_pct=0.0,
+    slippage_cents=1, exchange_fee_cents=0, exchange_fee_pct=0.0,
     impact_coefficient=0.5, min_depth_for_estimate=5,
 )
 POLYMARKET_DYNAMIC_COSTS = DynamicCostModel(
