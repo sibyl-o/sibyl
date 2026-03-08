@@ -32,11 +32,13 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import json
 import logging
 import signal as _signal
 import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 import structlog.contextvars
@@ -548,6 +550,9 @@ class LiveTrader:
                     "side": signal.side.value,
                     "price_cents": signal.price_cents,
                     "edge_cents": signal.edge_cents,
+                    "quantity": signal.quantity,
+                    "strategy": signal.strategy,
+                    "domain": getattr(signal, "domain", ""),
                     "metadata": getattr(signal, "metadata", {}),
                 }
                 # Maker/taker optimizer: recommend limit vs market
@@ -983,6 +988,34 @@ class LiveTrader:
                         settlement_price_cents=100 if favorable else 0,
                         metadata=sig_data.get("metadata"),
                     )
+
+                    # Append to dedicated settlements.jsonl for evaluation pipeline
+                    log_dir = self._trade_logger.config.log_dir
+                    if log_dir:
+                        try:
+                            settle_path = Path(log_dir) / "settlements.jsonl"
+                            settle_path.parent.mkdir(parents=True, exist_ok=True)
+                            record = {
+                                "timestamp": datetime.now(UTC).isoformat(),
+                                "contract_id": contract_id,
+                                "outcome_yes": favorable,
+                                "realized_pnl_cents": pnl,
+                                "predicted_prob": sig_data.get("model_prob"),
+                                "side": sig_data.get("side", ""),
+                                "entry_price_cents": sig_data.get("price_cents", 0),
+                                "quantity": sig_data.get("quantity", 1),
+                                "edge_cents": sig_data.get("edge_cents", 0),
+                                "strategy": sig_data.get("strategy", ""),
+                                "domain": sig_data.get("domain", ""),
+                                "confidence": sig_data.get("confidence"),
+                            }
+                            with open(settle_path, "a") as f:
+                                f.write(json.dumps(record, default=str) + "\n")
+                        except Exception:
+                            logger.warning(
+                                "Failed to write settlements.jsonl",
+                                exc_info=True,
+                            )
 
                 if self._settlement_bus:
                     self._settlement_bus.publish(
