@@ -25,6 +25,8 @@ type exchange =
   | IBKR
   | CME
   | Alpaca
+  | Kalshi
+  | Polymarket
 [@@deriving compare, equal, sexp, yojson]
 
 type option_style =
@@ -67,6 +69,7 @@ type future_spec =
 type binary_spec =
   { contract_id : string
   ; domain : string
+  ; exchange : exchange
   }
 [@@deriving compare, equal, sexp, yojson]
 

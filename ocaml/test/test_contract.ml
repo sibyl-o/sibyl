@@ -25,7 +25,7 @@ let sample_future () =
     }
 
 let sample_binary () =
-  Binary { contract_id = "KXBTC-26FEB25-T100000"; domain = "crypto" }
+  Binary { contract_id = "KXBTC-26FEB25-T100000"; domain = "crypto"; exchange = Kalshi }
 
 (* ── Instrument JSON round-trip ──────────────── *)
 
@@ -68,7 +68,7 @@ let test_exchange_of () =
   in
   check_exch (sample_option ()) (Some Deribit) "option exchange";
   check_exch (sample_future ()) (Some Deribit) "future exchange";
-  check_exch (sample_binary ()) None "binary exchange"
+  check_exch (sample_binary ()) (Some Kalshi) "binary exchange"
 
 let test_is_derivative () =
   Alcotest.(check bool) "option is derivative" true (is_derivative (sample_option ()));

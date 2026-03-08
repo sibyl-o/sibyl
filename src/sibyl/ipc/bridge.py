@@ -23,6 +23,10 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from sibyl.ipc.message import (
+    ArbOpportunity,
+    ArbQueue,
+    ContractEdge,
+    EdgeQueue,
     HaltState,
     Heartbeat,
     MLSignal,
@@ -31,6 +35,8 @@ from sibyl.ipc.message import (
     SignalQueue,
     VolArbIPC,
     VolRegimeIPC,
+    arb_queue_from_json,
+    edge_queue_from_json,
     halt_state_from_json,
     position_ledger_from_json,
     regime_ipc_from_json,
@@ -227,3 +233,46 @@ class DXBridge:
         if data is None:
             return None
         return vol_arb_ipc_from_json(data)
+
+    # ── Contract edges (Python writes, OCaml reads) ────
+
+    def write_edges(self, edges: list[ContractEdge], scan_cycle: int) -> None:
+        """Write contract edges for OCaml EdgeHarvester to consume."""
+        queue = EdgeQueue(
+            edges=edges, updated_at=_now_iso(), scan_cycle=scan_cycle,
+        )
+        self._atomic_write("contract_edges.json", to_json(queue) + "\n")
+        logger.debug("wrote %d edges to IPC (cycle %d)", len(edges), scan_cycle)
+
+    def read_edges(self) -> EdgeQueue | None:
+        """Read contract edges (for testing/diagnostics)."""
+        data = self._read_json("contract_edges.json")
+        if data is None:
+            return None
+        return edge_queue_from_json(data)
+
+    def clear_edges(self) -> None:
+        """Remove edges file."""
+        try:
+            self._path("contract_edges.json").unlink()
+        except FileNotFoundError:
+            pass
+
+    # ── Arb opportunities (Python writes, OCaml reads) ─
+
+    def write_arb_opportunities(
+        self, opps: list[ArbOpportunity], scan_cycle: int,
+    ) -> None:
+        """Write cross-exchange arb opportunities for OCaml."""
+        queue = ArbQueue(
+            opportunities=opps, updated_at=_now_iso(), scan_cycle=scan_cycle,
+        )
+        self._atomic_write("arb_opportunities.json", to_json(queue) + "\n")
+        logger.debug("wrote %d arb opps to IPC (cycle %d)", len(opps), scan_cycle)
+
+    def read_arb_opportunities(self) -> ArbQueue | None:
+        """Read arb opportunities (for testing/diagnostics)."""
+        data = self._read_json("arb_opportunities.json")
+        if data is None:
+            return None
+        return arb_queue_from_json(data)

@@ -36,6 +36,8 @@ type exchange =
   | IBKR
   | CME
   | Alpaca
+  | Kalshi
+  | Polymarket
 [@@deriving compare, equal, sexp, yojson]
 
 type option_style =
@@ -78,6 +80,7 @@ type future_spec =
 type binary_spec =
   { contract_id : string
   ; domain : string
+  ; exchange : exchange
   }
 [@@deriving compare, equal, sexp, yojson]
 
@@ -189,7 +192,7 @@ let underlying_of = function
 let exchange_of = function
   | Option o -> Some o.exchange
   | Future f -> Some f.exchange
-  | Binary _ -> None
+  | Binary b -> Some b.exchange
 
 let expiry_date_of = function
   | Option o -> Some o.expiry

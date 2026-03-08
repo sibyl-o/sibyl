@@ -1,0 +1,53 @@
+# Sibyl — Edge Harvesting Engine (Paper Mode)
+# Multi-domain scanner: discovers contracts across all exchanges,
+# computes model-based edges with cost-aware thresholds, and paper trades.
+#
+# Usage:
+#   uv run python scripts/paper_edge_harvester.py
+#   uv run python scripts/paper_edge_harvester.py --once
+#   uv run python scripts/paper_edge_harvester.py --config configs/paper_harvester.toml
+
+paper_mode = true
+
+[trader]
+mode = "paper"
+poll_interval_seconds = 30         # Scan every 30s
+checkpoint_path = "data/paper_harvester_state.json"
+auto_discover_contracts = true
+contract_refresh_interval_seconds = 1800  # Re-scan every 30 min
+
+[risk]
+bankroll_cents = 10000             # $100 matching real Kalshi balance
+max_drawdown_pct = 0.15
+max_position_pct = 0.10            # Max 10% of bankroll per contract
+max_total_exposure_pct = 0.60      # Max 60% deployed
+
+[strategy.directional]
+enabled = true
+# min_edge_cents is IGNORED — we use cost-based thresholds instead.
+# Each trade must clear: rt_cost + cost_buffer_cents
+min_edge_mode = "cost_based"       # "cost_based" or "fixed"
+cost_buffer_cents = 1              # Extra cents above RT cost required
+kelly_fraction_cap = 0.10          # 1/10 Kelly — conservative
+max_contracts_per_signal = 20
+cooldown_seconds = 60              # Min seconds between trades on same contract
+prediction_cache_seconds = 300     # 5 min cache per contract
+
+[domains.crypto]
+enabled = true
+model_dir = "models/crypto_v11"
+data_dir = "data/crypto"
+price_interval = "1h"             # Match training interval
+allocation_pct = 0.60             # 60% of bankroll allocated to crypto
+
+[domains.economics]
+enabled = true
+model_dir = "models/economics_bayesian_v3"
+data_dir = "data/crypto"           # Shares FRED parquet with crypto
+allocation_pct = 0.30             # 30% allocated to economics
+
+# Reserve: 10% unallocated (risk buffer)
+
+[monitoring]
+log_trades = true
+log_dir = "logs/harvester"

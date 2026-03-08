@@ -108,6 +108,68 @@ class VolRegimeIPC:
     updated_at: str  # ISO 8601 UTC
 
 
+# ── Contract edges (Python writes, OCaml reads) ──────────────
+
+
+@dataclass(frozen=True, slots=True)
+class ContractEdge:
+    """A single contract edge for OCaml's EdgeHarvester strategy."""
+
+    contract_id: str  # "KXBTC-260315-T95000"
+    domain: str  # "crypto", "economics"
+    exchange: str  # "kalshi" or "polymarket"
+    model_prob_cents: int  # 1-99
+    market_mid_cents: int
+    yes_bid_cents: int
+    yes_ask_cents: int
+    gross_edge_cents: int  # signed: positive = buy YES
+    rt_cost_cents: int
+    net_edge_cents: int  # |gross| - rt_cost
+    kelly_fraction: float  # pre-capped
+    confidence: float
+    model_source: str  # "crypto_v11", etc.
+    volume_24h: int
+    open_interest: int
+
+
+@dataclass(frozen=True, slots=True)
+class EdgeQueue:
+    """Batch of contract edges for OCaml consumption."""
+
+    edges: list[ContractEdge]
+    updated_at: str
+    scan_cycle: int
+
+
+# ── Arb opportunities (Python writes, OCaml reads) ──────────
+
+
+@dataclass(frozen=True, slots=True)
+class ArbOpportunity:
+    """Cross-exchange arbitrage opportunity."""
+
+    pair_id: str
+    kalshi_ticker: str
+    polymarket_token_id: str
+    kalshi_yes_bid: int
+    kalshi_yes_ask: int
+    poly_yes_bid: int
+    poly_yes_ask: int
+    direction: str  # "buy_kalshi_sell_poly" or inverse
+    gross_arb_cents: int
+    net_arb_cents: int  # after both exchanges' costs
+    max_quantity: int
+
+
+@dataclass(frozen=True, slots=True)
+class ArbQueue:
+    """Batch of arb opportunities for OCaml consumption."""
+
+    opportunities: list[ArbOpportunity]
+    updated_at: str
+    scan_cycle: int
+
+
 # ── Vol arb status (OCaml writes, Python reads) ─────────────
 
 
@@ -189,4 +251,24 @@ def vol_arb_ipc_from_json(data: dict) -> VolArbIPC:
         net_skew=float(data["net_skew"]),
         n_expiries=int(data["n_expiries"]),
         updated_at=data["updated_at"],
+    )
+
+
+def edge_queue_from_json(data: dict) -> EdgeQueue:
+    """Parse edge_queue JSON dict."""
+    edges = [ContractEdge(**e) for e in data["edges"]]
+    return EdgeQueue(
+        edges=edges,
+        updated_at=data["updated_at"],
+        scan_cycle=data["scan_cycle"],
+    )
+
+
+def arb_queue_from_json(data: dict) -> ArbQueue:
+    """Parse arb_queue JSON dict."""
+    opps = [ArbOpportunity(**o) for o in data["opportunities"]]
+    return ArbQueue(
+        opportunities=opps,
+        updated_at=data["updated_at"],
+        scan_cycle=data["scan_cycle"],
     )

@@ -1,0 +1,455 @@
+#!/usr/bin/env python3
+"""Edge scanner service — writes contract edges to IPC for OCaml execution.
+
+This is the Phase 2 version of paper_edge_harvester.py. Instead of
+executing paper trades directly, it scans contracts, computes edges,
+and writes them to /tmp/sibyl-dx/contract_edges.json for OCaml's
+EdgeHarvester strategy to consume and execute.
+
+Python is the ML brain (feature extraction + model inference).
+OCaml is the execution engine (risk gates + order placement).
+
+Usage:
+    uv run python scripts/edge_scanner_service.py
+    uv run python scripts/edge_scanner_service.py --once
+    uv run python scripts/edge_scanner_service.py --arb  # Enable cross-exchange arb scanning
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import logging
+import signal
+import sys
+import time
+from datetime import UTC, datetime
+from typing import Any
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+    datefmt="%Y-%m-%d %H:%M:%S",
+)
+logger = logging.getLogger("edge_scanner")
+
+
+# Import cost model from the harvester
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).parent))
+from paper_edge_harvester import (
+    DomainAdapter,
+    _load_config,
+    kalshi_rt_cost_cents,
+    poly_rt_cost_cents,
+)
+
+
+class EdgeScannerService:
+    """Scans contracts and writes edges to IPC for OCaml consumption."""
+
+    def __init__(self, config: dict, *, arb_enabled: bool = False) -> None:
+        self._raw = config
+        trader = config.get("trader", {})
+        self._poll_interval = trader.get("poll_interval_seconds", 30)
+        self._auto_discover = trader.get("auto_discover_contracts", True)
+        self._refresh_interval = trader.get(
+            "contract_refresh_interval_seconds", 1800.0,
+        )
+
+        self._running = True
+        self._scan_cycle = 0
+        self._arb_enabled = arb_enabled
+        self._domains: list[DomainAdapter] = []
+        self._client: Any = None
+        self._bridge: Any = None
+        self._poly_scanner: Any = None
+
+        signal.signal(signal.SIGTERM, self._handle_signal)
+        signal.signal(signal.SIGINT, self._handle_signal)
+
+    def _handle_signal(self, signum: int, frame: object) -> None:
+        logger.info("Signal %d, shutting down", signum)
+        self._running = False
+
+    async def _init_components(self) -> None:
+        from sibyl.exchanges.kalshi.auth import KalshiAuth
+        from sibyl.exchanges.kalshi.client import KalshiClient
+        from sibyl.ipc.bridge import DXBridge
+
+        auth = KalshiAuth.from_env()
+        self._client = KalshiClient(auth=auth)
+        self._bridge = DXBridge()
+        logger.info("Kalshi client + IPC bridge initialized")
+
+        domains_cfg = self._raw.get("domains", {})
+
+        if domains_cfg.get("crypto", {}).get("enabled", False):
+            adapter = await self._init_crypto(domains_cfg["crypto"])
+            if adapter:
+                self._domains.append(adapter)
+
+        if domains_cfg.get("economics", {}).get("enabled", False):
+            adapter = await self._init_economics(domains_cfg["economics"])
+            if adapter:
+                self._domains.append(adapter)
+
+        if self._auto_discover:
+            for domain in self._domains:
+                await domain.discover_contracts()
+
+    async def _init_crypto(self, cfg: dict) -> DomainAdapter | None:
+        try:
+            from sibyl.domains.crypto.data.price_service import CryptoPriceService
+            from sibyl.domains.crypto.data.store import CryptoDataStore
+            from sibyl.domains.crypto.market_scanner import CryptoMarketScanner
+            from sibyl.domains.crypto.model import CryptoPredictionModel
+            from sibyl.domains.crypto.parser import CryptoContractParser
+            from sibyl.domains.crypto.plugin import CryptoDomainPlugin
+
+            model_dir = cfg.get("model_dir", "models/crypto_v11")
+            data_dir = cfg.get("data_dir", "data/crypto")
+            interval = cfg.get("price_interval", "1h")
+            alloc = cfg.get("allocation_pct", 0.60)
+
+            store = CryptoDataStore(data_dir)
+            price_service = CryptoPriceService(store, interval=interval)
+            price_service.preload(["BTC", "ETH"])
+
+            model = CryptoPredictionModel(model_dir=model_dir, interval=interval)
+            parser = CryptoContractParser()
+            plugin = CryptoDomainPlugin(
+                model_dir=model_dir, config=cfg, price_service=price_service,
+            )
+            scanner = CryptoMarketScanner(self._client)
+
+            return DomainAdapter("crypto", scanner, model, plugin, parser, alloc)
+        except Exception:
+            logger.warning("Failed to init crypto", exc_info=True)
+            return None
+
+    async def _init_economics(self, cfg: dict) -> DomainAdapter | None:
+        try:
+            from sibyl.domains.economics.market_scanner import EconomicsMarketScanner
+            from sibyl.domains.economics.model import EconomicsPredictionModel
+            from sibyl.domains.economics.parser import EconomicsContractParser
+            from sibyl.domains.economics.plugin import EconomicsDomainPlugin
+            from sibyl.domains.shared.macro_provider import MacroDataProvider
+
+            model_dir = cfg.get("model_dir", "models/economics_bayesian_v3")
+            data_dir = cfg.get("data_dir", "data/crypto")
+            alloc = cfg.get("allocation_pct", 0.30)
+
+            parser = EconomicsContractParser()
+            scanner = EconomicsMarketScanner(self._client, parser)
+            model = EconomicsPredictionModel(model_dir=model_dir)
+            macro_provider = MacroDataProvider(data_dir=data_dir)
+            macro = macro_provider.load()
+            plugin = EconomicsDomainPlugin(
+                model_dir=model_dir, config=cfg, macro_data=macro,
+            )
+
+            return DomainAdapter("economics", scanner, model, plugin, parser, alloc)
+        except Exception:
+            logger.warning("Failed to init economics", exc_info=True)
+            return None
+
+    async def _init_polymarket(self) -> None:
+        """Initialize Polymarket crypto scanner for arb detection."""
+        try:
+            from sibyl.domains.crypto.polymarket_scanner import PolymarketCryptoScanner
+
+            self._poly_scanner = PolymarketCryptoScanner()
+            logger.info("Polymarket crypto scanner initialized for arb scanning")
+        except Exception:
+            logger.warning("Failed to init Polymarket scanner", exc_info=True)
+            self._arb_enabled = False
+
+    async def _close_components(self) -> None:
+        if self._client is not None:
+            await self._client.close()
+        if self._poly_scanner is not None:
+            await self._poly_scanner.close()
+
+    async def _fetch_market(self, ticker: str) -> dict[str, Any] | None:
+        try:
+            md = await self._client.get_market_data(ticker)
+            return {
+                "ticker": md.contract_id or ticker,
+                "yes_bid": md.yes_bid_cents,
+                "yes_ask": md.yes_ask_cents,
+                "last_price": md.last_price_cents,
+                "volume": md.volume_24h,
+                "open_interest": md.open_interest,
+                "mid": md.mid_cents,
+                "spread": md.spread_cents,
+            }
+        except Exception:
+            return None
+
+    async def _scan_cycle(self) -> int:
+        """Single scan cycle. Returns number of edges written."""
+        from sibyl.ipc.message import ContractEdge
+
+        # Periodic re-discovery
+        if self._auto_discover:
+            for domain in self._domains:
+                elapsed = time.monotonic() - domain._last_discovery
+                if elapsed >= self._refresh_interval:
+                    await domain.discover_contracts()
+
+        edges: list[ContractEdge] = []
+
+        for domain in self._domains:
+            for ticker in domain._contract_cache:
+                mkt = await self._fetch_market(ticker)
+                if mkt is None:
+                    continue
+                if mkt["yes_bid"] == 0 and mkt["yes_ask"] == 0 and mkt["last_price"] == 0:
+                    continue
+
+                pred = domain.predict(ticker)
+                if pred is None:
+                    continue
+
+                model_prob = pred["probability"]
+                model_cents = model_prob * 100.0
+                mid_cents = mkt["mid"] if mkt["mid"] > 0 else float(mkt["last_price"])
+                if mid_cents <= 0:
+                    continue
+
+                gross_edge = model_cents - mid_cents
+                rt_cost = kalshi_rt_cost_cents(mid_cents)
+                net_edge = abs(gross_edge) - rt_cost
+
+                # Kelly sizing
+                if gross_edge > 0:
+                    entry_price = mkt["yes_ask"]
+                    p = model_prob
+                else:
+                    entry_price = 100 - mkt["yes_bid"]
+                    p = 1.0 - model_prob
+
+                if 0 < entry_price < 100:
+                    price_frac = entry_price / 100.0
+                    b = (1.0 - price_frac) / price_frac
+                    if b > 0:
+                        kelly = max(0, (p * b - (1 - p)) / b)
+                        kelly = min(kelly, 0.10)  # cap
+                    else:
+                        kelly = 0.0
+                else:
+                    kelly = 0.0
+
+                edge = ContractEdge(
+                    contract_id=ticker,
+                    domain=domain.name,
+                    exchange="kalshi",
+                    model_prob_cents=int(round(model_cents)),
+                    market_mid_cents=int(round(mid_cents)),
+                    yes_bid_cents=mkt["yes_bid"],
+                    yes_ask_cents=mkt["yes_ask"],
+                    gross_edge_cents=int(round(gross_edge)),
+                    rt_cost_cents=int(round(rt_cost)),
+                    net_edge_cents=int(round(net_edge)),
+                    kelly_fraction=round(kelly, 4),
+                    confidence=pred.get("confidence", 0),
+                    model_source=pred.get("model_type", domain.name),
+                    volume_24h=mkt.get("volume", 0),
+                    open_interest=mkt.get("open_interest", 0),
+                )
+                edges.append(edge)
+
+        self._scan_cycle += 1
+        self._bridge.write_edges(edges, scan_cycle=self._scan_cycle)
+        self._bridge.write_heartbeat()
+
+        return len(edges)
+
+    async def _scan_arb_cycle(self) -> int:
+        """Scan for cross-exchange arb opportunities. Returns count written."""
+        from sibyl.domains.crypto.contract_matcher import ContractMatcher
+        from sibyl.domains.crypto.parser import CryptoContractParser
+        from sibyl.ipc.message import ArbOpportunity
+
+        if self._poly_scanner is None:
+            return 0
+
+        # 1. Get Polymarket markets
+        try:
+            poly_summary = await self._poly_scanner.scan()
+            poly_markets = poly_summary.markets
+        except Exception:
+            logger.warning("Polymarket scan failed", exc_info=True)
+            return 0
+
+        if not poly_markets:
+            return 0
+
+        # 2. Get Kalshi crypto markets with metadata + prices
+        parser = CryptoContractParser()
+        kalshi_markets = []
+        crypto_domain = next(
+            (d for d in self._domains if d.name == "crypto"), None,
+        )
+        if crypto_domain is None:
+            return 0
+
+        for ticker in crypto_domain._contract_cache:
+            mkt = await self._fetch_market(ticker)
+            if mkt is None:
+                continue
+            metadata = parser.parse(ticker)
+            if metadata is None:
+                continue
+            # Use mid as the YES price for matching
+            yes_cents = mkt["yes_bid"] if mkt["yes_bid"] > 0 else mkt.get("last_price", 0)
+            kalshi_markets.append((ticker, metadata, yes_cents))
+
+        # 3. Match contracts across exchanges
+        matcher = ContractMatcher()
+        matched = matcher.match(kalshi_markets, poly_markets)
+
+        # 4. Compute bidirectional arb for each match
+        arb_opps: list[ArbOpportunity] = []
+        for m in matched:
+            # Look up full Kalshi orderbook for bid/ask
+            k_mkt = await self._fetch_market(m.kalshi_ticker)
+            if k_mkt is None:
+                continue
+
+            k_bid = k_mkt["yes_bid"]
+            k_ask = k_mkt["yes_ask"]
+
+            # Poly prices: find the matching scan result
+            poly_result = next(
+                (p for p in poly_markets
+                 if p.token_id_yes == m.polymarket_token_id
+                 or p.token_id_no == m.polymarket_token_id),
+                None,
+            )
+            if poly_result is None:
+                continue
+
+            p_bid = poly_result.yes_price_cents  # best bid for YES
+            p_ask = poly_result.yes_price_cents  # using mid (no separate bid/ask from Gamma)
+
+            if m.inverted:
+                # Kalshi below ↔ Poly NO
+                p_bid = 100 - poly_result.yes_price_cents
+                p_ask = p_bid  # Gamma gives mid only
+
+            # Direction A: buy Kalshi YES at ask, sell Poly YES at bid
+            gross_a = p_bid - k_ask
+            if gross_a > 0:
+                cost_a = kalshi_rt_cost_cents(k_ask) + poly_rt_cost_cents(p_bid)
+                net_a = gross_a - int(round(cost_a))
+                if net_a > 0:
+                    arb_opps.append(ArbOpportunity(
+                        pair_id=f"{m.kalshi_ticker}::{m.polymarket_token_id}",
+                        kalshi_ticker=m.kalshi_ticker,
+                        polymarket_token_id=m.polymarket_token_id,
+                        kalshi_yes_bid=k_bid,
+                        kalshi_yes_ask=k_ask,
+                        poly_yes_bid=p_bid,
+                        poly_yes_ask=p_ask,
+                        direction="buy_kalshi_sell_poly",
+                        gross_arb_cents=gross_a,
+                        net_arb_cents=net_a,
+                        max_quantity=10,
+                    ))
+
+            # Direction B: sell Kalshi YES at bid, buy Poly YES at ask
+            gross_b = k_bid - p_ask
+            if gross_b > 0:
+                cost_b = kalshi_rt_cost_cents(k_bid) + poly_rt_cost_cents(p_ask)
+                net_b = gross_b - int(round(cost_b))
+                if net_b > 0:
+                    arb_opps.append(ArbOpportunity(
+                        pair_id=f"{m.kalshi_ticker}::{m.polymarket_token_id}",
+                        kalshi_ticker=m.kalshi_ticker,
+                        polymarket_token_id=m.polymarket_token_id,
+                        kalshi_yes_bid=k_bid,
+                        kalshi_yes_ask=k_ask,
+                        poly_yes_bid=p_bid,
+                        poly_yes_ask=p_ask,
+                        direction="sell_kalshi_buy_poly",
+                        gross_arb_cents=gross_b,
+                        net_arb_cents=net_b,
+                        max_quantity=10,
+                    ))
+
+        self._bridge.write_arb_opportunities(arb_opps, scan_cycle=self._scan_cycle)
+
+        if arb_opps:
+            logger.info(
+                "Arb scan: %d matched pairs, %d profitable opportunities",
+                len(matched), len(arb_opps),
+            )
+        return len(arb_opps)
+
+    async def _run_async(self, *, once: bool = False) -> None:
+        await self._init_components()
+
+        if self._arb_enabled:
+            await self._init_polymarket()
+
+        if not self._domains:
+            logger.error("No domains initialized")
+            return
+
+        logger.info(
+            "Edge Scanner Service started (poll=%ds, domains=%s, arb=%s, ipc=%s)",
+            self._poll_interval,
+            [d.name for d in self._domains],
+            self._arb_enabled,
+            self._bridge.base_dir,
+        )
+
+        try:
+            while self._running:
+                try:
+                    n_edges = await self._scan_cycle()
+                    arb_msg = ""
+                    if self._arb_enabled:
+                        n_arbs = await self._scan_arb_cycle()
+                        arb_msg = f", {n_arbs} arb opps"
+                    logger.info(
+                        "Cycle %d: %d edges%s written to IPC",
+                        self._scan_cycle, n_edges, arb_msg,
+                    )
+                except Exception:
+                    logger.exception("Scan cycle failed")
+
+                if once:
+                    break
+
+                await asyncio.sleep(self._poll_interval)
+        finally:
+            logger.info("Shutting down")
+            await self._close_components()
+
+    def run(self, *, once: bool = False) -> None:
+        asyncio.run(self._run_async(once=once))
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        description="Edge scanner service (writes IPC for OCaml)",
+    )
+    parser.add_argument(
+        "--config", default="configs/paper_harvester.toml",
+    )
+    parser.add_argument("--once", action="store_true")
+    parser.add_argument(
+        "--arb", action="store_true",
+        help="Enable cross-exchange arb scanning (Phase 3)",
+    )
+    args = parser.parse_args()
+
+    config = _load_config(args.config)
+    service = EdgeScannerService(config, arb_enabled=args.arb)
+    service.run(once=args.once)
+
+
+if __name__ == "__main__":
+    main()

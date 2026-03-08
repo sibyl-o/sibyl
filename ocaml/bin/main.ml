@@ -527,6 +527,27 @@ let build_trading_context
           ~config:dh2_strat_config ~positions ~spot_price:0.0
       in
       (strat, Time_float.Span.of_sec dh2_config.rebalance_interval_s)
+    | "edge_harvester" ->
+      let eh_config =
+        Option.value config.strategy.edge_harvester
+          ~default:Sibyl_config.Schema.default_edge_harvester
+      in
+      let bridge = Sibyl_ipc.Bridge.create () in
+      let eh_strat_config : Sibyl_trading.Edge_harvester.config =
+        { min_net_edge_cents = eh_config.min_net_edge_cents
+        ; max_simultaneous_positions = eh_config.max_simultaneous_positions
+        ; max_position_per_contract = eh_config.max_position_per_contract
+        ; kelly_fraction_cap = eh_config.kelly_fraction_cap
+        ; bankroll_cents = eh_config.bankroll_cents
+        ; exit_edge_cents = eh_config.exit_edge_cents
+        ; scan_stale_seconds = eh_config.scan_stale_seconds
+        }
+      in
+      let strat =
+        Sibyl_trading.Edge_harvester.create_strategy
+          ~config:eh_strat_config ~bridge ()
+      in
+      (strat, Time_float.Span.of_sec 5.0)  (* 5s tick interval *)
     | name ->
       if not (String.equal name "delta_hedge") then
         eprintf "  Warning: unknown strategy '%s', defaulting to delta_hedge\n" name;

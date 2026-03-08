@@ -69,13 +69,22 @@
   test_deep_hedger
   test_alpaca_parser
   test_alpaca_client
-  test_alpaca_portfolio)
+  test_alpaca_portfolio
+  test_edge_harvester
+  test_kalshi_client
+  test_polymarket_client
+  test_arb_executor)
  (libraries
   alcotest
   core
   core_unix
   core_unix.sys_unix
   async
+  mirage-crypto-pk
+  mirage-crypto-rng.unix
+  x509
+  cstruct
+  base64
   ppx_yojson_conv_lib
   yojson
   sibyl_contract

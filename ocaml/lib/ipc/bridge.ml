@@ -155,6 +155,8 @@ type ipc_file_status =
   ; vol_arb_present : bool
   ; metrics_present : bool
   ; hedge_weights_present : bool
+  ; edges_present : bool
+  ; arb_present : bool
   }
 
 let check_files t =
@@ -166,6 +168,8 @@ let check_files t =
   ; vol_arb_present = Sys_unix.file_exists_exn (path_of t "vol_arb_status.json")
   ; metrics_present = Sys_unix.file_exists_exn (path_of t "metrics.json")
   ; hedge_weights_present = Sys_unix.file_exists_exn (path_of t "hedge_weights.json")
+  ; edges_present = Sys_unix.file_exists_exn (path_of t "contract_edges.json")
+  ; arb_present = Sys_unix.file_exists_exn (path_of t "arb_opportunities.json")
   }
 
 let is_regime_stale t ~max_age_s =
@@ -177,6 +181,28 @@ let is_regime_stale t ~max_age_s =
        Float.(Time_float.Span.to_sec age > max_age_s)
      with _ -> true)
   | _ -> true
+
+(* ── Contract edges (Python writes, OCaml reads) ── *)
+
+let read_edges t =
+  read_json
+    ~path:(path_of t "contract_edges.json")
+    ~of_yojson:Message.edge_queue_of_yojson
+
+let clear_edges t =
+  let path = path_of t "contract_edges.json" in
+  try
+    if Sys_unix.file_exists_exn path then Core_unix.unlink path;
+    Ok ()
+  with
+  | exn -> Error (sprintf "clear edges failed: %s" (Exn.to_string exn))
+
+(* ── Arb opportunities (Python writes, OCaml reads) ── *)
+
+let read_arb_opportunities t =
+  read_json
+    ~path:(path_of t "arb_opportunities.json")
+    ~of_yojson:Message.arb_queue_of_yojson
 
 (* ── Vol regime (OCaml writes, Python reads) ── *)
 

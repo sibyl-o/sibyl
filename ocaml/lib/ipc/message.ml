@@ -88,6 +88,56 @@ type vol_arb_ipc =
   }
 [@@deriving yojson]
 
+(** Contract edge — Python writes per-contract edges, OCaml reads for execution. *)
+type contract_edge =
+  { contract_id : string       (** "KXBTC-260315-T95000" *)
+  ; domain : string            (** "crypto", "economics" *)
+  ; exchange : string          (** "kalshi" or "polymarket" *)
+  ; model_prob_cents : int     (** 1-99 *)
+  ; market_mid_cents : int
+  ; yes_bid_cents : int
+  ; yes_ask_cents : int
+  ; gross_edge_cents : int     (** signed: positive = buy YES *)
+  ; rt_cost_cents : int
+  ; net_edge_cents : int       (** |gross| - rt_cost *)
+  ; kelly_fraction : float     (** pre-capped *)
+  ; confidence : float
+  ; model_source : string      (** "crypto_v11" *)
+  ; volume_24h : int
+  ; open_interest : int
+  }
+[@@deriving yojson]
+
+type edge_queue =
+  { edges : contract_edge list
+  ; updated_at : string
+  ; scan_cycle : int
+  }
+[@@deriving yojson]
+
+(** Arb opportunity — Python detects cross-exchange arbs, OCaml executes. *)
+type arb_opportunity =
+  { pair_id : string
+  ; kalshi_ticker : string
+  ; polymarket_token_id : string
+  ; kalshi_yes_bid : int
+  ; kalshi_yes_ask : int
+  ; poly_yes_bid : int
+  ; poly_yes_ask : int
+  ; direction : string         (** "buy_kalshi_sell_poly" or inverse *)
+  ; gross_arb_cents : int
+  ; net_arb_cents : int        (** after both exchanges' costs *)
+  ; max_quantity : int
+  }
+[@@deriving yojson]
+
+type arb_queue =
+  { opportunities : arb_opportunity list
+  ; updated_at : string
+  ; scan_cycle : int
+  }
+[@@deriving yojson]
+
 (** Hedge weights notification — Python writes after training, OCaml reads on demand. *)
 type hedge_weights_ipc =
   { weights_path : string       (** Path to NN weights JSON *)

@@ -196,6 +196,17 @@ type margin_gate_config =
   }
 [@@deriving sexp]
 
+type edge_harvester_config =
+  { min_net_edge_cents : int
+  ; max_simultaneous_positions : int
+  ; max_position_per_contract : int
+  ; kelly_fraction_cap : float
+  ; bankroll_cents : int
+  ; exit_edge_cents : int
+  ; scan_stale_seconds : float
+  }
+[@@deriving sexp]
+
 type strategy_config =
   { name : string
   ; params : (string * string) list
@@ -203,6 +214,7 @@ type strategy_config =
   ; vol_arb : vol_arb_config option
   ; market_maker : market_maker_config option
   ; deep_hedger : deep_hedger_config option
+  ; edge_harvester : edge_harvester_config option
   }
 [@@deriving sexp]
 
@@ -337,6 +349,16 @@ let default_signal_consumer =
 let default_reconciliation =
   { interval = 10; flatten_mismatches = false }
 
+let default_edge_harvester =
+  { min_net_edge_cents = 2
+  ; max_simultaneous_positions = 20
+  ; max_position_per_contract = 10
+  ; kelly_fraction_cap = 0.10
+  ; bankroll_cents = 10_000
+  ; exit_edge_cents = 0
+  ; scan_stale_seconds = 120.0
+  }
+
 let default_margin_gate =
   { warn_threshold = 0.60
   ; block_threshold = 0.80
@@ -374,6 +396,7 @@ let default =
       ; vol_arb = None
       ; market_maker = None
       ; deep_hedger = None
+      ; edge_harvester = None
       }
   ; instruments = [ "BTC-PERPETUAL" ]
   ; checkpoint_path = "data/dx_paper_checkpoint.json"

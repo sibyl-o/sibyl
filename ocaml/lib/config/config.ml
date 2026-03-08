@@ -81,6 +81,8 @@ let load (path : string) : Schema.t =
     match find ~section:"exchange" ~key:"exchange" with
     | Some "alpaca" -> Sibyl_contract.Instrument.Alpaca
     | Some "deribit" -> Sibyl_contract.Instrument.Deribit
+    | Some "kalshi" -> Sibyl_contract.Instrument.Kalshi
+    | Some "polymarket" -> Sibyl_contract.Instrument.Polymarket
     | _ -> default.exchange.exchange
   in
   (* Exchange config *)
@@ -118,6 +120,20 @@ let load (path : string) : Schema.t =
          (match find ~section:"exchange" ~key:"api_key" with
           | Some k -> Some k
           | None -> default.exchange.api_key))
+    | Kalshi ->
+      (match Sys.getenv "KALSHI_KEY_ID" with
+       | Some _ as k -> k
+       | None ->
+         (match find ~section:"exchange" ~key:"api_key" with
+          | Some k -> Some k
+          | None -> default.exchange.api_key))
+    | Polymarket ->
+      (match Sys.getenv "POLYMARKET_API_KEY" with
+       | Some _ as k -> k
+       | None ->
+         (match find ~section:"exchange" ~key:"api_key" with
+          | Some k -> Some k
+          | None -> default.exchange.api_key))
     | _ ->
       (match Sys.getenv "DERIBIT_CLIENT_ID" with
        | Some _ as k -> k
@@ -130,6 +146,20 @@ let load (path : string) : Schema.t =
     match exchange_type with
     | Alpaca ->
       (match Sys.getenv "ALPACA_API_SECRET" with
+       | Some _ as s -> s
+       | None ->
+         (match find ~section:"exchange" ~key:"api_secret" with
+          | Some s -> Some s
+          | None -> default.exchange.api_secret))
+    | Kalshi ->
+      (match Sys.getenv "KALSHI_PRIVATE_KEY" with
+       | Some _ as s -> s
+       | None ->
+         (match find ~section:"exchange" ~key:"api_secret" with
+          | Some s -> Some s
+          | None -> default.exchange.api_secret))
+    | Polymarket ->
+      (match Sys.getenv "POLYMARKET_API_SECRET" with
        | Some _ as s -> s
        | None ->
          (match find ~section:"exchange" ~key:"api_secret" with
@@ -398,6 +428,51 @@ let load (path : string) : Schema.t =
       in
       Some Schema.{ hedge_instrument; max_hedge_lots; weights_path; normalizer_path
                    ; window_size; cost_bps; fallback_tolerance; rebalance_interval_s }
+    else None
+  in
+  (* Edge harvester config *)
+  let eh_default = Schema.default_edge_harvester in
+  let edge_harvester =
+    if String.equal strategy_name "edge_harvester"
+    then
+      let min_net_edge_cents =
+        match find ~section:"edge_harvester" ~key:"min_net_edge_cents" with
+        | Some s -> (try Int.of_string s with _ -> eh_default.min_net_edge_cents)
+        | None -> eh_default.min_net_edge_cents
+      in
+      let max_simultaneous_positions =
+        match find ~section:"edge_harvester" ~key:"max_simultaneous_positions" with
+        | Some s -> (try Int.of_string s with _ -> eh_default.max_simultaneous_positions)
+        | None -> eh_default.max_simultaneous_positions
+      in
+      let max_position_per_contract =
+        match find ~section:"edge_harvester" ~key:"max_position_per_contract" with
+        | Some s -> (try Int.of_string s with _ -> eh_default.max_position_per_contract)
+        | None -> eh_default.max_position_per_contract
+      in
+      let kelly_fraction_cap =
+        match find ~section:"edge_harvester" ~key:"kelly_fraction_cap" with
+        | Some s -> (try Float.of_string s with _ -> eh_default.kelly_fraction_cap)
+        | None -> eh_default.kelly_fraction_cap
+      in
+      let bankroll_cents =
+        match find ~section:"edge_harvester" ~key:"bankroll_cents" with
+        | Some s -> (try Int.of_string s with _ -> eh_default.bankroll_cents)
+        | None -> eh_default.bankroll_cents
+      in
+      let exit_edge_cents =
+        match find ~section:"edge_harvester" ~key:"exit_edge_cents" with
+        | Some s -> (try Int.of_string s with _ -> eh_default.exit_edge_cents)
+        | None -> eh_default.exit_edge_cents
+      in
+      let scan_stale_seconds =
+        match find ~section:"edge_harvester" ~key:"scan_stale_seconds" with
+        | Some s -> (try Float.of_string s with _ -> eh_default.scan_stale_seconds)
+        | None -> eh_default.scan_stale_seconds
+      in
+      Some Schema.{ min_net_edge_cents; max_simultaneous_positions
+                   ; max_position_per_contract; kelly_fraction_cap; bankroll_cents
+                   ; exit_edge_cents; scan_stale_seconds }
     else None
   in
   (* PIN model config — only Some if [pin_model] section has at least one key *)
@@ -934,6 +1009,7 @@ let load (path : string) : Schema.t =
       ; vol_arb
       ; market_maker
       ; deep_hedger
+      ; edge_harvester
       }
   ; instruments
   ; checkpoint_path
