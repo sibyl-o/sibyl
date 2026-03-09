@@ -1,0 +1,10 @@
+{
+  "total_signals": 54457,
+  "approved": 30703,
+  "blocked": 23754,
+  "approval_rate": 56.380263327028665,
+  "breach_by_layer": {
+    "vpin": 23720,
+    "liquidity": 34
+  }
+}

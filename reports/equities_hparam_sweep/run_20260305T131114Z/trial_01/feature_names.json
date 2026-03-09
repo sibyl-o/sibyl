@@ -1,0 +1,21 @@
+[
+  "sma_50_ratio",
+  "sma_20_50_cross",
+  "sma_50_200_cross",
+  "drawdown_from_high",
+  "ret_6m",
+  "ret_12m",
+  "total_shareholder_yield",
+  "pe_ratio",
+  "pb_ratio",
+  "ps_ratio",
+  "ev_ebitda",
+  "roe",
+  "roa",
+  "roic",
+  "gross_margin",
+  "operating_margin",
+  "current_ratio",
+  "altman_z_score",
+  "piotroski_f_score"
+]

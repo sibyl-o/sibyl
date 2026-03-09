@@ -117,14 +117,15 @@ default_modes:
 
 # initial prompt for the project. It will always be given to the LLM upon activating the project
 # (contrary to the memories, which are loaded on demand).
-initial_prompt: "Sibyl: prediction market trading system (Kalshi/Polymarket/Alpaca/Kraken/IBKR). 7 domains:
-  NFL (XGBoost, PostgreSQL), Crypto (XGBoost+BS+DirichletStacker, parquet, cross-exchange
-  matching), Economics (rule-based + Bayesian, FRED), MLB (XGBoost, 12 sub-extractors, 151 features,
-  PostgreSQL), NHL (XGBoost, PostgreSQL), Weather (bias-corrected GFS+XGBoost, 42 features,
-  4-season bias, ensemble uncertainty, Open-Meteo + NWS + GFS Ensemble), Equities (XGBoost+Claude
-  LLM, Polygon/FMP/SEC EDGAR). Production models: NFL v3 (418 features, 61.8% acc, 0.661 AUC),
-  Crypto v11 (31 features from 129, 87.45% acc, 0.963 AUC). Python 3.13, src layout, 500 source
-  files, 9925 unit tests + 113 integration. Entry: src/sibyl/cli/, Factory: src/sibyl/cli/factory.py."
+initial_prompt: "Sibyl: prediction market trading system (Kalshi/Polymarket/Alpaca/Kraken/IBKR).
+  7 domains: NFL (XGBoost, PostgreSQL), Crypto (XGBoost+BS+DirichletStacker, parquet,
+  cross-exchange matching), Economics (rule-based + Bayesian, FRED), MLB (XGBoost,
+  12 sub-extractors, 151 features, PostgreSQL), NHL (XGBoost, PostgreSQL), Weather
+  (bias-corrected GFS+XGBoost, 42 features, 4-season bias, ensemble uncertainty, Open-Meteo
+  + NWS + GFS Ensemble), Equities (XGBoost+Claude LLM, Polygon/FMP/SEC EDGAR). Production
+  models: NFL v3 (418 features, 61.8% acc, 0.661 AUC), Crypto v11 (31 features from
+  129, 87.45% acc, 0.963 AUC). Python 3.13, src layout, 500 source files, 9925 unit
+  tests + 113 integration. Entry: src/sibyl/cli/, Factory: src/sibyl/cli/factory.py."
 
 # override of the corresponding setting in serena_config.yml, see the documentation there.
 # Time budget (seconds) for symbol info requests. Global default is 10s.
@@ -137,3 +138,7 @@ symbol_info_budget: 30.0
 # Note: the backend is fixed at startup. If a project with a different backend
 # is activated post-init, an error will be returned.
 language_backend:
+
+# list of regex patterns which, when matched, mark a memory entry as read‑only.
+# Extends the list from the global configuration, merging the two lists.
+read_only_memory_patterns: []

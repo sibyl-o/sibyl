@@ -1,0 +1,18 @@
+{
+  "initial_equity_cents": 1000000,
+  "current_equity_cents": 1019952,
+  "net_return_pct": 1.9952,
+  "annual_return_pct": 144.640931289866,
+  "sharpe": -9.533509480352913,
+  "max_dd_pct": 3.056155938660173,
+  "peak_date": "2026-02-28 17:53:11.574093+00:00",
+  "trough_date": "2026-03-08 19:19:14.994986+00:00",
+  "calmar": 47.32773267887533,
+  "duration_days": 8.0656703259375,
+  "start_date": "2026-02-28 17:44:41.078825+00:00",
+  "end_date": "2026-03-08 19:19:14.994986+00:00",
+  "win_days": 1,
+  "loss_days": 3,
+  "flat_days": 0,
+  "n_snapshots": 3810
+}

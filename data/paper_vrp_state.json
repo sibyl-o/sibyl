@@ -1,0 +1,71 @@
+{
+  "initial_equity_cents": 500000,
+  "realized_pnl_cents": 0,
+  "unrealized_pnl_cents": 0,
+  "trade_count": 0,
+  "winning_trades": 0,
+  "positions": {},
+  "pnl_history": [
+    {
+      "ts": "2026-03-07T17:50:00.044929+00:00",
+      "equity_cents": 500000
+    },
+    {
+      "ts": "2026-03-07T17:50:12.235802+00:00",
+      "equity_cents": 500000
+    },
+    {
+      "ts": "2026-03-07T17:50:23.175200+00:00",
+      "equity_cents": 500000
+    },
+    {
+      "ts": "2026-03-07T18:12:03.292656+00:00",
+      "equity_cents": 500000
+    }
+  ],
+  "kill_switch": {
+    "active": false
+  },
+  "drawdown": {
+    "max_drawdown_pct": 0.0
+  },
+  "start_time": "2026-03-07T17:49:24.313805+00:00",
+  "vrp_snapshots": [
+    {
+      "ts": "2026-03-07T17:50:00.044929+00:00",
+      "vix": 23.75,
+      "vrp": 10.95,
+      "realized_vol": 12.8,
+      "vrp_percentile": 0.564,
+      "is_premium_fat": true
+    },
+    {
+      "ts": "2026-03-07T17:50:12.235802+00:00",
+      "vix": 23.75,
+      "vrp": 10.95,
+      "realized_vol": 12.8,
+      "vrp_percentile": 0.564,
+      "is_premium_fat": true
+    },
+    {
+      "ts": "2026-03-07T17:50:23.175200+00:00",
+      "vix": 23.75,
+      "vrp": 10.95,
+      "realized_vol": 12.8,
+      "vrp_percentile": 0.564,
+      "is_premium_fat": true
+    },
+    {
+      "ts": "2026-03-07T18:12:03.292656+00:00",
+      "vix": 23.75,
+      "vrp": 10.95,
+      "realized_vol": 12.8,
+      "vrp_percentile": 0.564,
+      "is_premium_fat": true
+    }
+  ],
+  "signals_generated": 3,
+  "last_vrp": 10.95,
+  "last_vix": 23.75,
+  "last_realized_vol": 12.8
+}

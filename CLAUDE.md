@@ -177,8 +177,8 @@ Dev: pytest, ruff, mypy
 
 ## Stats
 
-- 503 source files (455 Python + 39 R + 4 SQL + 5 Stan) + 34 deploy files, ~137K LOC src, ~145K LOC tests
-- 10010 unit tests + 113 integration tests (all passing)
+- 510 source files (456 Python + 39 R + 4 SQL + 5 Stan + 6 new OCaml exchange/arb) + 34 deploy files, ~142K LOC src, ~150K LOC tests
+- 10117 unit tests + 113 integration tests (all passing)
 - Exchanges: Kalshi (live, $100), Polymarket (waitlist), Alpaca (paper), Kraken (new), IBKR/ForecastEx (new)
 - 7 domains: NFL, Crypto, Economics, MLB, NHL, Weather, Equities
 - Trained models: NFL v3 (418 features, 61.8% acc, 0.661 AUC), Crypto v11 (31 features from 129, 87.45% acc, 0.963 AUC, PBO 0.838, +ChronosLite +NeuralRegime +HMM passthrough +liquidity features), Economics Bayesian v3 (15 features, 6000 draws, Rhat 1.004, ESS 1757, 0 divergences, CPI per-indicator model) — production; Crypto v6-v10 experimental/deprecated, Crypto v12 (32 features from 129, 76.21% acc, 0.879 AUC, PBO 0.810, all 6 DL expert artifacts) — experimental, Crypto v13 (60 features from 129, 76.4% acc, 0.883 AUC) — experimental, Crypto v14 (32 features from 82, 84.5% acc, 0.941 AUC, 0.323 RMSE, PBO 0.000, edge_residual mode, 5 ensemble + 3 DL experts) — experimental, Weather v1 (bias-corrected GFS), Economics Bayesian v1/v2 — deprecated
@@ -193,11 +193,12 @@ Located in `ocaml/` — runs alongside Python via file-based IPC (`/tmp/sibyl-dx
 
 - **OCaml handles**: Pricing (BS, SVI, SABR, Heston, Rough Heston), Greeks, delta hedge, deep hedger (NN policy), vol arb, market maker (Avellaneda-Stoikov), execution (Almgren-Chriss/TWAP/VWAP)
 - **Python handles**: ML signals, domain logic, model training, deep hedge training (CVaR loss)
-- **Stats**: 74 lib files, 72 test files, 943 tests across 70 suites
+- **Stats**: 85 lib files, 76 test files, 996 tests across 74 suites
 - **Risk hierarchy**: Kill Switch → VPIN → LiquidityGate → Greeks Risk → Position Limits → DataQualityGate → CVaRGate → MarginGate → Execute
 - **Production readiness**: Graceful shutdown (cancel orders → flatten → checkpoint → halt IPC → log), preflight connectivity checks, margin utilization gate, partial fill handling
-- **Strategies**: delta hedge, deep hedger (Bühler et al. 2019, NN policy + analytical fallback), vol arb (SVI/SABR/Heston/Rough Heston), market maker (Avellaneda-Stoikov)
-- **Exchange**: Deribit REST+WS+HMAC, Alpaca REST (OCC options + equity, paper/live), Paper, Backtest (timeline-based)
+- **Strategies**: delta hedge, deep hedger (Bühler et al. 2019, NN policy + analytical fallback), vol arb (SVI/SABR/Heston/Rough Heston), market maker (Avellaneda-Stoikov), edge harvester (IPC-fed contract edges), arb executor (cross-exchange Kalshi↔Polymarket)
+- **Exchange**: Deribit REST+WS+HMAC, Alpaca REST (OCC options + equity, paper/live), Kalshi REST (RSA-PSS auth), Polymarket CLOB REST (HMAC-SHA256 auth), Paper, Backtest (timeline-based)
+- **Edge pipeline**: Python `edge_scanner_service.py --arb` writes edges+arbs to IPC → OCaml reads, filters, executes
 - **Regime**: Two-axis regime state (direction from Python HMM via IPC × volatility from native rolling percentile), 3×3 multiplier adapter, IPC-primary with native fallback
 - **Flash crash**: Composite CUSUM+VPIN+spread blow-out detector, auto-trips kill switch with 600s cooldown
 - **Build**: `cd ocaml && eval $(opam env) && dune build && dune test`

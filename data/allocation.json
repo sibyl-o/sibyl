@@ -1,0 +1,24 @@
+{
+  "updated_at": "2026-03-07T17:59:42.007242+00:00",
+  "total_bankroll_cents": 2000000,
+  "correlation_regime": -1,
+  "exposure_factor": 1.0,
+  "domains": {
+    "crypto": {
+      "weight": 0.25,
+      "bankroll_cents": 500000
+    },
+    "economics": {
+      "weight": 0.25,
+      "bankroll_cents": 500000
+    },
+    "nhl": {
+      "weight": 0.25,
+      "bankroll_cents": 500000
+    },
+    "weather": {
+      "weight": 0.25,
+      "bankroll_cents": 500000
+    }
+  }
+}
