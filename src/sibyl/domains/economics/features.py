@@ -4,7 +4,7 @@ Extracts features from FRED macro data, nowcast estimates, consensus data,
 FedWatch probabilities, LLM-analyzed Fed statements, and economic calendar
 events for predicting Fed rate decisions, CPI readings, GDP, and payrolls.
 
-Feature groups (67 total):
+Feature groups (71 total):
     - Rates (5): fed_funds_rate, yield_10y, yield_2y, yield_curve, rate_momentum
     - Volatility (3): vix, vix_change_7d, vix_level (categorical)
     - Calendar (4): days_to_fomc, is_fomc_week, days_to_cpi, post_fomc_hours
@@ -114,6 +114,7 @@ class EconomicsFeatureExtractor:
         features.update(self._crypto_vol_features(crypto_signals))
         features.update(self._analyst_aggregate_features(analyst_aggregate))
         features.update(self._inflation_regime_features(macro, as_of))
+        features.update(self._cat6_yield_calendar_features(macro, as_of))
 
         return features
 
@@ -172,6 +173,11 @@ class EconomicsFeatureExtractor:
             # Inflation regime (Item 2.6) (4)
             "inflation_regime", "cpi_mom_2m_direction",
             "stock_bond_corr_60d", "hy_oas_spread_zscore_1yr",
+            # Cat 6: Calendar & yield signals (4)
+            "fomc_pre_drift_24h",    # Binary: within 24h of FOMC (6.2)
+            "tnote_2y_roc_12m",      # 2Y Treasury 12M rate of change (6.4)
+            "market_price_of_risk",   # Nelson-Siegel implied MPR (6.13)
+            "lei_proxy",              # LEI proxy from FRED leading indicators (6.8)
         ]
         return {n: float("nan") for n in names}
 
@@ -843,5 +849,90 @@ class EconomicsFeatureExtractor:
                 corr = float(np.corrcoef(y10_recent[valid], vix_recent[valid])[0, 1])
                 if np.isfinite(corr):
                     features["stock_bond_corr_60d"] = corr
+
+        return features
+
+    def _cat6_yield_calendar_features(
+        self,
+        macro: dict[str, pd.DataFrame] | None,
+        as_of: datetime,
+    ) -> dict[str, float]:
+        """Yield curve, calendar, and leading indicator features (Cat 6).
+
+        Features (4):
+            fomc_pre_drift_24h: 1.0 if within 24h before next FOMC (6.2).
+            tnote_2y_roc_12m: 12-month rate of change of 2Y Treasury (6.4).
+            market_price_of_risk: Nelson-Siegel implied MPR from yield curve (6.13).
+            lei_proxy: LEI proxy from ICSA + ISM + yield curve (6.8).
+        """
+        nan = float("nan")
+        features: dict[str, float] = {
+            "fomc_pre_drift_24h": nan,
+            "tnote_2y_roc_12m": nan,
+            "market_price_of_risk": nan,
+            "lei_proxy": nan,
+        }
+
+        # 6.2: FOMC pre-announcement drift flag (80% of annual equity
+        # premium earned in 24h before 8 FOMC meetings — Quantpedia #2)
+        try:
+            from sibyl.domains.shared.calendar import _FOMC_DATES
+            hours_to_next = None
+            for fomc in _FOMC_DATES:
+                # Make as_of tz-aware if needed for comparison
+                cmp_dt = as_of
+                if cmp_dt.tzinfo is None and fomc.tzinfo is not None:
+                    from datetime import timezone as _tz
+                    cmp_dt = cmp_dt.replace(tzinfo=_tz.utc)
+                if fomc > cmp_dt:
+                    hours_to_next = (fomc - cmp_dt).total_seconds() / 3600.0
+                    break
+            if hours_to_next is not None and 0 < hours_to_next <= 24:
+                features["fomc_pre_drift_24h"] = 1.0
+            else:
+                features["fomc_pre_drift_24h"] = 0.0
+        except Exception:
+            pass
+
+        if macro is None:
+            return features
+
+        from sibyl.domains.shared.macro_provider import MacroDataProvider
+
+        # 6.4: 2Y Treasury 12M rate of change (Sharpe >0.5 over 35 years)
+        dgs2_arr = MacroDataProvider.series_array(macro, "DGS2", as_of, 260)
+        if dgs2_arr is not None and len(dgs2_arr) >= 252:
+            current = float(dgs2_arr[-1])
+            past = float(dgs2_arr[-252])
+            if abs(past) > 1e-10:
+                features["tnote_2y_roc_12m"] = (current - past) / abs(past)
+
+        # 6.13: Market Price of Risk from yield curve (Nelson-Siegel)
+        # Simplified: MPR ≈ (10Y - 2Y) / vol(10Y)
+        dgs10_arr = MacroDataProvider.series_array(macro, "DGS10", as_of, 60)
+        if dgs10_arr is not None and len(dgs10_arr) >= 20:
+            dgs10_std = float(np.std(dgs10_arr[-20:], ddof=1))
+            dgs10_cur = float(dgs10_arr[-1])
+            dgs2_cur = MacroDataProvider.latest_value(macro, "DGS2", as_of)
+            if dgs2_cur is not None and dgs10_std > 1e-10:
+                term_spread = dgs10_cur - dgs2_cur
+                features["market_price_of_risk"] = term_spread / dgs10_std
+
+        # 6.8: LEI proxy (composite of ICSA, ISM, yield curve)
+        # True LEI (Conference Board) requires subscription; use FRED proxies
+        icsa = MacroDataProvider.latest_value(macro, "ICSA", as_of)
+        icsa_change = MacroDataProvider.change_value(macro, "ICSA", as_of, 4)
+        dgs10_v = MacroDataProvider.latest_value(macro, "DGS10", as_of)
+        dgs2_v = MacroDataProvider.latest_value(macro, "DGS2", as_of)
+
+        signals = []
+        if icsa is not None and icsa_change is not None and icsa > 0:
+            # Declining claims → positive signal
+            signals.append(-icsa_change / icsa)
+        if dgs10_v is not None and dgs2_v is not None:
+            # Positive yield curve → positive signal
+            signals.append((dgs10_v - dgs2_v) / 5.0)  # normalize
+        if signals:
+            features["lei_proxy"] = float(np.mean(signals))
 
         return features

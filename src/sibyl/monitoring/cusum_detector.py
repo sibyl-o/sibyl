@@ -33,11 +33,17 @@ class CUSUMConfig:
         drift: Expected mean shift magnitude *v* (allowance / slack).
             Values below this are absorbed without accumulating.
         cooldown_seconds: Seconds to suppress new entries after a break.
+        use_logit: When True, transform prices via logit before accumulating.
+            This is the correct approach for prediction market prices (1-99¢)
+            which converge to 0/1 at settlement, breaking raw-price
+            stationarity.  Log-odds increments are the prediction market
+            analogue of log returns for equities (Quant SE #1, Item 6.5).
     """
 
     threshold: float = 5.0
     drift: float = 0.5
     cooldown_seconds: int = 300  # 5 minutes
+    use_logit: bool = False
 
 
 class CUSUMDetector:
@@ -67,13 +73,26 @@ class CUSUMDetector:
 
     # -- Public API ----------------------------------------------------------
 
+    @staticmethod
+    def _logit(value: float) -> float:
+        """Transform price in cents (1-99) to log-odds space."""
+        import math
+        p = max(0.01, min(0.99, value / 100.0))
+        return math.log(p / (1.0 - p))
+
     def update(self, value: float) -> bool:
         """Update with a new price observation.
 
         Returns ``True`` if a structural break was detected on this update.
         The CUSUM statistics are reset after detection so the detector
         immediately begins monitoring for the next change point.
+
+        When ``use_logit`` is enabled, the value is first transformed to
+        log-odds space before accumulation.
         """
+        if self._config.use_logit:
+            value = self._logit(value)
+
         self._n += 1
 
         # First observation: initialise running mean, no detection possible.

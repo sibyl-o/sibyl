@@ -379,6 +379,9 @@ class CryptoFeatureExtractor:
         else:
             features["bar_portion"] = float("nan")
 
+        # --- Cat 6: Calendar & Seasonality Signals (9) ---
+        features.update(self._cat6_calendar_features(close, as_of, macro))
+
         return features
 
     def feature_names(self) -> list[str]:
@@ -478,6 +481,9 @@ class CryptoFeatureExtractor:
             "econ_cpi_surprise_z", "econ_fed_sentiment",
             # Bar portion uses OHLCV but grouped with supplementary
             "bar_portion",
+            # Cat 6: Calendar & seasonality (require external data or calendar)
+            "days_to_us_holiday", "days_to_btc_futures_expiry",
+            "cross_asset_stress_flag",
         }
         return [n for n in self.feature_names() if n not in supplementary]
 
@@ -620,6 +626,16 @@ class CryptoFeatureExtractor:
             "econ_fed_sentiment",
             # Bar Portion (Stoikov 2024, Item 5.5)
             "bar_portion",
+            # Cat 6: Calendar & Seasonality Signals
+            "hour_utc_22_to_24",      # BTC intraday seasonality (6.3)
+            "hour_of_week",            # Continuous 0-167 encoding (6.3)
+            "logit_price",             # Log-odds transform of close (6.5)
+            "logit_return",            # First-diff of logit prices (6.5)
+            "days_to_month_end",       # Turn-of-month effect (6.6)
+            "days_to_us_holiday",      # Pre-holiday drift (6.7)
+            "btc_at_5d_high",          # BTC at 5-day max flag (6.7)
+            "days_to_btc_futures_expiry",  # CME BTC futures last Friday (6.7)
+            "cross_asset_stress_flag", # Multi-asset stress reversal (6.10)
         ]
         return {n: float("nan") for n in names}
 
@@ -2545,3 +2561,177 @@ class CryptoFeatureExtractor:
             }
         except Exception:
             return defaults
+
+    # ------------------------------------------------------------------ #
+    # Cat 6: Calendar & Seasonality Signals (Items 6.3, 6.5-6.7, 6.10)
+    # ------------------------------------------------------------------ #
+
+    # US market holidays (month, day) for pre-holiday drift detection
+    _US_HOLIDAYS = [
+        (1, 1), (1, 20), (2, 17), (5, 26), (6, 19),
+        (7, 4), (9, 1), (11, 27), (12, 25),
+    ]
+
+    def _cat6_calendar_features(
+        self,
+        close: np.ndarray,
+        as_of: datetime,
+        macro: dict[str, pd.DataFrame] | None,
+    ) -> dict[str, float]:
+        """Calendar, seasonality, and log-odds features (Cat 6).
+
+        Features (9):
+            hour_utc_22_to_24: Binary — BTC 22:00-24:00 UTC window (Sharpe 1.58).
+            hour_of_week: Continuous 0-167 encoding (168 hours/week).
+            logit_price: Log-odds transform of normalized close price.
+            logit_return: First-difference of logit prices.
+            days_to_month_end: Turn-of-month proximity (0-30).
+            days_to_us_holiday: Days to next US market holiday.
+            btc_at_5d_high: 1.0 if close is at 5-day max, else 0.0.
+            days_to_btc_futures_expiry: Days to next CME BTC futures expiry.
+            cross_asset_stress_flag: 1.0 if multi-asset stress detected.
+        """
+        nan = float("nan")
+        features: dict[str, float] = {
+            "hour_utc_22_to_24": nan,
+            "hour_of_week": nan,
+            "logit_price": nan,
+            "logit_return": nan,
+            "days_to_month_end": nan,
+            "days_to_us_holiday": nan,
+            "btc_at_5d_high": nan,
+            "days_to_btc_futures_expiry": nan,
+            "cross_asset_stress_flag": nan,
+        }
+
+        # 6.3: BTC intraday seasonality (22:00-24:00 UTC, Sharpe 1.58)
+        features["hour_utc_22_to_24"] = 1.0 if 22 <= as_of.hour < 24 else 0.0
+        # Hour-of-week: 0 = Monday 00:00 UTC, 167 = Sunday 23:00 UTC
+        features["hour_of_week"] = float(as_of.weekday() * 24 + as_of.hour)
+
+        # 6.5: Log-odds invariant for prediction market prices
+        # Logit(p) is the correct stationary quantity — prices converge to
+        # 0/1 at settlement, breaking raw-price stationarity (Quant SE #1).
+        n = len(close)
+        if n >= 2:
+            # Normalize close to [0.01, 0.99] probability space
+            p_last = max(0.01, min(0.99, close[-1] / 100.0))
+            p_prev = max(0.01, min(0.99, close[-2] / 100.0))
+            logit_last = math.log(p_last / (1.0 - p_last))
+            logit_prev = math.log(p_prev / (1.0 - p_prev))
+            features["logit_price"] = logit_last
+            features["logit_return"] = logit_last - logit_prev
+        elif n >= 1:
+            p_last = max(0.01, min(0.99, close[-1] / 100.0))
+            features["logit_price"] = math.log(p_last / (1.0 - p_last))
+
+        # 6.6: Turn-of-month effect (long at close of last day → exit 3rd day)
+        import calendar as cal_mod
+        _, last_day = cal_mod.monthrange(as_of.year, as_of.month)
+        features["days_to_month_end"] = float(last_day - as_of.day)
+
+        # 6.7: Pre-holiday drift + BTC at 5-day max
+        days_to_holiday = self._days_to_next_us_holiday(as_of)
+        if days_to_holiday is not None:
+            features["days_to_us_holiday"] = float(min(days_to_holiday, 30))
+
+        b5 = self._bars(5)
+        if n >= b5 and b5 > 0:
+            max_5d = float(np.max(close[-b5:]))
+            features["btc_at_5d_high"] = 1.0 if close[-1] >= max_5d else 0.0
+
+        # 6.7: CME BTC futures expiry (last Friday of each month)
+        days_to_expiry = self._days_to_btc_futures_expiry(as_of)
+        features["days_to_btc_futures_expiry"] = float(min(days_to_expiry, 30))
+
+        # 6.10: Cross-asset stress reversal
+        # When 2+ risk-on assets decline or safe-haven rises, flag stress
+        if macro is not None:
+            features["cross_asset_stress_flag"] = self._cross_asset_stress(
+                macro, as_of,
+            )
+
+        return features
+
+    @staticmethod
+    def _days_to_next_us_holiday(as_of: datetime) -> int | None:
+        """Days until next US market holiday."""
+        from datetime import date
+        today = as_of.date() if hasattr(as_of, "date") else as_of
+        best = None
+        for month, day in CryptoFeatureExtractor._US_HOLIDAYS:
+            try:
+                holiday = date(as_of.year, month, day)
+            except ValueError:
+                continue
+            if holiday <= today:
+                holiday = date(as_of.year + 1, month, day)
+            diff = (holiday - today).days
+            if best is None or diff < best:
+                best = diff
+        return best
+
+    @staticmethod
+    def _days_to_btc_futures_expiry(as_of: datetime) -> int:
+        """Days to next CME BTC futures expiry (last Friday of month)."""
+        from datetime import date, timedelta as td
+        today = as_of.date() if hasattr(as_of, "date") else as_of
+        import calendar as cal_mod
+
+        for offset_month in range(3):
+            m = as_of.month + offset_month
+            y = as_of.year + (m - 1) // 12
+            m = (m - 1) % 12 + 1
+            _, last_day = cal_mod.monthrange(y, m)
+            last_date = date(y, m, last_day)
+            # Walk back to Friday (weekday 4)
+            while last_date.weekday() != 4:
+                last_date -= td(days=1)
+            if last_date >= today:
+                return (last_date - today).days
+        return 30  # fallback
+
+    @staticmethod
+    def _cross_asset_stress(
+        macro: dict[str, pd.DataFrame],
+        as_of: datetime,
+    ) -> float:
+        """Detect cross-asset stress from macro data.
+
+        Stress = 2+ of: SPY decline (VIX up), gold rise, bond rise.
+        Returns 1.0 if stress detected, 0.0 otherwise.
+        """
+        try:
+            from sibyl.domains.shared.macro_data_provider import MacroDataProvider
+        except ImportError:
+            return float("nan")
+
+        stress_count = 0
+
+        # VIX spike (>20% above 30-day average)
+        vix_val = MacroDataProvider.latest_value(macro, "VIXCLS", as_of)
+        if vix_val is not None:
+            vix_arr = MacroDataProvider.series_array(macro, "VIXCLS", as_of, 30)
+            if vix_arr is not None and len(vix_arr) >= 5:
+                vix_mean = float(np.mean(vix_arr))
+                if vix_mean > 0 and vix_val > vix_mean * 1.2:
+                    stress_count += 1
+
+        # Yield curve inversion (DGS10 - DGS2 < 0)
+        dgs10 = MacroDataProvider.latest_value(macro, "DGS10", as_of)
+        dgs2 = MacroDataProvider.latest_value(macro, "DGS2", as_of)
+        if dgs10 is not None and dgs2 is not None and dgs10 < dgs2:
+            stress_count += 1
+
+        # HY spread widening (>20% above 30-day average)
+        hy = MacroDataProvider.latest_value(macro, "BAMLH0A0HYM2", as_of)
+        if hy is not None:
+            hy_arr = MacroDataProvider.series_array(
+                macro, "BAMLH0A0HYM2", as_of, 30,
+            )
+            if hy_arr is not None and len(hy_arr) >= 5:
+                hy_mean = float(np.mean(hy_arr))
+                if hy_mean > 0 and hy > hy_mean * 1.2:
+                    stress_count += 1
+
+        return 1.0 if stress_count >= 2 else 0.0

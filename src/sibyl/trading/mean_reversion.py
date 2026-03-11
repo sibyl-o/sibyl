@@ -50,6 +50,12 @@ class MeanReversionConfig(StrategyConfig):
     entry_z_threshold: float = 2.0      # |z| must exceed this to enter
     exit_z_threshold: float = 0.5       # |z| must fall below this to exit
 
+    # IBS confirmation filter (Item 6.1: IBS<0.3 AND price<lower band)
+    # When enabled, BUY entries require IBS < ibs_threshold (oversold bar).
+    # SPY: 75% win rate, PF 2.02. QQQ: 70.74% win, PF 2.15.
+    use_ibs_filter: bool = False
+    ibs_threshold: float = 0.3
+
     # Ring buffer
     lookback_window: int = 50           # Max price observations per contract
 
@@ -166,6 +172,16 @@ class MeanReversionStrategy(TradingStrategy):
         # Check entry conditions
         if abs(z_score) <= self._config.entry_z_threshold:
             return []
+
+        # IBS confirmation filter (Item 6.1): require oversold bar for buys
+        if (
+            self._config.use_ibs_filter
+            and z_score < -self._config.entry_z_threshold
+        ):
+            ibs = self._compute_ibs(market_data)
+            if ibs is not None and ibs >= self._config.ibs_threshold:
+                self._stats["skipped_ibs"] = self._stats.get("skipped_ibs", 0) + 1
+                return []
 
         # Velocity filter — price must be decelerating
         if not self._check_velocity(history, z_score):
@@ -333,6 +349,27 @@ class MeanReversionStrategy(TradingStrategy):
         else:
             # Selling YES — price above band, need deceleration (acceleration < 0)
             return acceleration < 0
+
+    # ------------------------------------------------------------------
+    # IBS filter (Item 6.1)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _compute_ibs(market_data: MarketData) -> float | None:
+        """Internal Bar Strength = (close - low) / (high - low).
+
+        Returns value in [0, 1] or None if high/low unavailable.
+        IBS < 0.3 indicates oversold bar (Elite Trader #2, r/algotrading #5).
+        """
+        h = getattr(market_data, "high_cents", None)
+        l = getattr(market_data, "low_cents", None)
+        c = getattr(market_data, "last_price_cents", None)
+        if h is None or l is None or c is None:
+            return None
+        bar_range = h - l
+        if bar_range <= 0:
+            return 0.5
+        return (c - l) / bar_range
 
     # ------------------------------------------------------------------
     # Time decay

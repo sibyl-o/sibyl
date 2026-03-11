@@ -158,6 +158,9 @@ class EquitiesFeatureExtractor:
                 if key in regime_features:
                     features[key] = regime_features[key]
 
+        # Cat 6: Calendar & seasonality features (4)
+        features.update(self._cat6_calendar_features(prices, as_of))
+
         # Options IV features (v7) — injected from fetcher/cache
         if options_iv_features is not None:
             for key in (
@@ -385,6 +388,11 @@ class EquitiesFeatureExtractor:
             "has_recent_10k",
             "has_recent_10q",
             "filing_frequency",
+            # --- Cat 6: Calendar & Seasonality (4) ---
+            "ibs",                    # Internal Bar Strength (6.1)
+            "days_to_month_end",      # Turn-of-month effect (6.6)
+            "is_nov_apr_window",      # Sell-in-May seasonal (6.11)
+            "month_seasonal_return",  # Historical monthly return avg (6.11)
         ]
         return {n: NAN for n in names}
 
@@ -2141,3 +2149,59 @@ class EquitiesFeatureExtractor:
             "quality_spread_interaction": qual_spread,
             "leverage_rate_interaction": lev_rate,
         }
+
+    # ================================================================== #
+    #  Cat 6: Calendar & Seasonality Features (4)                        #
+    # ================================================================== #
+
+    # Historical average monthly returns for S&P 500 (1928-2023)
+    _MONTHLY_AVG_RETURNS = {
+        1: 0.0107, 2: 0.0003, 3: 0.0058, 4: 0.0134,
+        5: 0.0010, 6: 0.0063, 7: 0.0150, 8: -0.0005,
+        9: -0.0099, 10: 0.0063, 11: 0.0117, 12: 0.0146,
+    }
+
+    def _cat6_calendar_features(
+        self,
+        prices: pd.DataFrame | None,
+        as_of: datetime | None,
+    ) -> dict[str, float]:
+        """Calendar and seasonality features (Cat 6).
+
+        Features (4):
+            ibs: Internal Bar Strength = (close-low)/(high-low) (6.1).
+            days_to_month_end: Turn-of-month proximity (6.6).
+            is_nov_apr_window: 1.0 during Nov-Apr, 0.0 during May-Oct (6.11).
+            month_seasonal_return: Historical S&P avg return for current month (6.11).
+        """
+        features: dict[str, float] = {
+            "ibs": NAN,
+            "days_to_month_end": NAN,
+            "is_nov_apr_window": NAN,
+            "month_seasonal_return": NAN,
+        }
+
+        # IBS from OHLCV
+        if prices is not None and len(prices) >= 1:
+            row = prices.iloc[-1]
+            h = float(row.get("high", NAN))
+            l = float(row.get("low", NAN))
+            c = float(row.get("close", NAN))
+            bar_range = h - l
+            if bar_range > 1e-8:
+                features["ibs"] = (c - l) / bar_range
+            else:
+                features["ibs"] = 0.5
+
+        if as_of is not None:
+            import calendar as cal_mod
+            _, last_day = cal_mod.monthrange(as_of.year, as_of.month)
+            features["days_to_month_end"] = float(last_day - as_of.day)
+            features["is_nov_apr_window"] = (
+                1.0 if as_of.month in (11, 12, 1, 2, 3, 4) else 0.0
+            )
+            features["month_seasonal_return"] = self._MONTHLY_AVG_RETURNS.get(
+                as_of.month, 0.0,
+            )
+
+        return features
