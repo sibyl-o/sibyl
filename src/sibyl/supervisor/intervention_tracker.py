@@ -112,6 +112,22 @@ class InterventionTracker:
             return "worsened"
         return "neutral"
 
+    def check_sharpe_decay(self, backtest_sr: float, live_sr: float) -> bool:
+        """Check if live Sharpe has decayed > 50% from backtest.
+
+        Returns True if overfit is suspected (live < 0.5 * backtest).
+        """
+        if backtest_sr <= 0:
+            return False
+        ratio = live_sr / backtest_sr
+        if ratio < 0.5:
+            logger.warning(
+                "Sharpe decay alert: backtest=%.3f live=%.3f ratio=%.2f",
+                backtest_sr, live_sr, ratio,
+            )
+            return True
+        return False
+
     @staticmethod
     def summarize_track_record(
         interventions: list[Any],

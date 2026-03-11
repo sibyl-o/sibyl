@@ -77,6 +77,9 @@ class MeanReversionConfig(StrategyConfig):
     # Cooldown
     cooldown_seconds: int = 120         # 2 min between signals on same contract
 
+    # 13.2: Intraday stop-loss
+    intraday_stop_multiplier: float = 0.0  # 0 = disabled, typical: 3.0
+
 
 class MeanReversionStrategy(TradingStrategy):
     """Bollinger-band Z-score mean-reversion strategy.
@@ -114,6 +117,7 @@ class MeanReversionStrategy(TradingStrategy):
             "skipped_velocity": 0,
             "skipped_time_decay": 0,
             "skipped_zero_std": 0,
+            "skipped_intraday_stop": 0,
         }
 
     @property
@@ -150,6 +154,18 @@ class MeanReversionStrategy(TradingStrategy):
         # Compute Bollinger-band Z-score
         z_score = self._compute_z_score(history, yes_price)
         mean_price = self._mean(history)
+
+        # 13.2: Intraday stop-loss — exit if |z| exceeds stop multiplier
+        if (
+            self._config.intraday_stop_multiplier > 0
+            and z_score is not None
+            and positions
+        ):
+            stop_signal = self._check_intraday_stop(
+                contract_id, z_score, yes_price, mean_price, positions,
+            )
+            if stop_signal is not None:
+                return [stop_signal]
 
         # Check for exit signal first (when position exists).
         # Zero std (z_score=None) means price is stable → treat as z=0 for exits.
@@ -459,6 +475,74 @@ class MeanReversionStrategy(TradingStrategy):
             "MEAN_REV EXIT: %s %s %dx @%d¢ z=%.2f",
             exit_side.value.upper(), contract_id, position.quantity,
             price_cents, z_score,
+        )
+
+        return signal
+
+    # ------------------------------------------------------------------
+    # Intraday stop-loss (Cat 13.2)
+    # ------------------------------------------------------------------
+
+    def _check_intraday_stop(
+        self,
+        contract_id: str,
+        z_score: float,
+        yes_price: int,
+        mean_price: float,
+        positions: list[Position] | None,
+    ) -> Signal | None:
+        """Emergency exit if |z-score| exceeds intraday stop multiplier."""
+        if not positions:
+            return None
+
+        position = None
+        for pos in positions:
+            if pos.contract_id == contract_id:
+                position = pos
+                break
+
+        if position is None or position.quantity <= 0:
+            return None
+
+        if abs(z_score) < self._config.intraday_stop_multiplier:
+            return None
+
+        # Emergency exit
+        if position.side == Side.YES:
+            exit_side = Side.NO
+            price_cents = 100 - yes_price
+        else:
+            exit_side = Side.YES
+            price_cents = yes_price
+
+        edge_cents = abs(yes_price - round(mean_price))
+
+        signal = Signal(
+            contract_id=contract_id,
+            side=exit_side,
+            quantity=position.quantity,
+            price_cents=max(1, min(99, price_cents)),
+            edge_cents=max(edge_cents, 1),
+            model_prob=mean_price / 100.0,
+            confidence=self._config.reversion_confidence,
+            strategy=self.name,
+            metadata={
+                "z_score": round(z_score, 4),
+                "intraday_stop": True,
+                "stop_multiplier": self._config.intraday_stop_multiplier,
+                "position_side": position.side.value,
+                "position_qty": position.quantity,
+            },
+        )
+
+        self._stats["skipped_intraday_stop"] += 1
+        self._stats["exits_generated"] += 1
+        self._stats["signals_generated"] += 1
+
+        logger.info(
+            "MEAN_REV INTRADAY STOP: %s %s %dx @%d¢ z=%.2f (stop=%.1f)",
+            exit_side.value.upper(), contract_id, position.quantity,
+            price_cents, z_score, self._config.intraday_stop_multiplier,
         )
 
         return signal

@@ -41,6 +41,13 @@ class HRPConfig:
     max_weight: float = 0.60
     linkage_method: str = "single"
     min_history_days: int = 30
+    # 7.2: IV-enhanced covariance
+    use_iv_enhanced: bool = False
+    # 7.3: HERC + Ledoit-Wolf
+    method: str = "hrp"  # "hrp" or "herc"
+    use_ledoit_wolf: bool = False
+    # 7.4: Marchenko-Pastur denoising
+    use_mp_denoising: bool = False
 
 
 @dataclass(frozen=True)
@@ -92,8 +99,21 @@ class HRPAllocator:
             raise ValueError(f"Need >= 2 domains in returns, found: {available}")
 
         ret = returns[available]
+
+        # 7.3: Ledoit-Wolf shrinkage
+        if self._config.use_ledoit_wolf:
+            cov_arr = self._ledoit_wolf_shrinkage(ret.values)
+            cov = pd.DataFrame(cov_arr, index=available, columns=available)
+        else:
+            cov = ret.cov()
+
+        # 7.4: Marchenko-Pastur denoising
+        if self._config.use_mp_denoising:
+            from sibyl.trading.covariance_denoising import denoise_covariance
+            cov_arr = denoise_covariance(cov.values, n_observations=len(ret))
+            cov = pd.DataFrame(cov_arr, index=available, columns=available)
+
         corr = ret.corr()
-        cov = ret.cov()
 
         # Step 1: correlation distance
         dist = self._correlation_distance(corr.values)
@@ -105,10 +125,15 @@ class HRPAllocator:
         # Step 3: quasi-diagonalize
         sort_ix = self._get_quasi_diag(link)
 
-        # Step 4: recursive bisection
+        # Step 4: recursive bisection or HERC
         sorted_items = [available[i] for i in sort_ix]
         cov_sorted = cov.loc[sorted_items, sorted_items]
-        raw_weights = self._recursive_bisect(cov_sorted, sorted_items)
+
+        if self._config.method == "herc":
+            herc_weights = self._herc_allocate(cov_sorted.values, link)
+            raw_weights = dict(zip(sorted_items, herc_weights))
+        else:
+            raw_weights = self._recursive_bisect(cov_sorted, sorted_items)
 
         # Step 5: clip and normalize
         weights = self._clip_weights(raw_weights)
@@ -197,6 +222,65 @@ class HRPAllocator:
         n = len(items)
         w = np.ones(n) / n
         return float(w @ sub_cov @ w)
+
+    # -- 7.2: IV-enhanced covariance -----------------------------------------
+
+    @staticmethod
+    def _iv_enhanced_covariance(
+        hist_cov: np.ndarray, implied_vols: dict[str, float],
+        asset_names: list[str],
+    ) -> np.ndarray:
+        """Replace covariance diagonal with implied vol estimates."""
+        n = hist_cov.shape[0]
+        # Extract correlation from historical covariance
+        std = np.sqrt(np.diag(hist_cov))
+        std[std < 1e-10] = 1e-10
+        corr = hist_cov / np.outer(std, std)
+        np.fill_diagonal(corr, 1.0)
+        # Build IV diagonal
+        iv_std = np.array([
+            implied_vols.get(name, std[i]) for i, name in enumerate(asset_names)
+        ])
+        # Reconstruct: D @ C @ D
+        return np.outer(iv_std, iv_std) * corr
+
+    # -- 7.3: Ledoit-Wolf shrinkage + HERC -----------------------------------
+
+    def _ledoit_wolf_shrinkage(self, returns: np.ndarray) -> np.ndarray:
+        """Apply Ledoit-Wolf shrinkage to covariance matrix."""
+        from sklearn.covariance import LedoitWolf
+        lw = LedoitWolf().fit(returns)
+        return lw.covariance_
+
+    def _herc_allocate(self, cov: np.ndarray, link: np.ndarray) -> np.ndarray:
+        """HERC: recurse into actual clusters instead of bisection."""
+        from scipy.cluster.hierarchy import fcluster
+        n = cov.shape[0]
+        # Use fcluster to get actual cluster assignments
+        labels = fcluster(link, t=2, criterion='maxclust')
+        weights = np.ones(n) / n
+
+        # Get inverse variance per asset within each cluster
+        inv_var = 1.0 / np.diag(cov)
+        inv_var = np.clip(inv_var, 1e-10, None)
+
+        unique_clusters = np.unique(labels)
+        cluster_weights = np.zeros(len(unique_clusters))
+
+        for i, c in enumerate(unique_clusters):
+            mask = labels == c
+            cluster_var = np.mean(np.diag(cov)[mask])
+            cluster_weights[i] = 1.0 / max(cluster_var, 1e-10)
+
+        cluster_weights /= cluster_weights.sum()
+
+        for i, c in enumerate(unique_clusters):
+            mask = labels == c
+            within = inv_var[mask]
+            within /= within.sum()
+            weights[mask] = cluster_weights[i] * within
+
+        return weights
 
     def _clip_weights(self, weights: dict[str, float]) -> dict[str, float]:
         """Clip weights to [min_weight, max_weight] and renormalize to 1.0."""

@@ -197,8 +197,25 @@ class ClaudeNewsAnalyzer:
         if social_context:
             social_block = f"\n\nSocial media context (last 24h):\n{social_context[:500]}\n"
 
+        # Base-rate anchoring (Item 9.1): ~80% of financial headlines are
+        # NEUTRAL. Adding explicit neutral categories dramatically reduces
+        # false positives. Claude Hybrid achieves symmetric ±1.26% spread.
+        base_rate_anchor = (
+            "IMPORTANT: ~80% of financial headlines are NEUTRAL. "
+            "Before classifying as bullish or bearish, consider these "
+            "neutral categories: (1) routine corporate announcements, "
+            "(2) scheduled economic data matching expectations, "
+            "(3) analyst commentary reiterating existing views, "
+            "(4) minor price movements within normal range, "
+            "(5) technical analysis without clear trigger, "
+            "(6) regulatory updates without immediate impact, "
+            "(7) industry events already priced in, "
+            "(8) general market commentary.\n\n"
+        )
+
         prompt = (
-            f"You are a crypto market analyst. Analyze these {asset} news headlines "
+            f"You are a crypto market analyst. {base_rate_anchor}"
+            f"Analyze these {asset} news headlines "
             f"and provide structured sentiment analysis.{social_block}\n\n"
             f"Headlines:\n{headlines_text}\n\n"
             f"Respond with ONLY valid JSON (no markdown, no code fences):\n"

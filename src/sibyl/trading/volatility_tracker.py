@@ -37,6 +37,9 @@ class VolatilityTrackerConfig:
     min_kelly_scale: float = 0.3
     enabled: bool = True
     garch_refit_interval: int = 20  # Refit GARCH every N return updates
+    # 12.1: EGARCH asymmetric volatility
+    use_egarch: bool = False
+    egarch_gamma: float = -0.05  # Leverage effect coefficient
 
 
 class VolatilityTracker:
@@ -85,6 +88,12 @@ class VolatilityTracker:
             self._ewma_mean = pnl_frac
             self._ewma_var = 0.0
             self._initialized = True
+            return
+
+        # 12.1: EGARCH asymmetric volatility
+        if self._config.use_egarch:
+            vol = self._egarch_update(pnl_frac)
+            self._ewma_var = vol ** 2
             return
 
         # EWMA update (Welford-style for online variance)
@@ -160,6 +169,37 @@ class VolatilityTracker:
     def is_active(self) -> bool:
         """True when enough data has accumulated for meaningful estimates."""
         return self._n_updates >= 2 and self._config.enabled
+
+    # -- EGARCH asymmetric vol (Cat 12.1) -----------------------------------
+
+    def _egarch_update(self, return_val: float) -> float:
+        """EGARCH(1,1) online update for asymmetric volatility.
+
+        ln(sigma_t^2) = omega + alpha*(|eps_{t-1}|/sigma_{t-1} - E[|eps|])
+                        + gamma*(eps_{t-1}/sigma_{t-1}) + beta*ln(sigma_{t-1}^2)
+
+        gamma < 0 captures leverage effect (negative returns -> higher vol).
+        """
+        if self._ewma_var <= 0:
+            self._ewma_var = return_val ** 2
+            return math.sqrt(max(self._ewma_var, 1e-20))
+
+        sigma = math.sqrt(self._ewma_var)
+        epsilon = return_val / sigma if sigma > 1e-10 else 0.0
+        expected_abs = math.sqrt(2.0 / math.pi)  # E[|N(0,1)|]
+
+        omega = -0.1
+        alpha = 0.15
+        beta = 0.95
+        gamma = self._config.egarch_gamma
+
+        ln_var = (omega
+                  + alpha * (abs(epsilon) - expected_abs)
+                  + gamma * epsilon
+                  + beta * math.log(max(self._ewma_var, 1e-20)))
+
+        self._ewma_var = math.exp(ln_var)
+        return math.sqrt(self._ewma_var)
 
     # -- GARCH vol direction (Item 1.6) ------------------------------------
 

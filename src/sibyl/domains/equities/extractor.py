@@ -161,6 +161,9 @@ class EquitiesFeatureExtractor:
         # Cat 6: Calendar & seasonality features (4)
         features.update(self._cat6_calendar_features(prices, as_of))
 
+        # Cat 14: Quality-value & composite features (6)
+        features.update(self._cat14_quality_value_features(fundamentals, prices, as_of))
+
         # Options IV features (v7) — injected from fetcher/cache
         if options_iv_features is not None:
             for key in (
@@ -393,6 +396,13 @@ class EquitiesFeatureExtractor:
             "days_to_month_end",      # Turn-of-month effect (6.6)
             "is_nov_apr_window",      # Sell-in-May seasonal (6.11)
             "month_seasonal_return",  # Historical monthly return avg (6.11)
+            # --- Cat 14: Quality-Value & Composite (6) ---
+            "gross_profit_to_assets",          # 14.1 Novy-Marx GPA
+            "gpoa_change_1y",                  # 14.1 GPA trend
+            "ebit_to_tev",                     # 14.1 Greenblatt EBIT/TEV
+            "ebitda_to_ev",                    # 14.1 EBITDA/EV
+            "value_momentum_intersectional",   # 14.2 value * momentum
+            "near_52w_high",                   # 14.3 proximity to 52-week high
         ]
         return {n: NAN for n in names}
 
@@ -2203,5 +2213,104 @@ class EquitiesFeatureExtractor:
             features["month_seasonal_return"] = self._MONTHLY_AVG_RETURNS.get(
                 as_of.month, 0.0,
             )
+
+        return features
+
+    # ================================================================== #
+    #  Cat 14: Quality-Value & Composite Features (6)                    #
+    # ================================================================== #
+
+    def _cat14_quality_value_features(
+        self,
+        fundamentals: dict | None,
+        prices: pd.DataFrame | None,
+        as_of: datetime | None,
+    ) -> dict[str, float]:
+        """Compute quality-value composite features (Cat 14).
+
+        Features (6):
+            gross_profit_to_assets: Novy-Marx GPA = gross_profit / total_assets.
+            gpoa_change_1y: Year-over-year change in GPA.
+            ebit_to_tev: Greenblatt Magic Formula EBIT / TEV.
+            ebitda_to_ev: EBITDA / enterprise value.
+            value_momentum_intersectional: Cheap + rising stocks.
+            near_52w_high: Price / 52-week high (George & Hwang 2004).
+        """
+        features: dict[str, float] = {
+            "gross_profit_to_assets": NAN,
+            "gpoa_change_1y": NAN,
+            "ebit_to_tev": NAN,
+            "ebitda_to_ev": NAN,
+            "value_momentum_intersectional": NAN,
+            "near_52w_high": NAN,
+        }
+
+        # --- Fundamental-based quality-value ---
+        if fundamentals is not None:
+            try:
+                gross_profit = fundamentals.get("gross_profit")
+                total_assets = fundamentals.get("total_assets")
+                if gross_profit is not None and total_assets is not None:
+                    ta = float(total_assets)
+                    if ta > 0:
+                        features["gross_profit_to_assets"] = float(gross_profit) / ta
+
+                # GPA change (year-over-year)
+                gpoa_prev = fundamentals.get("gross_profit_to_assets_prev")
+                if gpoa_prev is not None and not np.isnan(features["gross_profit_to_assets"]):
+                    prev = float(gpoa_prev)
+                    if prev != 0:
+                        features["gpoa_change_1y"] = (
+                            features["gross_profit_to_assets"] - prev
+                        ) / abs(prev)
+
+                # EBIT / TEV
+                ebit = fundamentals.get("ebit")
+                tev = fundamentals.get("enterprise_value")
+                if ebit is not None and tev is not None:
+                    tev_f = float(tev)
+                    if tev_f > 0:
+                        features["ebit_to_tev"] = float(ebit) / tev_f
+
+                # EBITDA / EV
+                ebitda = fundamentals.get("ebitda")
+                ev = fundamentals.get("enterprise_value")
+                if ebitda is not None and ev is not None:
+                    ev_f = float(ev)
+                    if ev_f > 0:
+                        features["ebitda_to_ev"] = float(ebitda) / ev_f
+            except (ValueError, TypeError):
+                pass
+
+        # --- Price-based features ---
+        if prices is not None and not prices.empty:
+            try:
+                close = prices["close"].values.astype(float)
+                n = len(close)
+
+                # Near 52-week high
+                if n >= 252:
+                    high_vals = (
+                        prices["high"].values.astype(float)
+                        if "high" in prices.columns
+                        else close
+                    )
+                    high_52w = float(np.nanmax(high_vals[-252:]))
+                    if high_52w > 0:
+                        features["near_52w_high"] = close[-1] / high_52w
+
+                # Value-momentum intersectional: cheap (low PE) + rising (positive 3m ret)
+                # Encode as: (1/PE_ratio) * ret_3m  (higher = cheaper & stronger momentum)
+                if fundamentals is not None and n > 63:
+                    pe = fundamentals.get("pe")
+                    if pe is not None:
+                        pe_f = float(pe)
+                        if pe_f > 0 and close[-64] != 0:
+                            ret_3m = (close[-1] - close[-64]) / close[-64]
+                            features["value_momentum_intersectional"] = (
+                                (1.0 / pe_f) * ret_3m
+                            )
+            except (ValueError, TypeError):
+                pass
 
         return features
