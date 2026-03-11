@@ -2,9 +2,9 @@
   "initial_equity_cents": 1000000,
   "cash_cents": 993441,
   "realized_pnl_cents": 0,
-  "unrealized_pnl_cents": -345,
+  "unrealized_pnl_cents": -92450,
   "day_start_equity_cents": 1000000,
-  "trade_count": 0,
+  "trade_count": 272,
   "winning_trades": 0,
   "positions": {
     "KXCPI-26MAY-T3.0": {
@@ -36,6 +36,4086 @@
           39
         ]
       ]
+    },
+    "KXFEDDECISION-26JUL-H25": {
+      "ticker": "KXFEDDECISION-26JUL-H25",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 6,
+      "entry_time": "2026-03-11T14:24:21.194217+00:00",
+      "fills_fifo": [
+        [
+          6,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.613,
+      "indicator": "FED_DECISION"
+    },
+    "KXCPI-26AUG-T0.4": {
+      "ticker": "KXCPI-26AUG-T0.4",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 23,
+      "entry_time": "2026-03-11T14:24:36.820848+00:00",
+      "fills_fifo": [
+        [
+          23,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.98,
+      "indicator": "CPI"
+    },
+    "KXFEDDECISION-27OCT-H25": {
+      "ticker": "KXFEDDECISION-27OCT-H25",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 9,
+      "entry_time": "2026-03-11T14:25:02.990816+00:00",
+      "fills_fifo": [
+        [
+          9,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.613,
+      "indicator": "FED_DECISION"
+    },
+    "KXPAYROLLS-26MAY-T40000": {
+      "ticker": "KXPAYROLLS-26MAY-T40000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 42,
+      "entry_time": "2026-03-11T14:25:19.450125+00:00",
+      "fills_fifo": [
+        [
+          42,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXCPI-26SEP-T0.4": {
+      "ticker": "KXCPI-26SEP-T0.4",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 31,
+      "entry_time": "2026-03-11T14:25:32.480394+00:00",
+      "fills_fifo": [
+        [
+          31,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.98,
+      "indicator": "CPI"
+    },
+    "KXFEDDECISION-27JUL-C25": {
+      "ticker": "KXFEDDECISION-27JUL-C25",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 23,
+      "entry_time": "2026-03-11T14:25:45.342752+00:00",
+      "fills_fifo": [
+        [
+          23,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.3255,
+      "indicator": "FED_DECISION"
+    },
+    "KXFEDDECISION-27APR-H25": {
+      "ticker": "KXFEDDECISION-27APR-H25",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 8,
+      "entry_time": "2026-03-11T14:25:58.316844+00:00",
+      "fills_fifo": [
+        [
+          8,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.613,
+      "indicator": "FED_DECISION"
+    },
+    "KXFEDDECISION-27OCT-H26": {
+      "ticker": "KXFEDDECISION-27OCT-H26",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 10,
+      "entry_time": "2026-03-11T14:26:11.244497+00:00",
+      "fills_fifo": [
+        [
+          10,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.613,
+      "indicator": "FED_DECISION"
+    },
+    "KXRATECUTCOUNT-26DEC31-T8": {
+      "ticker": "KXRATECUTCOUNT-26DEC31-T8",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 2,
+      "entry_time": "2026-03-11T14:26:24.570911+00:00",
+      "fills_fifo": [
+        [
+          2,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.273,
+      "indicator": "RATE_CUTS"
+    },
+    "KXPAYROLLS-26AUG-T80000": {
+      "ticker": "KXPAYROLLS-26AUG-T80000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 53,
+      "entry_time": "2026-03-11T14:26:37.324353+00:00",
+      "fills_fifo": [
+        [
+          53,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXRATECUTCOUNT-26DEC31-T1": {
+      "ticker": "KXRATECUTCOUNT-26DEC31-T1",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 24,
+      "entry_time": "2026-03-11T14:26:50.259419+00:00",
+      "fills_fifo": [
+        [
+          24,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.56,
+      "indicator": "RATE_CUTS"
+    },
+    "KXPAYROLLS-26JUL-T90000": {
+      "ticker": "KXPAYROLLS-26JUL-T90000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 78,
+      "entry_time": "2026-03-11T14:27:03.367910+00:00",
+      "fills_fifo": [
+        [
+          78,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXCPI-26NOV-T0.4": {
+      "ticker": "KXCPI-26NOV-T0.4",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 23,
+      "entry_time": "2026-03-11T14:27:15.982023+00:00",
+      "fills_fifo": [
+        [
+          23,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.98,
+      "indicator": "CPI"
+    },
+    "KXPAYROLLS-26MAR-T10000": {
+      "ticker": "KXPAYROLLS-26MAR-T10000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 37,
+      "entry_time": "2026-03-11T14:27:28.666403+00:00",
+      "fills_fifo": [
+        [
+          37,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXPAYROLLS-26MAY-T30000": {
+      "ticker": "KXPAYROLLS-26MAY-T30000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 37,
+      "entry_time": "2026-03-11T14:27:54.241762+00:00",
+      "fills_fifo": [
+        [
+          37,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXPAYROLLS-26SEP-T10000": {
+      "ticker": "KXPAYROLLS-26SEP-T10000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 33,
+      "entry_time": "2026-03-11T14:28:07.897723+00:00",
+      "fills_fifo": [
+        [
+          33,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXCPI-26NOV-T0.1": {
+      "ticker": "KXCPI-26NOV-T0.1",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 78,
+      "entry_time": "2026-03-11T14:28:20.640903+00:00",
+      "fills_fifo": [
+        [
+          78,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.98,
+      "indicator": "CPI"
+    },
+    "KXCPI-26SEP-T0.0": {
+      "ticker": "KXCPI-26SEP-T0.0",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 92,
+      "entry_time": "2026-03-11T14:28:33.877222+00:00",
+      "fills_fifo": [
+        [
+          92,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.98,
+      "indicator": "CPI"
+    },
+    "KXCPI-26JUL-T0.5": {
+      "ticker": "KXCPI-26JUL-T0.5",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 17,
+      "entry_time": "2026-03-11T14:28:47.118740+00:00",
+      "fills_fifo": [
+        [
+          17,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.98,
+      "indicator": "CPI"
+    },
+    "KXPAYROLLS-26MAY-T50000": {
+      "ticker": "KXPAYROLLS-26MAY-T50000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 42,
+      "entry_time": "2026-03-11T14:29:00.608720+00:00",
+      "fills_fifo": [
+        [
+          42,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXFEDDECISION-26JUL-H26": {
+      "ticker": "KXFEDDECISION-26JUL-H26",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 1,
+      "entry_time": "2026-03-11T14:29:13.690376+00:00",
+      "fills_fifo": [
+        [
+          1,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.613,
+      "indicator": "FED_DECISION"
+    },
+    "KXCPI-26MAY-T0.3": {
+      "ticker": "KXCPI-26MAY-T0.3",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 46,
+      "entry_time": "2026-03-11T14:29:27.881011+00:00",
+      "fills_fifo": [
+        [
+          46,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.98,
+      "indicator": "CPI"
+    },
+    "KXPAYROLLS-26JUL-T125000": {
+      "ticker": "KXPAYROLLS-26JUL-T125000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 89,
+      "entry_time": "2026-03-11T14:29:41.073254+00:00",
+      "fills_fifo": [
+        [
+          89,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXPAYROLLS-26JUN-T10000": {
+      "ticker": "KXPAYROLLS-26JUN-T10000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 34,
+      "entry_time": "2026-03-11T14:29:54.512717+00:00",
+      "fills_fifo": [
+        [
+          34,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXPAYROLLS-26NOV-T100000": {
+      "ticker": "KXPAYROLLS-26NOV-T100000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 79,
+      "entry_time": "2026-03-11T14:30:08.065792+00:00",
+      "fills_fifo": [
+        [
+          79,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXCPI-26OCT-T0.4": {
+      "ticker": "KXCPI-26OCT-T0.4",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 31,
+      "entry_time": "2026-03-11T14:30:21.381481+00:00",
+      "fills_fifo": [
+        [
+          31,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.98,
+      "indicator": "CPI"
+    },
+    "KXPAYROLLS-26MAR-T0": {
+      "ticker": "KXPAYROLLS-26MAR-T0",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 75,
+      "entry_time": "2026-03-11T14:30:35.042599+00:00",
+      "fills_fifo": [
+        [
+          75,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.98,
+      "indicator": "PAYROLLS"
+    },
+    "KXRATECUTCOUNT-26DEC31-T16": {
+      "ticker": "KXRATECUTCOUNT-26DEC31-T16",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 1,
+      "entry_time": "2026-03-11T14:30:48.621889+00:00",
+      "fills_fifo": [
+        [
+          1,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.273,
+      "indicator": "RATE_CUTS"
+    },
+    "KXPAYROLLS-26MAY-T-25000": {
+      "ticker": "KXPAYROLLS-26MAY-T-25000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 14,
+      "entry_time": "2026-03-11T14:31:02.883473+00:00",
+      "fills_fifo": [
+        [
+          14,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.443,
+      "indicator": "PAYROLLS"
+    },
+    "KXPAYROLLS-26MAR-T40000": {
+      "ticker": "KXPAYROLLS-26MAR-T40000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 59,
+      "entry_time": "2026-03-11T14:31:16.037688+00:00",
+      "fills_fifo": [
+        [
+          59,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXPAYROLLS-26JUL-T20000": {
+      "ticker": "KXPAYROLLS-26JUL-T20000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 38,
+      "entry_time": "2026-03-11T14:31:42.493413+00:00",
+      "fills_fifo": [
+        [
+          38,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXPAYROLLS-26JUN-T100000": {
+      "ticker": "KXPAYROLLS-26JUN-T100000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 78,
+      "entry_time": "2026-03-11T14:31:56.028813+00:00",
+      "fills_fifo": [
+        [
+          78,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXFEDDECISION-27OCT-C26": {
+      "ticker": "KXFEDDECISION-27OCT-C26",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 10,
+      "entry_time": "2026-03-11T14:32:09.289533+00:00",
+      "fills_fifo": [
+        [
+          10,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.3255,
+      "indicator": "FED_DECISION"
+    },
+    "KXCPI-26AUG-T0.0": {
+      "ticker": "KXCPI-26AUG-T0.0",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 93,
+      "entry_time": "2026-03-11T14:32:22.289869+00:00",
+      "fills_fifo": [
+        [
+          93,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.98,
+      "indicator": "CPI"
+    },
+    "KXPAYROLLS-26JUL-T10000": {
+      "ticker": "KXPAYROLLS-26JUL-T10000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 34,
+      "entry_time": "2026-03-11T14:32:35.589838+00:00",
+      "fills_fifo": [
+        [
+          34,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXCPI-26APR-T0.5": {
+      "ticker": "KXCPI-26APR-T0.5",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 27,
+      "entry_time": "2026-03-11T14:32:49.245211+00:00",
+      "fills_fifo": [
+        [
+          27,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.98,
+      "indicator": "CPI"
+    },
+    "KXFEDDECISION-28JAN-H25": {
+      "ticker": "KXFEDDECISION-28JAN-H25",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 10,
+      "entry_time": "2026-03-11T14:33:02.753082+00:00",
+      "fills_fifo": [
+        [
+          10,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.613,
+      "indicator": "FED_DECISION"
+    },
+    "KXCPI-26JUN-T0.0": {
+      "ticker": "KXCPI-26JUN-T0.0",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 77,
+      "entry_time": "2026-03-11T14:33:16.378378+00:00",
+      "fills_fifo": [
+        [
+          77,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.98,
+      "indicator": "CPI"
+    },
+    "KXPAYROLLS-26APR-T80000": {
+      "ticker": "KXPAYROLLS-26APR-T80000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 66,
+      "entry_time": "2026-03-11T14:33:30.068118+00:00",
+      "fills_fifo": [
+        [
+          66,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXPAYROLLS-26JUL-T100000": {
+      "ticker": "KXPAYROLLS-26JUL-T100000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 83,
+      "entry_time": "2026-03-11T14:33:45.418163+00:00",
+      "fills_fifo": [
+        [
+          83,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXPAYROLLS-26OCT-T80000": {
+      "ticker": "KXPAYROLLS-26OCT-T80000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 60,
+      "entry_time": "2026-03-11T14:34:12.783156+00:00",
+      "fills_fifo": [
+        [
+          60,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXPAYROLLS-26JUN-T50000": {
+      "ticker": "KXPAYROLLS-26JUN-T50000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 55,
+      "entry_time": "2026-03-11T14:34:26.152932+00:00",
+      "fills_fifo": [
+        [
+          55,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXCPI-26MAR-T0.6": {
+      "ticker": "KXCPI-26MAR-T0.6",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 45,
+      "entry_time": "2026-03-11T14:34:39.827843+00:00",
+      "fills_fifo": [
+        [
+          45,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.98,
+      "indicator": "CPI"
+    },
+    "KXPAYROLLS-26MAR-T70000": {
+      "ticker": "KXPAYROLLS-26MAR-T70000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 75,
+      "entry_time": "2026-03-11T14:35:07.288348+00:00",
+      "fills_fifo": [
+        [
+          75,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXFEDDECISION-26APR-H25": {
+      "ticker": "KXFEDDECISION-26APR-H25",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 2,
+      "entry_time": "2026-03-11T14:35:20.982383+00:00",
+      "fills_fifo": [
+        [
+          2,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.613,
+      "indicator": "FED_DECISION"
+    },
+    "KXCPI-26MAR-T1.0": {
+      "ticker": "KXCPI-26MAR-T1.0",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 6,
+      "entry_time": "2026-03-11T14:35:34.730626+00:00",
+      "fills_fifo": [
+        [
+          6,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.98,
+      "indicator": "CPI"
+    },
+    "KXPAYROLLS-26JUN-T30000": {
+      "ticker": "KXPAYROLLS-26JUN-T30000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 46,
+      "entry_time": "2026-03-11T14:35:48.735369+00:00",
+      "fills_fifo": [
+        [
+          46,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXPAYROLLS-26NOV-T125000": {
+      "ticker": "KXPAYROLLS-26NOV-T125000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 88,
+      "entry_time": "2026-03-11T14:36:02.918575+00:00",
+      "fills_fifo": [
+        [
+          88,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXPAYROLLS-26SEP-T125000": {
+      "ticker": "KXPAYROLLS-26SEP-T125000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 87,
+      "entry_time": "2026-03-11T14:36:16.603753+00:00",
+      "fills_fifo": [
+        [
+          87,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXPAYROLLS-26NOV-T50000": {
+      "ticker": "KXPAYROLLS-26NOV-T50000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 54,
+      "entry_time": "2026-03-11T14:36:30.002495+00:00",
+      "fills_fifo": [
+        [
+          54,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXRATECUTCOUNT-26DEC31-T15": {
+      "ticker": "KXRATECUTCOUNT-26DEC31-T15",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 1,
+      "entry_time": "2026-03-11T14:36:43.614940+00:00",
+      "fills_fifo": [
+        [
+          1,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.273,
+      "indicator": "RATE_CUTS"
+    },
+    "KXPAYROLLS-26AUG-T30000": {
+      "ticker": "KXPAYROLLS-26AUG-T30000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 32,
+      "entry_time": "2026-03-11T14:36:57.526556+00:00",
+      "fills_fifo": [
+        [
+          32,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXPAYROLLS-26OCT-T40000": {
+      "ticker": "KXPAYROLLS-26OCT-T40000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 47,
+      "entry_time": "2026-03-11T14:37:11.799316+00:00",
+      "fills_fifo": [
+        [
+          47,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXPAYROLLS-26SEP-T-25000": {
+      "ticker": "KXPAYROLLS-26SEP-T-25000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 17,
+      "entry_time": "2026-03-11T14:37:25.550218+00:00",
+      "fills_fifo": [
+        [
+          17,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.443,
+      "indicator": "PAYROLLS"
+    },
+    "KXPAYROLLS-26OCT-T30000": {
+      "ticker": "KXPAYROLLS-26OCT-T30000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 42,
+      "entry_time": "2026-03-11T14:37:39.203383+00:00",
+      "fills_fifo": [
+        [
+          42,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXFEDDECISION-27DEC-H26": {
+      "ticker": "KXFEDDECISION-27DEC-H26",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 9,
+      "entry_time": "2026-03-11T14:37:53.022638+00:00",
+      "fills_fifo": [
+        [
+          9,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.613,
+      "indicator": "FED_DECISION"
+    },
+    "KXPAYROLLS-26OCT-T10000": {
+      "ticker": "KXPAYROLLS-26OCT-T10000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 36,
+      "entry_time": "2026-03-11T14:38:06.770505+00:00",
+      "fills_fifo": [
+        [
+          36,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXFEDDECISION-27JAN-C25": {
+      "ticker": "KXFEDDECISION-27JAN-C25",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 26,
+      "entry_time": "2026-03-11T14:38:20.617506+00:00",
+      "fills_fifo": [
+        [
+          26,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.3255,
+      "indicator": "FED_DECISION"
+    },
+    "KXCPI-26OCT-T0.0": {
+      "ticker": "KXCPI-26OCT-T0.0",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 92,
+      "entry_time": "2026-03-11T14:38:34.683699+00:00",
+      "fills_fifo": [
+        [
+          92,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.98,
+      "indicator": "CPI"
+    },
+    "KXPAYROLLS-26MAR-T20000": {
+      "ticker": "KXPAYROLLS-26MAR-T20000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 41,
+      "entry_time": "2026-03-11T14:38:48.419840+00:00",
+      "fills_fifo": [
+        [
+          41,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXFEDDECISION-26OCT-C25": {
+      "ticker": "KXFEDDECISION-26OCT-C25",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 24,
+      "entry_time": "2026-03-11T14:39:02.581542+00:00",
+      "fills_fifo": [
+        [
+          24,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.3255,
+      "indicator": "FED_DECISION"
+    },
+    "KXCPI-26NOV-T0.2": {
+      "ticker": "KXCPI-26NOV-T0.2",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 59,
+      "entry_time": "2026-03-11T14:39:16.791733+00:00",
+      "fills_fifo": [
+        [
+          59,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.98,
+      "indicator": "CPI"
+    },
+    "KXGDP-26APR30-T4.0": {
+      "ticker": "KXGDP-26APR30-T4.0",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 12,
+      "entry_time": "2026-03-11T14:39:32.792015+00:00",
+      "fills_fifo": [
+        [
+          12,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.483,
+      "indicator": "GDP"
+    },
+    "KXPAYROLLS-26AUG-T125000": {
+      "ticker": "KXPAYROLLS-26AUG-T125000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 81,
+      "entry_time": "2026-03-11T14:39:46.593757+00:00",
+      "fills_fifo": [
+        [
+          81,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXPAYROLLS-26JUN-T125000": {
+      "ticker": "KXPAYROLLS-26JUN-T125000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 86,
+      "entry_time": "2026-03-11T14:40:00.134560+00:00",
+      "fills_fifo": [
+        [
+          86,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXFEDDECISION-26SEP-C26": {
+      "ticker": "KXFEDDECISION-26SEP-C26",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 10,
+      "entry_time": "2026-03-11T14:40:13.900982+00:00",
+      "fills_fifo": [
+        [
+          10,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.3255,
+      "indicator": "FED_DECISION"
+    },
+    "KXRATECUTCOUNT-26DEC31-T12": {
+      "ticker": "KXRATECUTCOUNT-26DEC31-T12",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 1,
+      "entry_time": "2026-03-11T14:40:31.270826+00:00",
+      "fills_fifo": [
+        [
+          1,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.273,
+      "indicator": "RATE_CUTS"
+    },
+    "KXPAYROLLS-26OCT-T70000": {
+      "ticker": "KXPAYROLLS-26OCT-T70000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 60,
+      "entry_time": "2026-03-11T14:40:44.791019+00:00",
+      "fills_fifo": [
+        [
+          60,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXRATECUTCOUNT-26DEC31-T9": {
+      "ticker": "KXRATECUTCOUNT-26DEC31-T9",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 1,
+      "entry_time": "2026-03-11T14:40:58.605983+00:00",
+      "fills_fifo": [
+        [
+          1,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.273,
+      "indicator": "RATE_CUTS"
+    },
+    "KXPAYROLLS-26JUN-T40000": {
+      "ticker": "KXPAYROLLS-26JUN-T40000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 50,
+      "entry_time": "2026-03-11T14:41:25.982770+00:00",
+      "fills_fifo": [
+        [
+          50,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXPAYROLLS-26MAY-T10000": {
+      "ticker": "KXPAYROLLS-26MAY-T10000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 26,
+      "entry_time": "2026-03-11T14:41:39.445710+00:00",
+      "fills_fifo": [
+        [
+          26,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXPAYROLLS-26JUN-T-25000": {
+      "ticker": "KXPAYROLLS-26JUN-T-25000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 21,
+      "entry_time": "2026-03-11T14:41:52.443927+00:00",
+      "fills_fifo": [
+        [
+          21,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.443,
+      "indicator": "PAYROLLS"
+    },
+    "KXCPI-26JUL-T0.1": {
+      "ticker": "KXCPI-26JUL-T0.1",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 80,
+      "entry_time": "2026-03-11T14:42:05.668575+00:00",
+      "fills_fifo": [
+        [
+          80,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.98,
+      "indicator": "CPI"
+    },
+    "KXFEDDECISION-27SEP-H25": {
+      "ticker": "KXFEDDECISION-27SEP-H25",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 8,
+      "entry_time": "2026-03-11T14:42:19.413819+00:00",
+      "fills_fifo": [
+        [
+          8,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.613,
+      "indicator": "FED_DECISION"
+    },
+    "KXPAYROLLS-26OCT-T90000": {
+      "ticker": "KXPAYROLLS-26OCT-T90000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 70,
+      "entry_time": "2026-03-11T14:42:33.048002+00:00",
+      "fills_fifo": [
+        [
+          70,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXPAYROLLS-26AUG-T60000": {
+      "ticker": "KXPAYROLLS-26AUG-T60000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 45,
+      "entry_time": "2026-03-11T14:42:46.354150+00:00",
+      "fills_fifo": [
+        [
+          45,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXFEDDECISION-27SEP-C25": {
+      "ticker": "KXFEDDECISION-27SEP-C25",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 20,
+      "entry_time": "2026-03-11T14:43:00.246413+00:00",
+      "fills_fifo": [
+        [
+          20,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.3255,
+      "indicator": "FED_DECISION"
+    },
+    "KXCPI-26APR-T-0.1": {
+      "ticker": "KXCPI-26APR-T-0.1",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 7,
+      "entry_time": "2026-03-11T14:43:13.920059+00:00",
+      "fills_fifo": [
+        [
+          7,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.513,
+      "indicator": "CPI"
+    },
+    "KXPAYROLLS-26SEP-T100000": {
+      "ticker": "KXPAYROLLS-26SEP-T100000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 77,
+      "entry_time": "2026-03-11T14:43:27.424827+00:00",
+      "fills_fifo": [
+        [
+          77,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXRATECUTCOUNT-26DEC31-T5": {
+      "ticker": "KXRATECUTCOUNT-26DEC31-T5",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 4,
+      "entry_time": "2026-03-11T14:43:54.543220+00:00",
+      "fills_fifo": [
+        [
+          4,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.273,
+      "indicator": "RATE_CUTS"
+    },
+    "KXPAYROLLS-26MAY-T100000": {
+      "ticker": "KXPAYROLLS-26MAY-T100000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 76,
+      "entry_time": "2026-03-11T14:44:08.167850+00:00",
+      "fills_fifo": [
+        [
+          76,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXCPI-26AUG-T0.2": {
+      "ticker": "KXCPI-26AUG-T0.2",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 56,
+      "entry_time": "2026-03-11T14:44:21.912611+00:00",
+      "fills_fifo": [
+        [
+          56,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.98,
+      "indicator": "CPI"
+    },
+    "KXFEDDECISION-27DEC-C25": {
+      "ticker": "KXFEDDECISION-27DEC-C25",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 22,
+      "entry_time": "2026-03-11T14:44:35.614828+00:00",
+      "fills_fifo": [
+        [
+          22,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.3255,
+      "indicator": "FED_DECISION"
+    },
+    "KXPAYROLLS-26JUL-T60000": {
+      "ticker": "KXPAYROLLS-26JUL-T60000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 59,
+      "entry_time": "2026-03-11T14:44:48.798616+00:00",
+      "fills_fifo": [
+        [
+          59,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXCPI-26NOV-T0.3": {
+      "ticker": "KXCPI-26NOV-T0.3",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 38,
+      "entry_time": "2026-03-11T14:45:02.647072+00:00",
+      "fills_fifo": [
+        [
+          38,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.98,
+      "indicator": "CPI"
+    },
+    "KXFEDDECISION-27SEP-H26": {
+      "ticker": "KXFEDDECISION-27SEP-H26",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 7,
+      "entry_time": "2026-03-11T14:45:16.653943+00:00",
+      "fills_fifo": [
+        [
+          7,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.613,
+      "indicator": "FED_DECISION"
+    },
+    "KXCPI-26JUN-T0.1": {
+      "ticker": "KXCPI-26JUN-T0.1",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 68,
+      "entry_time": "2026-03-11T14:45:30.456245+00:00",
+      "fills_fifo": [
+        [
+          68,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.98,
+      "indicator": "CPI"
+    },
+    "KXPAYROLLS-26JUL-T70000": {
+      "ticker": "KXPAYROLLS-26JUL-T70000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 64,
+      "entry_time": "2026-03-11T14:45:44.067997+00:00",
+      "fills_fifo": [
+        [
+          64,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXFEDDECISION-27JUN-H26": {
+      "ticker": "KXFEDDECISION-27JUN-H26",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 10,
+      "entry_time": "2026-03-11T14:45:57.351597+00:00",
+      "fills_fifo": [
+        [
+          10,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.613,
+      "indicator": "FED_DECISION"
+    },
+    "KXPAYROLLS-26NOV-T10000": {
+      "ticker": "KXPAYROLLS-26NOV-T10000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 39,
+      "entry_time": "2026-03-11T14:46:11.115903+00:00",
+      "fills_fifo": [
+        [
+          39,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXRATECUTCOUNT-26DEC31-T6": {
+      "ticker": "KXRATECUTCOUNT-26DEC31-T6",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 4,
+      "entry_time": "2026-03-11T14:46:38.467226+00:00",
+      "fills_fifo": [
+        [
+          4,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.273,
+      "indicator": "RATE_CUTS"
+    },
+    "KXPAYROLLS-26APR-T10000": {
+      "ticker": "KXPAYROLLS-26APR-T10000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 25,
+      "entry_time": "2026-03-11T14:46:51.912568+00:00",
+      "fills_fifo": [
+        [
+          25,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXPAYROLLS-26MAY-T70000": {
+      "ticker": "KXPAYROLLS-26MAY-T70000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 57,
+      "entry_time": "2026-03-11T14:47:05.457493+00:00",
+      "fills_fifo": [
+        [
+          57,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXCPI-26JUN-T0.5": {
+      "ticker": "KXCPI-26JUN-T0.5",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 20,
+      "entry_time": "2026-03-11T14:47:20.586915+00:00",
+      "fills_fifo": [
+        [
+          20,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.98,
+      "indicator": "CPI"
+    },
+    "KXFEDDECISION-27SEP-C26": {
+      "ticker": "KXFEDDECISION-27SEP-C26",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 10,
+      "entry_time": "2026-03-11T14:47:33.534992+00:00",
+      "fills_fifo": [
+        [
+          10,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.3255,
+      "indicator": "FED_DECISION"
+    },
+    "KXPAYROLLS-26AUG-T-25000": {
+      "ticker": "KXPAYROLLS-26AUG-T-25000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 16,
+      "entry_time": "2026-03-11T14:47:46.589742+00:00",
+      "fills_fifo": [
+        [
+          16,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.443,
+      "indicator": "PAYROLLS"
+    },
+    "KXPAYROLLS-26MAR-T100000": {
+      "ticker": "KXPAYROLLS-26MAR-T100000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 86,
+      "entry_time": "2026-03-11T14:47:59.541690+00:00",
+      "fills_fifo": [
+        [
+          86,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXFEDDECISION-27MAR-C26": {
+      "ticker": "KXFEDDECISION-27MAR-C26",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 10,
+      "entry_time": "2026-03-11T14:48:12.643500+00:00",
+      "fills_fifo": [
+        [
+          10,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.3255,
+      "indicator": "FED_DECISION"
+    },
+    "KXPAYROLLS-26SEP-T50000": {
+      "ticker": "KXPAYROLLS-26SEP-T50000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 52,
+      "entry_time": "2026-03-11T14:48:25.646645+00:00",
+      "fills_fifo": [
+        [
+          52,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXFEDDECISION-28JAN-H26": {
+      "ticker": "KXFEDDECISION-28JAN-H26",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 15,
+      "entry_time": "2026-03-11T14:48:51.483830+00:00",
+      "fills_fifo": [
+        [
+          15,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.613,
+      "indicator": "FED_DECISION"
+    },
+    "KXRATECUTCOUNT-26DEC31-T0": {
+      "ticker": "KXRATECUTCOUNT-26DEC31-T0",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 20,
+      "entry_time": "2026-03-11T14:49:18.185056+00:00",
+      "fills_fifo": [
+        [
+          20,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.6954,
+      "indicator": "RATE_CUTS"
+    },
+    "KXPAYROLLS-26OCT-T0": {
+      "ticker": "KXPAYROLLS-26OCT-T0",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 78,
+      "entry_time": "2026-03-11T14:49:31.866074+00:00",
+      "fills_fifo": [
+        [
+          78,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.98,
+      "indicator": "PAYROLLS"
+    },
+    "KXPAYROLLS-26JUL-T30000": {
+      "ticker": "KXPAYROLLS-26JUL-T30000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 43,
+      "entry_time": "2026-03-11T14:49:45.523950+00:00",
+      "fills_fifo": [
+        [
+          43,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXFEDDECISION-26JUN-H25": {
+      "ticker": "KXFEDDECISION-26JUN-H25",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 2,
+      "entry_time": "2026-03-11T14:49:59.550624+00:00",
+      "fills_fifo": [
+        [
+          2,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.613,
+      "indicator": "FED_DECISION"
+    },
+    "KXFEDDECISION-27APR-C25": {
+      "ticker": "KXFEDDECISION-27APR-C25",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 23,
+      "entry_time": "2026-03-11T14:50:14.647112+00:00",
+      "fills_fifo": [
+        [
+          23,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.3255,
+      "indicator": "FED_DECISION"
+    },
+    "KXCPI-26JUL-T0.2": {
+      "ticker": "KXCPI-26JUL-T0.2",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 59,
+      "entry_time": "2026-03-11T14:50:27.969138+00:00",
+      "fills_fifo": [
+        [
+          59,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.98,
+      "indicator": "CPI"
+    },
+    "KXPAYROLLS-26SEP-T0": {
+      "ticker": "KXPAYROLLS-26SEP-T0",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 87,
+      "entry_time": "2026-03-11T14:50:41.279909+00:00",
+      "fills_fifo": [
+        [
+          87,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.98,
+      "indicator": "PAYROLLS"
+    },
+    "KXRATECUTCOUNT-26DEC31-T18": {
+      "ticker": "KXRATECUTCOUNT-26DEC31-T18",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 1,
+      "entry_time": "2026-03-11T14:50:54.700782+00:00",
+      "fills_fifo": [
+        [
+          1,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.273,
+      "indicator": "RATE_CUTS"
+    },
+    "KXFEDDECISION-27MAR-H25": {
+      "ticker": "KXFEDDECISION-27MAR-H25",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 4,
+      "entry_time": "2026-03-11T14:51:10.300789+00:00",
+      "fills_fifo": [
+        [
+          4,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.613,
+      "indicator": "FED_DECISION"
+    },
+    "KXPAYROLLS-26SEP-T70000": {
+      "ticker": "KXPAYROLLS-26SEP-T70000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 62,
+      "entry_time": "2026-03-11T14:51:23.764876+00:00",
+      "fills_fifo": [
+        [
+          62,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXFEDDECISION-26MAR-H25": {
+      "ticker": "KXFEDDECISION-26MAR-H25",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 1,
+      "entry_time": "2026-03-11T14:51:58.163404+00:00",
+      "fills_fifo": [
+        [
+          1,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.613,
+      "indicator": "FED_DECISION"
+    },
+    "KXLCPIMAXYOY-27-P4.5": {
+      "ticker": "KXLCPIMAXYOY-27-P4.5",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 16,
+      "entry_time": "2026-03-11T14:52:11.586858+00:00",
+      "fills_fifo": [
+        [
+          16,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.2827,
+      "indicator": "CPI_MAX_YOY"
+    },
+    "KXFEDDECISION-27DEC-H25": {
+      "ticker": "KXFEDDECISION-27DEC-H25",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 11,
+      "entry_time": "2026-03-11T14:52:25.382509+00:00",
+      "fills_fifo": [
+        [
+          11,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.613,
+      "indicator": "FED_DECISION"
+    },
+    "KXPAYROLLS-26MAR-T80000": {
+      "ticker": "KXPAYROLLS-26MAR-T80000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 78,
+      "entry_time": "2026-03-11T14:52:39.382634+00:00",
+      "fills_fifo": [
+        [
+          78,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXFEDDECISION-28JAN-C26": {
+      "ticker": "KXFEDDECISION-28JAN-C26",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 10,
+      "entry_time": "2026-03-11T14:52:52.897257+00:00",
+      "fills_fifo": [
+        [
+          10,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.3255,
+      "indicator": "FED_DECISION"
+    },
+    "KXFEDDECISION-26OCT-H26": {
+      "ticker": "KXFEDDECISION-26OCT-H26",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 5,
+      "entry_time": "2026-03-11T14:53:34.454526+00:00",
+      "fills_fifo": [
+        [
+          5,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.613,
+      "indicator": "FED_DECISION"
+    },
+    "KXGDP-26APR30-T1.5": {
+      "ticker": "KXGDP-26APR30-T1.5",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 39,
+      "entry_time": "2026-03-11T14:53:47.590091+00:00",
+      "fills_fifo": [
+        [
+          39,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.483,
+      "indicator": "GDP"
+    },
+    "KXFEDDECISION-26MAR-H26": {
+      "ticker": "KXFEDDECISION-26MAR-H26",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 1,
+      "entry_time": "2026-03-11T14:54:04.943442+00:00",
+      "fills_fifo": [
+        [
+          1,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.613,
+      "indicator": "FED_DECISION"
+    },
+    "KXPAYROLLS-26JUL-T40000": {
+      "ticker": "KXPAYROLLS-26JUL-T40000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 48,
+      "entry_time": "2026-03-11T14:54:18.006873+00:00",
+      "fills_fifo": [
+        [
+          48,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXFEDDECISION-26DEC-H25": {
+      "ticker": "KXFEDDECISION-26DEC-H25",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 4,
+      "entry_time": "2026-03-11T14:54:31.019273+00:00",
+      "fills_fifo": [
+        [
+          4,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.613,
+      "indicator": "FED_DECISION"
+    },
+    "KXFEDDECISION-26APR-C25": {
+      "ticker": "KXFEDDECISION-26APR-C25",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 11,
+      "entry_time": "2026-03-11T14:54:44.063589+00:00",
+      "fills_fifo": [
+        [
+          11,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.3255,
+      "indicator": "FED_DECISION"
+    },
+    "KXPAYROLLS-26OCT-T60000": {
+      "ticker": "KXPAYROLLS-26OCT-T60000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 55,
+      "entry_time": "2026-03-11T14:54:57.127142+00:00",
+      "fills_fifo": [
+        [
+          55,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXCPI-26MAR-T0.4": {
+      "ticker": "KXCPI-26MAR-T0.4",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 81,
+      "entry_time": "2026-03-11T14:55:10.414459+00:00",
+      "fills_fifo": [
+        [
+          81,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.98,
+      "indicator": "CPI"
+    },
+    "KXRATECUTCOUNT-26DEC31-T17": {
+      "ticker": "KXRATECUTCOUNT-26DEC31-T17",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 1,
+      "entry_time": "2026-03-11T14:55:50.380048+00:00",
+      "fills_fifo": [
+        [
+          1,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.273,
+      "indicator": "RATE_CUTS"
+    },
+    "KXRATECUTCOUNT-26DEC31-T11": {
+      "ticker": "KXRATECUTCOUNT-26DEC31-T11",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 1,
+      "entry_time": "2026-03-11T14:56:03.949082+00:00",
+      "fills_fifo": [
+        [
+          1,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.273,
+      "indicator": "RATE_CUTS"
+    },
+    "KXPAYROLLS-26AUG-T100000": {
+      "ticker": "KXPAYROLLS-26AUG-T100000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 71,
+      "entry_time": "2026-03-11T14:56:17.500292+00:00",
+      "fills_fifo": [
+        [
+          71,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXPAYROLLS-26MAR-T90000": {
+      "ticker": "KXPAYROLLS-26MAR-T90000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 83,
+      "entry_time": "2026-03-11T14:56:30.862934+00:00",
+      "fills_fifo": [
+        [
+          83,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXPAYROLLS-26AUG-T50000": {
+      "ticker": "KXPAYROLLS-26AUG-T50000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 39,
+      "entry_time": "2026-03-11T14:56:44.333236+00:00",
+      "fills_fifo": [
+        [
+          39,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXRATECUTCOUNT-26DEC31-T14": {
+      "ticker": "KXRATECUTCOUNT-26DEC31-T14",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 2,
+      "entry_time": "2026-03-11T14:56:57.706178+00:00",
+      "fills_fifo": [
+        [
+          2,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.273,
+      "indicator": "RATE_CUTS"
+    },
+    "KXCPI-26JUN-T0.3": {
+      "ticker": "KXCPI-26JUN-T0.3",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 37,
+      "entry_time": "2026-03-11T14:57:10.864550+00:00",
+      "fills_fifo": [
+        [
+          37,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.98,
+      "indicator": "CPI"
+    },
+    "KXPAYROLLS-26NOV-T20000": {
+      "ticker": "KXPAYROLLS-26NOV-T20000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 42,
+      "entry_time": "2026-03-11T14:57:36.757812+00:00",
+      "fills_fifo": [
+        [
+          42,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXCPI-26MAR-T-0.1": {
+      "ticker": "KXCPI-26MAR-T-0.1",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 6,
+      "entry_time": "2026-03-11T14:57:49.756325+00:00",
+      "fills_fifo": [
+        [
+          6,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.513,
+      "indicator": "CPI"
+    },
+    "KXCPI-26NOV-T0.0": {
+      "ticker": "KXCPI-26NOV-T0.0",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 91,
+      "entry_time": "2026-03-11T14:58:03.570764+00:00",
+      "fills_fifo": [
+        [
+          91,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.98,
+      "indicator": "CPI"
+    },
+    "KXPAYROLLS-26OCT-T125000": {
+      "ticker": "KXPAYROLLS-26OCT-T125000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 79,
+      "entry_time": "2026-03-11T14:58:16.617041+00:00",
+      "fills_fifo": [
+        [
+          79,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXCPI-26MAY-T0.1": {
+      "ticker": "KXCPI-26MAY-T0.1",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 70,
+      "entry_time": "2026-03-11T14:58:42.846337+00:00",
+      "fills_fifo": [
+        [
+          70,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.98,
+      "indicator": "CPI"
+    },
+    "KXFEDDECISION-26JUN-H26": {
+      "ticker": "KXFEDDECISION-26JUN-H26",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 2,
+      "entry_time": "2026-03-11T14:58:56.109830+00:00",
+      "fills_fifo": [
+        [
+          2,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.613,
+      "indicator": "FED_DECISION"
+    },
+    "KXFEDDECISION-26MAR-H0": {
+      "ticker": "KXFEDDECISION-26MAR-H0",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 2,
+      "entry_time": "2026-03-11T14:59:09.319541+00:00",
+      "fills_fifo": [
+        [
+          2,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.613,
+      "indicator": "FED_DECISION"
+    },
+    "KXFEDDECISION-26APR-H26": {
+      "ticker": "KXFEDDECISION-26APR-H26",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 1,
+      "entry_time": "2026-03-11T14:59:22.835418+00:00",
+      "fills_fifo": [
+        [
+          1,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.613,
+      "indicator": "FED_DECISION"
+    },
+    "KXCPI-26SEP-T0.2": {
+      "ticker": "KXCPI-26SEP-T0.2",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 63,
+      "entry_time": "2026-03-11T14:59:50.017687+00:00",
+      "fills_fifo": [
+        [
+          63,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.98,
+      "indicator": "CPI"
+    },
+    "KXPAYROLLS-26MAY-T20000": {
+      "ticker": "KXPAYROLLS-26MAY-T20000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 31,
+      "entry_time": "2026-03-11T15:00:03.723665+00:00",
+      "fills_fifo": [
+        [
+          31,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXFEDDECISION-27JUL-H26": {
+      "ticker": "KXFEDDECISION-27JUL-H26",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 8,
+      "entry_time": "2026-03-11T15:00:30.258219+00:00",
+      "fills_fifo": [
+        [
+          8,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.613,
+      "indicator": "FED_DECISION"
+    },
+    "KXFEDDECISION-26SEP-H26": {
+      "ticker": "KXFEDDECISION-26SEP-H26",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 5,
+      "entry_time": "2026-03-11T15:00:43.254180+00:00",
+      "fills_fifo": [
+        [
+          5,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.613,
+      "indicator": "FED_DECISION"
+    },
+    "KXFEDDECISION-26MAR-C26": {
+      "ticker": "KXFEDDECISION-26MAR-C26",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 1,
+      "entry_time": "2026-03-11T15:00:56.536121+00:00",
+      "fills_fifo": [
+        [
+          1,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.3255,
+      "indicator": "FED_DECISION"
+    },
+    "KXCPI-26APR-T0.4": {
+      "ticker": "KXCPI-26APR-T0.4",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 47,
+      "entry_time": "2026-03-11T15:01:10.517237+00:00",
+      "fills_fifo": [
+        [
+          47,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.98,
+      "indicator": "CPI"
+    },
+    "KXCPI-26APR-T0.2": {
+      "ticker": "KXCPI-26APR-T0.2",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 79,
+      "entry_time": "2026-03-11T15:01:23.381193+00:00",
+      "fills_fifo": [
+        [
+          79,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.98,
+      "indicator": "CPI"
+    },
+    "KXCPI-26SEP-T-0.1": {
+      "ticker": "KXCPI-26SEP-T-0.1",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 12,
+      "entry_time": "2026-03-11T15:01:36.405735+00:00",
+      "fills_fifo": [
+        [
+          12,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.513,
+      "indicator": "CPI"
+    },
+    "KXPAYROLLS-26AUG-T20000": {
+      "ticker": "KXPAYROLLS-26AUG-T20000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 28,
+      "entry_time": "2026-03-11T15:01:49.404049+00:00",
+      "fills_fifo": [
+        [
+          28,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXCPI-26SEP-T0.5": {
+      "ticker": "KXCPI-26SEP-T0.5",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 24,
+      "entry_time": "2026-03-11T15:02:15.796134+00:00",
+      "fills_fifo": [
+        [
+          24,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.98,
+      "indicator": "CPI"
+    },
+    "KXRATECUTCOUNT-26DEC31-T3": {
+      "ticker": "KXRATECUTCOUNT-26DEC31-T3",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 16,
+      "entry_time": "2026-03-11T15:02:28.723377+00:00",
+      "fills_fifo": [
+        [
+          16,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.3345,
+      "indicator": "RATE_CUTS"
+    },
+    "KXPAYROLLS-26JUN-T70000": {
+      "ticker": "KXPAYROLLS-26JUN-T70000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 66,
+      "entry_time": "2026-03-11T15:02:42.130180+00:00",
+      "fills_fifo": [
+        [
+          66,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXPAYROLLS-26MAR-T-25000": {
+      "ticker": "KXPAYROLLS-26MAR-T-25000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 23,
+      "entry_time": "2026-03-11T15:02:55.557399+00:00",
+      "fills_fifo": [
+        [
+          23,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.443,
+      "indicator": "PAYROLLS"
+    },
+    "KXCPI-26NOV-T0.5": {
+      "ticker": "KXCPI-26NOV-T0.5",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 13,
+      "entry_time": "2026-03-11T15:03:08.615012+00:00",
+      "fills_fifo": [
+        [
+          13,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.98,
+      "indicator": "CPI"
+    },
+    "KXFEDDECISION-27JAN-C26": {
+      "ticker": "KXFEDDECISION-27JAN-C26",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 10,
+      "entry_time": "2026-03-11T15:03:22.080000+00:00",
+      "fills_fifo": [
+        [
+          10,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.3255,
+      "indicator": "FED_DECISION"
+    },
+    "KXGDP-26APR30-T1.0": {
+      "ticker": "KXGDP-26APR30-T1.0",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 25,
+      "entry_time": "2026-03-11T15:03:35.688506+00:00",
+      "fills_fifo": [
+        [
+          25,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.483,
+      "indicator": "GDP"
+    },
+    "KXCPI-26SEP-T0.3": {
+      "ticker": "KXCPI-26SEP-T0.3",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 45,
+      "entry_time": "2026-03-11T15:03:49.099946+00:00",
+      "fills_fifo": [
+        [
+          45,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.98,
+      "indicator": "CPI"
+    },
+    "KXCPI-26JUL-T-0.1": {
+      "ticker": "KXCPI-26JUL-T-0.1",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 10,
+      "entry_time": "2026-03-11T15:04:03.206643+00:00",
+      "fills_fifo": [
+        [
+          10,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.513,
+      "indicator": "CPI"
+    },
+    "KXFEDDECISION-27JUL-H25": {
+      "ticker": "KXFEDDECISION-27JUL-H25",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 8,
+      "entry_time": "2026-03-11T15:04:16.776646+00:00",
+      "fills_fifo": [
+        [
+          8,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.613,
+      "indicator": "FED_DECISION"
+    },
+    "KXPAYROLLS-26MAR-T50000": {
+      "ticker": "KXPAYROLLS-26MAR-T50000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 63,
+      "entry_time": "2026-03-11T15:04:31.013941+00:00",
+      "fills_fifo": [
+        [
+          63,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXFEDDECISION-26MAR-C25": {
+      "ticker": "KXFEDDECISION-26MAR-C25",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 2,
+      "entry_time": "2026-03-11T15:04:44.093112+00:00",
+      "fills_fifo": [
+        [
+          2,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.3255,
+      "indicator": "FED_DECISION"
+    },
+    "KXCPI-26JUN-T0.4": {
+      "ticker": "KXCPI-26JUN-T0.4",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 28,
+      "entry_time": "2026-03-11T15:05:09.973225+00:00",
+      "fills_fifo": [
+        [
+          28,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.98,
+      "indicator": "CPI"
+    },
+    "KXCPI-26APR-T0.3": {
+      "ticker": "KXCPI-26APR-T0.3",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 66,
+      "entry_time": "2026-03-11T15:05:36.940063+00:00",
+      "fills_fifo": [
+        [
+          66,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.98,
+      "indicator": "CPI"
+    },
+    "KXCPI-26SEP-T0.1": {
+      "ticker": "KXCPI-26SEP-T0.1",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 81,
+      "entry_time": "2026-03-11T15:05:50.224849+00:00",
+      "fills_fifo": [
+        [
+          81,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.98,
+      "indicator": "CPI"
+    },
+    "KXPAYROLLS-26JUN-T60000": {
+      "ticker": "KXPAYROLLS-26JUN-T60000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 61,
+      "entry_time": "2026-03-11T15:06:03.517319+00:00",
+      "fills_fifo": [
+        [
+          61,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXRATECUTCOUNT-26DEC31-T10": {
+      "ticker": "KXRATECUTCOUNT-26DEC31-T10",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 1,
+      "entry_time": "2026-03-11T15:06:18.059038+00:00",
+      "fills_fifo": [
+        [
+          1,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.273,
+      "indicator": "RATE_CUTS"
+    },
+    "KXPAYROLLS-26OCT-T-25000": {
+      "ticker": "KXPAYROLLS-26OCT-T-25000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 21,
+      "entry_time": "2026-03-11T15:06:31.034719+00:00",
+      "fills_fifo": [
+        [
+          21,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.443,
+      "indicator": "PAYROLLS"
+    },
+    "KXPAYROLLS-26MAR-T30000": {
+      "ticker": "KXPAYROLLS-26MAR-T30000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 48,
+      "entry_time": "2026-03-11T15:06:44.038539+00:00",
+      "fills_fifo": [
+        [
+          48,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXCPI-26MAR-T0.8": {
+      "ticker": "KXCPI-26MAR-T0.8",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 13,
+      "entry_time": "2026-03-11T15:06:57.123028+00:00",
+      "fills_fifo": [
+        [
+          13,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.98,
+      "indicator": "CPI"
+    },
+    "KXFEDDECISION-26DEC-C26": {
+      "ticker": "KXFEDDECISION-26DEC-C26",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 9,
+      "entry_time": "2026-03-11T15:07:09.990047+00:00",
+      "fills_fifo": [
+        [
+          9,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.3255,
+      "indicator": "FED_DECISION"
+    },
+    "KXFEDDECISION-26SEP-H25": {
+      "ticker": "KXFEDDECISION-26SEP-H25",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 5,
+      "entry_time": "2026-03-11T15:07:23.238605+00:00",
+      "fills_fifo": [
+        [
+          5,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.613,
+      "indicator": "FED_DECISION"
+    },
+    "KXPAYROLLS-26JUN-T90000": {
+      "ticker": "KXPAYROLLS-26JUN-T90000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 75,
+      "entry_time": "2026-03-11T15:07:36.428259+00:00",
+      "fills_fifo": [
+        [
+          75,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXPAYROLLS-26AUG-T10000": {
+      "ticker": "KXPAYROLLS-26AUG-T10000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 25,
+      "entry_time": "2026-03-11T15:07:49.398764+00:00",
+      "fills_fifo": [
+        [
+          25,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXPAYROLLS-26AUG-T90000": {
+      "ticker": "KXPAYROLLS-26AUG-T90000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 60,
+      "entry_time": "2026-03-11T15:08:02.664431+00:00",
+      "fills_fifo": [
+        [
+          60,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXFEDDECISION-27JUL-C26": {
+      "ticker": "KXFEDDECISION-27JUL-C26",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 8,
+      "entry_time": "2026-03-11T15:08:16.187601+00:00",
+      "fills_fifo": [
+        [
+          8,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.3255,
+      "indicator": "FED_DECISION"
+    },
+    "KXPAYROLLS-26NOV-T60000": {
+      "ticker": "KXPAYROLLS-26NOV-T60000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 59,
+      "entry_time": "2026-03-11T15:08:29.548125+00:00",
+      "fills_fifo": [
+        [
+          59,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXPAYROLLS-26APR-T90000": {
+      "ticker": "KXPAYROLLS-26APR-T90000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 71,
+      "entry_time": "2026-03-11T15:08:42.678038+00:00",
+      "fills_fifo": [
+        [
+          71,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXCPI-26OCT-T0.2": {
+      "ticker": "KXCPI-26OCT-T0.2",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 61,
+      "entry_time": "2026-03-11T15:08:55.742044+00:00",
+      "fills_fifo": [
+        [
+          61,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.98,
+      "indicator": "CPI"
+    },
+    "KXPAYROLLS-26NOV-T70000": {
+      "ticker": "KXPAYROLLS-26NOV-T70000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 64,
+      "entry_time": "2026-03-11T15:09:08.765186+00:00",
+      "fills_fifo": [
+        [
+          64,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXCPI-26MAR-T0.7": {
+      "ticker": "KXCPI-26MAR-T0.7",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 21,
+      "entry_time": "2026-03-11T15:09:22.113099+00:00",
+      "fills_fifo": [
+        [
+          21,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.98,
+      "indicator": "CPI"
+    },
+    "KXRATECUTCOUNT-26DEC31-T7": {
+      "ticker": "KXRATECUTCOUNT-26DEC31-T7",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 2,
+      "entry_time": "2026-03-11T15:09:35.358802+00:00",
+      "fills_fifo": [
+        [
+          2,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.273,
+      "indicator": "RATE_CUTS"
+    },
+    "KXFEDDECISION-28JAN-C25": {
+      "ticker": "KXFEDDECISION-28JAN-C25",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 20,
+      "entry_time": "2026-03-11T15:09:48.425293+00:00",
+      "fills_fifo": [
+        [
+          20,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.3255,
+      "indicator": "FED_DECISION"
+    },
+    "KXPAYROLLS-26JUL-T-25000": {
+      "ticker": "KXPAYROLLS-26JUL-T-25000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 13,
+      "entry_time": "2026-03-11T15:10:01.577606+00:00",
+      "fills_fifo": [
+        [
+          13,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.443,
+      "indicator": "PAYROLLS"
+    },
+    "KXLCPIMAXYOY-27-P5": {
+      "ticker": "KXLCPIMAXYOY-27-P5",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 11,
+      "entry_time": "2026-03-11T15:10:14.546789+00:00",
+      "fills_fifo": [
+        [
+          11,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.2827,
+      "indicator": "CPI_MAX_YOY"
+    },
+    "KXCPI-26MAY-T0.5": {
+      "ticker": "KXCPI-26MAY-T0.5",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 23,
+      "entry_time": "2026-03-11T15:10:27.531167+00:00",
+      "fills_fifo": [
+        [
+          23,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.98,
+      "indicator": "CPI"
+    },
+    "KXFEDDECISION-27APR-H26": {
+      "ticker": "KXFEDDECISION-27APR-H26",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 8,
+      "entry_time": "2026-03-11T15:10:40.704405+00:00",
+      "fills_fifo": [
+        [
+          8,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.613,
+      "indicator": "FED_DECISION"
+    },
+    "KXFEDDECISION-26JUL-C26": {
+      "ticker": "KXFEDDECISION-26JUL-C26",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 5,
+      "entry_time": "2026-03-11T15:10:53.883214+00:00",
+      "fills_fifo": [
+        [
+          5,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.3255,
+      "indicator": "FED_DECISION"
+    },
+    "KXPAYROLLS-26JUN-T0": {
+      "ticker": "KXPAYROLLS-26JUN-T0",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 74,
+      "entry_time": "2026-03-11T15:11:07.077297+00:00",
+      "fills_fifo": [
+        [
+          74,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.98,
+      "indicator": "PAYROLLS"
+    },
+    "KXFEDDECISION-27APR-C26": {
+      "ticker": "KXFEDDECISION-27APR-C26",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 8,
+      "entry_time": "2026-03-11T15:11:20.101226+00:00",
+      "fills_fifo": [
+        [
+          8,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.3255,
+      "indicator": "FED_DECISION"
+    },
+    "KXCPI-26MAY-T0.0": {
+      "ticker": "KXCPI-26MAY-T0.0",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 80,
+      "entry_time": "2026-03-11T15:11:34.207844+00:00",
+      "fills_fifo": [
+        [
+          80,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.98,
+      "indicator": "CPI"
+    },
+    "KXPAYROLLS-26NOV-T80000": {
+      "ticker": "KXPAYROLLS-26NOV-T80000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 69,
+      "entry_time": "2026-03-11T15:12:01.413564+00:00",
+      "fills_fifo": [
+        [
+          69,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXPAYROLLS-26AUG-T70000": {
+      "ticker": "KXPAYROLLS-26AUG-T70000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 49,
+      "entry_time": "2026-03-11T15:12:14.863892+00:00",
+      "fills_fifo": [
+        [
+          49,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXFEDDECISION-27JUN-H25": {
+      "ticker": "KXFEDDECISION-27JUN-H25",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 10,
+      "entry_time": "2026-03-11T15:12:27.917381+00:00",
+      "fills_fifo": [
+        [
+          10,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.613,
+      "indicator": "FED_DECISION"
+    },
+    "KXGDP-26APR30-T4.5": {
+      "ticker": "KXGDP-26APR30-T4.5",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 7,
+      "entry_time": "2026-03-11T15:12:41.218780+00:00",
+      "fills_fifo": [
+        [
+          7,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.483,
+      "indicator": "GDP"
+    },
+    "KXFEDCOMBO-26MAR-25C-T0": {
+      "ticker": "KXFEDCOMBO-26MAR-25C-T0",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 2,
+      "entry_time": "2026-03-11T15:12:54.424161+00:00",
+      "fills_fifo": [
+        [
+          2,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.4713,
+      "indicator": "FED_COMBO"
+    },
+    "KXLCPIMAXYOY-27-P3": {
+      "ticker": "KXLCPIMAXYOY-27-P3",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 13,
+      "entry_time": "2026-03-11T15:13:07.561896+00:00",
+      "fills_fifo": [
+        [
+          13,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.6822,
+      "indicator": "CPI_MAX_YOY"
+    },
+    "KXCPI-26JUL-T0.3": {
+      "ticker": "KXCPI-26JUL-T0.3",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 37,
+      "entry_time": "2026-03-11T15:13:20.855620+00:00",
+      "fills_fifo": [
+        [
+          37,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.98,
+      "indicator": "CPI"
+    },
+    "KXGDP-26APR30-T3.0": {
+      "ticker": "KXGDP-26APR30-T3.0",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 36,
+      "entry_time": "2026-03-11T15:13:33.989208+00:00",
+      "fills_fifo": [
+        [
+          36,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.483,
+      "indicator": "GDP"
+    },
+    "KXFEDDECISION-27JUN-C25": {
+      "ticker": "KXFEDDECISION-27JUN-C25",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 20,
+      "entry_time": "2026-03-11T15:13:47.265531+00:00",
+      "fills_fifo": [
+        [
+          20,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.3255,
+      "indicator": "FED_DECISION"
+    },
+    "KXPAYROLLS-26APR-T60000": {
+      "ticker": "KXPAYROLLS-26APR-T60000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 54,
+      "entry_time": "2026-03-11T15:14:00.673112+00:00",
+      "fills_fifo": [
+        [
+          54,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXPAYROLLS-26JUL-T50000": {
+      "ticker": "KXPAYROLLS-26JUL-T50000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 54,
+      "entry_time": "2026-03-11T15:14:13.885990+00:00",
+      "fills_fifo": [
+        [
+          54,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXFEDCOMBO-26MAR-25C-0": {
+      "ticker": "KXFEDCOMBO-26MAR-25C-0",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 2,
+      "entry_time": "2026-03-11T15:14:26.846723+00:00",
+      "fills_fifo": [
+        [
+          2,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.4713,
+      "indicator": "FED_COMBO"
+    },
+    "KXCPI-26JUN-T0.2": {
+      "ticker": "KXCPI-26JUN-T0.2",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 60,
+      "entry_time": "2026-03-11T15:14:39.799349+00:00",
+      "fills_fifo": [
+        [
+          60,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.98,
+      "indicator": "CPI"
+    },
+    "KXFEDDECISION-26APR-C26": {
+      "ticker": "KXFEDDECISION-26APR-C26",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 2,
+      "entry_time": "2026-03-11T15:14:52.762017+00:00",
+      "fills_fifo": [
+        [
+          2,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.3255,
+      "indicator": "FED_DECISION"
+    },
+    "KXPAYROLLS-26JUL-T0": {
+      "ticker": "KXPAYROLLS-26JUL-T0",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 82,
+      "entry_time": "2026-03-11T15:15:05.920347+00:00",
+      "fills_fifo": [
+        [
+          82,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.98,
+      "indicator": "PAYROLLS"
+    },
+    "KXPAYROLLS-26NOV-T-25000": {
+      "ticker": "KXPAYROLLS-26NOV-T-25000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 27,
+      "entry_time": "2026-03-11T15:15:18.993371+00:00",
+      "fills_fifo": [
+        [
+          27,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.443,
+      "indicator": "PAYROLLS"
+    },
+    "KXFEDDECISION-27MAR-H26": {
+      "ticker": "KXFEDDECISION-27MAR-H26",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 8,
+      "entry_time": "2026-03-11T15:15:32.117013+00:00",
+      "fills_fifo": [
+        [
+          8,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.613,
+      "indicator": "FED_DECISION"
+    },
+    "KXPAYROLLS-26MAY-T90000": {
+      "ticker": "KXPAYROLLS-26MAY-T90000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 76,
+      "entry_time": "2026-03-11T15:15:45.003991+00:00",
+      "fills_fifo": [
+        [
+          76,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXFEDDECISION-27JUN-C26": {
+      "ticker": "KXFEDDECISION-27JUN-C26",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 10,
+      "entry_time": "2026-03-11T15:15:57.888694+00:00",
+      "fills_fifo": [
+        [
+          10,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.3255,
+      "indicator": "FED_DECISION"
+    },
+    "KXPAYROLLS-26OCT-T20000": {
+      "ticker": "KXPAYROLLS-26OCT-T20000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 40,
+      "entry_time": "2026-03-11T15:16:10.899226+00:00",
+      "fills_fifo": [
+        [
+          40,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXPAYROLLS-26AUG-T0": {
+      "ticker": "KXPAYROLLS-26AUG-T0",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 89,
+      "entry_time": "2026-03-11T15:16:24.116816+00:00",
+      "fills_fifo": [
+        [
+          89,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.98,
+      "indicator": "PAYROLLS"
+    },
+    "KXPAYROLLS-26APR-T125000": {
+      "ticker": "KXPAYROLLS-26APR-T125000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 86,
+      "entry_time": "2026-03-11T15:16:37.505201+00:00",
+      "fills_fifo": [
+        [
+          86,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXCPI-26JUN-T-0.1": {
+      "ticker": "KXCPI-26JUN-T-0.1",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 22,
+      "entry_time": "2026-03-11T15:16:50.439279+00:00",
+      "fills_fifo": [
+        [
+          22,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.513,
+      "indicator": "CPI"
+    },
+    "KXPAYROLLS-26AUG-T40000": {
+      "ticker": "KXPAYROLLS-26AUG-T40000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 36,
+      "entry_time": "2026-03-11T15:17:03.998381+00:00",
+      "fills_fifo": [
+        [
+          36,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXFEDDECISION-26DEC-H26": {
+      "ticker": "KXFEDDECISION-26DEC-H26",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 3,
+      "entry_time": "2026-03-11T15:17:17.503902+00:00",
+      "fills_fifo": [
+        [
+          3,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.613,
+      "indicator": "FED_DECISION"
+    },
+    "KXFEDDECISION-26APR-H0": {
+      "ticker": "KXFEDDECISION-26APR-H0",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 12,
+      "entry_time": "2026-03-11T15:17:30.429623+00:00",
+      "fills_fifo": [
+        [
+          12,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.613,
+      "indicator": "FED_DECISION"
+    },
+    "KXPAYROLLS-26SEP-T80000": {
+      "ticker": "KXPAYROLLS-26SEP-T80000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 68,
+      "entry_time": "2026-03-11T15:17:44.094532+00:00",
+      "fills_fifo": [
+        [
+          68,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXCPI-26MAR-T0.9": {
+      "ticker": "KXCPI-26MAR-T0.9",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 11,
+      "entry_time": "2026-03-11T15:17:58.039178+00:00",
+      "fills_fifo": [
+        [
+          11,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.98,
+      "indicator": "CPI"
+    },
+    "KXPAYROLLS-26NOV-T40000": {
+      "ticker": "KXPAYROLLS-26NOV-T40000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 51,
+      "entry_time": "2026-03-11T15:18:11.792781+00:00",
+      "fills_fifo": [
+        [
+          51,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXGDP-26APR30-T3.5": {
+      "ticker": "KXGDP-26APR30-T3.5",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 22,
+      "entry_time": "2026-03-11T15:18:26.161492+00:00",
+      "fills_fifo": [
+        [
+          22,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.483,
+      "indicator": "GDP"
+    },
+    "KXPAYROLLS-26NOV-T0": {
+      "ticker": "KXPAYROLLS-26NOV-T0",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 75,
+      "entry_time": "2026-03-11T15:18:40.017565+00:00",
+      "fills_fifo": [
+        [
+          75,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.98,
+      "indicator": "PAYROLLS"
+    },
+    "KXRATECUTCOUNT-26DEC31-T2": {
+      "ticker": "KXRATECUTCOUNT-26DEC31-T2",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 24,
+      "entry_time": "2026-03-11T15:18:53.054688+00:00",
+      "fills_fifo": [
+        [
+          24,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.4247,
+      "indicator": "RATE_CUTS"
+    },
+    "KXPAYROLLS-26SEP-T60000": {
+      "ticker": "KXPAYROLLS-26SEP-T60000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 56,
+      "entry_time": "2026-03-11T15:19:05.957030+00:00",
+      "fills_fifo": [
+        [
+          56,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXCPI-26AUG-T0.3": {
+      "ticker": "KXCPI-26AUG-T0.3",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 34,
+      "entry_time": "2026-03-11T15:19:18.831668+00:00",
+      "fills_fifo": [
+        [
+          34,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.98,
+      "indicator": "CPI"
+    },
+    "KXPAYROLLS-26NOV-T30000": {
+      "ticker": "KXPAYROLLS-26NOV-T30000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 44,
+      "entry_time": "2026-03-11T15:19:32.028523+00:00",
+      "fills_fifo": [
+        [
+          44,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXCPI-26OCT-T0.1": {
+      "ticker": "KXCPI-26OCT-T0.1",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 78,
+      "entry_time": "2026-03-11T15:19:45.212786+00:00",
+      "fills_fifo": [
+        [
+          78,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.98,
+      "indicator": "CPI"
+    },
+    "KXRATECUTCOUNT-26DEC31-T4": {
+      "ticker": "KXRATECUTCOUNT-26DEC31-T4",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 9,
+      "entry_time": "2026-03-11T15:19:58.721793+00:00",
+      "fills_fifo": [
+        [
+          9,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.2894,
+      "indicator": "RATE_CUTS"
+    },
+    "KXPAYROLLS-26APR-T50000": {
+      "ticker": "KXPAYROLLS-26APR-T50000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 48,
+      "entry_time": "2026-03-11T15:20:11.591824+00:00",
+      "fills_fifo": [
+        [
+          48,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXCPI-26MAY-T0.4": {
+      "ticker": "KXCPI-26MAY-T0.4",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 33,
+      "entry_time": "2026-03-11T15:20:24.725970+00:00",
+      "fills_fifo": [
+        [
+          33,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.98,
+      "indicator": "CPI"
+    },
+    "KXPAYROLLS-26SEP-T40000": {
+      "ticker": "KXPAYROLLS-26SEP-T40000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 47,
+      "entry_time": "2026-03-11T15:20:37.731738+00:00",
+      "fills_fifo": [
+        [
+          47,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXPAYROLLS-26SEP-T20000": {
+      "ticker": "KXPAYROLLS-26SEP-T20000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 37,
+      "entry_time": "2026-03-11T15:20:50.849805+00:00",
+      "fills_fifo": [
+        [
+          37,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXPAYROLLS-26MAY-T125000": {
+      "ticker": "KXPAYROLLS-26MAY-T125000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 90,
+      "entry_time": "2026-03-11T15:21:03.931533+00:00",
+      "fills_fifo": [
+        [
+          90,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXPAYROLLS-26APR-T0": {
+      "ticker": "KXPAYROLLS-26APR-T0",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 90,
+      "entry_time": "2026-03-11T15:21:17.973112+00:00",
+      "fills_fifo": [
+        [
+          90,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.98,
+      "indicator": "PAYROLLS"
+    },
+    "KXCPI-26OCT-T0.3": {
+      "ticker": "KXCPI-26OCT-T0.3",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 42,
+      "entry_time": "2026-03-11T15:21:30.871094+00:00",
+      "fills_fifo": [
+        [
+          42,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.98,
+      "indicator": "CPI"
+    },
+    "KXCPI-26AUG-T0.1": {
+      "ticker": "KXCPI-26AUG-T0.1",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 79,
+      "entry_time": "2026-03-11T15:21:44.533334+00:00",
+      "fills_fifo": [
+        [
+          79,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.98,
+      "indicator": "CPI"
+    },
+    "KXPAYROLLS-26NOV-T90000": {
+      "ticker": "KXPAYROLLS-26NOV-T90000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 75,
+      "entry_time": "2026-03-11T15:21:57.522853+00:00",
+      "fills_fifo": [
+        [
+          75,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXFEDCOMBO-26MAR-0-0": {
+      "ticker": "KXFEDCOMBO-26MAR-0-0",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 1,
+      "entry_time": "2026-03-11T15:22:12.315244+00:00",
+      "fills_fifo": [
+        [
+          1,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.4713,
+      "indicator": "FED_COMBO"
+    },
+    "KXCPI-26MAR-T0.5": {
+      "ticker": "KXCPI-26MAR-T0.5",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 67,
+      "entry_time": "2026-03-11T15:22:25.343176+00:00",
+      "fills_fifo": [
+        [
+          67,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.98,
+      "indicator": "CPI"
+    },
+    "KXPAYROLLS-26OCT-T50000": {
+      "ticker": "KXPAYROLLS-26OCT-T50000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 51,
+      "entry_time": "2026-03-11T15:22:38.382763+00:00",
+      "fills_fifo": [
+        [
+          51,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXPAYROLLS-26APR-T40000": {
+      "ticker": "KXPAYROLLS-26APR-T40000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 42,
+      "entry_time": "2026-03-11T15:22:51.724373+00:00",
+      "fills_fifo": [
+        [
+          42,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXCPI-26AUG-T-0.1": {
+      "ticker": "KXCPI-26AUG-T-0.1",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 11,
+      "entry_time": "2026-03-11T15:23:04.950699+00:00",
+      "fills_fifo": [
+        [
+          11,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.513,
+      "indicator": "CPI"
+    },
+    "KXFEDDECISION-27JAN-H26": {
+      "ticker": "KXFEDDECISION-27JAN-H26",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 8,
+      "entry_time": "2026-03-11T15:23:17.970847+00:00",
+      "fills_fifo": [
+        [
+          8,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.613,
+      "indicator": "FED_DECISION"
+    },
+    "KXPAYROLLS-26MAR-T60000": {
+      "ticker": "KXPAYROLLS-26MAR-T60000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 71,
+      "entry_time": "2026-03-11T15:23:30.969900+00:00",
+      "fills_fifo": [
+        [
+          71,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXPAYROLLS-26OCT-T100000": {
+      "ticker": "KXPAYROLLS-26OCT-T100000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 76,
+      "entry_time": "2026-03-11T15:23:44.057755+00:00",
+      "fills_fifo": [
+        [
+          76,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXPAYROLLS-26APR-T-25000": {
+      "ticker": "KXPAYROLLS-26APR-T-25000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 15,
+      "entry_time": "2026-03-11T15:23:57.269433+00:00",
+      "fills_fifo": [
+        [
+          15,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.443,
+      "indicator": "PAYROLLS"
+    },
+    "KXCPI-26MAY-T0.2": {
+      "ticker": "KXCPI-26MAY-T0.2",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 61,
+      "entry_time": "2026-03-11T15:24:10.714357+00:00",
+      "fills_fifo": [
+        [
+          61,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.98,
+      "indicator": "CPI"
+    },
+    "KXFEDDECISION-27DEC-C26": {
+      "ticker": "KXFEDDECISION-27DEC-C26",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 10,
+      "entry_time": "2026-03-11T15:24:24.432493+00:00",
+      "fills_fifo": [
+        [
+          10,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.3255,
+      "indicator": "FED_DECISION"
+    },
+    "KXFEDDECISION-27JAN-H25": {
+      "ticker": "KXFEDDECISION-27JAN-H25",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 9,
+      "entry_time": "2026-03-11T15:25:22.290446+00:00",
+      "fills_fifo": [
+        [
+          9,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.613,
+      "indicator": "FED_DECISION"
+    },
+    "KXPAYROLLS-26MAY-T0": {
+      "ticker": "KXPAYROLLS-26MAY-T0",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 84,
+      "entry_time": "2026-03-11T15:25:35.721234+00:00",
+      "fills_fifo": [
+        [
+          84,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.98,
+      "indicator": "PAYROLLS"
+    },
+    "KXCPI-26AUG-T0.5": {
+      "ticker": "KXCPI-26AUG-T0.5",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 17,
+      "entry_time": "2026-03-11T15:25:50.020260+00:00",
+      "fills_fifo": [
+        [
+          17,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.98,
+      "indicator": "CPI"
+    },
+    "KXCPI-26JUL-T0.4": {
+      "ticker": "KXCPI-26JUL-T0.4",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 24,
+      "entry_time": "2026-03-11T15:26:03.106677+00:00",
+      "fills_fifo": [
+        [
+          24,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.98,
+      "indicator": "CPI"
+    },
+    "KXCPI-26MAY-T-0.1": {
+      "ticker": "KXCPI-26MAY-T-0.1",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 20,
+      "entry_time": "2026-03-11T15:26:17.174524+00:00",
+      "fills_fifo": [
+        [
+          20,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.513,
+      "indicator": "CPI"
+    },
+    "KXRATECUTCOUNT-26DEC31-T20": {
+      "ticker": "KXRATECUTCOUNT-26DEC31-T20",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 1,
+      "entry_time": "2026-03-11T15:26:30.453529+00:00",
+      "fills_fifo": [
+        [
+          1,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.273,
+      "indicator": "RATE_CUTS"
+    },
+    "KXPAYROLLS-26APR-T100000": {
+      "ticker": "KXPAYROLLS-26APR-T100000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 71,
+      "entry_time": "2026-03-11T15:26:43.472698+00:00",
+      "fills_fifo": [
+        [
+          71,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXRATECUTCOUNT-26DEC31-T19": {
+      "ticker": "KXRATECUTCOUNT-26DEC31-T19",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 1,
+      "entry_time": "2026-03-11T15:26:56.756733+00:00",
+      "fills_fifo": [
+        [
+          1,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.273,
+      "indicator": "RATE_CUTS"
+    },
+    "KXCPI-26OCT-T0.5": {
+      "ticker": "KXCPI-26OCT-T0.5",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 22,
+      "entry_time": "2026-03-11T15:27:10.083427+00:00",
+      "fills_fifo": [
+        [
+          22,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.98,
+      "indicator": "CPI"
+    },
+    "KXPAYROLLS-26JUN-T80000": {
+      "ticker": "KXPAYROLLS-26JUN-T80000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 70,
+      "entry_time": "2026-03-11T15:27:23.075004+00:00",
+      "fills_fifo": [
+        [
+          70,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXFEDDECISION-26OCT-H25": {
+      "ticker": "KXFEDDECISION-26OCT-H25",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 5,
+      "entry_time": "2026-03-11T15:28:02.998002+00:00",
+      "fills_fifo": [
+        [
+          5,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.613,
+      "indicator": "FED_DECISION"
+    },
+    "KXPAYROLLS-26JUN-T20000": {
+      "ticker": "KXPAYROLLS-26JUN-T20000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 39,
+      "entry_time": "2026-03-11T15:28:15.898384+00:00",
+      "fills_fifo": [
+        [
+          39,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXCPI-26NOV-T-0.1": {
+      "ticker": "KXCPI-26NOV-T-0.1",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 3,
+      "entry_time": "2026-03-11T15:28:28.807459+00:00",
+      "fills_fifo": [
+        [
+          3,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.513,
+      "indicator": "CPI"
+    },
+    "KXPAYROLLS-26SEP-T30000": {
+      "ticker": "KXPAYROLLS-26SEP-T30000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 41,
+      "entry_time": "2026-03-11T15:28:55.036085+00:00",
+      "fills_fifo": [
+        [
+          41,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXPAYROLLS-26APR-T70000": {
+      "ticker": "KXPAYROLLS-26APR-T70000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 61,
+      "entry_time": "2026-03-11T15:29:08.291744+00:00",
+      "fills_fifo": [
+        [
+          61,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXFEDDECISION-27OCT-C25": {
+      "ticker": "KXFEDDECISION-27OCT-C25",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 25,
+      "entry_time": "2026-03-11T15:29:21.808501+00:00",
+      "fills_fifo": [
+        [
+          25,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.3255,
+      "indicator": "FED_DECISION"
+    },
+    "KXFEDCOMBO-26MAR-0-T0": {
+      "ticker": "KXFEDCOMBO-26MAR-0-T0",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 3,
+      "entry_time": "2026-03-11T15:29:48.604721+00:00",
+      "fills_fifo": [
+        [
+          3,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.4713,
+      "indicator": "FED_COMBO"
+    },
+    "KXFEDDECISION-26JUN-C26": {
+      "ticker": "KXFEDDECISION-26JUN-C26",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 11,
+      "entry_time": "2026-03-11T15:30:02.085588+00:00",
+      "fills_fifo": [
+        [
+          11,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.3255,
+      "indicator": "FED_DECISION"
+    },
+    "KXPAYROLLS-26JUL-T80000": {
+      "ticker": "KXPAYROLLS-26JUL-T80000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 72,
+      "entry_time": "2026-03-11T15:30:15.335723+00:00",
+      "fills_fifo": [
+        [
+          72,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXPAYROLLS-26APR-T20000": {
+      "ticker": "KXPAYROLLS-26APR-T20000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 30,
+      "entry_time": "2026-03-11T15:30:28.583304+00:00",
+      "fills_fifo": [
+        [
+          30,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXPAYROLLS-26MAY-T80000": {
+      "ticker": "KXPAYROLLS-26MAY-T80000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 65,
+      "entry_time": "2026-03-11T15:30:55.917968+00:00",
+      "fills_fifo": [
+        [
+          65,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXFEDDECISION-26OCT-C26": {
+      "ticker": "KXFEDDECISION-26OCT-C26",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 10,
+      "entry_time": "2026-03-11T15:31:09.488109+00:00",
+      "fills_fifo": [
+        [
+          10,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.3255,
+      "indicator": "FED_DECISION"
+    },
+    "KXPAYROLLS-26SEP-T90000": {
+      "ticker": "KXPAYROLLS-26SEP-T90000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 73,
+      "entry_time": "2026-03-11T15:31:22.786050+00:00",
+      "fills_fifo": [
+        [
+          73,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXRATECUTCOUNT-26DEC31-T13": {
+      "ticker": "KXRATECUTCOUNT-26DEC31-T13",
+      "side": "yes",
+      "quantity": 50,
+      "avg_price": 1,
+      "entry_time": "2026-03-11T15:31:36.638129+00:00",
+      "fills_fifo": [
+        [
+          1,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.273,
+      "indicator": "RATE_CUTS"
+    },
+    "KXPAYROLLS-26APR-T30000": {
+      "ticker": "KXPAYROLLS-26APR-T30000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 37,
+      "entry_time": "2026-03-11T15:31:50.350153+00:00",
+      "fills_fifo": [
+        [
+          37,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
+    },
+    "KXCPI-26OCT-T-0.1": {
+      "ticker": "KXCPI-26OCT-T-0.1",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 13,
+      "entry_time": "2026-03-11T15:32:03.605323+00:00",
+      "fills_fifo": [
+        [
+          13,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.513,
+      "indicator": "CPI"
+    },
+    "KXPAYROLLS-26MAY-T60000": {
+      "ticker": "KXPAYROLLS-26MAY-T60000",
+      "side": "no",
+      "quantity": 50,
+      "avg_price": 53,
+      "entry_time": "2026-03-11T15:32:16.745027+00:00",
+      "fills_fifo": [
+        [
+          53,
+          50
+        ]
+      ],
+      "model_prob_at_entry": 0.02,
+      "indicator": "PAYROLLS"
     }
   },
   "start_time": "2026-03-07T16:37:55.845061+00:00",
@@ -2953,52 +7033,8 @@
       "equity_cents": 999655
     },
     {
-      "ts": "2026-03-11T12:25:49.283663+00:00",
-      "equity_cents": 999655
-    },
-    {
-      "ts": "2026-03-11T12:26:59.628035+00:00",
-      "equity_cents": 999655
-    },
-    {
-      "ts": "2026-03-11T12:28:20.395444+00:00",
-      "equity_cents": 999655
-    },
-    {
-      "ts": "2026-03-11T12:29:30.352817+00:00",
-      "equity_cents": 999655
-    },
-    {
-      "ts": "2026-03-11T12:30:53.226700+00:00",
-      "equity_cents": 999655
-    },
-    {
-      "ts": "2026-03-11T12:31:53.267365+00:00",
-      "equity_cents": 999655
-    },
-    {
-      "ts": "2026-03-11T12:36:55.500890+00:00",
-      "equity_cents": 999655
-    },
-    {
-      "ts": "2026-03-11T12:37:55.563277+00:00",
-      "equity_cents": 999655
-    },
-    {
-      "ts": "2026-03-11T12:43:59.403484+00:00",
-      "equity_cents": 999655
-    },
-    {
-      "ts": "2026-03-11T12:44:59.464653+00:00",
-      "equity_cents": 999655
-    },
-    {
-      "ts": "2026-03-11T12:57:15.751754+00:00",
-      "equity_cents": 999655
-    },
-    {
-      "ts": "2026-03-11T13:03:04.722119+00:00",
-      "equity_cents": 999655
+      "ts": "2026-03-11T15:32:16.745346+00:00",
+      "equity_cents": 907550
     }
   ],
   "kill_switch": {
@@ -3012,181 +7048,12 @@
   "drawdown": {
     "peak_equity_cents": 1000000,
     "current_equity_cents": 999655,
-    "max_drawdown_pct": 0.000345,
+    "max_drawdown_pct": 0.09245,
     "last_day_equity": 999655
   },
   "tracked_orders": [
     {
-      "order_id": "097219e6-c39a-46ce-96e1-1b47c4ab457d",
-      "contract_id": "KXFEDDECISION-26MAR-H0",
-      "side": "no",
-      "price_cents": 23,
-      "quantity": 50,
-      "edge_cents": 15,
-      "model_prob": 0.3869640828416917,
-      "strategy": "directional",
-      "status": "open",
-      "submitted_at": "2026-03-11T12:43:59.402704+00:00",
-      "attempts": 1
-    },
-    {
-      "order_id": "18de1259-b8ad-4488-af80-6854ee3b60aa",
-      "contract_id": "KXFEDDECISION-26MAR-C1",
-      "side": "no",
-      "price_cents": 41,
-      "quantity": 44,
-      "edge_cents": 19,
-      "model_prob": 0.6119640828416917,
-      "strategy": "directional",
-      "status": "open",
-      "submitted_at": "2026-03-11T12:43:59.404241+00:00",
-      "attempts": 1
-    },
-    {
-      "order_id": "37d765f1-d821-437b-ac45-746154703ee7",
-      "contract_id": "KXFEDDECISION-26MAY-H0",
-      "side": "no",
-      "price_cents": 23,
-      "quantity": 50,
-      "edge_cents": 15,
-      "model_prob": 0.3869640828416917,
-      "strategy": "directional",
-      "status": "open",
-      "submitted_at": "2026-03-11T12:43:59.404401+00:00",
-      "attempts": 1
-    },
-    {
-      "order_id": "5086b795-340f-4fcf-9865-eb765a40abc3",
-      "contract_id": "KXFEDDECISION-26MAY-C1",
-      "side": "no",
-      "price_cents": 41,
-      "quantity": 44,
-      "edge_cents": 19,
-      "model_prob": 0.6119640828416917,
-      "strategy": "directional",
-      "status": "open",
-      "submitted_at": "2026-03-11T12:43:59.404534+00:00",
-      "attempts": 1
-    },
-    {
-      "order_id": "dd8de992-f98c-43a0-9c22-ab3e8e4e23ce",
-      "contract_id": "KXFEDDECISION-26JUN-C1",
-      "side": "no",
-      "price_cents": 41,
-      "quantity": 44,
-      "edge_cents": 19,
-      "model_prob": 0.6119640828416917,
-      "strategy": "directional",
-      "status": "open",
-      "submitted_at": "2026-03-11T12:43:59.404657+00:00",
-      "attempts": 1
-    },
-    {
-      "order_id": "506423e7-89ca-4eab-8910-6d912c4e0918",
-      "contract_id": "KXFEDCOMBO-26MAR-0-T0",
-      "side": "no",
-      "price_cents": 33,
-      "quantity": 47,
-      "edge_cents": 15,
-      "model_prob": 0.4919640828416917,
-      "strategy": "directional",
-      "status": "open",
-      "submitted_at": "2026-03-11T12:43:59.404777+00:00",
-      "attempts": 1
-    },
-    {
-      "order_id": "4107d574-9f78-4c4a-b2bc-77d50c1e7bcc",
-      "contract_id": "KXLCPIMAXYOY-26-P3.5",
-      "side": "no",
-      "price_cents": 52,
-      "quantity": 36,
-      "edge_cents": 15,
-      "model_prob": 0.6817630067722491,
-      "strategy": "directional",
-      "status": "open",
-      "submitted_at": "2026-03-11T12:43:59.404895+00:00",
-      "attempts": 1
-    },
-    {
-      "order_id": "9e335631-31b4-4ab2-b83d-fc2fa6ed9da1",
-      "contract_id": "KXCPI-26MAR-T3.3",
-      "side": "no",
-      "price_cents": 51,
-      "quantity": 37,
-      "edge_cents": 15,
-      "model_prob": 0.6710537238739853,
-      "strategy": "directional",
-      "status": "open",
-      "submitted_at": "2026-03-11T12:43:59.405008+00:00",
-      "attempts": 1
-    },
-    {
-      "order_id": "b90dfb7a-33bd-471c-88fa-e61ab412a6b0",
-      "contract_id": "KXGDP-26Q1-T2.0",
-      "side": "no",
-      "price_cents": 45,
-      "quantity": 41,
-      "edge_cents": 48,
-      "model_prob": 0.9378794257042758,
-      "strategy": "directional",
-      "status": "open",
-      "submitted_at": "2026-03-11T12:43:59.405118+00:00",
-      "attempts": 1
-    },
-    {
-      "order_id": "cb78a367-0c7e-4cb7-9683-5f17d5dee607",
-      "contract_id": "KXGDP-26Q2-T1.5",
-      "side": "no",
-      "price_cents": 45,
-      "quantity": 41,
-      "edge_cents": 44,
-      "model_prob": 0.9043906404008388,
-      "strategy": "directional",
-      "status": "open",
-      "submitted_at": "2026-03-11T12:43:59.405239+00:00",
-      "attempts": 1
-    },
-    {
-      "order_id": "6ff9866e-595b-4006-948c-d4448dda6aa3",
-      "contract_id": "KXGDP-26Q1",
-      "side": "no",
-      "price_cents": 45,
-      "quantity": 41,
-      "edge_cents": 6,
-      "model_prob": 0.5169640828416917,
-      "strategy": "directional",
-      "status": "open",
-      "submitted_at": "2026-03-11T12:43:59.405353+00:00",
-      "attempts": 1
-    },
-    {
-      "order_id": "166735dc-4062-479d-bac2-4320f92d9ae6",
-      "contract_id": "KXPAYROLLS-26MAR",
-      "side": "no",
-      "price_cents": 48,
-      "quantity": 39,
-      "edge_cents": 7,
-      "model_prob": 0.5569640828416917,
-      "strategy": "directional",
-      "status": "open",
-      "submitted_at": "2026-03-11T12:43:59.405463+00:00",
-      "attempts": 1
-    },
-    {
-      "order_id": "8aeb00a2-46b3-4047-b6dc-7fab61949385",
-      "contract_id": "KXFEDDECISION-26MAR-H0",
-      "side": "no",
-      "price_cents": 20,
-      "quantity": 50,
-      "edge_cents": 15,
-      "model_prob": 0.3869640828416917,
-      "strategy": "directional",
-      "status": "open",
-      "submitted_at": "2026-03-11T12:43:59.405569+00:00",
-      "attempts": 1
-    },
-    {
-      "order_id": "e96cce41-6131-4b9e-90f0-d9a264346986",
+      "order_id": "11b1fa1f-e7aa-4e18-946e-f2a54b9e9afd",
       "contract_id": "KXFEDDECISION-26MAR-C1",
       "side": "no",
       "price_cents": 38,
@@ -3195,11 +7062,11 @@
       "model_prob": 0.6119640828416917,
       "strategy": "directional",
       "status": "open",
-      "submitted_at": "2026-03-11T12:43:59.405676+00:00",
+      "submitted_at": "2026-03-11T12:18:47.931838+00:00",
       "attempts": 1
     },
     {
-      "order_id": "508df94e-3954-40b4-986a-8381fd8c65b7",
+      "order_id": "ba945f28-2327-4be5-a050-f7ee9b5d8ebc",
       "contract_id": "KXFEDDECISION-26MAY-H0",
       "side": "no",
       "price_cents": 20,
@@ -3208,11 +7075,11 @@
       "model_prob": 0.3869640828416917,
       "strategy": "directional",
       "status": "open",
-      "submitted_at": "2026-03-11T12:43:59.405794+00:00",
+      "submitted_at": "2026-03-11T12:18:47.931945+00:00",
       "attempts": 1
     },
     {
-      "order_id": "f6f0689f-df8b-4d15-894c-bdde0a8c7cd5",
+      "order_id": "88ceb25a-ccf1-4d57-8d9d-23d5acee55b1",
       "contract_id": "KXFEDDECISION-26MAY-C1",
       "side": "no",
       "price_cents": 38,
@@ -3221,11 +7088,11 @@
       "model_prob": 0.6119640828416917,
       "strategy": "directional",
       "status": "open",
-      "submitted_at": "2026-03-11T12:43:59.405902+00:00",
+      "submitted_at": "2026-03-11T12:18:47.932053+00:00",
       "attempts": 1
     },
     {
-      "order_id": "e4e07010-93e6-43d4-b25c-afc3899b4275",
+      "order_id": "49a366ec-7ee9-4c67-a0fc-4907fd88a9fe",
       "contract_id": "KXFEDDECISION-26JUN-C1",
       "side": "no",
       "price_cents": 38,
@@ -3234,8 +7101,3056 @@
       "model_prob": 0.6119640828416917,
       "strategy": "directional",
       "status": "open",
-      "submitted_at": "2026-03-11T12:43:59.406010+00:00",
+      "submitted_at": "2026-03-11T12:18:47.932161+00:00",
+      "attempts": 1
+    },
+    {
+      "order_id": "8fae8359-a119-40cd-9674-60bb46cda006",
+      "contract_id": "KXFEDDECISION-26MAR-H0",
+      "side": "no",
+      "price_cents": 17,
+      "quantity": 50,
+      "edge_cents": 15,
+      "model_prob": 0.3869640828416917,
+      "strategy": "directional",
+      "status": "open",
+      "submitted_at": "2026-03-11T12:19:59.809244+00:00",
+      "attempts": 1
+    },
+    {
+      "order_id": "454806c6-08dc-48a6-a201-359550067fb0",
+      "contract_id": "KXFEDDECISION-26MAR-C1",
+      "side": "no",
+      "price_cents": 35,
+      "quantity": 44,
+      "edge_cents": 19,
+      "model_prob": 0.6119640828416917,
+      "strategy": "directional",
+      "status": "open",
+      "submitted_at": "2026-03-11T12:20:11.389198+00:00",
+      "attempts": 1
+    },
+    {
+      "order_id": "17578a5f-242e-4dff-8efa-50a71f624d54",
+      "contract_id": "KXFEDDECISION-26MAY-H0",
+      "side": "no",
+      "price_cents": 17,
+      "quantity": 50,
+      "edge_cents": 15,
+      "model_prob": 0.3869640828416917,
+      "strategy": "directional",
+      "status": "open",
+      "submitted_at": "2026-03-11T12:20:22.857507+00:00",
+      "attempts": 1
+    },
+    {
+      "order_id": "a19e867e-2ca0-4588-bed3-f7ac859dc53b",
+      "contract_id": "KXFEDDECISION-26MAR-H0",
+      "side": "no",
+      "price_cents": 23,
+      "quantity": 50,
+      "edge_cents": 15,
+      "model_prob": 0.3869640828416917,
+      "strategy": "directional",
+      "status": "open",
+      "submitted_at": "2026-03-11T12:24:49.219196+00:00",
       "attempts": 1
     }
-  ]
+  ],
+  "trade_log": [
+    {
+      "ticker": "KXFEDDECISION-26JUL-H25",
+      "side": "yes",
+      "price_cents": 6,
+      "quantity": 50,
+      "edge_cents": 57.9,
+      "model_prob": 0.613,
+      "indicator": "FED_DECISION",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T14:24:21.194217+00:00"
+    },
+    {
+      "ticker": "KXCPI-26AUG-T0.4",
+      "side": "yes",
+      "price_cents": 23,
+      "quantity": 50,
+      "edge_cents": 76.3,
+      "model_prob": 0.98,
+      "indicator": "CPI",
+      "model_type": "per_indicator_bayesian_cpi",
+      "timestamp": "2026-03-11T14:24:36.820848+00:00"
+    },
+    {
+      "ticker": "KXFEDDECISION-27OCT-H25",
+      "side": "yes",
+      "price_cents": 9,
+      "quantity": 50,
+      "edge_cents": 54.5,
+      "model_prob": 0.613,
+      "indicator": "FED_DECISION",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T14:25:02.990816+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26MAY-T40000",
+      "side": "no",
+      "price_cents": 42,
+      "quantity": 50,
+      "edge_cents": 57.2,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T14:25:19.450125+00:00"
+    },
+    {
+      "ticker": "KXCPI-26SEP-T0.4",
+      "side": "yes",
+      "price_cents": 31,
+      "quantity": 50,
+      "edge_cents": 69.8,
+      "model_prob": 0.98,
+      "indicator": "CPI",
+      "model_type": "per_indicator_bayesian_cpi",
+      "timestamp": "2026-03-11T14:25:32.480394+00:00"
+    },
+    {
+      "ticker": "KXFEDDECISION-27JUL-C25",
+      "side": "yes",
+      "price_cents": 23,
+      "quantity": 50,
+      "edge_cents": 11.4,
+      "model_prob": 0.3255,
+      "indicator": "FED_DECISION",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T14:25:45.342752+00:00"
+    },
+    {
+      "ticker": "KXFEDDECISION-27APR-H25",
+      "side": "yes",
+      "price_cents": 8,
+      "quantity": 50,
+      "edge_cents": 56.8,
+      "model_prob": 0.613,
+      "indicator": "FED_DECISION",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T14:25:58.316844+00:00"
+    },
+    {
+      "ticker": "KXFEDDECISION-27OCT-H26",
+      "side": "yes",
+      "price_cents": 10,
+      "quantity": 50,
+      "edge_cents": 53.4,
+      "model_prob": 0.613,
+      "indicator": "FED_DECISION",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T14:26:11.244497+00:00"
+    },
+    {
+      "ticker": "KXRATECUTCOUNT-26DEC31-T8",
+      "side": "yes",
+      "price_cents": 2,
+      "quantity": 50,
+      "edge_cents": 25.6,
+      "model_prob": 0.273,
+      "indicator": "RATE_CUTS",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T14:26:24.570911+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26AUG-T80000",
+      "side": "no",
+      "price_cents": 53,
+      "quantity": 50,
+      "edge_cents": 44.0,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T14:26:37.324353+00:00"
+    },
+    {
+      "ticker": "KXRATECUTCOUNT-26DEC31-T1",
+      "side": "yes",
+      "price_cents": 24,
+      "quantity": 50,
+      "edge_cents": 30.0,
+      "model_prob": 0.56,
+      "indicator": "RATE_CUTS",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T14:26:50.259419+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26JUL-T90000",
+      "side": "no",
+      "price_cents": 78,
+      "quantity": 50,
+      "edge_cents": 22.7,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T14:27:03.367910+00:00"
+    },
+    {
+      "ticker": "KXCPI-26NOV-T0.4",
+      "side": "yes",
+      "price_cents": 23,
+      "quantity": 50,
+      "edge_cents": 76.3,
+      "model_prob": 0.98,
+      "indicator": "CPI",
+      "model_type": "per_indicator_bayesian_cpi",
+      "timestamp": "2026-03-11T14:27:15.982023+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26MAR-T10000",
+      "side": "no",
+      "price_cents": 37,
+      "quantity": 50,
+      "edge_cents": 58.8,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T14:27:28.666403+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26MAY-T30000",
+      "side": "no",
+      "price_cents": 37,
+      "quantity": 50,
+      "edge_cents": 60.3,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T14:27:54.241762+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26SEP-T10000",
+      "side": "no",
+      "price_cents": 33,
+      "quantity": 50,
+      "edge_cents": 67.7,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T14:28:07.897723+00:00"
+    },
+    {
+      "ticker": "KXCPI-26NOV-T0.1",
+      "side": "yes",
+      "price_cents": 78,
+      "quantity": 50,
+      "edge_cents": 20.4,
+      "model_prob": 0.98,
+      "indicator": "CPI",
+      "model_type": "per_indicator_bayesian_cpi",
+      "timestamp": "2026-03-11T14:28:20.640903+00:00"
+    },
+    {
+      "ticker": "KXCPI-26SEP-T0.0",
+      "side": "yes",
+      "price_cents": 92,
+      "quantity": 50,
+      "edge_cents": 9.0,
+      "model_prob": 0.98,
+      "indicator": "CPI",
+      "model_type": "per_indicator_bayesian_cpi",
+      "timestamp": "2026-03-11T14:28:33.877222+00:00"
+    },
+    {
+      "ticker": "KXCPI-26JUL-T0.5",
+      "side": "yes",
+      "price_cents": 17,
+      "quantity": 50,
+      "edge_cents": 82.3,
+      "model_prob": 0.98,
+      "indicator": "CPI",
+      "model_type": "per_indicator_bayesian_cpi",
+      "timestamp": "2026-03-11T14:28:47.118740+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26MAY-T50000",
+      "side": "no",
+      "price_cents": 42,
+      "quantity": 50,
+      "edge_cents": 55.2,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T14:29:00.608720+00:00"
+    },
+    {
+      "ticker": "KXFEDDECISION-26JUL-H26",
+      "side": "yes",
+      "price_cents": 1,
+      "quantity": 50,
+      "edge_cents": 60.7,
+      "model_prob": 0.613,
+      "indicator": "FED_DECISION",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T14:29:13.690376+00:00"
+    },
+    {
+      "ticker": "KXCPI-26MAY-T0.3",
+      "side": "yes",
+      "price_cents": 46,
+      "quantity": 50,
+      "edge_cents": 53.6,
+      "model_prob": 0.98,
+      "indicator": "CPI",
+      "model_type": "per_indicator_bayesian_cpi",
+      "timestamp": "2026-03-11T14:29:27.881011+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26JUL-T125000",
+      "side": "no",
+      "price_cents": 89,
+      "quantity": 50,
+      "edge_cents": 12.6,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T14:29:41.073254+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26JUN-T10000",
+      "side": "no",
+      "price_cents": 34,
+      "quantity": 50,
+      "edge_cents": 65.6,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T14:29:54.512717+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26NOV-T100000",
+      "side": "no",
+      "price_cents": 79,
+      "quantity": 50,
+      "edge_cents": 21.8,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T14:30:08.065792+00:00"
+    },
+    {
+      "ticker": "KXCPI-26OCT-T0.4",
+      "side": "yes",
+      "price_cents": 31,
+      "quantity": 50,
+      "edge_cents": 68.8,
+      "model_prob": 0.98,
+      "indicator": "CPI",
+      "model_type": "per_indicator_bayesian_cpi",
+      "timestamp": "2026-03-11T14:30:21.381481+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26MAR-T0",
+      "side": "yes",
+      "price_cents": 75,
+      "quantity": 50,
+      "edge_cents": 22.2,
+      "model_prob": 0.98,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T14:30:35.042599+00:00"
+    },
+    {
+      "ticker": "KXRATECUTCOUNT-26DEC31-T16",
+      "side": "yes",
+      "price_cents": 1,
+      "quantity": 50,
+      "edge_cents": 26.7,
+      "model_prob": 0.273,
+      "indicator": "RATE_CUTS",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T14:30:48.621889+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26MAY-T-25000",
+      "side": "no",
+      "price_cents": 14,
+      "quantity": 50,
+      "edge_cents": 45.0,
+      "model_prob": 0.443,
+      "indicator": "PAYROLLS",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T14:31:02.883473+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26MAR-T40000",
+      "side": "no",
+      "price_cents": 59,
+      "quantity": 50,
+      "edge_cents": 37.1,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T14:31:16.037688+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26JUL-T20000",
+      "side": "no",
+      "price_cents": 38,
+      "quantity": 50,
+      "edge_cents": 62.4,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T14:31:42.493413+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26JUN-T100000",
+      "side": "no",
+      "price_cents": 78,
+      "quantity": 50,
+      "edge_cents": 21.8,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T14:31:56.028813+00:00"
+    },
+    {
+      "ticker": "KXFEDDECISION-27OCT-C26",
+      "side": "yes",
+      "price_cents": 10,
+      "quantity": 50,
+      "edge_cents": 25.8,
+      "model_prob": 0.3255,
+      "indicator": "FED_DECISION",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T14:32:09.289533+00:00"
+    },
+    {
+      "ticker": "KXCPI-26AUG-T0.0",
+      "side": "yes",
+      "price_cents": 93,
+      "quantity": 50,
+      "edge_cents": 8.5,
+      "model_prob": 0.98,
+      "indicator": "CPI",
+      "model_type": "per_indicator_bayesian_cpi",
+      "timestamp": "2026-03-11T14:32:22.289869+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26JUL-T10000",
+      "side": "no",
+      "price_cents": 34,
+      "quantity": 50,
+      "edge_cents": 66.6,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T14:32:35.589838+00:00"
+    },
+    {
+      "ticker": "KXCPI-26APR-T0.5",
+      "side": "yes",
+      "price_cents": 27,
+      "quantity": 50,
+      "edge_cents": 68.8,
+      "model_prob": 0.98,
+      "indicator": "CPI",
+      "model_type": "per_indicator_bayesian_cpi",
+      "timestamp": "2026-03-11T14:32:49.245211+00:00"
+    },
+    {
+      "ticker": "KXFEDDECISION-28JAN-H25",
+      "side": "yes",
+      "price_cents": 10,
+      "quantity": 50,
+      "edge_cents": 55.6,
+      "model_prob": 0.613,
+      "indicator": "FED_DECISION",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T14:33:02.753082+00:00"
+    },
+    {
+      "ticker": "KXCPI-26JUN-T0.0",
+      "side": "yes",
+      "price_cents": 77,
+      "quantity": 50,
+      "edge_cents": 20.8,
+      "model_prob": 0.98,
+      "indicator": "CPI",
+      "model_type": "per_indicator_bayesian_cpi",
+      "timestamp": "2026-03-11T14:33:16.378378+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26APR-T80000",
+      "side": "no",
+      "price_cents": 66,
+      "quantity": 50,
+      "edge_cents": 34.2,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T14:33:30.068118+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26JUL-T100000",
+      "side": "no",
+      "price_cents": 83,
+      "quantity": 50,
+      "edge_cents": 18.1,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T14:33:45.418163+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26OCT-T80000",
+      "side": "no",
+      "price_cents": 60,
+      "quantity": 50,
+      "edge_cents": 37.1,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T14:34:12.783156+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26JUN-T50000",
+      "side": "no",
+      "price_cents": 55,
+      "quantity": 50,
+      "edge_cents": 44.0,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T14:34:26.152932+00:00"
+    },
+    {
+      "ticker": "KXCPI-26MAR-T0.6",
+      "side": "yes",
+      "price_cents": 45,
+      "quantity": 50,
+      "edge_cents": 53.1,
+      "model_prob": 0.98,
+      "indicator": "CPI",
+      "model_type": "per_indicator_bayesian_cpi",
+      "timestamp": "2026-03-11T14:34:39.827843+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26MAR-T70000",
+      "side": "no",
+      "price_cents": 75,
+      "quantity": 50,
+      "edge_cents": 21.3,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T14:35:07.288348+00:00"
+    },
+    {
+      "ticker": "KXFEDDECISION-26APR-H25",
+      "side": "yes",
+      "price_cents": 2,
+      "quantity": 50,
+      "edge_cents": 60.2,
+      "model_prob": 0.613,
+      "indicator": "FED_DECISION",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T14:35:20.982383+00:00"
+    },
+    {
+      "ticker": "KXCPI-26MAR-T1.0",
+      "side": "yes",
+      "price_cents": 6,
+      "quantity": 50,
+      "edge_cents": 91.8,
+      "model_prob": 0.98,
+      "indicator": "CPI",
+      "model_type": "per_indicator_bayesian_cpi",
+      "timestamp": "2026-03-11T14:35:34.730626+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26JUN-T30000",
+      "side": "no",
+      "price_cents": 46,
+      "quantity": 50,
+      "edge_cents": 54.1,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T14:35:48.735369+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26NOV-T125000",
+      "side": "no",
+      "price_cents": 88,
+      "quantity": 50,
+      "edge_cents": 13.5,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T14:36:02.918575+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26SEP-T125000",
+      "side": "no",
+      "price_cents": 87,
+      "quantity": 50,
+      "edge_cents": 14.4,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T14:36:16.603753+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26NOV-T50000",
+      "side": "no",
+      "price_cents": 54,
+      "quantity": 50,
+      "edge_cents": 46.0,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T14:36:30.002495+00:00"
+    },
+    {
+      "ticker": "KXRATECUTCOUNT-26DEC31-T15",
+      "side": "yes",
+      "price_cents": 1,
+      "quantity": 50,
+      "edge_cents": 26.7,
+      "model_prob": 0.273,
+      "indicator": "RATE_CUTS",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T14:36:43.614940+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26AUG-T30000",
+      "side": "no",
+      "price_cents": 32,
+      "quantity": 50,
+      "edge_cents": 68.8,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T14:36:57.526556+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26OCT-T40000",
+      "side": "no",
+      "price_cents": 47,
+      "quantity": 50,
+      "edge_cents": 50.0,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T14:37:11.799316+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26SEP-T-25000",
+      "side": "no",
+      "price_cents": 17,
+      "quantity": 50,
+      "edge_cents": 42.8,
+      "model_prob": 0.443,
+      "indicator": "PAYROLLS",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T14:37:25.550218+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26OCT-T30000",
+      "side": "no",
+      "price_cents": 42,
+      "quantity": 50,
+      "edge_cents": 55.2,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T14:37:39.203383+00:00"
+    },
+    {
+      "ticker": "KXFEDDECISION-27DEC-H26",
+      "side": "yes",
+      "price_cents": 9,
+      "quantity": 50,
+      "edge_cents": 53.4,
+      "model_prob": 0.613,
+      "indicator": "FED_DECISION",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T14:37:53.022638+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26OCT-T10000",
+      "side": "no",
+      "price_cents": 36,
+      "quantity": 50,
+      "edge_cents": 64.5,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T14:38:06.770505+00:00"
+    },
+    {
+      "ticker": "KXFEDDECISION-27JAN-C25",
+      "side": "yes",
+      "price_cents": 26,
+      "quantity": 50,
+      "edge_cents": 8.2,
+      "model_prob": 0.3255,
+      "indicator": "FED_DECISION",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T14:38:20.617506+00:00"
+    },
+    {
+      "ticker": "KXCPI-26OCT-T0.0",
+      "side": "yes",
+      "price_cents": 92,
+      "quantity": 50,
+      "edge_cents": 9.4,
+      "model_prob": 0.98,
+      "indicator": "CPI",
+      "model_type": "per_indicator_bayesian_cpi",
+      "timestamp": "2026-03-11T14:38:34.683699+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26MAR-T20000",
+      "side": "no",
+      "price_cents": 41,
+      "quantity": 50,
+      "edge_cents": 54.1,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T14:38:48.419840+00:00"
+    },
+    {
+      "ticker": "KXFEDDECISION-26OCT-C25",
+      "side": "yes",
+      "price_cents": 24,
+      "quantity": 50,
+      "edge_cents": 8.7,
+      "model_prob": 0.3255,
+      "indicator": "FED_DECISION",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T14:39:02.581542+00:00"
+    },
+    {
+      "ticker": "KXCPI-26NOV-T0.2",
+      "side": "yes",
+      "price_cents": 59,
+      "quantity": 50,
+      "edge_cents": 39.0,
+      "model_prob": 0.98,
+      "indicator": "CPI",
+      "model_type": "per_indicator_bayesian_cpi",
+      "timestamp": "2026-03-11T14:39:16.791733+00:00"
+    },
+    {
+      "ticker": "KXGDP-26APR30-T4.0",
+      "side": "yes",
+      "price_cents": 12,
+      "quantity": 50,
+      "edge_cents": 35.9,
+      "model_prob": 0.483,
+      "indicator": "GDP",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T14:39:32.792015+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26AUG-T125000",
+      "side": "no",
+      "price_cents": 81,
+      "quantity": 50,
+      "edge_cents": 19.9,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T14:39:46.593757+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26JUN-T125000",
+      "side": "no",
+      "price_cents": 86,
+      "quantity": 50,
+      "edge_cents": 15.3,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T14:40:00.134560+00:00"
+    },
+    {
+      "ticker": "KXFEDDECISION-26SEP-C26",
+      "side": "yes",
+      "price_cents": 10,
+      "quantity": 50,
+      "edge_cents": 26.9,
+      "model_prob": 0.3255,
+      "indicator": "FED_DECISION",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T14:40:13.900982+00:00"
+    },
+    {
+      "ticker": "KXRATECUTCOUNT-26DEC31-T12",
+      "side": "yes",
+      "price_cents": 1,
+      "quantity": 50,
+      "edge_cents": 26.7,
+      "model_prob": 0.273,
+      "indicator": "RATE_CUTS",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T14:40:31.270826+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26OCT-T70000",
+      "side": "no",
+      "price_cents": 60,
+      "quantity": 50,
+      "edge_cents": 39.0,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T14:40:44.791019+00:00"
+    },
+    {
+      "ticker": "KXRATECUTCOUNT-26DEC31-T9",
+      "side": "yes",
+      "price_cents": 1,
+      "quantity": 50,
+      "edge_cents": 26.7,
+      "model_prob": 0.273,
+      "indicator": "RATE_CUTS",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T14:40:58.605983+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26JUN-T40000",
+      "side": "no",
+      "price_cents": 50,
+      "quantity": 50,
+      "edge_cents": 49.0,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T14:41:25.982770+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26MAY-T10000",
+      "side": "no",
+      "price_cents": 26,
+      "quantity": 50,
+      "edge_cents": 74.1,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T14:41:39.445710+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26JUN-T-25000",
+      "side": "no",
+      "price_cents": 21,
+      "quantity": 50,
+      "edge_cents": 35.1,
+      "model_prob": 0.443,
+      "indicator": "PAYROLLS",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T14:41:52.443927+00:00"
+    },
+    {
+      "ticker": "KXCPI-26JUL-T0.1",
+      "side": "yes",
+      "price_cents": 80,
+      "quantity": 50,
+      "edge_cents": 19.9,
+      "model_prob": 0.98,
+      "indicator": "CPI",
+      "model_type": "per_indicator_bayesian_cpi",
+      "timestamp": "2026-03-11T14:42:05.668575+00:00"
+    },
+    {
+      "ticker": "KXFEDDECISION-27SEP-H25",
+      "side": "yes",
+      "price_cents": 8,
+      "quantity": 50,
+      "edge_cents": 54.5,
+      "model_prob": 0.613,
+      "indicator": "FED_DECISION",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T14:42:19.413819+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26OCT-T90000",
+      "side": "no",
+      "price_cents": 70,
+      "quantity": 50,
+      "edge_cents": 28.4,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T14:42:33.048002+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26AUG-T60000",
+      "side": "no",
+      "price_cents": 45,
+      "quantity": 50,
+      "edge_cents": 52.1,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T14:42:46.354150+00:00"
+    },
+    {
+      "ticker": "KXFEDDECISION-27SEP-C25",
+      "side": "yes",
+      "price_cents": 20,
+      "quantity": 50,
+      "edge_cents": 12.5,
+      "model_prob": 0.3255,
+      "indicator": "FED_DECISION",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T14:43:00.246413+00:00"
+    },
+    {
+      "ticker": "KXCPI-26APR-T-0.1",
+      "side": "no",
+      "price_cents": 7,
+      "quantity": 50,
+      "edge_cents": 44.7,
+      "model_prob": 0.513,
+      "indicator": "CPI",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T14:43:13.920059+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26SEP-T100000",
+      "side": "no",
+      "price_cents": 77,
+      "quantity": 50,
+      "edge_cents": 23.6,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T14:43:27.424827+00:00"
+    },
+    {
+      "ticker": "KXRATECUTCOUNT-26DEC31-T5",
+      "side": "yes",
+      "price_cents": 4,
+      "quantity": 50,
+      "edge_cents": 23.3,
+      "model_prob": 0.273,
+      "indicator": "RATE_CUTS",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T14:43:54.543220+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26MAY-T100000",
+      "side": "no",
+      "price_cents": 76,
+      "quantity": 50,
+      "edge_cents": 21.8,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T14:44:08.167850+00:00"
+    },
+    {
+      "ticker": "KXCPI-26AUG-T0.2",
+      "side": "yes",
+      "price_cents": 56,
+      "quantity": 50,
+      "edge_cents": 44.0,
+      "model_prob": 0.98,
+      "indicator": "CPI",
+      "model_type": "per_indicator_bayesian_cpi",
+      "timestamp": "2026-03-11T14:44:21.912611+00:00"
+    },
+    {
+      "ticker": "KXFEDDECISION-27DEC-C25",
+      "side": "yes",
+      "price_cents": 22,
+      "quantity": 50,
+      "edge_cents": 11.4,
+      "model_prob": 0.3255,
+      "indicator": "FED_DECISION",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T14:44:35.614828+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26JUL-T60000",
+      "side": "no",
+      "price_cents": 59,
+      "quantity": 50,
+      "edge_cents": 41.0,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T14:44:48.798616+00:00"
+    },
+    {
+      "ticker": "KXCPI-26NOV-T0.3",
+      "side": "yes",
+      "price_cents": 38,
+      "quantity": 50,
+      "edge_cents": 60.9,
+      "model_prob": 0.98,
+      "indicator": "CPI",
+      "model_type": "per_indicator_bayesian_cpi",
+      "timestamp": "2026-03-11T14:45:02.647072+00:00"
+    },
+    {
+      "ticker": "KXFEDDECISION-27SEP-H26",
+      "side": "yes",
+      "price_cents": 7,
+      "quantity": 50,
+      "edge_cents": 57.3,
+      "model_prob": 0.613,
+      "indicator": "FED_DECISION",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T14:45:16.653943+00:00"
+    },
+    {
+      "ticker": "KXCPI-26JUN-T0.1",
+      "side": "yes",
+      "price_cents": 68,
+      "quantity": 50,
+      "edge_cents": 30.3,
+      "model_prob": 0.98,
+      "indicator": "CPI",
+      "model_type": "per_indicator_bayesian_cpi",
+      "timestamp": "2026-03-11T14:45:30.456245+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26JUL-T70000",
+      "side": "no",
+      "price_cents": 64,
+      "quantity": 50,
+      "edge_cents": 35.1,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T14:45:44.067997+00:00"
+    },
+    {
+      "ticker": "KXFEDDECISION-27JUN-H26",
+      "side": "yes",
+      "price_cents": 10,
+      "quantity": 50,
+      "edge_cents": 55.6,
+      "model_prob": 0.613,
+      "indicator": "FED_DECISION",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T14:45:57.351597+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26NOV-T10000",
+      "side": "no",
+      "price_cents": 39,
+      "quantity": 50,
+      "edge_cents": 61.4,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T14:46:11.115903+00:00"
+    },
+    {
+      "ticker": "KXRATECUTCOUNT-26DEC31-T6",
+      "side": "yes",
+      "price_cents": 4,
+      "quantity": 50,
+      "edge_cents": 23.3,
+      "model_prob": 0.273,
+      "indicator": "RATE_CUTS",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T14:46:38.467226+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26APR-T10000",
+      "side": "no",
+      "price_cents": 25,
+      "quantity": 50,
+      "edge_cents": 76.3,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T14:46:51.912568+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26MAY-T70000",
+      "side": "no",
+      "price_cents": 57,
+      "quantity": 50,
+      "edge_cents": 40.0,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T14:47:05.457493+00:00"
+    },
+    {
+      "ticker": "KXCPI-26JUN-T0.5",
+      "side": "yes",
+      "price_cents": 20,
+      "quantity": 50,
+      "edge_cents": 80.7,
+      "model_prob": 0.98,
+      "indicator": "CPI",
+      "model_type": "per_indicator_bayesian_cpi",
+      "timestamp": "2026-03-11T14:47:20.586915+00:00"
+    },
+    {
+      "ticker": "KXFEDDECISION-27SEP-C26",
+      "side": "yes",
+      "price_cents": 10,
+      "quantity": 50,
+      "edge_cents": 25.8,
+      "model_prob": 0.3255,
+      "indicator": "FED_DECISION",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T14:47:33.534992+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26AUG-T-25000",
+      "side": "no",
+      "price_cents": 16,
+      "quantity": 50,
+      "edge_cents": 42.8,
+      "model_prob": 0.443,
+      "indicator": "PAYROLLS",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T14:47:46.589742+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26MAR-T100000",
+      "side": "no",
+      "price_cents": 86,
+      "quantity": 50,
+      "edge_cents": 11.2,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T14:47:59.541690+00:00"
+    },
+    {
+      "ticker": "KXFEDDECISION-27MAR-C26",
+      "side": "yes",
+      "price_cents": 10,
+      "quantity": 50,
+      "edge_cents": 25.2,
+      "model_prob": 0.3255,
+      "indicator": "FED_DECISION",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T14:48:12.643500+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26SEP-T50000",
+      "side": "no",
+      "price_cents": 52,
+      "quantity": 50,
+      "edge_cents": 48.0,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T14:48:25.646645+00:00"
+    },
+    {
+      "ticker": "KXFEDDECISION-28JAN-H26",
+      "side": "yes",
+      "price_cents": 15,
+      "quantity": 50,
+      "edge_cents": 50.0,
+      "model_prob": 0.613,
+      "indicator": "FED_DECISION",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T14:48:51.483830+00:00"
+    },
+    {
+      "ticker": "KXRATECUTCOUNT-26DEC31-T0",
+      "side": "yes",
+      "price_cents": 20,
+      "quantity": 50,
+      "edge_cents": 47.8,
+      "model_prob": 0.6954,
+      "indicator": "RATE_CUTS",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T14:49:18.185056+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26OCT-T0",
+      "side": "yes",
+      "price_cents": 78,
+      "quantity": 50,
+      "edge_cents": 22.7,
+      "model_prob": 0.98,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T14:49:31.866074+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26JUL-T30000",
+      "side": "no",
+      "price_cents": 43,
+      "quantity": 50,
+      "edge_cents": 57.2,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T14:49:45.523950+00:00"
+    },
+    {
+      "ticker": "KXFEDDECISION-26JUN-H25",
+      "side": "yes",
+      "price_cents": 2,
+      "quantity": 50,
+      "edge_cents": 60.2,
+      "model_prob": 0.613,
+      "indicator": "FED_DECISION",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T14:49:59.550624+00:00"
+    },
+    {
+      "ticker": "KXFEDDECISION-27APR-C25",
+      "side": "yes",
+      "price_cents": 23,
+      "quantity": 50,
+      "edge_cents": 11.4,
+      "model_prob": 0.3255,
+      "indicator": "FED_DECISION",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T14:50:14.647112+00:00"
+    },
+    {
+      "ticker": "KXCPI-26JUL-T0.2",
+      "side": "yes",
+      "price_cents": 59,
+      "quantity": 50,
+      "edge_cents": 41.0,
+      "model_prob": 0.98,
+      "indicator": "CPI",
+      "model_type": "per_indicator_bayesian_cpi",
+      "timestamp": "2026-03-11T14:50:27.969138+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26SEP-T0",
+      "side": "yes",
+      "price_cents": 87,
+      "quantity": 50,
+      "edge_cents": 14.4,
+      "model_prob": 0.98,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T14:50:41.279909+00:00"
+    },
+    {
+      "ticker": "KXRATECUTCOUNT-26DEC31-T18",
+      "side": "yes",
+      "price_cents": 1,
+      "quantity": 50,
+      "edge_cents": 26.7,
+      "model_prob": 0.273,
+      "indicator": "RATE_CUTS",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T14:50:54.700782+00:00"
+    },
+    {
+      "ticker": "KXFEDDECISION-27MAR-H25",
+      "side": "yes",
+      "price_cents": 4,
+      "quantity": 50,
+      "edge_cents": 59.0,
+      "model_prob": 0.613,
+      "indicator": "FED_DECISION",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T14:51:10.300789+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26SEP-T70000",
+      "side": "no",
+      "price_cents": 62,
+      "quantity": 50,
+      "edge_cents": 35.1,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T14:51:23.764876+00:00"
+    },
+    {
+      "ticker": "KXFEDDECISION-26MAR-H25",
+      "side": "yes",
+      "price_cents": 1,
+      "quantity": 50,
+      "edge_cents": 60.7,
+      "model_prob": 0.613,
+      "indicator": "FED_DECISION",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T14:51:58.163404+00:00"
+    },
+    {
+      "ticker": "KXLCPIMAXYOY-27-P4.5",
+      "side": "yes",
+      "price_cents": 16,
+      "quantity": 50,
+      "edge_cents": 10.9,
+      "model_prob": 0.2827,
+      "indicator": "CPI_MAX_YOY",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T14:52:11.586858+00:00"
+    },
+    {
+      "ticker": "KXFEDDECISION-27DEC-H25",
+      "side": "yes",
+      "price_cents": 11,
+      "quantity": 50,
+      "edge_cents": 53.4,
+      "model_prob": 0.613,
+      "indicator": "FED_DECISION",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T14:52:25.382509+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26MAR-T80000",
+      "side": "no",
+      "price_cents": 78,
+      "quantity": 50,
+      "edge_cents": 18.1,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T14:52:39.382634+00:00"
+    },
+    {
+      "ticker": "KXFEDDECISION-28JAN-C26",
+      "side": "yes",
+      "price_cents": 10,
+      "quantity": 50,
+      "edge_cents": 26.9,
+      "model_prob": 0.3255,
+      "indicator": "FED_DECISION",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T14:52:52.897257+00:00"
+    },
+    {
+      "ticker": "KXFEDDECISION-26OCT-H26",
+      "side": "yes",
+      "price_cents": 5,
+      "quantity": 50,
+      "edge_cents": 58.5,
+      "model_prob": 0.613,
+      "indicator": "FED_DECISION",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T14:53:34.454526+00:00"
+    },
+    {
+      "ticker": "KXGDP-26APR30-T1.5",
+      "side": "no",
+      "price_cents": 39,
+      "quantity": 50,
+      "edge_cents": 10.4,
+      "model_prob": 0.483,
+      "indicator": "GDP",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T14:53:47.590091+00:00"
+    },
+    {
+      "ticker": "KXFEDDECISION-26MAR-H26",
+      "side": "yes",
+      "price_cents": 1,
+      "quantity": 50,
+      "edge_cents": 60.7,
+      "model_prob": 0.613,
+      "indicator": "FED_DECISION",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T14:54:04.943442+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26JUL-T40000",
+      "side": "no",
+      "price_cents": 48,
+      "quantity": 50,
+      "edge_cents": 52.1,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T14:54:18.006873+00:00"
+    },
+    {
+      "ticker": "KXFEDDECISION-26DEC-H25",
+      "side": "yes",
+      "price_cents": 4,
+      "quantity": 50,
+      "edge_cents": 59.0,
+      "model_prob": 0.613,
+      "indicator": "FED_DECISION",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T14:54:31.019273+00:00"
+    },
+    {
+      "ticker": "KXFEDDECISION-26APR-C25",
+      "side": "yes",
+      "price_cents": 11,
+      "quantity": 50,
+      "edge_cents": 20.7,
+      "model_prob": 0.3255,
+      "indicator": "FED_DECISION",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T14:54:44.063589+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26OCT-T60000",
+      "side": "no",
+      "price_cents": 55,
+      "quantity": 50,
+      "edge_cents": 44.5,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T14:54:57.127142+00:00"
+    },
+    {
+      "ticker": "KXCPI-26MAR-T0.4",
+      "side": "yes",
+      "price_cents": 81,
+      "quantity": 50,
+      "edge_cents": 16.7,
+      "model_prob": 0.98,
+      "indicator": "CPI",
+      "model_type": "per_indicator_bayesian_cpi",
+      "timestamp": "2026-03-11T14:55:10.414459+00:00"
+    },
+    {
+      "ticker": "KXRATECUTCOUNT-26DEC31-T17",
+      "side": "yes",
+      "price_cents": 1,
+      "quantity": 50,
+      "edge_cents": 26.7,
+      "model_prob": 0.273,
+      "indicator": "RATE_CUTS",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T14:55:50.380048+00:00"
+    },
+    {
+      "ticker": "KXRATECUTCOUNT-26DEC31-T11",
+      "side": "yes",
+      "price_cents": 1,
+      "quantity": 50,
+      "edge_cents": 26.7,
+      "model_prob": 0.273,
+      "indicator": "RATE_CUTS",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T14:56:03.949082+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26AUG-T100000",
+      "side": "no",
+      "price_cents": 71,
+      "quantity": 50,
+      "edge_cents": 29.3,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T14:56:17.500292+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26MAR-T90000",
+      "side": "no",
+      "price_cents": 83,
+      "quantity": 50,
+      "edge_cents": 14.4,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T14:56:30.862934+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26AUG-T50000",
+      "side": "no",
+      "price_cents": 39,
+      "quantity": 50,
+      "edge_cents": 58.8,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T14:56:44.333236+00:00"
+    },
+    {
+      "ticker": "KXRATECUTCOUNT-26DEC31-T14",
+      "side": "yes",
+      "price_cents": 2,
+      "quantity": 50,
+      "edge_cents": 25.6,
+      "model_prob": 0.273,
+      "indicator": "RATE_CUTS",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T14:56:57.706178+00:00"
+    },
+    {
+      "ticker": "KXCPI-26JUN-T0.3",
+      "side": "yes",
+      "price_cents": 37,
+      "quantity": 50,
+      "edge_cents": 60.9,
+      "model_prob": 0.98,
+      "indicator": "CPI",
+      "model_type": "per_indicator_bayesian_cpi",
+      "timestamp": "2026-03-11T14:57:10.864550+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26NOV-T20000",
+      "side": "no",
+      "price_cents": 42,
+      "quantity": 50,
+      "edge_cents": 58.3,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T14:57:36.757812+00:00"
+    },
+    {
+      "ticker": "KXCPI-26MAR-T-0.1",
+      "side": "no",
+      "price_cents": 6,
+      "quantity": 50,
+      "edge_cents": 44.7,
+      "model_prob": 0.513,
+      "indicator": "CPI",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T14:57:49.756325+00:00"
+    },
+    {
+      "ticker": "KXCPI-26NOV-T0.0",
+      "side": "yes",
+      "price_cents": 91,
+      "quantity": 50,
+      "edge_cents": 8.5,
+      "model_prob": 0.98,
+      "indicator": "CPI",
+      "model_type": "per_indicator_bayesian_cpi",
+      "timestamp": "2026-03-11T14:58:03.570764+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26OCT-T125000",
+      "side": "no",
+      "price_cents": 79,
+      "quantity": 50,
+      "edge_cents": 19.0,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T14:58:16.617041+00:00"
+    },
+    {
+      "ticker": "KXCPI-26MAY-T0.1",
+      "side": "yes",
+      "price_cents": 70,
+      "quantity": 50,
+      "edge_cents": 29.3,
+      "model_prob": 0.98,
+      "indicator": "CPI",
+      "model_type": "per_indicator_bayesian_cpi",
+      "timestamp": "2026-03-11T14:58:42.846337+00:00"
+    },
+    {
+      "ticker": "KXFEDDECISION-26JUN-H26",
+      "side": "yes",
+      "price_cents": 2,
+      "quantity": 50,
+      "edge_cents": 60.2,
+      "model_prob": 0.613,
+      "indicator": "FED_DECISION",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T14:58:56.109830+00:00"
+    },
+    {
+      "ticker": "KXFEDDECISION-26MAR-H0",
+      "side": "no",
+      "price_cents": 2,
+      "quantity": 50,
+      "edge_cents": 37.0,
+      "model_prob": 0.613,
+      "indicator": "FED_DECISION",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T14:59:09.319541+00:00"
+    },
+    {
+      "ticker": "KXFEDDECISION-26APR-H26",
+      "side": "yes",
+      "price_cents": 1,
+      "quantity": 50,
+      "edge_cents": 60.7,
+      "model_prob": 0.613,
+      "indicator": "FED_DECISION",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T14:59:22.835418+00:00"
+    },
+    {
+      "ticker": "KXCPI-26SEP-T0.2",
+      "side": "yes",
+      "price_cents": 63,
+      "quantity": 50,
+      "edge_cents": 36.6,
+      "model_prob": 0.98,
+      "indicator": "CPI",
+      "model_type": "per_indicator_bayesian_cpi",
+      "timestamp": "2026-03-11T14:59:50.017687+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26MAY-T20000",
+      "side": "no",
+      "price_cents": 31,
+      "quantity": 50,
+      "edge_cents": 68.8,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T15:00:03.723665+00:00"
+    },
+    {
+      "ticker": "KXFEDDECISION-27JUL-H26",
+      "side": "yes",
+      "price_cents": 8,
+      "quantity": 50,
+      "edge_cents": 56.8,
+      "model_prob": 0.613,
+      "indicator": "FED_DECISION",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T15:00:30.258219+00:00"
+    },
+    {
+      "ticker": "KXFEDDECISION-26SEP-H26",
+      "side": "yes",
+      "price_cents": 5,
+      "quantity": 50,
+      "edge_cents": 58.5,
+      "model_prob": 0.613,
+      "indicator": "FED_DECISION",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T15:00:43.254180+00:00"
+    },
+    {
+      "ticker": "KXFEDDECISION-26MAR-C26",
+      "side": "yes",
+      "price_cents": 1,
+      "quantity": 50,
+      "edge_cents": 32.0,
+      "model_prob": 0.3255,
+      "indicator": "FED_DECISION",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T15:00:56.536121+00:00"
+    },
+    {
+      "ticker": "KXCPI-26APR-T0.4",
+      "side": "yes",
+      "price_cents": 47,
+      "quantity": 50,
+      "edge_cents": 48.0,
+      "model_prob": 0.98,
+      "indicator": "CPI",
+      "model_type": "per_indicator_bayesian_cpi",
+      "timestamp": "2026-03-11T15:01:10.517237+00:00"
+    },
+    {
+      "ticker": "KXCPI-26APR-T0.2",
+      "side": "yes",
+      "price_cents": 79,
+      "quantity": 50,
+      "edge_cents": 17.6,
+      "model_prob": 0.98,
+      "indicator": "CPI",
+      "model_type": "per_indicator_bayesian_cpi",
+      "timestamp": "2026-03-11T15:01:23.381193+00:00"
+    },
+    {
+      "ticker": "KXCPI-26SEP-T-0.1",
+      "side": "no",
+      "price_cents": 12,
+      "quantity": 50,
+      "edge_cents": 37.4,
+      "model_prob": 0.513,
+      "indicator": "CPI",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T15:01:36.405735+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26AUG-T20000",
+      "side": "no",
+      "price_cents": 28,
+      "quantity": 50,
+      "edge_cents": 73.1,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T15:01:49.404049+00:00"
+    },
+    {
+      "ticker": "KXCPI-26SEP-T0.5",
+      "side": "yes",
+      "price_cents": 24,
+      "quantity": 50,
+      "edge_cents": 76.3,
+      "model_prob": 0.98,
+      "indicator": "CPI",
+      "model_type": "per_indicator_bayesian_cpi",
+      "timestamp": "2026-03-11T15:02:15.796134+00:00"
+    },
+    {
+      "ticker": "KXRATECUTCOUNT-26DEC31-T3",
+      "side": "yes",
+      "price_cents": 16,
+      "quantity": 50,
+      "edge_cents": 16.1,
+      "model_prob": 0.3345,
+      "indicator": "RATE_CUTS",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T15:02:28.723377+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26JUN-T70000",
+      "side": "no",
+      "price_cents": 66,
+      "quantity": 50,
+      "edge_cents": 33.2,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T15:02:42.130180+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26MAR-T-25000",
+      "side": "no",
+      "price_cents": 23,
+      "quantity": 50,
+      "edge_cents": 31.3,
+      "model_prob": 0.443,
+      "indicator": "PAYROLLS",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T15:02:55.557399+00:00"
+    },
+    {
+      "ticker": "KXCPI-26NOV-T0.5",
+      "side": "yes",
+      "price_cents": 13,
+      "quantity": 50,
+      "edge_cents": 87.9,
+      "model_prob": 0.98,
+      "indicator": "CPI",
+      "model_type": "per_indicator_bayesian_cpi",
+      "timestamp": "2026-03-11T15:03:08.615012+00:00"
+    },
+    {
+      "ticker": "KXFEDDECISION-27JAN-C26",
+      "side": "yes",
+      "price_cents": 10,
+      "quantity": 50,
+      "edge_cents": 26.9,
+      "model_prob": 0.3255,
+      "indicator": "FED_DECISION",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T15:03:22.080000+00:00"
+    },
+    {
+      "ticker": "KXGDP-26APR30-T1.0",
+      "side": "no",
+      "price_cents": 25,
+      "quantity": 50,
+      "edge_cents": 25.1,
+      "model_prob": 0.483,
+      "indicator": "GDP",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T15:03:35.688506+00:00"
+    },
+    {
+      "ticker": "KXCPI-26SEP-T0.3",
+      "side": "yes",
+      "price_cents": 45,
+      "quantity": 50,
+      "edge_cents": 53.6,
+      "model_prob": 0.98,
+      "indicator": "CPI",
+      "model_type": "per_indicator_bayesian_cpi",
+      "timestamp": "2026-03-11T15:03:49.099946+00:00"
+    },
+    {
+      "ticker": "KXCPI-26JUL-T-0.1",
+      "side": "no",
+      "price_cents": 10,
+      "quantity": 50,
+      "edge_cents": 41.9,
+      "model_prob": 0.513,
+      "indicator": "CPI",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T15:04:03.206643+00:00"
+    },
+    {
+      "ticker": "KXFEDDECISION-27JUL-H25",
+      "side": "yes",
+      "price_cents": 8,
+      "quantity": 50,
+      "edge_cents": 56.8,
+      "model_prob": 0.613,
+      "indicator": "FED_DECISION",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T15:04:16.776646+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26MAR-T50000",
+      "side": "no",
+      "price_cents": 63,
+      "quantity": 50,
+      "edge_cents": 33.7,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T15:04:31.013941+00:00"
+    },
+    {
+      "ticker": "KXFEDDECISION-26MAR-C25",
+      "side": "yes",
+      "price_cents": 2,
+      "quantity": 50,
+      "edge_cents": 30.8,
+      "model_prob": 0.3255,
+      "indicator": "FED_DECISION",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T15:04:44.093112+00:00"
+    },
+    {
+      "ticker": "KXCPI-26JUN-T0.4",
+      "side": "yes",
+      "price_cents": 28,
+      "quantity": 50,
+      "edge_cents": 73.1,
+      "model_prob": 0.98,
+      "indicator": "CPI",
+      "model_type": "per_indicator_bayesian_cpi",
+      "timestamp": "2026-03-11T15:05:09.973225+00:00"
+    },
+    {
+      "ticker": "KXCPI-26APR-T0.3",
+      "side": "yes",
+      "price_cents": 66,
+      "quantity": 50,
+      "edge_cents": 31.7,
+      "model_prob": 0.98,
+      "indicator": "CPI",
+      "model_type": "per_indicator_bayesian_cpi",
+      "timestamp": "2026-03-11T15:05:36.940063+00:00"
+    },
+    {
+      "ticker": "KXCPI-26SEP-T0.1",
+      "side": "yes",
+      "price_cents": 81,
+      "quantity": 50,
+      "edge_cents": 19.9,
+      "model_prob": 0.98,
+      "indicator": "CPI",
+      "model_type": "per_indicator_bayesian_cpi",
+      "timestamp": "2026-03-11T15:05:50.224849+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26JUN-T60000",
+      "side": "no",
+      "price_cents": 61,
+      "quantity": 50,
+      "edge_cents": 39.0,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T15:06:03.517319+00:00"
+    },
+    {
+      "ticker": "KXRATECUTCOUNT-26DEC31-T10",
+      "side": "yes",
+      "price_cents": 1,
+      "quantity": 50,
+      "edge_cents": 26.7,
+      "model_prob": 0.273,
+      "indicator": "RATE_CUTS",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T15:06:18.059038+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26OCT-T-25000",
+      "side": "no",
+      "price_cents": 21,
+      "quantity": 50,
+      "edge_cents": 36.2,
+      "model_prob": 0.443,
+      "indicator": "PAYROLLS",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T15:06:31.034719+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26MAR-T30000",
+      "side": "no",
+      "price_cents": 48,
+      "quantity": 50,
+      "edge_cents": 47.5,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T15:06:44.038539+00:00"
+    },
+    {
+      "ticker": "KXCPI-26MAR-T0.8",
+      "side": "yes",
+      "price_cents": 13,
+      "quantity": 50,
+      "edge_cents": 89.0,
+      "model_prob": 0.98,
+      "indicator": "CPI",
+      "model_type": "per_indicator_bayesian_cpi",
+      "timestamp": "2026-03-11T15:06:57.123028+00:00"
+    },
+    {
+      "ticker": "KXFEDDECISION-26DEC-C26",
+      "side": "yes",
+      "price_cents": 9,
+      "quantity": 50,
+      "edge_cents": 27.5,
+      "model_prob": 0.3255,
+      "indicator": "FED_DECISION",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T15:07:09.990047+00:00"
+    },
+    {
+      "ticker": "KXFEDDECISION-26SEP-H25",
+      "side": "yes",
+      "price_cents": 5,
+      "quantity": 50,
+      "edge_cents": 58.5,
+      "model_prob": 0.613,
+      "indicator": "FED_DECISION",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T15:07:23.238605+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26JUN-T90000",
+      "side": "no",
+      "price_cents": 75,
+      "quantity": 50,
+      "edge_cents": 25.5,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T15:07:36.428259+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26AUG-T10000",
+      "side": "no",
+      "price_cents": 25,
+      "quantity": 50,
+      "edge_cents": 76.3,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T15:07:49.398764+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26AUG-T90000",
+      "side": "no",
+      "price_cents": 60,
+      "quantity": 50,
+      "edge_cents": 35.1,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T15:08:02.664431+00:00"
+    },
+    {
+      "ticker": "KXFEDDECISION-27JUL-C26",
+      "side": "yes",
+      "price_cents": 8,
+      "quantity": 50,
+      "edge_cents": 28.0,
+      "model_prob": 0.3255,
+      "indicator": "FED_DECISION",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T15:08:16.187601+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26NOV-T60000",
+      "side": "no",
+      "price_cents": 59,
+      "quantity": 50,
+      "edge_cents": 41.0,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T15:08:29.548125+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26APR-T90000",
+      "side": "no",
+      "price_cents": 71,
+      "quantity": 50,
+      "edge_cents": 29.3,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T15:08:42.678038+00:00"
+    },
+    {
+      "ticker": "KXCPI-26OCT-T0.2",
+      "side": "yes",
+      "price_cents": 61,
+      "quantity": 50,
+      "edge_cents": 38.6,
+      "model_prob": 0.98,
+      "indicator": "CPI",
+      "model_type": "per_indicator_bayesian_cpi",
+      "timestamp": "2026-03-11T15:08:55.742044+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26NOV-T70000",
+      "side": "no",
+      "price_cents": 64,
+      "quantity": 50,
+      "edge_cents": 36.1,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T15:09:08.765186+00:00"
+    },
+    {
+      "ticker": "KXCPI-26MAR-T0.7",
+      "side": "yes",
+      "price_cents": 21,
+      "quantity": 50,
+      "edge_cents": 76.8,
+      "model_prob": 0.98,
+      "indicator": "CPI",
+      "model_type": "per_indicator_bayesian_cpi",
+      "timestamp": "2026-03-11T15:09:22.113099+00:00"
+    },
+    {
+      "ticker": "KXRATECUTCOUNT-26DEC31-T7",
+      "side": "yes",
+      "price_cents": 2,
+      "quantity": 50,
+      "edge_cents": 25.6,
+      "model_prob": 0.273,
+      "indicator": "RATE_CUTS",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T15:09:35.358802+00:00"
+    },
+    {
+      "ticker": "KXFEDDECISION-28JAN-C25",
+      "side": "yes",
+      "price_cents": 20,
+      "quantity": 50,
+      "edge_cents": 13.6,
+      "model_prob": 0.3255,
+      "indicator": "FED_DECISION",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T15:09:48.425293+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26JUL-T-25000",
+      "side": "no",
+      "price_cents": 13,
+      "quantity": 50,
+      "edge_cents": 43.9,
+      "model_prob": 0.443,
+      "indicator": "PAYROLLS",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T15:10:01.577606+00:00"
+    },
+    {
+      "ticker": "KXLCPIMAXYOY-27-P5",
+      "side": "yes",
+      "price_cents": 11,
+      "quantity": 50,
+      "edge_cents": 16.5,
+      "model_prob": 0.2827,
+      "indicator": "CPI_MAX_YOY",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T15:10:14.546789+00:00"
+    },
+    {
+      "ticker": "KXCPI-26MAY-T0.5",
+      "side": "yes",
+      "price_cents": 23,
+      "quantity": 50,
+      "edge_cents": 78.5,
+      "model_prob": 0.98,
+      "indicator": "CPI",
+      "model_type": "per_indicator_bayesian_cpi",
+      "timestamp": "2026-03-11T15:10:27.531167+00:00"
+    },
+    {
+      "ticker": "KXFEDDECISION-27APR-H26",
+      "side": "yes",
+      "price_cents": 8,
+      "quantity": 50,
+      "edge_cents": 56.8,
+      "model_prob": 0.613,
+      "indicator": "FED_DECISION",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T15:10:40.704405+00:00"
+    },
+    {
+      "ticker": "KXFEDDECISION-26JUL-C26",
+      "side": "yes",
+      "price_cents": 5,
+      "quantity": 50,
+      "edge_cents": 29.7,
+      "model_prob": 0.3255,
+      "indicator": "FED_DECISION",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T15:10:53.883214+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26JUN-T0",
+      "side": "yes",
+      "price_cents": 74,
+      "quantity": 50,
+      "edge_cents": 23.6,
+      "model_prob": 0.98,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T15:11:07.077297+00:00"
+    },
+    {
+      "ticker": "KXFEDDECISION-27APR-C26",
+      "side": "yes",
+      "price_cents": 8,
+      "quantity": 50,
+      "edge_cents": 24.1,
+      "model_prob": 0.3255,
+      "indicator": "FED_DECISION",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T15:11:20.101226+00:00"
+    },
+    {
+      "ticker": "KXCPI-26MAY-T0.0",
+      "side": "yes",
+      "price_cents": 80,
+      "quantity": 50,
+      "edge_cents": 19.9,
+      "model_prob": 0.98,
+      "indicator": "CPI",
+      "model_type": "per_indicator_bayesian_cpi",
+      "timestamp": "2026-03-11T15:11:34.207844+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26NOV-T80000",
+      "side": "no",
+      "price_cents": 69,
+      "quantity": 50,
+      "edge_cents": 30.3,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T15:12:01.413564+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26AUG-T70000",
+      "side": "no",
+      "price_cents": 49,
+      "quantity": 50,
+      "edge_cents": 49.0,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T15:12:14.863892+00:00"
+    },
+    {
+      "ticker": "KXFEDDECISION-27JUN-H25",
+      "side": "yes",
+      "price_cents": 10,
+      "quantity": 50,
+      "edge_cents": 55.6,
+      "model_prob": 0.613,
+      "indicator": "FED_DECISION",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T15:12:27.917381+00:00"
+    },
+    {
+      "ticker": "KXGDP-26APR30-T4.5",
+      "side": "yes",
+      "price_cents": 7,
+      "quantity": 50,
+      "edge_cents": 43.2,
+      "model_prob": 0.483,
+      "indicator": "GDP",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T15:12:41.218780+00:00"
+    },
+    {
+      "ticker": "KXFEDCOMBO-26MAR-25C-T0",
+      "side": "yes",
+      "price_cents": 2,
+      "quantity": 50,
+      "edge_cents": 45.4,
+      "model_prob": 0.4713,
+      "indicator": "FED_COMBO",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T15:12:54.424161+00:00"
+    },
+    {
+      "ticker": "KXLCPIMAXYOY-27-P3",
+      "side": "no",
+      "price_cents": 13,
+      "quantity": 50,
+      "edge_cents": 20.0,
+      "model_prob": 0.6822,
+      "indicator": "CPI_MAX_YOY",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T15:13:07.561896+00:00"
+    },
+    {
+      "ticker": "KXCPI-26JUL-T0.3",
+      "side": "yes",
+      "price_cents": 37,
+      "quantity": 50,
+      "edge_cents": 63.5,
+      "model_prob": 0.98,
+      "indicator": "CPI",
+      "model_type": "per_indicator_bayesian_cpi",
+      "timestamp": "2026-03-11T15:13:20.855620+00:00"
+    },
+    {
+      "ticker": "KXGDP-26APR30-T3.0",
+      "side": "yes",
+      "price_cents": 36,
+      "quantity": 50,
+      "edge_cents": 10.6,
+      "model_prob": 0.483,
+      "indicator": "GDP",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T15:13:33.989208+00:00"
+    },
+    {
+      "ticker": "KXFEDDECISION-27JUN-C25",
+      "side": "yes",
+      "price_cents": 20,
+      "quantity": 50,
+      "edge_cents": 13.6,
+      "model_prob": 0.3255,
+      "indicator": "FED_DECISION",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T15:13:47.265531+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26APR-T60000",
+      "side": "no",
+      "price_cents": 54,
+      "quantity": 50,
+      "edge_cents": 46.0,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T15:14:00.673112+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26JUL-T50000",
+      "side": "no",
+      "price_cents": 54,
+      "quantity": 50,
+      "edge_cents": 46.0,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T15:14:13.885990+00:00"
+    },
+    {
+      "ticker": "KXFEDCOMBO-26MAR-25C-0",
+      "side": "yes",
+      "price_cents": 2,
+      "quantity": 50,
+      "edge_cents": 46.0,
+      "model_prob": 0.4713,
+      "indicator": "FED_COMBO",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T15:14:26.846723+00:00"
+    },
+    {
+      "ticker": "KXCPI-26JUN-T0.2",
+      "side": "yes",
+      "price_cents": 60,
+      "quantity": 50,
+      "edge_cents": 39.0,
+      "model_prob": 0.98,
+      "indicator": "CPI",
+      "model_type": "per_indicator_bayesian_cpi",
+      "timestamp": "2026-03-11T15:14:39.799349+00:00"
+    },
+    {
+      "ticker": "KXFEDDECISION-26APR-C26",
+      "side": "yes",
+      "price_cents": 2,
+      "quantity": 50,
+      "edge_cents": 31.4,
+      "model_prob": 0.3255,
+      "indicator": "FED_DECISION",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T15:14:52.762017+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26JUL-T0",
+      "side": "yes",
+      "price_cents": 82,
+      "quantity": 50,
+      "edge_cents": 19.0,
+      "model_prob": 0.98,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T15:15:05.920347+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26NOV-T-25000",
+      "side": "no",
+      "price_cents": 27,
+      "quantity": 50,
+      "edge_cents": 31.3,
+      "model_prob": 0.443,
+      "indicator": "PAYROLLS",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T15:15:18.993371+00:00"
+    },
+    {
+      "ticker": "KXFEDDECISION-27MAR-H26",
+      "side": "yes",
+      "price_cents": 8,
+      "quantity": 50,
+      "edge_cents": 56.8,
+      "model_prob": 0.613,
+      "indicator": "FED_DECISION",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T15:15:32.117013+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26MAY-T90000",
+      "side": "no",
+      "price_cents": 76,
+      "quantity": 50,
+      "edge_cents": 23.6,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T15:15:45.003991+00:00"
+    },
+    {
+      "ticker": "KXFEDDECISION-27JUN-C26",
+      "side": "yes",
+      "price_cents": 10,
+      "quantity": 50,
+      "edge_cents": 26.9,
+      "model_prob": 0.3255,
+      "indicator": "FED_DECISION",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T15:15:57.888694+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26OCT-T20000",
+      "side": "no",
+      "price_cents": 40,
+      "quantity": 50,
+      "edge_cents": 60.3,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T15:16:10.899226+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26AUG-T0",
+      "side": "yes",
+      "price_cents": 89,
+      "quantity": 50,
+      "edge_cents": 12.6,
+      "model_prob": 0.98,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T15:16:24.116816+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26APR-T125000",
+      "side": "no",
+      "price_cents": 86,
+      "quantity": 50,
+      "edge_cents": 15.3,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T15:16:37.505201+00:00"
+    },
+    {
+      "ticker": "KXCPI-26JUN-T-0.1",
+      "side": "no",
+      "price_cents": 22,
+      "quantity": 50,
+      "edge_cents": 29.2,
+      "model_prob": 0.513,
+      "indicator": "CPI",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T15:16:50.439279+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26AUG-T40000",
+      "side": "no",
+      "price_cents": 36,
+      "quantity": 50,
+      "edge_cents": 61.9,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T15:17:03.998381+00:00"
+    },
+    {
+      "ticker": "KXFEDDECISION-26DEC-H26",
+      "side": "yes",
+      "price_cents": 3,
+      "quantity": 50,
+      "edge_cents": 59.6,
+      "model_prob": 0.613,
+      "indicator": "FED_DECISION",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T15:17:17.503902+00:00"
+    },
+    {
+      "ticker": "KXFEDDECISION-26APR-H0",
+      "side": "no",
+      "price_cents": 12,
+      "quantity": 50,
+      "edge_cents": 26.3,
+      "model_prob": 0.613,
+      "indicator": "FED_DECISION",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T15:17:30.429623+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26SEP-T80000",
+      "side": "no",
+      "price_cents": 68,
+      "quantity": 50,
+      "edge_cents": 32.2,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T15:17:44.094532+00:00"
+    },
+    {
+      "ticker": "KXCPI-26MAR-T0.9",
+      "side": "yes",
+      "price_cents": 11,
+      "quantity": 50,
+      "edge_cents": 89.5,
+      "model_prob": 0.98,
+      "indicator": "CPI",
+      "model_type": "per_indicator_bayesian_cpi",
+      "timestamp": "2026-03-11T15:17:58.039178+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26NOV-T40000",
+      "side": "no",
+      "price_cents": 51,
+      "quantity": 50,
+      "edge_cents": 49.0,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T15:18:11.792781+00:00"
+    },
+    {
+      "ticker": "KXGDP-26APR30-T3.5",
+      "side": "yes",
+      "price_cents": 22,
+      "quantity": 50,
+      "edge_cents": 25.5,
+      "model_prob": 0.483,
+      "indicator": "GDP",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T15:18:26.161492+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26NOV-T0",
+      "side": "yes",
+      "price_cents": 75,
+      "quantity": 50,
+      "edge_cents": 25.1,
+      "model_prob": 0.98,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T15:18:40.017565+00:00"
+    },
+    {
+      "ticker": "KXRATECUTCOUNT-26DEC31-T2",
+      "side": "yes",
+      "price_cents": 24,
+      "quantity": 50,
+      "edge_cents": 16.5,
+      "model_prob": 0.4247,
+      "indicator": "RATE_CUTS",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T15:18:53.054688+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26SEP-T60000",
+      "side": "no",
+      "price_cents": 56,
+      "quantity": 50,
+      "edge_cents": 44.0,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T15:19:05.957030+00:00"
+    },
+    {
+      "ticker": "KXCPI-26AUG-T0.3",
+      "side": "yes",
+      "price_cents": 34,
+      "quantity": 50,
+      "edge_cents": 66.6,
+      "model_prob": 0.98,
+      "indicator": "CPI",
+      "model_type": "per_indicator_bayesian_cpi",
+      "timestamp": "2026-03-11T15:19:18.831668+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26NOV-T30000",
+      "side": "no",
+      "price_cents": 44,
+      "quantity": 50,
+      "edge_cents": 54.1,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T15:19:32.028523+00:00"
+    },
+    {
+      "ticker": "KXCPI-26OCT-T0.1",
+      "side": "yes",
+      "price_cents": 78,
+      "quantity": 50,
+      "edge_cents": 21.8,
+      "model_prob": 0.98,
+      "indicator": "CPI",
+      "model_type": "per_indicator_bayesian_cpi",
+      "timestamp": "2026-03-11T15:19:45.212786+00:00"
+    },
+    {
+      "ticker": "KXRATECUTCOUNT-26DEC31-T4",
+      "side": "yes",
+      "price_cents": 9,
+      "quantity": 50,
+      "edge_cents": 19.3,
+      "model_prob": 0.2894,
+      "indicator": "RATE_CUTS",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T15:19:58.721793+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26APR-T50000",
+      "side": "no",
+      "price_cents": 48,
+      "quantity": 50,
+      "edge_cents": 52.1,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T15:20:11.591824+00:00"
+    },
+    {
+      "ticker": "KXCPI-26MAY-T0.4",
+      "side": "yes",
+      "price_cents": 33,
+      "quantity": 50,
+      "edge_cents": 67.2,
+      "model_prob": 0.98,
+      "indicator": "CPI",
+      "model_type": "per_indicator_bayesian_cpi",
+      "timestamp": "2026-03-11T15:20:24.725970+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26SEP-T40000",
+      "side": "no",
+      "price_cents": 47,
+      "quantity": 50,
+      "edge_cents": 53.1,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T15:20:37.731738+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26SEP-T20000",
+      "side": "no",
+      "price_cents": 37,
+      "quantity": 50,
+      "edge_cents": 63.5,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T15:20:50.849805+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26MAY-T125000",
+      "side": "no",
+      "price_cents": 90,
+      "quantity": 50,
+      "edge_cents": 11.7,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T15:21:03.931533+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26APR-T0",
+      "side": "yes",
+      "price_cents": 90,
+      "quantity": 50,
+      "edge_cents": 11.7,
+      "model_prob": 0.98,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T15:21:17.973112+00:00"
+    },
+    {
+      "ticker": "KXCPI-26OCT-T0.3",
+      "side": "yes",
+      "price_cents": 42,
+      "quantity": 50,
+      "edge_cents": 56.2,
+      "model_prob": 0.98,
+      "indicator": "CPI",
+      "model_type": "per_indicator_bayesian_cpi",
+      "timestamp": "2026-03-11T15:21:30.871094+00:00"
+    },
+    {
+      "ticker": "KXCPI-26AUG-T0.1",
+      "side": "yes",
+      "price_cents": 79,
+      "quantity": 50,
+      "edge_cents": 21.8,
+      "model_prob": 0.98,
+      "indicator": "CPI",
+      "model_type": "per_indicator_bayesian_cpi",
+      "timestamp": "2026-03-11T15:21:44.533334+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26NOV-T90000",
+      "side": "no",
+      "price_cents": 75,
+      "quantity": 50,
+      "edge_cents": 25.5,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T15:21:57.522853+00:00"
+    },
+    {
+      "ticker": "KXFEDCOMBO-26MAR-0-0",
+      "side": "yes",
+      "price_cents": 1,
+      "quantity": 50,
+      "edge_cents": 46.6,
+      "model_prob": 0.4713,
+      "indicator": "FED_COMBO",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T15:22:12.315244+00:00"
+    },
+    {
+      "ticker": "KXCPI-26MAR-T0.5",
+      "side": "yes",
+      "price_cents": 67,
+      "quantity": 50,
+      "edge_cents": 28.9,
+      "model_prob": 0.98,
+      "indicator": "CPI",
+      "model_type": "per_indicator_bayesian_cpi",
+      "timestamp": "2026-03-11T15:22:25.343176+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26OCT-T50000",
+      "side": "no",
+      "price_cents": 51,
+      "quantity": 50,
+      "edge_cents": 46.0,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T15:22:38.382763+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26APR-T40000",
+      "side": "no",
+      "price_cents": 42,
+      "quantity": 50,
+      "edge_cents": 58.3,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T15:22:51.724373+00:00"
+    },
+    {
+      "ticker": "KXCPI-26AUG-T-0.1",
+      "side": "no",
+      "price_cents": 11,
+      "quantity": 50,
+      "edge_cents": 38.0,
+      "model_prob": 0.513,
+      "indicator": "CPI",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T15:23:04.950699+00:00"
+    },
+    {
+      "ticker": "KXFEDDECISION-27JAN-H26",
+      "side": "yes",
+      "price_cents": 8,
+      "quantity": 50,
+      "edge_cents": 56.8,
+      "model_prob": 0.613,
+      "indicator": "FED_DECISION",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T15:23:17.970847+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26MAR-T60000",
+      "side": "no",
+      "price_cents": 71,
+      "quantity": 50,
+      "edge_cents": 26.0,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T15:23:30.969900+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26OCT-T100000",
+      "side": "no",
+      "price_cents": 76,
+      "quantity": 50,
+      "edge_cents": 24.6,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T15:23:44.057755+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26APR-T-25000",
+      "side": "no",
+      "price_cents": 15,
+      "quantity": 50,
+      "edge_cents": 45.0,
+      "model_prob": 0.443,
+      "indicator": "PAYROLLS",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T15:23:57.269433+00:00"
+    },
+    {
+      "ticker": "KXCPI-26MAY-T0.2",
+      "side": "yes",
+      "price_cents": 61,
+      "quantity": 50,
+      "edge_cents": 39.0,
+      "model_prob": 0.98,
+      "indicator": "CPI",
+      "model_type": "per_indicator_bayesian_cpi",
+      "timestamp": "2026-03-11T15:24:10.714357+00:00"
+    },
+    {
+      "ticker": "KXFEDDECISION-27DEC-C26",
+      "side": "yes",
+      "price_cents": 10,
+      "quantity": 50,
+      "edge_cents": 25.2,
+      "model_prob": 0.3255,
+      "indicator": "FED_DECISION",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T15:24:24.432493+00:00"
+    },
+    {
+      "ticker": "KXFEDDECISION-27JAN-H25",
+      "side": "yes",
+      "price_cents": 9,
+      "quantity": 50,
+      "edge_cents": 56.2,
+      "model_prob": 0.613,
+      "indicator": "FED_DECISION",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T15:25:22.290446+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26MAY-T0",
+      "side": "yes",
+      "price_cents": 84,
+      "quantity": 50,
+      "edge_cents": 14.8,
+      "model_prob": 0.98,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T15:25:35.721234+00:00"
+    },
+    {
+      "ticker": "KXCPI-26AUG-T0.5",
+      "side": "yes",
+      "price_cents": 17,
+      "quantity": 50,
+      "edge_cents": 84.5,
+      "model_prob": 0.98,
+      "indicator": "CPI",
+      "model_type": "per_indicator_bayesian_cpi",
+      "timestamp": "2026-03-11T15:25:50.020260+00:00"
+    },
+    {
+      "ticker": "KXCPI-26JUL-T0.4",
+      "side": "yes",
+      "price_cents": 24,
+      "quantity": 50,
+      "edge_cents": 77.4,
+      "model_prob": 0.98,
+      "indicator": "CPI",
+      "model_type": "per_indicator_bayesian_cpi",
+      "timestamp": "2026-03-11T15:26:03.106677+00:00"
+    },
+    {
+      "ticker": "KXCPI-26MAY-T-0.1",
+      "side": "no",
+      "price_cents": 20,
+      "quantity": 50,
+      "edge_cents": 29.2,
+      "model_prob": 0.513,
+      "indicator": "CPI",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T15:26:17.174524+00:00"
+    },
+    {
+      "ticker": "KXRATECUTCOUNT-26DEC31-T20",
+      "side": "yes",
+      "price_cents": 1,
+      "quantity": 50,
+      "edge_cents": 26.7,
+      "model_prob": 0.273,
+      "indicator": "RATE_CUTS",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T15:26:30.453529+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26APR-T100000",
+      "side": "no",
+      "price_cents": 71,
+      "quantity": 50,
+      "edge_cents": 26.5,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T15:26:43.472698+00:00"
+    },
+    {
+      "ticker": "KXRATECUTCOUNT-26DEC31-T19",
+      "side": "yes",
+      "price_cents": 1,
+      "quantity": 50,
+      "edge_cents": 26.7,
+      "model_prob": 0.273,
+      "indicator": "RATE_CUTS",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T15:26:56.756733+00:00"
+    },
+    {
+      "ticker": "KXCPI-26OCT-T0.5",
+      "side": "yes",
+      "price_cents": 22,
+      "quantity": 50,
+      "edge_cents": 78.5,
+      "model_prob": 0.98,
+      "indicator": "CPI",
+      "model_type": "per_indicator_bayesian_cpi",
+      "timestamp": "2026-03-11T15:27:10.083427+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26JUN-T80000",
+      "side": "no",
+      "price_cents": 70,
+      "quantity": 50,
+      "edge_cents": 29.3,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T15:27:23.075004+00:00"
+    },
+    {
+      "ticker": "KXFEDDECISION-26OCT-H25",
+      "side": "yes",
+      "price_cents": 5,
+      "quantity": 50,
+      "edge_cents": 58.5,
+      "model_prob": 0.613,
+      "indicator": "FED_DECISION",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T15:28:02.998002+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26JUN-T20000",
+      "side": "no",
+      "price_cents": 39,
+      "quantity": 50,
+      "edge_cents": 60.3,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T15:28:15.898384+00:00"
+    },
+    {
+      "ticker": "KXCPI-26NOV-T-0.1",
+      "side": "no",
+      "price_cents": 3,
+      "quantity": 50,
+      "edge_cents": 46.4,
+      "model_prob": 0.513,
+      "indicator": "CPI",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T15:28:28.807459+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26SEP-T30000",
+      "side": "no",
+      "price_cents": 41,
+      "quantity": 50,
+      "edge_cents": 56.2,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T15:28:55.036085+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26APR-T70000",
+      "side": "no",
+      "price_cents": 61,
+      "quantity": 50,
+      "edge_cents": 39.0,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T15:29:08.291744+00:00"
+    },
+    {
+      "ticker": "KXFEDDECISION-27OCT-C25",
+      "side": "yes",
+      "price_cents": 25,
+      "quantity": 50,
+      "edge_cents": 10.3,
+      "model_prob": 0.3255,
+      "indicator": "FED_DECISION",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T15:29:21.808501+00:00"
+    },
+    {
+      "ticker": "KXFEDCOMBO-26MAR-0-T0",
+      "side": "no",
+      "price_cents": 3,
+      "quantity": 50,
+      "edge_cents": 50.0,
+      "model_prob": 0.4713,
+      "indicator": "FED_COMBO",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T15:29:48.604721+00:00"
+    },
+    {
+      "ticker": "KXFEDDECISION-26JUN-C26",
+      "side": "yes",
+      "price_cents": 11,
+      "quantity": 50,
+      "edge_cents": 21.3,
+      "model_prob": 0.3255,
+      "indicator": "FED_DECISION",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T15:30:02.085588+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26JUL-T80000",
+      "side": "no",
+      "price_cents": 72,
+      "quantity": 50,
+      "edge_cents": 27.4,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T15:30:15.335723+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26APR-T20000",
+      "side": "no",
+      "price_cents": 30,
+      "quantity": 50,
+      "edge_cents": 70.9,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T15:30:28.583304+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26MAY-T80000",
+      "side": "no",
+      "price_cents": 65,
+      "quantity": 50,
+      "edge_cents": 32.2,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T15:30:55.917968+00:00"
+    },
+    {
+      "ticker": "KXFEDDECISION-26OCT-C26",
+      "side": "yes",
+      "price_cents": 10,
+      "quantity": 50,
+      "edge_cents": 26.9,
+      "model_prob": 0.3255,
+      "indicator": "FED_DECISION",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T15:31:09.488109+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26SEP-T90000",
+      "side": "no",
+      "price_cents": 73,
+      "quantity": 50,
+      "edge_cents": 26.5,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T15:31:22.786050+00:00"
+    },
+    {
+      "ticker": "KXRATECUTCOUNT-26DEC31-T13",
+      "side": "yes",
+      "price_cents": 1,
+      "quantity": 50,
+      "edge_cents": 26.7,
+      "model_prob": 0.273,
+      "indicator": "RATE_CUTS",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T15:31:36.638129+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26APR-T30000",
+      "side": "no",
+      "price_cents": 37,
+      "quantity": 50,
+      "edge_cents": 63.5,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T15:31:50.350153+00:00"
+    },
+    {
+      "ticker": "KXCPI-26OCT-T-0.1",
+      "side": "no",
+      "price_cents": 13,
+      "quantity": 50,
+      "edge_cents": 36.9,
+      "model_prob": 0.513,
+      "indicator": "CPI",
+      "model_type": "rule_based+bayesian",
+      "timestamp": "2026-03-11T15:32:03.605323+00:00"
+    },
+    {
+      "ticker": "KXPAYROLLS-26MAY-T60000",
+      "side": "no",
+      "price_cents": 53,
+      "quantity": 50,
+      "edge_cents": 46.0,
+      "model_prob": 0.02,
+      "indicator": "PAYROLLS",
+      "model_type": "per_indicator_bayesian_payrolls",
+      "timestamp": "2026-03-11T15:32:16.745027+00:00"
+    }
+  ],
+  "last_scan_time": "2026-03-11T15:32:16.745346+00:00",
+  "scan_count": 1
 }

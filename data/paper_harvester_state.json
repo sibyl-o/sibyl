@@ -1,0 +1,3049 @@
+{
+  "initial_equity_cents": 10000,
+  "realized_pnl_cents": 0,
+  "unrealized_pnl_cents": -3200,
+  "trade_count": 104,
+  "winning_trades": 0,
+  "positions": {
+    "KXBTC-26MAR1317-T82499.99": {
+      "ticker": "KXBTC-26MAR1317-T82499.99",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 1,
+      "entry_time": "2026-03-11T14:24:13.559774+00:00",
+      "fills_fifo": [
+        [
+          1,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.1356
+    },
+    "KXBTC-26MAR1317-T58500": {
+      "ticker": "KXBTC-26MAR1317-T58500",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 1,
+      "entry_time": "2026-03-11T14:24:13.839726+00:00",
+      "fills_fifo": [
+        [
+          1,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.99
+    },
+    "KXBTC-26MAR1317-B82250": {
+      "ticker": "KXBTC-26MAR1317-B82250",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 1,
+      "entry_time": "2026-03-11T14:24:14.136604+00:00",
+      "fills_fifo": [
+        [
+          1,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.99
+    },
+    "KXBTC-26MAR1317-B81750": {
+      "ticker": "KXBTC-26MAR1317-B81750",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 1,
+      "entry_time": "2026-03-11T14:24:14.417468+00:00",
+      "fills_fifo": [
+        [
+          1,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.99
+    },
+    "KXBTC-26MAR1317-B81250": {
+      "ticker": "KXBTC-26MAR1317-B81250",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 1,
+      "entry_time": "2026-03-11T14:24:14.583588+00:00",
+      "fills_fifo": [
+        [
+          1,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.99
+    },
+    "KXBTC-26MAR1317-B80750": {
+      "ticker": "KXBTC-26MAR1317-B80750",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 1,
+      "entry_time": "2026-03-11T14:24:14.793727+00:00",
+      "fills_fifo": [
+        [
+          1,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.99
+    },
+    "KXBTC-26MAR1317-B80250": {
+      "ticker": "KXBTC-26MAR1317-B80250",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 1,
+      "entry_time": "2026-03-11T14:24:15.010596+00:00",
+      "fills_fifo": [
+        [
+          1,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.99
+    },
+    "KXBTC-26MAR1317-B79750": {
+      "ticker": "KXBTC-26MAR1317-B79750",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 1,
+      "entry_time": "2026-03-11T14:24:15.224688+00:00",
+      "fills_fifo": [
+        [
+          1,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.99
+    },
+    "KXBTC-26MAR1317-B79250": {
+      "ticker": "KXBTC-26MAR1317-B79250",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 1,
+      "entry_time": "2026-03-11T14:24:15.443226+00:00",
+      "fills_fifo": [
+        [
+          1,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.99
+    },
+    "KXBTC-26MAR1317-B78750": {
+      "ticker": "KXBTC-26MAR1317-B78750",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 1,
+      "entry_time": "2026-03-11T14:24:15.644338+00:00",
+      "fills_fifo": [
+        [
+          1,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.99
+    },
+    "KXBTC-26MAR1317-B78250": {
+      "ticker": "KXBTC-26MAR1317-B78250",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 1,
+      "entry_time": "2026-03-11T14:24:15.877737+00:00",
+      "fills_fifo": [
+        [
+          1,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.99
+    },
+    "KXBTC-26MAR1317-B77750": {
+      "ticker": "KXBTC-26MAR1317-B77750",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 1,
+      "entry_time": "2026-03-11T14:24:16.140120+00:00",
+      "fills_fifo": [
+        [
+          1,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.99
+    },
+    "KXBTC-26MAR1317-B77250": {
+      "ticker": "KXBTC-26MAR1317-B77250",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 1,
+      "entry_time": "2026-03-11T14:24:16.405934+00:00",
+      "fills_fifo": [
+        [
+          1,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.99
+    },
+    "KXBTC-26MAR1317-B76750": {
+      "ticker": "KXBTC-26MAR1317-B76750",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 1,
+      "entry_time": "2026-03-11T14:24:16.673386+00:00",
+      "fills_fifo": [
+        [
+          1,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.99
+    },
+    "KXBTC-26MAR1317-B76250": {
+      "ticker": "KXBTC-26MAR1317-B76250",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 1,
+      "entry_time": "2026-03-11T14:24:16.947973+00:00",
+      "fills_fifo": [
+        [
+          1,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.99
+    },
+    "KXBTC-26MAR1317-B75750": {
+      "ticker": "KXBTC-26MAR1317-B75750",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 3,
+      "entry_time": "2026-03-11T14:24:17.177045+00:00",
+      "fills_fifo": [
+        [
+          3,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.99
+    },
+    "KXBTC-26MAR1317-B75250": {
+      "ticker": "KXBTC-26MAR1317-B75250",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 2,
+      "entry_time": "2026-03-11T14:24:17.484214+00:00",
+      "fills_fifo": [
+        [
+          2,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.99
+    },
+    "KXBTC-26MAR1317-B74750": {
+      "ticker": "KXBTC-26MAR1317-B74750",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 4,
+      "entry_time": "2026-03-11T14:24:17.797467+00:00",
+      "fills_fifo": [
+        [
+          4,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.99
+    },
+    "KXBTC-26MAR1317-B74250": {
+      "ticker": "KXBTC-26MAR1317-B74250",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 3,
+      "entry_time": "2026-03-11T14:24:18.117811+00:00",
+      "fills_fifo": [
+        [
+          3,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.99
+    },
+    "KXBTC-26MAR1317-B73750": {
+      "ticker": "KXBTC-26MAR1317-B73750",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 5,
+      "entry_time": "2026-03-11T14:24:18.395399+00:00",
+      "fills_fifo": [
+        [
+          5,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.99
+    },
+    "KXBTC-26MAR1317-B73250": {
+      "ticker": "KXBTC-26MAR1317-B73250",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 4,
+      "entry_time": "2026-03-11T14:24:18.673813+00:00",
+      "fills_fifo": [
+        [
+          4,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.99
+    },
+    "KXBTC-26MAR1317-B72750": {
+      "ticker": "KXBTC-26MAR1317-B72750",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 5,
+      "entry_time": "2026-03-11T14:24:19.023441+00:00",
+      "fills_fifo": [
+        [
+          5,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.99
+    },
+    "KXBTC-26MAR1317-B72250": {
+      "ticker": "KXBTC-26MAR1317-B72250",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 6,
+      "entry_time": "2026-03-11T14:24:19.230410+00:00",
+      "fills_fifo": [
+        [
+          6,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.99
+    },
+    "KXBTC-26MAR1317-B71750": {
+      "ticker": "KXBTC-26MAR1317-B71750",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 7,
+      "entry_time": "2026-03-11T14:24:19.504813+00:00",
+      "fills_fifo": [
+        [
+          7,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.99
+    },
+    "KXBTC-26MAR1317-B71250": {
+      "ticker": "KXBTC-26MAR1317-B71250",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 7,
+      "entry_time": "2026-03-11T14:24:19.819517+00:00",
+      "fills_fifo": [
+        [
+          7,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.9883
+    },
+    "KXBTC-26MAR1317-B70750": {
+      "ticker": "KXBTC-26MAR1317-B70750",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 7,
+      "entry_time": "2026-03-11T14:24:20.168744+00:00",
+      "fills_fifo": [
+        [
+          7,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.9375
+    },
+    "KXBTC-26MAR1317-B70250": {
+      "ticker": "KXBTC-26MAR1317-B70250",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 9,
+      "entry_time": "2026-03-11T14:24:20.392024+00:00",
+      "fills_fifo": [
+        [
+          9,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.4452
+    },
+    "KXBTC-26MAR1317-B69750": {
+      "ticker": "KXBTC-26MAR1317-B69750",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 10,
+      "entry_time": "2026-03-11T14:24:20.636162+00:00",
+      "fills_fifo": [
+        [
+          10,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.2916
+    },
+    "KXBTC-26MAR1317-B69250": {
+      "ticker": "KXBTC-26MAR1317-B69250",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 8,
+      "entry_time": "2026-03-11T14:24:20.969556+00:00",
+      "fills_fifo": [
+        [
+          8,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.1534
+    },
+    "KXBTC-26MAR1317-B68750": {
+      "ticker": "KXBTC-26MAR1317-B68750",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 6,
+      "entry_time": "2026-03-11T14:24:21.290169+00:00",
+      "fills_fifo": [
+        [
+          6,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.1871
+    },
+    "KXBTC-26MAR1317-B68250": {
+      "ticker": "KXBTC-26MAR1317-B68250",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 6,
+      "entry_time": "2026-03-11T14:24:21.590735+00:00",
+      "fills_fifo": [
+        [
+          6,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.1465
+    },
+    "KXBTC-26MAR1317-B67750": {
+      "ticker": "KXBTC-26MAR1317-B67750",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 5,
+      "entry_time": "2026-03-11T14:24:21.856132+00:00",
+      "fills_fifo": [
+        [
+          5,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.1465
+    },
+    "KXBTC-26MAR1317-B67250": {
+      "ticker": "KXBTC-26MAR1317-B67250",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 4,
+      "entry_time": "2026-03-11T14:24:22.089919+00:00",
+      "fills_fifo": [
+        [
+          4,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.1447
+    },
+    "KXBTC-26MAR1317-B66750": {
+      "ticker": "KXBTC-26MAR1317-B66750",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 3,
+      "entry_time": "2026-03-11T14:24:22.361493+00:00",
+      "fills_fifo": [
+        [
+          3,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.1453
+    },
+    "KXBTC-26MAR1317-B66250": {
+      "ticker": "KXBTC-26MAR1317-B66250",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 3,
+      "entry_time": "2026-03-11T14:24:22.652783+00:00",
+      "fills_fifo": [
+        [
+          3,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.138
+    },
+    "KXBTC-26MAR1317-B65750": {
+      "ticker": "KXBTC-26MAR1317-B65750",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 3,
+      "entry_time": "2026-03-11T14:24:22.904581+00:00",
+      "fills_fifo": [
+        [
+          3,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.1356
+    },
+    "KXBTC-26MAR1317-B65250": {
+      "ticker": "KXBTC-26MAR1317-B65250",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 2,
+      "entry_time": "2026-03-11T14:24:23.136118+00:00",
+      "fills_fifo": [
+        [
+          2,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.1356
+    },
+    "KXBTC-26MAR1317-B64750": {
+      "ticker": "KXBTC-26MAR1317-B64750",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 2,
+      "entry_time": "2026-03-11T14:24:23.439565+00:00",
+      "fills_fifo": [
+        [
+          2,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.1356
+    },
+    "KXBTC-26MAR1317-B64250": {
+      "ticker": "KXBTC-26MAR1317-B64250",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 2,
+      "entry_time": "2026-03-11T14:24:23.700899+00:00",
+      "fills_fifo": [
+        [
+          2,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.1356
+    },
+    "KXBTC-26MAR1317-B63750": {
+      "ticker": "KXBTC-26MAR1317-B63750",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 1,
+      "entry_time": "2026-03-11T14:24:23.999379+00:00",
+      "fills_fifo": [
+        [
+          1,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.1356
+    },
+    "KXBTC-26MAR1317-B63250": {
+      "ticker": "KXBTC-26MAR1317-B63250",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 1,
+      "entry_time": "2026-03-11T14:24:24.282755+00:00",
+      "fills_fifo": [
+        [
+          1,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.1356
+    },
+    "KXBTC-26MAR1317-B62750": {
+      "ticker": "KXBTC-26MAR1317-B62750",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 2,
+      "entry_time": "2026-03-11T14:24:24.578673+00:00",
+      "fills_fifo": [
+        [
+          2,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.1356
+    },
+    "KXBTC-26MAR1317-B62250": {
+      "ticker": "KXBTC-26MAR1317-B62250",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 1,
+      "entry_time": "2026-03-11T14:24:24.859774+00:00",
+      "fills_fifo": [
+        [
+          1,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.1356
+    },
+    "KXBTC-26MAR1317-B61750": {
+      "ticker": "KXBTC-26MAR1317-B61750",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 1,
+      "entry_time": "2026-03-11T14:24:25.115924+00:00",
+      "fills_fifo": [
+        [
+          1,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.1356
+    },
+    "KXBTC-26MAR1317-B61250": {
+      "ticker": "KXBTC-26MAR1317-B61250",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 1,
+      "entry_time": "2026-03-11T14:24:25.364136+00:00",
+      "fills_fifo": [
+        [
+          1,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.1356
+    },
+    "KXBTC-26MAR1317-B60750": {
+      "ticker": "KXBTC-26MAR1317-B60750",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 1,
+      "entry_time": "2026-03-11T14:24:25.615430+00:00",
+      "fills_fifo": [
+        [
+          1,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.1356
+    },
+    "KXBTC-26MAR1317-B60250": {
+      "ticker": "KXBTC-26MAR1317-B60250",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 1,
+      "entry_time": "2026-03-11T14:24:25.923571+00:00",
+      "fills_fifo": [
+        [
+          1,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.1356
+    },
+    "KXBTC-26MAR1317-B59750": {
+      "ticker": "KXBTC-26MAR1317-B59750",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 1,
+      "entry_time": "2026-03-11T14:24:26.210373+00:00",
+      "fills_fifo": [
+        [
+          1,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.1356
+    },
+    "KXBTC-26MAR1317-B59250": {
+      "ticker": "KXBTC-26MAR1317-B59250",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 1,
+      "entry_time": "2026-03-11T14:24:26.456482+00:00",
+      "fills_fifo": [
+        [
+          1,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.1356
+    },
+    "KXBTC-26MAR1317-B58750": {
+      "ticker": "KXBTC-26MAR1317-B58750",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 1,
+      "entry_time": "2026-03-11T14:24:26.745941+00:00",
+      "fills_fifo": [
+        [
+          1,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.1356
+    },
+    "KXBTC-26MAR1117-T79999.99": {
+      "ticker": "KXBTC-26MAR1117-T79999.99",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 1,
+      "entry_time": "2026-03-11T14:24:27.102182+00:00",
+      "fills_fifo": [
+        [
+          1,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.154
+    },
+    "KXBTC-26MAR1117-T61000": {
+      "ticker": "KXBTC-26MAR1117-T61000",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 1,
+      "entry_time": "2026-03-11T14:24:27.364242+00:00",
+      "fills_fifo": [
+        [
+          1,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.9891
+    },
+    "KXBTC-26MAR1117-B79750": {
+      "ticker": "KXBTC-26MAR1117-B79750",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 1,
+      "entry_time": "2026-03-11T14:24:27.620666+00:00",
+      "fills_fifo": [
+        [
+          1,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.9891
+    },
+    "KXBTC-26MAR1117-B79250": {
+      "ticker": "KXBTC-26MAR1117-B79250",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 1,
+      "entry_time": "2026-03-11T14:24:27.936587+00:00",
+      "fills_fifo": [
+        [
+          1,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.9891
+    },
+    "KXBTC-26MAR1117-B78750": {
+      "ticker": "KXBTC-26MAR1117-B78750",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 1,
+      "entry_time": "2026-03-11T14:24:28.211598+00:00",
+      "fills_fifo": [
+        [
+          1,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.9891
+    },
+    "KXBTC-26MAR1117-B78250": {
+      "ticker": "KXBTC-26MAR1117-B78250",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 1,
+      "entry_time": "2026-03-11T14:24:28.506983+00:00",
+      "fills_fifo": [
+        [
+          1,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.9891
+    },
+    "KXBTC-26MAR1117-B77750": {
+      "ticker": "KXBTC-26MAR1117-B77750",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 2,
+      "entry_time": "2026-03-11T14:24:28.799727+00:00",
+      "fills_fifo": [
+        [
+          2,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.9891
+    },
+    "KXBTC-26MAR1117-B77250": {
+      "ticker": "KXBTC-26MAR1117-B77250",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 2,
+      "entry_time": "2026-03-11T14:24:29.034636+00:00",
+      "fills_fifo": [
+        [
+          2,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.9891
+    },
+    "KXBTC-26MAR1117-B76750": {
+      "ticker": "KXBTC-26MAR1117-B76750",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 2,
+      "entry_time": "2026-03-11T14:24:29.345188+00:00",
+      "fills_fifo": [
+        [
+          2,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.9891
+    },
+    "KXBTC-26MAR1117-B76250": {
+      "ticker": "KXBTC-26MAR1117-B76250",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 2,
+      "entry_time": "2026-03-11T14:24:29.638459+00:00",
+      "fills_fifo": [
+        [
+          2,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.9891
+    },
+    "KXBTC-26MAR1117-B75750": {
+      "ticker": "KXBTC-26MAR1117-B75750",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 2,
+      "entry_time": "2026-03-11T14:24:29.879541+00:00",
+      "fills_fifo": [
+        [
+          2,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.9891
+    },
+    "KXBTC-26MAR1117-B75250": {
+      "ticker": "KXBTC-26MAR1117-B75250",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 2,
+      "entry_time": "2026-03-11T14:24:30.144958+00:00",
+      "fills_fifo": [
+        [
+          2,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.9891
+    },
+    "KXBTC-26MAR1117-B74750": {
+      "ticker": "KXBTC-26MAR1117-B74750",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 2,
+      "entry_time": "2026-03-11T14:24:30.433050+00:00",
+      "fills_fifo": [
+        [
+          2,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.9891
+    },
+    "KXBTC-26MAR1117-B74250": {
+      "ticker": "KXBTC-26MAR1117-B74250",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 2,
+      "entry_time": "2026-03-11T14:24:30.732354+00:00",
+      "fills_fifo": [
+        [
+          2,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.9891
+    },
+    "KXBTC-26MAR1117-B73750": {
+      "ticker": "KXBTC-26MAR1117-B73750",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 2,
+      "entry_time": "2026-03-11T14:24:31.014266+00:00",
+      "fills_fifo": [
+        [
+          2,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.9891
+    },
+    "KXBTC-26MAR1117-B73250": {
+      "ticker": "KXBTC-26MAR1117-B73250",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 3,
+      "entry_time": "2026-03-11T14:24:31.317189+00:00",
+      "fills_fifo": [
+        [
+          3,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.9891
+    },
+    "KXBTC-26MAR1117-B72750": {
+      "ticker": "KXBTC-26MAR1117-B72750",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 6,
+      "entry_time": "2026-03-11T14:24:31.569334+00:00",
+      "fills_fifo": [
+        [
+          6,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.9891
+    },
+    "KXBTC-26MAR1117-B72250": {
+      "ticker": "KXBTC-26MAR1117-B72250",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 7,
+      "entry_time": "2026-03-11T14:24:31.848697+00:00",
+      "fills_fifo": [
+        [
+          7,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.9891
+    },
+    "KXBTC-26MAR1117-B71750": {
+      "ticker": "KXBTC-26MAR1117-B71750",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 10,
+      "entry_time": "2026-03-11T14:24:32.088919+00:00",
+      "fills_fifo": [
+        [
+          10,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.9891
+    },
+    "KXBTC-26MAR1117-B71250": {
+      "ticker": "KXBTC-26MAR1117-B71250",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 15,
+      "entry_time": "2026-03-11T14:24:32.377506+00:00",
+      "fills_fifo": [
+        [
+          15,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.9891
+    },
+    "KXBTC-26MAR1117-B70750": {
+      "ticker": "KXBTC-26MAR1117-B70750",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 20,
+      "entry_time": "2026-03-11T14:24:32.629289+00:00",
+      "fills_fifo": [
+        [
+          20,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.9776
+    },
+    "KXBTC-26MAR1117-B70250": {
+      "ticker": "KXBTC-26MAR1117-B70250",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 19,
+      "entry_time": "2026-03-11T14:24:32.866379+00:00",
+      "fills_fifo": [
+        [
+          19,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.3055
+    },
+    "KXBTC-26MAR1117-B68750": {
+      "ticker": "KXBTC-26MAR1117-B68750",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 6,
+      "entry_time": "2026-03-11T14:24:33.682236+00:00",
+      "fills_fifo": [
+        [
+          6,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.1543
+    },
+    "KXBTC-26MAR1117-B68250": {
+      "ticker": "KXBTC-26MAR1117-B68250",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 6,
+      "entry_time": "2026-03-11T14:24:33.960495+00:00",
+      "fills_fifo": [
+        [
+          6,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.154
+    },
+    "KXBTC-26MAR1117-B67750": {
+      "ticker": "KXBTC-26MAR1117-B67750",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 4,
+      "entry_time": "2026-03-11T14:24:34.281873+00:00",
+      "fills_fifo": [
+        [
+          4,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.154
+    },
+    "KXBTC-26MAR1117-B67250": {
+      "ticker": "KXBTC-26MAR1117-B67250",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 2,
+      "entry_time": "2026-03-11T14:24:34.579723+00:00",
+      "fills_fifo": [
+        [
+          2,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.154
+    },
+    "KXBTC-26MAR1117-B66750": {
+      "ticker": "KXBTC-26MAR1117-B66750",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 2,
+      "entry_time": "2026-03-11T14:24:34.881038+00:00",
+      "fills_fifo": [
+        [
+          2,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.154
+    },
+    "KXBTC-26MAR1117-B66250": {
+      "ticker": "KXBTC-26MAR1117-B66250",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 2,
+      "entry_time": "2026-03-11T14:24:35.182697+00:00",
+      "fills_fifo": [
+        [
+          2,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.154
+    },
+    "KXBTC-26MAR1117-B65750": {
+      "ticker": "KXBTC-26MAR1117-B65750",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 2,
+      "entry_time": "2026-03-11T14:24:35.448823+00:00",
+      "fills_fifo": [
+        [
+          2,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.154
+    },
+    "KXBTC-26MAR1117-B65250": {
+      "ticker": "KXBTC-26MAR1117-B65250",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 2,
+      "entry_time": "2026-03-11T14:24:35.737104+00:00",
+      "fills_fifo": [
+        [
+          2,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.154
+    },
+    "KXBTC-26MAR1117-B64750": {
+      "ticker": "KXBTC-26MAR1117-B64750",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 2,
+      "entry_time": "2026-03-11T14:24:36.087113+00:00",
+      "fills_fifo": [
+        [
+          2,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.154
+    },
+    "KXBTC-26MAR1117-B64250": {
+      "ticker": "KXBTC-26MAR1117-B64250",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 2,
+      "entry_time": "2026-03-11T14:24:36.383265+00:00",
+      "fills_fifo": [
+        [
+          2,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.154
+    },
+    "KXBTC-26MAR1117-B63750": {
+      "ticker": "KXBTC-26MAR1117-B63750",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 2,
+      "entry_time": "2026-03-11T14:24:36.647599+00:00",
+      "fills_fifo": [
+        [
+          2,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.154
+    },
+    "KXBTC-26MAR1117-B63250": {
+      "ticker": "KXBTC-26MAR1117-B63250",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 1,
+      "entry_time": "2026-03-11T14:24:36.907466+00:00",
+      "fills_fifo": [
+        [
+          1,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.154
+    },
+    "KXBTC-26MAR1117-B62750": {
+      "ticker": "KXBTC-26MAR1117-B62750",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 1,
+      "entry_time": "2026-03-11T14:24:37.097813+00:00",
+      "fills_fifo": [
+        [
+          1,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.154
+    },
+    "KXBTC-26MAR1117-B62250": {
+      "ticker": "KXBTC-26MAR1117-B62250",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 1,
+      "entry_time": "2026-03-11T14:24:37.374127+00:00",
+      "fills_fifo": [
+        [
+          1,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.154
+    },
+    "KXBTC-26MAR1117-B61750": {
+      "ticker": "KXBTC-26MAR1117-B61750",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 1,
+      "entry_time": "2026-03-11T14:24:37.556404+00:00",
+      "fills_fifo": [
+        [
+          1,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.154
+    },
+    "KXBTC-26MAR1117-B61250": {
+      "ticker": "KXBTC-26MAR1117-B61250",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 1,
+      "entry_time": "2026-03-11T14:24:37.729523+00:00",
+      "fills_fifo": [
+        [
+          1,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.154
+    },
+    "KXBTC-26MAR1111-T79749.99": {
+      "ticker": "KXBTC-26MAR1111-T79749.99",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 1,
+      "entry_time": "2026-03-11T14:24:37.972524+00:00",
+      "fills_fifo": [
+        [
+          1,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.154
+    },
+    "KXBTC-26MAR1111-T61500": {
+      "ticker": "KXBTC-26MAR1111-T61500",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 1,
+      "entry_time": "2026-03-11T14:24:38.322109+00:00",
+      "fills_fifo": [
+        [
+          1,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.9891
+    },
+    "KXBTC-26MAR1111-B79625": {
+      "ticker": "KXBTC-26MAR1111-B79625",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 1,
+      "entry_time": "2026-03-11T14:24:38.590531+00:00",
+      "fills_fifo": [
+        [
+          1,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.9891
+    },
+    "KXBTC-26MAR1111-B79375": {
+      "ticker": "KXBTC-26MAR1111-B79375",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 1,
+      "entry_time": "2026-03-11T14:24:38.842569+00:00",
+      "fills_fifo": [
+        [
+          1,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.9891
+    },
+    "KXBTC-26MAR1111-B79125": {
+      "ticker": "KXBTC-26MAR1111-B79125",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 1,
+      "entry_time": "2026-03-11T14:24:39.043692+00:00",
+      "fills_fifo": [
+        [
+          1,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.9891
+    },
+    "KXBTC-26MAR1111-B78875": {
+      "ticker": "KXBTC-26MAR1111-B78875",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 1,
+      "entry_time": "2026-03-11T14:24:39.372005+00:00",
+      "fills_fifo": [
+        [
+          1,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.9891
+    },
+    "KXBTC-26MAR1111-B78625": {
+      "ticker": "KXBTC-26MAR1111-B78625",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 1,
+      "entry_time": "2026-03-11T14:24:39.646924+00:00",
+      "fills_fifo": [
+        [
+          1,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.9891
+    },
+    "KXBTC-26MAR1111-B78375": {
+      "ticker": "KXBTC-26MAR1111-B78375",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 1,
+      "entry_time": "2026-03-11T14:24:39.926766+00:00",
+      "fills_fifo": [
+        [
+          1,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.9891
+    },
+    "KXBTC-26MAR1111-B78125": {
+      "ticker": "KXBTC-26MAR1111-B78125",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 1,
+      "entry_time": "2026-03-11T14:24:40.225632+00:00",
+      "fills_fifo": [
+        [
+          1,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.9891
+    },
+    "KXBTC-26MAR1111-B77875": {
+      "ticker": "KXBTC-26MAR1111-B77875",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 1,
+      "entry_time": "2026-03-11T14:24:40.496458+00:00",
+      "fills_fifo": [
+        [
+          1,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.9891
+    },
+    "KXBTC-26MAR1111-B77625": {
+      "ticker": "KXBTC-26MAR1111-B77625",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 1,
+      "entry_time": "2026-03-11T14:24:40.751441+00:00",
+      "fills_fifo": [
+        [
+          1,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.9891
+    },
+    "KXBTC-26MAR1111-B77375": {
+      "ticker": "KXBTC-26MAR1111-B77375",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 1,
+      "entry_time": "2026-03-11T14:24:41.016891+00:00",
+      "fills_fifo": [
+        [
+          1,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.9891
+    },
+    "KXBTC-26MAR1111-B77125": {
+      "ticker": "KXBTC-26MAR1111-B77125",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 1,
+      "entry_time": "2026-03-11T14:24:41.234483+00:00",
+      "fills_fifo": [
+        [
+          1,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.9891
+    },
+    "KXBTC-26MAR1111-B76875": {
+      "ticker": "KXBTC-26MAR1111-B76875",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 1,
+      "entry_time": "2026-03-11T14:24:41.470014+00:00",
+      "fills_fifo": [
+        [
+          1,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.9891
+    },
+    "KXBTC-26MAR1111-B76625": {
+      "ticker": "KXBTC-26MAR1111-B76625",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 1,
+      "entry_time": "2026-03-11T14:24:41.789016+00:00",
+      "fills_fifo": [
+        [
+          1,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.9891
+    },
+    "KXBTC-26MAR1111-B76375": {
+      "ticker": "KXBTC-26MAR1111-B76375",
+      "domain": "crypto",
+      "side": "yes",
+      "quantity": 20,
+      "avg_price": 1,
+      "entry_time": "2026-03-11T14:24:42.058755+00:00",
+      "fills_fifo": [
+        [
+          1,
+          20
+        ]
+      ],
+      "model_prob_at_entry": 0.9891
+    }
+  },
+  "pnl_history": [
+    {
+      "ts": "2026-03-11T15:33:50.184645+00:00",
+      "equity_cents": 6800
+    }
+  ],
+  "kill_switch": {
+    "active": false
+  },
+  "drawdown": {
+    "max_drawdown_pct": 0.32
+  },
+  "start_time": "2026-03-11T14:23:51.895553+00:00",
+  "trade_log": [
+    {
+      "ticker": "KXBTC-26MAR1317-T82499.99",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 1,
+      "quantity": 20,
+      "gross_edge_cents": 13.1,
+      "rt_cost_cents": 2.1,
+      "net_edge_cents": 11.0,
+      "model_prob": 0.1356,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:13.559774+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1317-T58500",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 1,
+      "quantity": 20,
+      "gross_edge_cents": 98.5,
+      "rt_cost_cents": 2.1,
+      "net_edge_cents": 96.4,
+      "model_prob": 0.99,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:13.839726+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1317-B82250",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 1,
+      "quantity": 20,
+      "gross_edge_cents": 98.5,
+      "rt_cost_cents": 2.1,
+      "net_edge_cents": 96.4,
+      "model_prob": 0.99,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:14.136604+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1317-B81750",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 1,
+      "quantity": 20,
+      "gross_edge_cents": 98.5,
+      "rt_cost_cents": 2.1,
+      "net_edge_cents": 96.4,
+      "model_prob": 0.99,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:14.417468+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1317-B81250",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 1,
+      "quantity": 20,
+      "gross_edge_cents": 98.5,
+      "rt_cost_cents": 2.1,
+      "net_edge_cents": 96.4,
+      "model_prob": 0.99,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:14.583588+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1317-B80750",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 1,
+      "quantity": 20,
+      "gross_edge_cents": 98.5,
+      "rt_cost_cents": 2.1,
+      "net_edge_cents": 96.4,
+      "model_prob": 0.99,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:14.793727+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1317-B80250",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 1,
+      "quantity": 20,
+      "gross_edge_cents": 98.5,
+      "rt_cost_cents": 2.1,
+      "net_edge_cents": 96.4,
+      "model_prob": 0.99,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:15.010596+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1317-B79750",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 1,
+      "quantity": 20,
+      "gross_edge_cents": 98.5,
+      "rt_cost_cents": 2.1,
+      "net_edge_cents": 96.4,
+      "model_prob": 0.99,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:15.224688+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1317-B79250",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 1,
+      "quantity": 20,
+      "gross_edge_cents": 98.5,
+      "rt_cost_cents": 2.1,
+      "net_edge_cents": 96.4,
+      "model_prob": 0.99,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:15.443226+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1317-B78750",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 1,
+      "quantity": 20,
+      "gross_edge_cents": 98.5,
+      "rt_cost_cents": 2.1,
+      "net_edge_cents": 96.4,
+      "model_prob": 0.99,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:15.644338+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1317-B78250",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 1,
+      "quantity": 20,
+      "gross_edge_cents": 98.5,
+      "rt_cost_cents": 2.1,
+      "net_edge_cents": 96.4,
+      "model_prob": 0.99,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:15.877737+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1317-B77750",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 1,
+      "quantity": 20,
+      "gross_edge_cents": 98.5,
+      "rt_cost_cents": 2.1,
+      "net_edge_cents": 96.4,
+      "model_prob": 0.99,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:16.140120+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1317-B77250",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 1,
+      "quantity": 20,
+      "gross_edge_cents": 98.5,
+      "rt_cost_cents": 2.1,
+      "net_edge_cents": 96.4,
+      "model_prob": 0.99,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:16.405934+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1317-B76750",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 1,
+      "quantity": 20,
+      "gross_edge_cents": 98.5,
+      "rt_cost_cents": 2.1,
+      "net_edge_cents": 96.4,
+      "model_prob": 0.99,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:16.673386+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1317-B76250",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 1,
+      "quantity": 20,
+      "gross_edge_cents": 98.5,
+      "rt_cost_cents": 2.1,
+      "net_edge_cents": 96.4,
+      "model_prob": 0.99,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:16.947973+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1317-B75750",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 3,
+      "quantity": 20,
+      "gross_edge_cents": 97.5,
+      "rt_cost_cents": 2.2,
+      "net_edge_cents": 95.3,
+      "model_prob": 0.99,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:17.177045+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1317-B75250",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 2,
+      "quantity": 20,
+      "gross_edge_cents": 97.5,
+      "rt_cost_cents": 2.2,
+      "net_edge_cents": 95.3,
+      "model_prob": 0.99,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:17.484214+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1317-B74750",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 4,
+      "quantity": 20,
+      "gross_edge_cents": 96.0,
+      "rt_cost_cents": 2.4,
+      "net_edge_cents": 93.6,
+      "model_prob": 0.99,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:17.797467+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1317-B74250",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 3,
+      "quantity": 20,
+      "gross_edge_cents": 96.5,
+      "rt_cost_cents": 2.3,
+      "net_edge_cents": 94.2,
+      "model_prob": 0.99,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:18.117811+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1317-B73750",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 5,
+      "quantity": 20,
+      "gross_edge_cents": 95.5,
+      "rt_cost_cents": 2.5,
+      "net_edge_cents": 93.0,
+      "model_prob": 0.99,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:18.395399+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1317-B73250",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 4,
+      "quantity": 20,
+      "gross_edge_cents": 95.5,
+      "rt_cost_cents": 2.5,
+      "net_edge_cents": 93.0,
+      "model_prob": 0.99,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:18.673813+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1317-B72750",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 5,
+      "quantity": 20,
+      "gross_edge_cents": 95.0,
+      "rt_cost_cents": 2.5,
+      "net_edge_cents": 92.5,
+      "model_prob": 0.99,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:19.023441+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1317-B72250",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 6,
+      "quantity": 20,
+      "gross_edge_cents": 94.0,
+      "rt_cost_cents": 2.7,
+      "net_edge_cents": 91.3,
+      "model_prob": 0.99,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:19.230410+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1317-B71750",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 7,
+      "quantity": 20,
+      "gross_edge_cents": 93.5,
+      "rt_cost_cents": 2.7,
+      "net_edge_cents": 90.8,
+      "model_prob": 0.99,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:19.504813+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1317-B71250",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 7,
+      "quantity": 20,
+      "gross_edge_cents": 92.8,
+      "rt_cost_cents": 2.8,
+      "net_edge_cents": 90.0,
+      "model_prob": 0.9883,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:19.819517+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1317-B70750",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 7,
+      "quantity": 20,
+      "gross_edge_cents": 87.2,
+      "rt_cost_cents": 2.9,
+      "net_edge_cents": 84.4,
+      "model_prob": 0.9375,
+      "confidence": 0.881053020189311,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:20.168744+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1317-B70250",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 9,
+      "quantity": 20,
+      "gross_edge_cents": 37.0,
+      "rt_cost_cents": 3.0,
+      "net_edge_cents": 34.0,
+      "model_prob": 0.4452,
+      "confidence": 0.8019373610127747,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:20.392024+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1317-B69750",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 10,
+      "quantity": 20,
+      "gross_edge_cents": 21.2,
+      "rt_cost_cents": 3.0,
+      "net_edge_cents": 18.1,
+      "model_prob": 0.2916,
+      "confidence": 0.6606274082302208,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:20.636162+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1317-B69250",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 8,
+      "quantity": 20,
+      "gross_edge_cents": 9.3,
+      "rt_cost_cents": 2.8,
+      "net_edge_cents": 6.5,
+      "model_prob": 0.1534,
+      "confidence": 0.5123134724104674,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:20.969556+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1317-B68750",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 6,
+      "quantity": 20,
+      "gross_edge_cents": 13.7,
+      "rt_cost_cents": 2.7,
+      "net_edge_cents": 11.0,
+      "model_prob": 0.1871,
+      "confidence": 0.6230651784419416,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:21.290169+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1317-B68250",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 6,
+      "quantity": 20,
+      "gross_edge_cents": 9.7,
+      "rt_cost_cents": 2.7,
+      "net_edge_cents": 7.0,
+      "model_prob": 0.1465,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:21.590735+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1317-B67750",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 5,
+      "quantity": 20,
+      "gross_edge_cents": 10.7,
+      "rt_cost_cents": 2.5,
+      "net_edge_cents": 8.1,
+      "model_prob": 0.1465,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:21.856132+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1317-B67250",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 4,
+      "quantity": 20,
+      "gross_edge_cents": 11.0,
+      "rt_cost_cents": 2.5,
+      "net_edge_cents": 8.5,
+      "model_prob": 0.1447,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:22.089919+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1317-B66750",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 3,
+      "quantity": 20,
+      "gross_edge_cents": 12.0,
+      "rt_cost_cents": 2.3,
+      "net_edge_cents": 9.7,
+      "model_prob": 0.1453,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:22.361493+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1317-B66250",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 3,
+      "quantity": 20,
+      "gross_edge_cents": 11.3,
+      "rt_cost_cents": 2.3,
+      "net_edge_cents": 9.0,
+      "model_prob": 0.138,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:22.652783+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1317-B65750",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 3,
+      "quantity": 20,
+      "gross_edge_cents": 11.1,
+      "rt_cost_cents": 2.3,
+      "net_edge_cents": 8.7,
+      "model_prob": 0.1356,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:22.904581+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1317-B65250",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 2,
+      "quantity": 20,
+      "gross_edge_cents": 12.1,
+      "rt_cost_cents": 2.2,
+      "net_edge_cents": 9.9,
+      "model_prob": 0.1356,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:23.136118+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1317-B64750",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 2,
+      "quantity": 20,
+      "gross_edge_cents": 12.1,
+      "rt_cost_cents": 2.2,
+      "net_edge_cents": 9.9,
+      "model_prob": 0.1356,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:23.439565+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1317-B64250",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 2,
+      "quantity": 20,
+      "gross_edge_cents": 12.1,
+      "rt_cost_cents": 2.2,
+      "net_edge_cents": 9.9,
+      "model_prob": 0.1356,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:23.700899+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1317-B63750",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 1,
+      "quantity": 20,
+      "gross_edge_cents": 13.1,
+      "rt_cost_cents": 2.1,
+      "net_edge_cents": 11.0,
+      "model_prob": 0.1356,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:23.999379+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1317-B63250",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 1,
+      "quantity": 20,
+      "gross_edge_cents": 13.1,
+      "rt_cost_cents": 2.1,
+      "net_edge_cents": 11.0,
+      "model_prob": 0.1356,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:24.282755+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1317-B62750",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 2,
+      "quantity": 20,
+      "gross_edge_cents": 12.1,
+      "rt_cost_cents": 2.2,
+      "net_edge_cents": 9.9,
+      "model_prob": 0.1356,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:24.578673+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1317-B62250",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 1,
+      "quantity": 20,
+      "gross_edge_cents": 13.1,
+      "rt_cost_cents": 2.1,
+      "net_edge_cents": 11.0,
+      "model_prob": 0.1356,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:24.859774+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1317-B61750",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 1,
+      "quantity": 20,
+      "gross_edge_cents": 13.1,
+      "rt_cost_cents": 2.1,
+      "net_edge_cents": 11.0,
+      "model_prob": 0.1356,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:25.115924+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1317-B61250",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 1,
+      "quantity": 20,
+      "gross_edge_cents": 13.1,
+      "rt_cost_cents": 2.1,
+      "net_edge_cents": 11.0,
+      "model_prob": 0.1356,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:25.364136+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1317-B60750",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 1,
+      "quantity": 20,
+      "gross_edge_cents": 13.1,
+      "rt_cost_cents": 2.1,
+      "net_edge_cents": 11.0,
+      "model_prob": 0.1356,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:25.615430+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1317-B60250",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 1,
+      "quantity": 20,
+      "gross_edge_cents": 13.1,
+      "rt_cost_cents": 2.1,
+      "net_edge_cents": 11.0,
+      "model_prob": 0.1356,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:25.923571+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1317-B59750",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 1,
+      "quantity": 20,
+      "gross_edge_cents": 13.1,
+      "rt_cost_cents": 2.1,
+      "net_edge_cents": 11.0,
+      "model_prob": 0.1356,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:26.210373+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1317-B59250",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 1,
+      "quantity": 20,
+      "gross_edge_cents": 13.1,
+      "rt_cost_cents": 2.1,
+      "net_edge_cents": 11.0,
+      "model_prob": 0.1356,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:26.456482+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1317-B58750",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 1,
+      "quantity": 20,
+      "gross_edge_cents": 13.1,
+      "rt_cost_cents": 2.1,
+      "net_edge_cents": 11.0,
+      "model_prob": 0.1356,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:26.745941+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1117-T79999.99",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 1,
+      "quantity": 20,
+      "gross_edge_cents": 14.9,
+      "rt_cost_cents": 2.1,
+      "net_edge_cents": 12.8,
+      "model_prob": 0.154,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:27.102182+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1117-T61000",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 1,
+      "quantity": 20,
+      "gross_edge_cents": 98.4,
+      "rt_cost_cents": 2.1,
+      "net_edge_cents": 96.3,
+      "model_prob": 0.9891,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:27.364242+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1117-B79750",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 1,
+      "quantity": 20,
+      "gross_edge_cents": 98.4,
+      "rt_cost_cents": 2.1,
+      "net_edge_cents": 96.3,
+      "model_prob": 0.9891,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:27.620666+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1117-B79250",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 1,
+      "quantity": 20,
+      "gross_edge_cents": 98.4,
+      "rt_cost_cents": 2.1,
+      "net_edge_cents": 96.3,
+      "model_prob": 0.9891,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:27.936587+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1117-B78750",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 1,
+      "quantity": 20,
+      "gross_edge_cents": 98.4,
+      "rt_cost_cents": 2.1,
+      "net_edge_cents": 96.3,
+      "model_prob": 0.9891,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:28.211598+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1117-B78250",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 1,
+      "quantity": 20,
+      "gross_edge_cents": 98.4,
+      "rt_cost_cents": 2.1,
+      "net_edge_cents": 96.3,
+      "model_prob": 0.9891,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:28.506983+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1117-B77750",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 2,
+      "quantity": 20,
+      "gross_edge_cents": 97.9,
+      "rt_cost_cents": 2.1,
+      "net_edge_cents": 95.8,
+      "model_prob": 0.9891,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:28.799727+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1117-B77250",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 2,
+      "quantity": 20,
+      "gross_edge_cents": 97.9,
+      "rt_cost_cents": 2.1,
+      "net_edge_cents": 95.8,
+      "model_prob": 0.9891,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:29.034636+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1117-B76750",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 2,
+      "quantity": 20,
+      "gross_edge_cents": 97.9,
+      "rt_cost_cents": 2.1,
+      "net_edge_cents": 95.8,
+      "model_prob": 0.9891,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:29.345188+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1117-B76250",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 2,
+      "quantity": 20,
+      "gross_edge_cents": 97.9,
+      "rt_cost_cents": 2.1,
+      "net_edge_cents": 95.8,
+      "model_prob": 0.9891,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:29.638459+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1117-B75750",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 2,
+      "quantity": 20,
+      "gross_edge_cents": 97.9,
+      "rt_cost_cents": 2.1,
+      "net_edge_cents": 95.8,
+      "model_prob": 0.9891,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:29.879541+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1117-B75250",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 2,
+      "quantity": 20,
+      "gross_edge_cents": 97.9,
+      "rt_cost_cents": 2.1,
+      "net_edge_cents": 95.8,
+      "model_prob": 0.9891,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:30.144958+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1117-B74750",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 2,
+      "quantity": 20,
+      "gross_edge_cents": 97.9,
+      "rt_cost_cents": 2.1,
+      "net_edge_cents": 95.8,
+      "model_prob": 0.9891,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:30.433050+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1117-B74250",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 2,
+      "quantity": 20,
+      "gross_edge_cents": 97.4,
+      "rt_cost_cents": 2.2,
+      "net_edge_cents": 95.2,
+      "model_prob": 0.9891,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:30.732354+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1117-B73750",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 2,
+      "quantity": 20,
+      "gross_edge_cents": 97.9,
+      "rt_cost_cents": 2.1,
+      "net_edge_cents": 95.8,
+      "model_prob": 0.9891,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:31.014266+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1117-B73250",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 3,
+      "quantity": 20,
+      "gross_edge_cents": 97.4,
+      "rt_cost_cents": 2.2,
+      "net_edge_cents": 95.2,
+      "model_prob": 0.9891,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:31.317189+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1117-B72750",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 6,
+      "quantity": 20,
+      "gross_edge_cents": 94.9,
+      "rt_cost_cents": 2.5,
+      "net_edge_cents": 92.4,
+      "model_prob": 0.9891,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:31.569334+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1117-B72250",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 7,
+      "quantity": 20,
+      "gross_edge_cents": 93.4,
+      "rt_cost_cents": 2.7,
+      "net_edge_cents": 90.7,
+      "model_prob": 0.9891,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:31.848697+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1117-B71750",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 10,
+      "quantity": 20,
+      "gross_edge_cents": 90.4,
+      "rt_cost_cents": 3.1,
+      "net_edge_cents": 87.3,
+      "model_prob": 0.9891,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:32.088919+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1117-B71250",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 15,
+      "quantity": 20,
+      "gross_edge_cents": 85.4,
+      "rt_cost_cents": 3.6,
+      "net_edge_cents": 81.8,
+      "model_prob": 0.9891,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:32.377506+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1117-B70750",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 20,
+      "quantity": 20,
+      "gross_edge_cents": 78.8,
+      "rt_cost_cents": 4.2,
+      "net_edge_cents": 74.6,
+      "model_prob": 0.9776,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:32.629289+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1117-B70250",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 19,
+      "quantity": 20,
+      "gross_edge_cents": 12.0,
+      "rt_cost_cents": 4.1,
+      "net_edge_cents": 7.9,
+      "model_prob": 0.3055,
+      "confidence": 0.699090990677085,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:32.866379+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1117-B68750",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 6,
+      "quantity": 20,
+      "gross_edge_cents": 10.4,
+      "rt_cost_cents": 2.7,
+      "net_edge_cents": 7.8,
+      "model_prob": 0.1543,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:33.682236+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1117-B68250",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 6,
+      "quantity": 20,
+      "gross_edge_cents": 11.4,
+      "rt_cost_cents": 2.5,
+      "net_edge_cents": 8.9,
+      "model_prob": 0.154,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:33.960495+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1117-B67750",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 4,
+      "quantity": 20,
+      "gross_edge_cents": 13.4,
+      "rt_cost_cents": 2.3,
+      "net_edge_cents": 11.1,
+      "model_prob": 0.154,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:34.281873+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1117-B67250",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 2,
+      "quantity": 20,
+      "gross_edge_cents": 14.4,
+      "rt_cost_cents": 2.1,
+      "net_edge_cents": 12.3,
+      "model_prob": 0.154,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:34.579723+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1117-B66750",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 2,
+      "quantity": 20,
+      "gross_edge_cents": 14.4,
+      "rt_cost_cents": 2.1,
+      "net_edge_cents": 12.3,
+      "model_prob": 0.154,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:34.881038+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1117-B66250",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 2,
+      "quantity": 20,
+      "gross_edge_cents": 14.4,
+      "rt_cost_cents": 2.1,
+      "net_edge_cents": 12.3,
+      "model_prob": 0.154,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:35.182697+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1117-B65750",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 2,
+      "quantity": 20,
+      "gross_edge_cents": 14.4,
+      "rt_cost_cents": 2.1,
+      "net_edge_cents": 12.3,
+      "model_prob": 0.154,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:35.448823+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1117-B65250",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 2,
+      "quantity": 20,
+      "gross_edge_cents": 14.4,
+      "rt_cost_cents": 2.1,
+      "net_edge_cents": 12.3,
+      "model_prob": 0.154,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:35.737104+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1117-B64750",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 2,
+      "quantity": 20,
+      "gross_edge_cents": 14.4,
+      "rt_cost_cents": 2.1,
+      "net_edge_cents": 12.3,
+      "model_prob": 0.154,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:36.087113+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1117-B64250",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 2,
+      "quantity": 20,
+      "gross_edge_cents": 14.4,
+      "rt_cost_cents": 2.1,
+      "net_edge_cents": 12.3,
+      "model_prob": 0.154,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:36.383265+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1117-B63750",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 2,
+      "quantity": 20,
+      "gross_edge_cents": 14.4,
+      "rt_cost_cents": 2.1,
+      "net_edge_cents": 12.3,
+      "model_prob": 0.154,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:36.647599+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1117-B63250",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 1,
+      "quantity": 20,
+      "gross_edge_cents": 14.9,
+      "rt_cost_cents": 2.1,
+      "net_edge_cents": 12.8,
+      "model_prob": 0.154,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:36.907466+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1117-B62750",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 1,
+      "quantity": 20,
+      "gross_edge_cents": 14.9,
+      "rt_cost_cents": 2.1,
+      "net_edge_cents": 12.8,
+      "model_prob": 0.154,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:37.097813+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1117-B62250",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 1,
+      "quantity": 20,
+      "gross_edge_cents": 14.9,
+      "rt_cost_cents": 2.1,
+      "net_edge_cents": 12.8,
+      "model_prob": 0.154,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:37.374127+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1117-B61750",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 1,
+      "quantity": 20,
+      "gross_edge_cents": 14.9,
+      "rt_cost_cents": 2.1,
+      "net_edge_cents": 12.8,
+      "model_prob": 0.154,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:37.556404+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1117-B61250",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 1,
+      "quantity": 20,
+      "gross_edge_cents": 14.9,
+      "rt_cost_cents": 2.1,
+      "net_edge_cents": 12.8,
+      "model_prob": 0.154,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:37.729523+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1111-T79749.99",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 1,
+      "quantity": 20,
+      "gross_edge_cents": 14.9,
+      "rt_cost_cents": 2.1,
+      "net_edge_cents": 12.8,
+      "model_prob": 0.154,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:37.972524+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1111-T61500",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 1,
+      "quantity": 20,
+      "gross_edge_cents": 98.4,
+      "rt_cost_cents": 2.1,
+      "net_edge_cents": 96.3,
+      "model_prob": 0.9891,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:38.322109+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1111-B79625",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 1,
+      "quantity": 20,
+      "gross_edge_cents": 98.4,
+      "rt_cost_cents": 2.1,
+      "net_edge_cents": 96.3,
+      "model_prob": 0.9891,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:38.590531+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1111-B79375",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 1,
+      "quantity": 20,
+      "gross_edge_cents": 98.4,
+      "rt_cost_cents": 2.1,
+      "net_edge_cents": 96.3,
+      "model_prob": 0.9891,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:38.842569+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1111-B79125",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 1,
+      "quantity": 20,
+      "gross_edge_cents": 98.4,
+      "rt_cost_cents": 2.1,
+      "net_edge_cents": 96.3,
+      "model_prob": 0.9891,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:39.043692+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1111-B78875",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 1,
+      "quantity": 20,
+      "gross_edge_cents": 98.4,
+      "rt_cost_cents": 2.1,
+      "net_edge_cents": 96.3,
+      "model_prob": 0.9891,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:39.372005+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1111-B78625",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 1,
+      "quantity": 20,
+      "gross_edge_cents": 98.4,
+      "rt_cost_cents": 2.1,
+      "net_edge_cents": 96.3,
+      "model_prob": 0.9891,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:39.646924+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1111-B78375",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 1,
+      "quantity": 20,
+      "gross_edge_cents": 98.4,
+      "rt_cost_cents": 2.1,
+      "net_edge_cents": 96.3,
+      "model_prob": 0.9891,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:39.926766+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1111-B78125",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 1,
+      "quantity": 20,
+      "gross_edge_cents": 98.4,
+      "rt_cost_cents": 2.1,
+      "net_edge_cents": 96.3,
+      "model_prob": 0.9891,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:40.225632+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1111-B77875",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 1,
+      "quantity": 20,
+      "gross_edge_cents": 98.4,
+      "rt_cost_cents": 2.1,
+      "net_edge_cents": 96.3,
+      "model_prob": 0.9891,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:40.496458+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1111-B77625",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 1,
+      "quantity": 20,
+      "gross_edge_cents": 98.4,
+      "rt_cost_cents": 2.1,
+      "net_edge_cents": 96.3,
+      "model_prob": 0.9891,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:40.751441+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1111-B77375",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 1,
+      "quantity": 20,
+      "gross_edge_cents": 98.4,
+      "rt_cost_cents": 2.1,
+      "net_edge_cents": 96.3,
+      "model_prob": 0.9891,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:41.016891+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1111-B77125",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 1,
+      "quantity": 20,
+      "gross_edge_cents": 98.4,
+      "rt_cost_cents": 2.1,
+      "net_edge_cents": 96.3,
+      "model_prob": 0.9891,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:41.234483+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1111-B76875",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 1,
+      "quantity": 20,
+      "gross_edge_cents": 98.4,
+      "rt_cost_cents": 2.1,
+      "net_edge_cents": 96.3,
+      "model_prob": 0.9891,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:41.470014+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1111-B76625",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 1,
+      "quantity": 20,
+      "gross_edge_cents": 98.4,
+      "rt_cost_cents": 2.1,
+      "net_edge_cents": 96.3,
+      "model_prob": 0.9891,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:41.789016+00:00"
+    },
+    {
+      "ticker": "KXBTC-26MAR1111-B76375",
+      "domain": "crypto",
+      "side": "yes",
+      "price_cents": 1,
+      "quantity": 20,
+      "gross_edge_cents": 98.4,
+      "rt_cost_cents": 2.1,
+      "net_edge_cents": 96.3,
+      "model_prob": 0.9891,
+      "confidence": 0.9,
+      "model_type": "crypto_ml_catboost_stacked",
+      "timestamp": "2026-03-11T14:24:42.058755+00:00"
+    }
+  ],
+  "domain_stats": {
+    "crypto": {
+      "trades": 104,
+      "contracts": 2080
+    }
+  },
+  "last_scan_time": "2026-03-11T15:33:50.184645+00:00",
+  "scan_count": 1,
+  "errors": []
+}
