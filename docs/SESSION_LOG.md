@@ -6,8 +6,8 @@
 
 > Note: Per-session entries below are complete through Phase 5. Sessions after Phase 5 (Phase 6, equities training, sector ETF, NHL audit, MLB v3, crypto alpha overhaul, etc.) are tracked in MEMORY.md session history.
 
-- 512 source files (464 Python + 39 R + 4 SQL + 5 Stan) + 84 OCaml lib + 36 deploy files, ~139K LOC src, ~147K LOC tests
-- 10171 unit tests + 113 integration tests (all passing, 113 deselected)
+- 512 source files (464 Python + 39 R + 4 SQL + 5 Stan) + 84 OCaml lib + 36 deploy files, ~151K LOC src, ~147K LOC tests
+- 10201 unit tests + 113 integration tests (all passing, 113 deselected)
 - Integration tests excluded by default (`addopts`), opt-in via `uv run pytest -m integration`
 - ruff src/ tests/: 0 errors
 - 7 domains: NFL (19 DB tables + 1 view, XGBoost + 5-seed ensemble), Crypto (BS baseline + XGBoost + diverse ensemble (XGB+LGB+CB) + beta calibration + DirichletStacker + MetaLabeler + options-implied 3rd expert, parquet store, EWMA correlation tracker), Economics (rule-based + Bayesian HMM, FRED), MLB (6 DB tables, XGBoost win/spread/total + beta calibration, ~80 features), NHL (5 DB tables, XGBoost win/puck_line/total + beta calibration, ~80+ features, 7 sub-extractors), Weather (bias-corrected GFS, normal CDF, Open-Meteo + NWS + GFS Ensemble), Equities (Claude LLM analyst, XGBoost outperformance, Polygon/FMP/SEC EDGAR data, Alpaca brokerage)
@@ -15,7 +15,7 @@
 - Production infra: 20 systemd units (15 services + 5 timers), deploy hook, 3 bootstrap scripts (full + crypto-only + Debian), PG tuning, local dev dashboard service
 - Exchanges: Kalshi (live, $100), Polymarket (waitlist), Alpaca (paper), Kraken (new), IBKR/ForecastEx (new)
 - Strategy layer: domain-agnostic via DomainRegistry routing + domain context injection
-- Observability: signal metadata (JSONL), settlement-outcome pairing, calibration analysis (ECE), per-asset/daily P&L, OpsDashboard (FastAPI, 10 endpoints)
+- Observability: signal metadata (JSONL), settlement-outcome pairing, calibration analysis (ECE), per-asset/daily P&L, OpsDashboard (FastAPI, 15 endpoints)
 - Online learning wired: SettlementBus → PerModelTracker + refit triggers + CalibrationDriftDetector → DriftGate in RiskManager; PCA drift in FeatureHealthChecker; Venn-ABERS prediction intervals in all 4 XGBoost domain models; DirichletStacker for crypto ML+BS combination; ClaudeTradeReviewer post-settlement analysis
 - Portfolio: PortfolioOrchestrator (HRP + EntropyPooling + CorrelationRegime → allocation.json), BlackLitterman allocator, `sibyl allocate` CLI
 - Integrations: MLflow experiment tracking, DuckDB query engine, Prefect workflow orchestration (all optional)
@@ -540,4 +540,4 @@ Fixed zero-trades bug — full trade lifecycle now operational:
 - **FMP endpoint fix**: `sector-performance` → `sector-performance-snapshot` (requires `date` param, `averageChange` field, aggregates NASDAQ+NYSE per sector).
 - **API key swap**: Anthropic credits are per-key (not per-workspace). Swapped `.env` key.
 - **yfinance** added as project dependency.
-- Stats: 512 source files (464 Python), 10171 unit tests + 113 integration.
+- Stats: 512 source files (464 Python), 10201 unit tests + 113 integration.

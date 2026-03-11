@@ -332,6 +332,9 @@ let backtest_command =
                ; max_hedge_lots = dh_config.max_hedge_lots
                ; rate = config.rate
                ; vol_override = None
+               ; use_whalley_wilmott = false
+               ; transaction_cost = 0.001
+               ; risk_aversion = 3.0
                }
              in
              Sibyl_trading.Delta_hedge.create_strategy
@@ -563,6 +566,9 @@ let build_trading_context
         ; max_hedge_lots = dh_config.max_hedge_lots
         ; rate = config.rate
         ; vol_override = None
+        ; use_whalley_wilmott = false
+        ; transaction_cost = 0.001
+        ; risk_aversion = 3.0
         }
       in
       let strat =

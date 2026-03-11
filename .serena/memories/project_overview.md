@@ -22,6 +22,8 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 - `exchanges/kalshi/` — Kalshi (RSA-PSS auth, REST client, schemas, websocket)
 - `exchanges/polymarket/` — Polymarket (HMAC-SHA256 auth, CLOB client, schemas, websocket)
 - `exchanges/alpaca/` — Alpaca (API key auth, fractional shares, paper/live mode, options chain/snapshot/order)
+- `exchanges/kraken/` — Kraken (HMAC-SHA512 nonce auth, REST client, public/private rate limiting)
+- `exchanges/ibkr/` — IBKR TWS (socket auth to IB Gateway, equities/CME futures/ForecastEx, BUY-only exit conversion)
 - `markets/paper_client.py` — Paper trading (exchange-agnostic)
 
 ## Key Design Decisions
@@ -33,9 +35,9 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 
 ## Stats (as of 2026-03-11)
 - 512 source files (464 Python + 39 R + 4 SQL + 5 Stan) + 84 OCaml lib + 36 deploy files
-- 10171 unit tests + 113 integration tests (all passing)
+- 10201 unit tests + 113 integration tests (all passing)
 - 7 domains: NFL, Crypto, Economics, MLB, NHL, Weather, Equities
-- Research registry: 193 items (168 implemented, 24 proposed, 1 superseded) across 17 categories
+- Research registry: 193 items (171 implemented, 21 proposed, 1 superseded) across 17 categories
 - Crypto features: 170 (with 12 LLM signals, 4 logit diffusion, 3 eSSVI, 6 cross-domain econ), DirichletStacker: up to 11 experts (ml, bs, options, tabpfn, tft, chronos_lite, patch_tst, mamba, itransformer, kan, bayesian)
 - Crypto trainer: 3 target modes (outcome/edge_residual/edge_class), consensus feature selector (--consensus), NaN pre-filter (--nan-filter)
 - Learning: ConsensusFeatureSelector (10-model rank-based voting), VolPercentileRegime (deterministic P33/P67 HMM fallback)
@@ -47,7 +49,7 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 - Experimental: Crypto v12 (32/129, 0.879 AUC, PBO 0.810), v13 (60/129, 0.883 AUC, 7-expert stacker), v14 (32/82, 0.941 AUC, PBO 0.000, edge_residual mode, 5 ensemble + 3 DL experts), Weather v2 (42 features, 4-season bias, ensemble uncertainty)
 - Portfolio: PortfolioOrchestrator (HRP + EntropyPooling + CorrelationRegime → allocation.json), BlackLitterman allocator, `sibyl allocate` CLI
 - Claude-in-the-loop: ClaudeTradeReviewer (SettlementBus), ClaudeTradingOverseer, ClaudeBriefingGenerator
-- OpsDashboard: FastAPI web UI (port 8271), 11 API endpoints (incl. execution-quality), systemd user service on dev machine
+- OpsDashboard: FastAPI web UI (port 8271), 15 API endpoints (incl. execution-quality, processes, supervisor, data-freshness, settlements), systemd user service on dev machine
 - Market scanners: NFL, Crypto, Weather, MLB, NHL, Equities (6 domains with scan support; equities scans local data store)
 - Deploy: 20 systemd units (15 services + 5 timers), post-receive hook, 3 bootstraps
 - Cross-domain: MacroDataProvider (shared FRED reader), CrossDomainSignalProvider (bidirectional econ↔equities), FMPMacroFetcher

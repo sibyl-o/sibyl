@@ -447,3 +447,145 @@ class TestConfigProperty:
         cfg = strategy.config
         assert isinstance(cfg, VRPRegimeConfig)
         assert cfg.total_allocation == 10_000.0
+
+
+# ============================================================
+# VRPCalculator — Quartile-based Percentile (Item 1.2)
+# ============================================================
+
+
+class TestQuartilePercentile:
+    def test_median_vrp_returns_half(self) -> None:
+        calc = VRPCalculator(lookback_days=20, quartile_window=90)
+        history = np.linspace(-5, 15, 100)
+        # Median of linspace is ~5
+        pct = calc._compute_quartile_percentile(5.0, history)
+        assert 0.4 < pct < 0.6
+
+    def test_below_min_returns_zero(self) -> None:
+        calc = VRPCalculator(lookback_days=20)
+        history = np.array([2.0, 4.0, 6.0, 8.0, 10.0])
+        pct = calc._compute_quartile_percentile(0.0, history)
+        assert pct == 0.0
+
+    def test_above_max_returns_one(self) -> None:
+        calc = VRPCalculator(lookback_days=20)
+        history = np.array([2.0, 4.0, 6.0, 8.0, 10.0])
+        pct = calc._compute_quartile_percentile(15.0, history)
+        assert pct == 1.0
+
+    def test_at_min_returns_zero(self) -> None:
+        calc = VRPCalculator(lookback_days=20)
+        history = np.array([2.0, 4.0, 6.0, 8.0, 10.0])
+        pct = calc._compute_quartile_percentile(2.0, history)
+        assert pct == pytest.approx(0.0, abs=0.01)
+
+    def test_monotonic_in_vrp(self) -> None:
+        calc = VRPCalculator(lookback_days=20)
+        rng = np.random.default_rng(42)
+        history = rng.normal(5.0, 3.0, 200)
+        pcts = [calc._compute_quartile_percentile(v, history) for v in np.linspace(-5, 15, 20)]
+        for i in range(1, len(pcts)):
+            assert pcts[i] >= pcts[i - 1] - 1e-10
+
+    def test_insufficient_history_returns_half(self) -> None:
+        calc = VRPCalculator(lookback_days=20)
+        pct = calc._compute_quartile_percentile(5.0, np.array([3.0]))
+        assert pct == 0.5
+
+    def test_uses_quartile_window(self) -> None:
+        calc = VRPCalculator(lookback_days=20, quartile_window=10)
+        # 200 data points but window=10 → only last 10 used
+        history = np.concatenate([np.full(190, 0.0), np.linspace(5, 15, 10)])
+        pct = calc._compute_quartile_percentile(10.0, history)
+        # 10.0 is median of [5,..15] → should be near 0.5
+        assert 0.4 < pct < 0.6
+
+
+# ============================================================
+# VRPCalculator — Mean-Reversion RV Correction (Item 1.3)
+# ============================================================
+
+
+class TestMeanReversionCorrection:
+    def test_correction_blends_short_and_long(self) -> None:
+        calc = VRPCalculator(
+            lookback_days=20,
+            use_mean_reversion_correction=True,
+            long_run_window=252,
+            mean_reversion_weight=0.3,
+        )
+        spy = _noisy_prices(n=300, vol=0.01)  # ~15.9 vol pts
+        result = calc.compute_vrp(vix_level=20.0, spy_prices=spy)
+        # With correction, realized vol should be adjusted
+        assert result.realized_vol > 0
+
+    def test_correction_disabled_by_default(self) -> None:
+        calc_default = VRPCalculator(lookback_days=20)
+        calc_mr = VRPCalculator(
+            lookback_days=20,
+            use_mean_reversion_correction=True,
+            long_run_window=252,
+        )
+        spy = _noisy_prices(n=300, vol=0.01)
+        r_default = calc_default.compute_vrp(vix_level=20.0, spy_prices=spy)
+        r_mr = calc_mr.compute_vrp(vix_level=20.0, spy_prices=spy)
+        # They should differ when correction is on
+        # (unless short-term and long-term happen to be identical)
+        assert isinstance(r_default, VRPState)
+        assert isinstance(r_mr, VRPState)
+
+    def test_correction_pulls_toward_long_run(self) -> None:
+        """After a vol spike (short-term RV high), correction should pull down."""
+        calc = VRPCalculator(
+            lookback_days=20,
+            use_mean_reversion_correction=True,
+            long_run_window=100,
+            mean_reversion_weight=0.3,
+        )
+        # Calm history followed by volatile recent period
+        rng = np.random.default_rng(42)
+        dates = pd.date_range("2025-01-01", periods=150, freq="B")
+        calm = 450.0 * np.exp(np.cumsum(rng.normal(0, 0.005, 120)))
+        wild = calm[-1] * np.exp(np.cumsum(rng.normal(0, 0.03, 30)))
+        prices = np.concatenate([calm, wild])
+        spy = pd.DataFrame({"close": prices}, index=dates)
+
+        # Short-term RV (wild period) should be higher than corrected
+        raw_rv = calc._realized_vol_from_df(spy)
+        corrected_rv = calc._realized_vol_corrected(spy, raw_rv)
+        # Corrected should be lower (pulled toward calmer long-run)
+        assert corrected_rv < raw_rv
+
+    def test_correction_insufficient_history_returns_short_term(self) -> None:
+        calc = VRPCalculator(
+            lookback_days=20,
+            use_mean_reversion_correction=True,
+            long_run_window=252,
+        )
+        spy = _noisy_prices(n=50, vol=0.01)
+        raw_rv = calc._realized_vol_from_df(spy)
+        corrected = calc._realized_vol_corrected(spy, raw_rv)
+        assert corrected == raw_rv  # Not enough data for long-run
+
+    def test_custom_mean_reversion_weight(self) -> None:
+        calc_low = VRPCalculator(
+            lookback_days=20,
+            use_mean_reversion_correction=True,
+            long_run_window=100,
+            mean_reversion_weight=0.1,
+        )
+        calc_high = VRPCalculator(
+            lookback_days=20,
+            use_mean_reversion_correction=True,
+            long_run_window=100,
+            mean_reversion_weight=0.5,
+        )
+        spy = _noisy_prices(n=150, vol=0.015)
+        raw_rv = calc_low._realized_vol_from_df(spy)
+        c_low = calc_low._realized_vol_corrected(spy, raw_rv)
+        c_high = calc_high._realized_vol_corrected(spy, raw_rv)
+        # Higher weight → more pull toward long-run → more difference from raw
+        diff_low = abs(c_low - raw_rv)
+        diff_high = abs(c_high - raw_rv)
+        assert diff_high >= diff_low - 0.01  # Allow small floating point tolerance

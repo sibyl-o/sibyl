@@ -56,6 +56,7 @@ class TradeAttribution:
     edge_captured_pct: float | None  # None until settlement
     signal_time: float  # epoch seconds — needed for daily grouping
     fill_time: float  # epoch seconds — latency = fill_time - signal_time
+    vrp_variance_edge_cents: float | None = None  # Ahmad-Wilmott variance edge (Item 1.4)
 
 
 @dataclass(frozen=True)

@@ -5,6 +5,9 @@ Exposes :meth:`kelly_scale` which returns a multiplicative factor in
 ``[min_kelly_scale, 1.0]`` — use it to reduce position sizing when
 realized volatility exceeds a target threshold.
 
+Also provides GARCH(1,1)-based vol direction forecast (Item 1.6)
+and volatility-targeting leverage (Item 1.7).
+
 Design: When realized vol is at or below ``target_vol``, ``kelly_scale()``
 returns 1.0 (no change).  When vol exceeds target, Kelly fraction is
 linearly reduced, bottoming out at ``min_kelly_scale``.
@@ -16,6 +19,8 @@ import logging
 import math
 from collections import deque
 from dataclasses import dataclass
+
+import numpy as np
 
 from sibyl.learning.settlement_bus import SettlementEvent
 
@@ -31,6 +36,7 @@ class VolatilityTrackerConfig:
     target_vol: float = 0.10
     min_kelly_scale: float = 0.3
     enabled: bool = True
+    garch_refit_interval: int = 20  # Refit GARCH every N return updates
 
 
 class VolatilityTracker:
@@ -56,6 +62,12 @@ class VolatilityTracker:
         self._ewma_mean: float = 0.0
         self._n_updates: int = 0
         self._initialized: bool = False
+
+        # GARCH vol direction (Item 1.6)
+        self._return_history: deque[float] = deque(maxlen=500)
+        self._garch_predictor: object | None = None  # Lazy import
+        self._garch_fitted: bool = False
+        self._garch_updates_since_fit: int = 0
 
     # -- SettlementSubscriber protocol ------------------------------------
 
@@ -118,3 +130,81 @@ class VolatilityTracker:
     def is_active(self) -> bool:
         """True when enough data has accumulated for meaningful estimates."""
         return self._n_updates >= 2 and self._config.enabled
+
+    # -- GARCH vol direction (Item 1.6) ------------------------------------
+
+    def update_returns(self, log_return: float) -> None:
+        """Ingest a log return for GARCH fitting.
+
+        Refits the GARCH model every ``garch_refit_interval`` updates.
+        """
+        self._return_history.append(log_return)
+        self._garch_updates_since_fit += 1
+
+        if self._garch_updates_since_fit >= self._config.garch_refit_interval:
+            self._fit_garch()
+
+    def _fit_garch(self) -> None:
+        """Lazy-fit GARCH(1,1) on accumulated returns."""
+        if len(self._return_history) < 50:
+            return
+
+        try:
+            from sibyl.trading.garch_vol import GARCHVolPredictor
+
+            if self._garch_predictor is None:
+                self._garch_predictor = GARCHVolPredictor(min_observations=50)
+
+            self._garch_predictor.fit(np.array(self._return_history))
+            self._garch_fitted = self._garch_predictor.is_fitted
+            self._garch_updates_since_fit = 0
+        except Exception:
+            logger.debug("GARCH fit failed", exc_info=True)
+            self._garch_fitted = False
+
+    @property
+    def vol_will_increase(self) -> bool:
+        """GARCH forecast: True if next-period vol > current vol.
+
+        Returns False when GARCH is not fitted or has too few observations.
+        """
+        if not self._garch_fitted or self._garch_predictor is None:
+            return False
+        try:
+            return self._garch_predictor.predict_vol_increase()
+        except Exception:
+            return False
+
+    # -- Vol targeting (Item 1.7) ------------------------------------------
+
+    def vol_target_leverage(
+        self,
+        target_vol: float,
+        max_leverage: float = 2.0,
+    ) -> float:
+        """Compute volatility-targeting leverage ratio.
+
+        leverage = target_vol / realized_vol, capped at max_leverage.
+
+        When realized vol is low, leverage > 1 (scale up exposure).
+        When realized vol is high, leverage < 1 (scale down).
+
+        Moreira & Muir (2017) — "Volatility-Managed Portfolios".
+
+        Args:
+            target_vol: Target annualized volatility (e.g. 0.10 = 10%).
+            max_leverage: Maximum leverage multiplier.
+
+        Returns:
+            Leverage ratio in [0, max_leverage]. Returns 1.0 if vol
+            estimate is unavailable.
+        """
+        vol = self.realized_vol
+        if vol <= 0 or not self.is_active:
+            return 1.0
+        # Annualize the PnL vol (settlement-based, assume ~daily)
+        annual_vol = vol * math.sqrt(252)
+        if annual_vol <= 0:
+            return 1.0
+        leverage = target_vol / annual_vol
+        return min(max(leverage, 0.0), max_leverage)

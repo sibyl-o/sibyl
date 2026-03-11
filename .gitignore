@@ -22,8 +22,13 @@ logs/
 
 # Paper trading state (regenerated at runtime)
 data/paper_state*.json
+data/paper_*_pid
 data/signal_registry.json
 data/monitor_experiment*.jsonl
+data/archive/
+
+# Ephemeral watch outputs
+watch_*
 
 # R / renv
 renv/library/

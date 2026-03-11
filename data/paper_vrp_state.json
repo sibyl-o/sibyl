@@ -1,7 +1,7 @@
 {
   "initial_equity_cents": 500000,
   "realized_pnl_cents": 63,
-  "unrealized_pnl_cents": 0,
+  "unrealized_pnl_cents": -6,
   "trade_count": 4,
   "winning_trades": 1,
   "positions": {
@@ -150,6 +150,118 @@
     {
       "ts": "2026-03-11T15:46:11.628042+00:00",
       "equity_cents": 500063
+    },
+    {
+      "ts": "2026-03-11T15:51:12.315621+00:00",
+      "equity_cents": 500057
+    },
+    {
+      "ts": "2026-03-11T15:56:12.971695+00:00",
+      "equity_cents": 500057
+    },
+    {
+      "ts": "2026-03-11T16:01:14.932640+00:00",
+      "equity_cents": 500063
+    },
+    {
+      "ts": "2026-03-11T16:06:15.767478+00:00",
+      "equity_cents": 500063
+    },
+    {
+      "ts": "2026-03-11T16:13:04.219126+00:00",
+      "equity_cents": 500045
+    },
+    {
+      "ts": "2026-03-11T16:18:05.194700+00:00",
+      "equity_cents": 500063
+    },
+    {
+      "ts": "2026-03-11T16:23:05.846442+00:00",
+      "equity_cents": 500069
+    },
+    {
+      "ts": "2026-03-11T16:28:06.576799+00:00",
+      "equity_cents": 500069
+    },
+    {
+      "ts": "2026-03-11T16:33:07.269584+00:00",
+      "equity_cents": 500063
+    },
+    {
+      "ts": "2026-03-11T16:38:07.940340+00:00",
+      "equity_cents": 500063
+    },
+    {
+      "ts": "2026-03-11T16:43:08.747055+00:00",
+      "equity_cents": 500063
+    },
+    {
+      "ts": "2026-03-11T16:48:09.370823+00:00",
+      "equity_cents": 500063
+    },
+    {
+      "ts": "2026-03-11T16:53:10.008166+00:00",
+      "equity_cents": 500057
+    },
+    {
+      "ts": "2026-03-11T16:58:10.928921+00:00",
+      "equity_cents": 500057
+    },
+    {
+      "ts": "2026-03-11T17:03:11.616605+00:00",
+      "equity_cents": 500057
+    },
+    {
+      "ts": "2026-03-11T17:08:12.281597+00:00",
+      "equity_cents": 500057
+    },
+    {
+      "ts": "2026-03-11T17:13:12.966232+00:00",
+      "equity_cents": 500057
+    },
+    {
+      "ts": "2026-03-11T17:18:13.639369+00:00",
+      "equity_cents": 500057
+    },
+    {
+      "ts": "2026-03-11T17:23:14.338948+00:00",
+      "equity_cents": 500057
+    },
+    {
+      "ts": "2026-03-11T17:28:15.149296+00:00",
+      "equity_cents": 500057
+    },
+    {
+      "ts": "2026-03-11T17:33:15.797227+00:00",
+      "equity_cents": 500057
+    },
+    {
+      "ts": "2026-03-11T17:38:16.397060+00:00",
+      "equity_cents": 500057
+    },
+    {
+      "ts": "2026-03-11T17:43:17.124880+00:00",
+      "equity_cents": 500057
+    },
+    {
+      "ts": "2026-03-11T17:48:17.763814+00:00",
+      "equity_cents": 500057
+    },
+    {
+      "ts": "2026-03-11T17:53:18.396797+00:00",
+      "equity_cents": 500063
+    },
+    {
+      "ts": "2026-03-11T17:58:19.031427+00:00",
+      "equity_cents": 500063
+    },
+    {
+      "ts": "2026-03-11T18:03:19.752904+00:00",
+      "equity_cents": 500063
+    },
+    {
+      "ts": "2026-03-11T18:08:20.405186+00:00",
+      "equity_cents": 500057
     }
   ],
   "kill_switch": {
@@ -385,13 +497,237 @@
       "realized_vol": 11.29,
       "vrp_percentile": 0.59,
       "is_premium_fat": true
+    },
+    {
+      "ts": "2026-03-11T15:51:12.315621+00:00",
+      "vix": 25.28,
+      "vrp": 14.01,
+      "realized_vol": 11.27,
+      "vrp_percentile": 0.59,
+      "is_premium_fat": true
+    },
+    {
+      "ts": "2026-03-11T15:56:12.971695+00:00",
+      "vix": 25.26,
+      "vrp": 13.83,
+      "realized_vol": 11.43,
+      "vrp_percentile": 0.579,
+      "is_premium_fat": true
+    },
+    {
+      "ts": "2026-03-11T16:01:14.932640+00:00",
+      "vix": 25.56,
+      "vrp": 14.26,
+      "realized_vol": 11.3,
+      "vrp_percentile": 0.59,
+      "is_premium_fat": true
+    },
+    {
+      "ts": "2026-03-11T16:06:15.767478+00:00",
+      "vix": 25.48,
+      "vrp": 14.18,
+      "realized_vol": 11.3,
+      "vrp_percentile": 0.59,
+      "is_premium_fat": true
+    },
+    {
+      "ts": "2026-03-11T16:13:04.219126+00:00",
+      "vix": 23.75,
+      "vrp": 12.45,
+      "realized_vol": 11.3,
+      "vrp_percentile": 0.59,
+      "is_premium_fat": true
+    },
+    {
+      "ts": "2026-03-11T16:18:05.194700+00:00",
+      "vix": 25.59,
+      "vrp": 14.3,
+      "realized_vol": 11.29,
+      "vrp_percentile": 0.59,
+      "is_premium_fat": true
+    },
+    {
+      "ts": "2026-03-11T16:23:05.846442+00:00",
+      "vix": 25.79,
+      "vrp": 14.52,
+      "realized_vol": 11.27,
+      "vrp_percentile": 0.59,
+      "is_premium_fat": true
+    },
+    {
+      "ts": "2026-03-11T16:28:06.576799+00:00",
+      "vix": 25.81,
+      "vrp": 14.54,
+      "realized_vol": 11.27,
+      "vrp_percentile": 0.59,
+      "is_premium_fat": true
+    },
+    {
+      "ts": "2026-03-11T16:33:07.269584+00:00",
+      "vix": 25.66,
+      "vrp": 14.41,
+      "realized_vol": 11.25,
+      "vrp_percentile": 0.59,
+      "is_premium_fat": true
+    },
+    {
+      "ts": "2026-03-11T16:38:07.940340+00:00",
+      "vix": 25.62,
+      "vrp": 14.19,
+      "realized_vol": 11.43,
+      "vrp_percentile": 0.579,
+      "is_premium_fat": true
+    },
+    {
+      "ts": "2026-03-11T16:43:08.747055+00:00",
+      "vix": 25.56,
+      "vrp": 14.32,
+      "realized_vol": 11.24,
+      "vrp_percentile": 0.59,
+      "is_premium_fat": true
+    },
+    {
+      "ts": "2026-03-11T16:48:09.370823+00:00",
+      "vix": 25.38,
+      "vrp": 14.14,
+      "realized_vol": 11.24,
+      "vrp_percentile": 0.59,
+      "is_premium_fat": true
+    },
+    {
+      "ts": "2026-03-11T16:53:10.008166+00:00",
+      "vix": 25.14,
+      "vrp": 13.9,
+      "realized_vol": 11.24,
+      "vrp_percentile": 0.59,
+      "is_premium_fat": true
+    },
+    {
+      "ts": "2026-03-11T16:58:10.928921+00:00",
+      "vix": 25.05,
+      "vrp": 13.82,
+      "realized_vol": 11.23,
+      "vrp_percentile": 0.59,
+      "is_premium_fat": true
+    },
+    {
+      "ts": "2026-03-11T17:03:11.616605+00:00",
+      "vix": 25.11,
+      "vrp": 13.88,
+      "realized_vol": 11.23,
+      "vrp_percentile": 0.59,
+      "is_premium_fat": true
+    },
+    {
+      "ts": "2026-03-11T17:08:12.281597+00:00",
+      "vix": 25.09,
+      "vrp": 13.86,
+      "realized_vol": 11.23,
+      "vrp_percentile": 0.59,
+      "is_premium_fat": true
+    },
+    {
+      "ts": "2026-03-11T17:13:12.966232+00:00",
+      "vix": 24.9,
+      "vrp": 13.66,
+      "realized_vol": 11.24,
+      "vrp_percentile": 0.59,
+      "is_premium_fat": true
+    },
+    {
+      "ts": "2026-03-11T17:18:13.639369+00:00",
+      "vix": 24.77,
+      "vrp": 13.53,
+      "realized_vol": 11.24,
+      "vrp_percentile": 0.59,
+      "is_premium_fat": true
+    },
+    {
+      "ts": "2026-03-11T17:23:14.338948+00:00",
+      "vix": 24.6,
+      "vrp": 13.37,
+      "realized_vol": 11.23,
+      "vrp_percentile": 0.59,
+      "is_premium_fat": true
+    },
+    {
+      "ts": "2026-03-11T17:28:15.149296+00:00",
+      "vix": 24.85,
+      "vrp": 13.62,
+      "realized_vol": 11.23,
+      "vrp_percentile": 0.59,
+      "is_premium_fat": true
+    },
+    {
+      "ts": "2026-03-11T17:33:15.797227+00:00",
+      "vix": 24.77,
+      "vrp": 13.54,
+      "realized_vol": 11.23,
+      "vrp_percentile": 0.59,
+      "is_premium_fat": true
+    },
+    {
+      "ts": "2026-03-11T17:38:16.397060+00:00",
+      "vix": 24.74,
+      "vrp": 13.44,
+      "realized_vol": 11.3,
+      "vrp_percentile": 0.59,
+      "is_premium_fat": true
+    },
+    {
+      "ts": "2026-03-11T17:43:17.124880+00:00",
+      "vix": 24.55,
+      "vrp": 13.27,
+      "realized_vol": 11.28,
+      "vrp_percentile": 0.59,
+      "is_premium_fat": true
+    },
+    {
+      "ts": "2026-03-11T17:48:17.763814+00:00",
+      "vix": 24.61,
+      "vrp": 13.34,
+      "realized_vol": 11.27,
+      "vrp_percentile": 0.59,
+      "is_premium_fat": true
+    },
+    {
+      "ts": "2026-03-11T17:53:18.396797+00:00",
+      "vix": 25.47,
+      "vrp": 14.22,
+      "realized_vol": 11.25,
+      "vrp_percentile": 0.59,
+      "is_premium_fat": true
+    },
+    {
+      "ts": "2026-03-11T17:58:19.031427+00:00",
+      "vix": 25.48,
+      "vrp": 14.22,
+      "realized_vol": 11.26,
+      "vrp_percentile": 0.59,
+      "is_premium_fat": true
+    },
+    {
+      "ts": "2026-03-11T18:03:19.752904+00:00",
+      "vix": 25.3,
+      "vrp": 14.05,
+      "realized_vol": 11.25,
+      "vrp_percentile": 0.59,
+      "is_premium_fat": true
+    },
+    {
+      "ts": "2026-03-11T18:08:20.405186+00:00",
+      "vix": 25.07,
+      "vrp": 13.81,
+      "realized_vol": 11.26,
+      "vrp_percentile": 0.59,
+      "is_premium_fat": true
     }
   ],
-  "signals_generated": 6,
-  "last_vrp": 14.31,
-  "last_vix": 25.6,
-  "last_realized_vol": 11.29,
-  "scan_count": 21,
+  "signals_generated": 8,
+  "last_vrp": 13.81,
+  "last_vix": 25.07,
+  "last_realized_vol": 11.26,
+  "scan_count": 49,
   "errors": [],
   "settled_positions": [
     {
@@ -419,5 +755,5 @@
       "realized_pnl_cents": 63
     }
   ],
-  "last_scan_time": "2026-03-11T15:46:11.628042+00:00"
+  "last_scan_time": "2026-03-11T18:08:20.405186+00:00"
 }

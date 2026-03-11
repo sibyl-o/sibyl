@@ -1,0 +1,94 @@
+{
+  "total_spend": 0.006284000000000002,
+  "daily_spend": {
+    "2026-03-11": 0.006284000000000002
+  },
+  "monthly_spend": {
+    "2026-03": 0.006284000000000002
+  },
+  "module_spend": {
+    "fed_statement": 0.006284000000000002
+  },
+  "records": [
+    {
+      "timestamp": "2026-03-11T16:23:39.690547+00:00",
+      "module": "fed_statement",
+      "model": "claude-haiku-4-5-20251001",
+      "tokens_in": 633,
+      "tokens_out": 122,
+      "cost_usd": 0.0006284000000000001
+    },
+    {
+      "timestamp": "2026-03-11T17:23:22.525620+00:00",
+      "module": "fed_statement",
+      "model": "claude-haiku-4-5-20251001",
+      "tokens_in": 633,
+      "tokens_out": 122,
+      "cost_usd": 0.0006284000000000001
+    },
+    {
+      "timestamp": "2026-03-11T17:23:44.496008+00:00",
+      "module": "fed_statement",
+      "model": "claude-haiku-4-5-20251001",
+      "tokens_in": 633,
+      "tokens_out": 122,
+      "cost_usd": 0.0006284000000000001
+    },
+    {
+      "timestamp": "2026-03-11T17:24:02.794428+00:00",
+      "module": "fed_statement",
+      "model": "claude-haiku-4-5-20251001",
+      "tokens_in": 633,
+      "tokens_out": 122,
+      "cost_usd": 0.0006284000000000001
+    },
+    {
+      "timestamp": "2026-03-11T20:40:48.204658+00:00",
+      "module": "fed_statement",
+      "model": "claude-haiku-4-5-20251001",
+      "tokens_in": 633,
+      "tokens_out": 122,
+      "cost_usd": 0.0006284000000000001
+    },
+    {
+      "timestamp": "2026-03-11T20:41:06.921231+00:00",
+      "module": "fed_statement",
+      "model": "claude-haiku-4-5-20251001",
+      "tokens_in": 633,
+      "tokens_out": 122,
+      "cost_usd": 0.0006284000000000001
+    },
+    {
+      "timestamp": "2026-03-11T20:41:38.588357+00:00",
+      "module": "fed_statement",
+      "model": "claude-haiku-4-5-20251001",
+      "tokens_in": 633,
+      "tokens_out": 122,
+      "cost_usd": 0.0006284000000000001
+    },
+    {
+      "timestamp": "2026-03-11T20:45:14.389617+00:00",
+      "module": "fed_statement",
+      "model": "claude-haiku-4-5-20251001",
+      "tokens_in": 633,
+      "tokens_out": 122,
+      "cost_usd": 0.0006284000000000001
+    },
+    {
+      "timestamp": "2026-03-11T20:45:32.331255+00:00",
+      "module": "fed_statement",
+      "model": "claude-haiku-4-5-20251001",
+      "tokens_in": 633,
+      "tokens_out": 122,
+      "cost_usd": 0.0006284000000000001
+    },
+    {
+      "timestamp": "2026-03-11T20:45:57.246159+00:00",
+      "module": "fed_statement",
+      "model": "claude-haiku-4-5-20251001",
+      "tokens_in": 633,
+      "tokens_out": 122,
+      "cost_usd": 0.0006284000000000001
+    }
+  ]
+}

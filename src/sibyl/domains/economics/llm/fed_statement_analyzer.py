@@ -17,6 +17,7 @@ The ``anthropic`` package is an optional dependency.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 from dataclasses import dataclass
@@ -112,6 +113,15 @@ class FedStatementAnalyzer:
         self._client = None
         if self._use_llm:
             self._client = anthropic.Anthropic(api_key=self._config.api_key)
+        # Content-based cache: hash(text + previous_score) → FedStatementSignals.
+        # FOMC statements change ~8x/year; no reason to re-analyze the same text.
+        self._cache: dict[str, FedStatementSignals] = {}
+
+    @staticmethod
+    def _cache_key(text: str, previous_score: float | None) -> str:
+        """Deterministic cache key from statement text and prior score."""
+        h = hashlib.sha256(text.encode()).hexdigest()[:16]
+        return f"{h}:{previous_score}"
 
     def analyze(
         self,
@@ -136,18 +146,29 @@ class FedStatementAnalyzer:
         if not text or not text.strip():
             return FedStatementSignals()
 
+        # Content-based cache — same statement text always yields same analysis
+        key = self._cache_key(text, previous_score)
+        cached = self._cache.get(key)
+        if cached is not None:
+            return cached
+
         if self._use_llm and self._client is not None:
             if self._budget and not self._budget.can_spend(self.estimated_cost_usd):
-                return self._analyze_keywords(text, previous_score)
-            try:
-                return self._analyze_llm(text, previous_score)
-            except Exception:
-                logger.warning(
-                    "Claude Fed analysis failed, falling back to keywords",
-                    exc_info=True,
-                )
+                result = self._analyze_keywords(text, previous_score)
+            else:
+                try:
+                    result = self._analyze_llm(text, previous_score)
+                except Exception:
+                    logger.warning(
+                        "Claude Fed analysis failed, falling back to keywords",
+                        exc_info=True,
+                    )
+                    result = self._analyze_keywords(text, previous_score)
+        else:
+            result = self._analyze_keywords(text, previous_score)
 
-        return self._analyze_keywords(text, previous_score)
+        self._cache[key] = result
+        return result
 
     @property
     def estimated_cost_usd(self) -> float:

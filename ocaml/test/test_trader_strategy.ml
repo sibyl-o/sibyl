@@ -445,7 +445,8 @@ let test_new_signal_replaces_pending () =
 let test_delta_hedge_strategy_record () =
   let strategy = Sibyl_trading.Delta_hedge.create_strategy
     ~config:{ tolerance = 0.5; hedge_instrument = btc_perp
-            ; max_hedge_lots = 10; rate = 0.05; vol_override = Some 0.65 }
+            ; max_hedge_lots = 10; rate = 0.05; vol_override = Some 0.65
+            ; use_whalley_wilmott = false; transaction_cost = 0.001; risk_aversion = 3.0 }
     ~positions:[] ~spot_price:95000.0 in
   Alcotest.(check string) "name" "delta_hedge" strategy.name;
   let signals = strategy.on_tick [] None in

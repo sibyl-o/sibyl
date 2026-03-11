@@ -25,7 +25,7 @@
 - Ingest MLB boxscore data, train MLB v3 model
 
 ## Branch State
-- On `main`, latest commit e0b8b96
+- On `main`, latest commit e6fc010
 - Python: 512 source files (464 Py + 39 R + 4 SQL + 5 Stan) + 84 OCaml lib + 36 deploy
-- 10171 unit + 113 integration tests (all passing)
+- 10201 unit + 113 integration tests (all passing)
 - OCaml: 84 lib + 76 test files, ~996 tests across 74 suites

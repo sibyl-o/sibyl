@@ -29,6 +29,9 @@ let default_config =
     ; max_hedge_lots = 10
     ; rate = 0.05
     ; vol_override = Some 0.65
+    ; use_whalley_wilmott = false
+    ; transaction_cost = 0.001
+    ; risk_aversion = 3.0
     }
 
 let make_ob ~bid ~ask =
@@ -168,6 +171,35 @@ let test_empty_ob_uses_spot () =
 let test_name () =
   Alcotest.(check string) "name" "delta_hedge" Sibyl_trading.Delta_hedge.name
 
+(* ── Whalley-Wilmott bandwidth ──────────────── *)
+
+let test_ww_bandwidth_positive () =
+  let bw = Sibyl_trading.Delta_hedge.whalley_wilmott_bandwidth
+    ~cost:0.001 ~gamma:0.02 ~spot:95000.0 ~risk_aversion:3.0 in
+  Alcotest.(check bool) "positive" true Float.(bw > 0.0)
+
+let test_ww_bandwidth_zero_cost () =
+  let bw = Sibyl_trading.Delta_hedge.whalley_wilmott_bandwidth
+    ~cost:0.0 ~gamma:0.02 ~spot:95000.0 ~risk_aversion:3.0 in
+  Alcotest.(check (float 0.001)) "zero" 0.0 bw
+
+let test_ww_bandwidth_scales_with_cost () =
+  let bw1 = Sibyl_trading.Delta_hedge.whalley_wilmott_bandwidth
+    ~cost:0.001 ~gamma:0.02 ~spot:95000.0 ~risk_aversion:3.0 in
+  let bw2 = Sibyl_trading.Delta_hedge.whalley_wilmott_bandwidth
+    ~cost:0.005 ~gamma:0.02 ~spot:95000.0 ~risk_aversion:3.0 in
+  Alcotest.(check bool) "larger" true Float.(bw2 > bw1)
+
+let test_ww_enabled_hedge () =
+  let config = { default_config with
+    use_whalley_wilmott = true; transaction_cost = 0.001; risk_aversion = 3.0 } in
+  let state = Sibyl_trading.Delta_hedge.create config
+    ~positions:[ pos btc_perp ~qty:3 ] ~spot_price:95000.0 in
+  let signals, _state =
+    Sibyl_trading.Delta_hedge.on_tick state (make_ob ~bid:9500_00 ~ask:9501_00) in
+  (* With W-W enabled and 3 lots delta, should still trigger (large delta) *)
+  Alcotest.(check bool) "has signal" true (not (List.is_empty signals))
+
 (* ── Runner ─────────────────────────────────── *)
 
 let () =
@@ -190,5 +222,11 @@ let () =
     ; ( "edge"
       , [ Alcotest.test_case "empty_ob" `Quick test_empty_ob_uses_spot
         ; Alcotest.test_case "name" `Quick test_name
+        ] )
+    ; ( "whalley_wilmott"
+      , [ Alcotest.test_case "positive_bw" `Quick test_ww_bandwidth_positive
+        ; Alcotest.test_case "zero_cost" `Quick test_ww_bandwidth_zero_cost
+        ; Alcotest.test_case "scales" `Quick test_ww_bandwidth_scales_with_cost
+        ; Alcotest.test_case "enabled" `Quick test_ww_enabled_hedge
         ] )
     ]

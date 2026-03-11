@@ -2,7 +2,7 @@
   "initial_equity_cents": 1000000,
   "cash_cents": 993441,
   "realized_pnl_cents": 0,
-  "unrealized_pnl_cents": -92450,
+  "unrealized_pnl_cents": -87550,
   "day_start_equity_cents": 1000000,
   "trade_count": 272,
   "winning_trades": 0,
@@ -7035,6 +7035,10 @@
     {
       "ts": "2026-03-11T15:32:16.745346+00:00",
       "equity_cents": 907550
+    },
+    {
+      "ts": "2026-03-11T17:20:02.498931+00:00",
+      "equity_cents": 912450
     }
   ],
   "kill_switch": {
@@ -10151,6 +10155,6 @@
       "timestamp": "2026-03-11T15:32:16.745027+00:00"
     }
   ],
-  "last_scan_time": "2026-03-11T15:32:16.745346+00:00",
-  "scan_count": 1
+  "last_scan_time": "2026-03-11T17:20:02.498931+00:00",
+  "scan_count": 2
 }

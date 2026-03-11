@@ -68,6 +68,9 @@ let () =
            ; max_hedge_lots = 10
            ; rate = 0.05
            ; vol_override = None
+           ; use_whalley_wilmott = false
+           ; transaction_cost = 0.001
+           ; risk_aversion = 3.0
            }
            ~positions:initial_positions
            ~spot_price:spot)

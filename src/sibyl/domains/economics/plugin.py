@@ -73,13 +73,16 @@ class EconomicsDomainPlugin(DomainPlugin):
                 FedAnalyzerConfig,
                 FedStatementAnalyzer,
             )
+            from sibyl.llm_budget import LLMBudgetConfig, LLMBudgetTracker
 
             fomc_dir = self._config.get("fomc_texts_dir", "data/economics/fomc_texts")
             self._fed_statement_fetcher = FedStatementFetcher(local_dir=fomc_dir)
 
             api_key = os.environ.get("ANTHROPIC_API_KEY", "")
+            budget = LLMBudgetTracker(LLMBudgetConfig())
             self._fed_analyzer = FedStatementAnalyzer(
                 FedAnalyzerConfig(api_key=api_key),
+                budget=budget,
             )
         except Exception:
             logger.debug("FedStatementAnalyzer not available", exc_info=True)

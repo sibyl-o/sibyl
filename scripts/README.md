@@ -30,6 +30,22 @@ Utility and diagnostic scripts for development, debugging, and Polymarket wallet
 | `run_economics_backtest.py` | Economics backtest CLI (183 historical FOMC/CPI events) | `uv run python scripts/run_economics_backtest.py` |
 | `batch_vol_surface.py` | Batch SVI vol surface fitting | `uv run python scripts/batch_vol_surface.py` |
 | `analyze_crypto_near_money.py` | Near-money crypto contract analysis | `uv run python scripts/analyze_crypto_near_money.py` |
+| `paper_health_check.py` | Health check for all paper trading processes (PID, age, state freshness) | `uv run python scripts/paper_health_check.py` |
+| `paper_eval.py` | Paper trading performance evaluation and reporting | `uv run python scripts/paper_eval.py` |
+| `paper_analysis.py` | Deep analysis of paper trading results (P&L attribution, signal quality) | `uv run python scripts/paper_analysis.py` |
+| `launch_paper.sh` | Launch all paper trading processes (VRP, economics, edge harvester, etc.) | `./scripts/launch_paper.sh` |
+| `start_dx.sh` | Start OCaml sibyl-dx derivatives engine | `./scripts/start_dx.sh` |
+| `daily_mlb_update.sh` | Daily MLB data ingestion cron script | `./scripts/daily_mlb_update.sh` |
+| `train_crypto_v14.sh` | Crypto v14 training wrapper (edge_residual mode + consensus) | `./scripts/train_crypto_v14.sh` |
+| `compute_financial_scores.py` | Compute Altman Z, Piotroski F, interest coverage for equities | `uv run python scripts/compute_financial_scores.py` |
+| `backtest_dual_momentum.py` | Dual momentum backtest for sector ETF rotation | `uv run python scripts/backtest_dual_momentum.py` |
+| `factor_portfolio_rebalance.py` | Factor-based portfolio rebalancing | `uv run python scripts/factor_portfolio_rebalance.py` |
+| `build_equities_liquid_universe.py` | Build liquid equities universe from price/volume data | `uv run python scripts/build_equities_liquid_universe.py` |
+| `ingest_alpaca_etfs.py` | Alpaca ETF price ingestion | `uv run python scripts/ingest_alpaca_etfs.py` |
+| `research_equities_robustness_gate.py` | Equities model robustness gate experiments | `uv run python scripts/research_equities_robustness_gate.py` |
+| `research_equities_feature_quality.py` | Equities feature quality analysis (NaN rates, correlations) | `uv run python scripts/research_equities_feature_quality.py` |
+| `research_equities_hparam_sweep.py` | Equities hyperparameter sweep experiments | `uv run python scripts/research_equities_hparam_sweep.py` |
+| `research_alpha_ic.py` | Alpha information coefficient analysis | `uv run python scripts/research_alpha_ic.py` |
 
 ## Categories
 
@@ -82,6 +98,23 @@ Scripts for paper trading across different strategies:
 - **`ingest_alpaca_prices.py`** -- Alpaca IEX price history ingestion. 6yr free history, split+dividend adjusted.
 
 - **`ingest_equities.py`** -- Multi-source equities data ingestion (Polygon, FMP, SEC).
+
+### Research
+
+Scripts for experimental analysis and model development:
+
+- **`research_equities_robustness_gate.py`** -- Equities model robustness gate experiments (auto-detect mode, per-window AUC).
+- **`research_equities_feature_quality.py`** -- Feature quality audit (NaN rates, correlations, importance).
+- **`research_equities_hparam_sweep.py`** -- Hyperparameter sweep for equities XGBoost.
+- **`research_alpha_ic.py`** -- Information coefficient analysis for alpha signals.
+- **`backtest_dual_momentum.py`** -- Dual momentum sector ETF rotation backtest.
+
+### Shell Scripts
+
+- **`launch_paper.sh`** -- Launches all paper trading processes (VRP, economics, edge harvester, etc.) with PID tracking and log rotation.
+- **`start_dx.sh`** -- Start OCaml sibyl-dx derivatives engine (opam env, dune build, paper mode).
+- **`daily_mlb_update.sh`** -- Daily MLB data ingestion cron job.
+- **`train_crypto_v14.sh`** -- Crypto v14 training wrapper (edge_residual + consensus flags).
 
 ### Safety
 

@@ -91,6 +91,9 @@ let test_delta_hedge_synthetic () =
                 ; max_hedge_lots = 10
                 ; rate = 0.05
                 ; vol_override = Some 0.50
+                ; use_whalley_wilmott = false
+                ; transaction_cost = 0.001
+                ; risk_aversion = 3.0
                 }
         ~positions:[]
         ~spot_price:50000.0)

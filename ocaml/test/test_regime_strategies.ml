@@ -58,6 +58,9 @@ let test_delta_hedge_bear_triggers () =
     ; max_hedge_lots = 10
     ; rate = 0.05
     ; vol_override = Some 0.65
+    ; use_whalley_wilmott = false
+    ; transaction_cost = 0.001
+    ; risk_aversion = 3.0
     }
   in
   (* Position with delta ~0.8: one future *)
@@ -81,6 +84,9 @@ let test_delta_hedge_bull_relaxes () =
     ; max_hedge_lots = 10
     ; rate = 0.05
     ; vol_override = Some 0.65
+    ; use_whalley_wilmott = false
+    ; transaction_cost = 0.001
+    ; risk_aversion = 3.0
     }
   in
   (* Position: 1 future → net_delta = 1.0, exceeds 0.8 tolerance *)
@@ -102,6 +108,9 @@ let test_delta_hedge_none_unchanged () =
     ; max_hedge_lots = 10
     ; rate = 0.05
     ; vol_override = Some 0.65
+    ; use_whalley_wilmott = false
+    ; transaction_cost = 0.001
+    ; risk_aversion = 3.0
     }
   in
   let positions = [ { instrument = btc_perp; quantity = 3
@@ -124,6 +133,9 @@ let test_delta_hedge_config_restored () =
     ; max_hedge_lots = 10
     ; rate = 0.05
     ; vol_override = Some 0.65
+    ; use_whalley_wilmott = false
+    ; transaction_cost = 0.001
+    ; risk_aversion = 3.0
     }
   in
   let positions = [ { instrument = btc_perp; quantity = 1
@@ -336,7 +348,8 @@ let test_all_regimes_no_crash () =
   let vols = [ Low_vol; Normal_vol; High_vol ] in
   let dh_config : Sibyl_trading.Delta_hedge.config =
     { tolerance = 0.5; hedge_instrument = btc_perp; max_hedge_lots = 10
-    ; rate = 0.05; vol_override = Some 0.65 }
+    ; rate = 0.05; vol_override = Some 0.65
+    ; use_whalley_wilmott = false; transaction_cost = 0.001; risk_aversion = 3.0 }
   in
   let positions = [ { instrument = btc_perp; quantity = 1
                     ; avg_price_cents = 5000000; unrealized_pnl_cents = 0 } ] in
@@ -372,6 +385,9 @@ let test_option_hedge_with_regime () =
     ; max_hedge_lots = 10
     ; rate = 0.05
     ; vol_override = Some 0.65
+    ; use_whalley_wilmott = false
+    ; transaction_cost = 0.001
+    ; risk_aversion = 3.0
     }
   in
   let positions = [ { instrument = btc_call ~strike_cents:4500000; quantity = 5

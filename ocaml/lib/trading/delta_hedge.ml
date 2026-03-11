@@ -19,6 +19,9 @@ type config =
   ; max_hedge_lots : int       (** Max contracts per hedge order *)
   ; rate : float               (** Risk-free rate for BS Greeks *)
   ; vol_override : float option  (** Fixed vol assumption (None = 0.50 default) *)
+  ; use_whalley_wilmott : bool (** Use dynamic bandwidth from W-W formula *)
+  ; transaction_cost : float   (** Proportional cost, e.g. 0.001 = 10bps *)
+  ; risk_aversion : float      (** Risk aversion for W-W bandwidth *)
   }
 
 (** Strategy state — carries portfolio and config. *)
@@ -53,6 +56,16 @@ let update_spot (state : state) ~(spot_price : float) : state =
   in
   { state with portfolio }
 
+(** Whalley-Wilmott (1997) no-rebalance bandwidth.
+    w = (3cGS / 2a)^(1/3) where c=cost, G=gamma, S=spot, a=risk_aversion. *)
+let whalley_wilmott_bandwidth ~(cost : float) ~(gamma : float) ~(spot : float) ~(risk_aversion : float) : float =
+  if Float.(cost <= 0.0 || gamma <= 0.0 || spot <= 0.0 || risk_aversion <= 0.0)
+  then 0.0
+  else
+    let numerator = 3.0 *. cost *. gamma *. spot in
+    let denominator = 2.0 *. risk_aversion in
+    Float.(numerator /. denominator ** (1.0 /. 3.0))
+
 (** Generate hedge signals from current portfolio state.
     Returns signals and updated state. *)
 let on_tick (state : state) (ob : orderbook) : Strategy_intf.signal list * state =
@@ -64,7 +77,21 @@ let on_tick (state : state) (ob : orderbook) : Strategy_intf.signal list * state
       update_spot state ~spot_price:spot
     | None -> state
   in
-  if not (Portfolio.needs_hedge state.portfolio ~tolerance:state.config.tolerance)
+  (* Compute effective tolerance: static or Whalley-Wilmott dynamic *)
+  let effective_tolerance =
+    if state.config.use_whalley_wilmott then
+      let gamma = Float.abs state.portfolio.aggregate.gamma in
+      let ww = whalley_wilmott_bandwidth
+        ~cost:state.config.transaction_cost
+        ~gamma ~spot:state.spot_price
+        ~risk_aversion:state.config.risk_aversion
+      in
+      (* Floor at static tolerance to prevent overly loose bandwidth *)
+      Float.max ww state.config.tolerance
+    else
+      state.config.tolerance
+  in
+  if not (Portfolio.needs_hedge state.portfolio ~tolerance:effective_tolerance)
   then ([], state)
   else
     let net_delta = state.portfolio.net_delta in

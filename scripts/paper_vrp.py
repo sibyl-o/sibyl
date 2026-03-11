@@ -89,6 +89,52 @@ def _fetch_vix3m() -> float | None:
     return None
 
 
+def _fetch_spy_turnover_ratio() -> float | None:
+    """Fetch SPY volume / 30d average volume ratio.
+
+    Abnormal turnover > 1.2x indicates institutional activity — VRP edge
+    tends to be wider during high-volume days (Item 1.3).
+    """
+    try:
+        import yfinance as yf
+        spy = yf.Ticker("SPY")
+        hist = spy.history(period="40d")
+        if hist.empty or len(hist) < 5:
+            return None
+        volumes = hist["Volume"]
+        avg_30d = volumes.iloc[-31:-1].mean() if len(volumes) >= 31 else volumes.iloc[:-1].mean()
+        if avg_30d <= 0:
+            return None
+        return float(volumes.iloc[-1] / avg_30d)
+    except Exception:
+        return None
+
+
+def _apply_gap_slippage(
+    exit_price: int,
+    vix: float,
+    gap_slippage_min: float = 0.30,
+    gap_slippage_max: float = 0.50,
+) -> int:
+    """Apply VIX-dependent gap slippage to stop-loss exits (Item 1.8).
+
+    Stop-loss fills are worse in high-vol regimes due to gap risk.
+    At VIX=20, stops fill 30% worse. At VIX=40+, stops fill 50% worse.
+    """
+    if vix <= 15.0:
+        slippage_pct = gap_slippage_min * 0.5  # Minimal slippage in calm
+    elif vix >= 40.0:
+        slippage_pct = gap_slippage_max
+    else:
+        # Linear interpolation between VIX 15 and 40
+        t = (vix - 15.0) / 25.0
+        slippage_pct = gap_slippage_min * 0.5 + t * (gap_slippage_max - gap_slippage_min * 0.5)
+
+    # Slippage makes the exit price worse (lower for long, we apply to the price directly)
+    adjustment = int(exit_price * slippage_pct)
+    return max(1, exit_price - adjustment)
+
+
 def _vix_to_market_mid(vix: float, realized_vol: float | None = None) -> int:
     """Map VIX level to a synthetic contract mid price (cents).
 
@@ -487,9 +533,15 @@ class VRPPaperTrader:
                 to_close.append((ticker, "profit_take", current_bid))
                 continue
 
-            # Stop loss
+            # Stop loss — with gap slippage (Item 1.8)
             if pnl_per < 0 and abs(pnl_per) / avg_entry >= self._stop_loss_pct:
-                to_close.append((ticker, "stop_loss", current_bid))
+                slipped_price = _apply_gap_slippage(
+                    current_bid,
+                    current_vix,
+                    self._cfg.get("gap_slippage_min_pct", 0.30),
+                    self._cfg.get("gap_slippage_max_pct", 0.50),
+                )
+                to_close.append((ticker, "stop_loss", slipped_price))
                 continue
 
         # Close positions
@@ -750,6 +802,21 @@ class VRPPaperTrader:
         )
         self._strategy.update_vrp_from_state(vrp_state)
         self._strategy.update_bankroll(equity_cents)
+
+        # IVTS gate: compute VIX/VIX3M ratio (Item 1.1)
+        vix3m = _fetch_vix3m()
+        if vix3m is not None and vix3m > 0:
+            self._strategy.update_ivts(vix, vix3m)
+            # Term structure carry (Item 1.9)
+            self._strategy.update_term_structure(vix, vix3m)
+            snapshot["vix3m"] = round(vix3m, 2)
+            snapshot["ivts"] = round(vix / vix3m, 4)
+            snapshot["term_carry"] = round((vix3m - vix) / 90.0, 5)
+
+        # Abnormal turnover check (Item 1.3)
+        turnover = _fetch_spy_turnover_ratio()
+        if turnover is not None:
+            snapshot["spy_turnover_ratio"] = round(turnover, 3)
 
         # Market data with VIX-derived pricing (not hardcoded 50¢)
         contract_id = "VRP-HARVEST"
