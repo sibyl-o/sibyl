@@ -23,6 +23,30 @@ from typing import Any
 
 _CacheEntry = tuple[float, float, Any]  # (mtime, mono_ts, data)
 
+# Domain-specific paper state files (non-versioned)
+_PAPER_STATE_REGISTRY: dict[str, tuple[str, str]] = {
+    # filename: (domain, display_label)
+    "paper_economics_state.json": ("economics", "Economics"),
+    "paper_mm_economics_state.json": ("economics", "Econ MM"),
+    "paper_nhl_state.json": ("nhl", "NHL"),
+    "paper_mlb_state.json": ("mlb", "MLB"),
+    "paper_weather_fx_state.json": ("weather", "Weather FX"),
+    "paper_vrp_state.json": ("vrp", "VRP Harvest"),
+}
+
+# Data sources to check for freshness
+_DATA_SOURCES: list[tuple[str, str, int]] = [
+    # (display_name, relative_path, stale_threshold_seconds)
+    ("BTC OHLCV (1h)", "data/crypto/BTC_1h.parquet", 7200),
+    ("ETH OHLCV (1h)", "data/crypto/ETH_1h.parquet", 7200),
+    ("Fear & Greed", "data/crypto/fear_greed.parquet", 86400),
+    ("VIX (FRED)", "data/crypto/macro_VIXCLS.parquet", 86400),
+    ("On-chain (BTC)", "data/crypto/coinmetrics_btc_AdrActCnt.parquet", 86400),
+    ("Model Registry", "models/registry.json", 604800),
+    ("Supervisor", "data/supervisor_state.json", 600),
+    ("Allocation", "data/allocation.json", 604800),
+]
+
 
 class DashboardDataReader:
     """Reads Sibyl JSON/JSONL data sources with mtime + TTL caching."""
@@ -75,18 +99,76 @@ class DashboardDataReader:
     # -- paper states --------------------------------------------------------
 
     def read_paper_states(self) -> list[dict[str, Any]]:
-        """Glob paper_state_v*.json, compute per-version metrics."""
+        """Discover all paper trading states: versioned, domain-specific, OCaml."""
         data_dir = self.project_root / "data"
         if not data_dir.is_dir():
             return []
 
-        files = sorted(data_dir.glob("paper_state_v*.json"))
         results: list[dict[str, Any]] = []
-        for f in files:
+        seen_files: set[str] = set()
+
+        # 1. Glob paper_state_*.json (crypto versions + weather_v2 etc.)
+        for f in sorted(data_dir.glob("paper_state_*.json")):
             parsed = self._cached_read(f, self._parse_paper_state)
             if parsed is not None:
+                stem = f.stem.lower()
+                domain = "weather" if "weather" in stem else "crypto"
+                label = stem.replace("paper_state_", "")
+                parsed["domain"] = domain
+                parsed["label"] = label
+                parsed["file"] = f.name
+                self._inject_state_extras(parsed, f)
                 results.append(parsed)
+            seen_files.add(f.name)
+
+        # 2. Check domain-specific registry files
+        for filename, (domain, label) in _PAPER_STATE_REGISTRY.items():
+            if filename in seen_files:
+                continue
+            f = data_dir / filename
+            if not f.is_file():
+                continue
+            parsed = self._cached_read(
+                f, self._parse_paper_state, cache_key=f"paper:{filename}"
+            )
+            if parsed is not None:
+                parsed["domain"] = domain
+                parsed["label"] = label
+                parsed["file"] = filename
+                self._inject_state_extras(parsed, f)
+                results.append(parsed)
+            seen_files.add(filename)
+
+        # 3. OCaml DX-Edge checkpoint
+        dx_path = self.project_root / "ocaml" / "data" / "dx_edge_harvest_checkpoint.json"
+        if dx_path.is_file():
+            parsed = self._cached_read(
+                dx_path, self._parse_ocaml_checkpoint, cache_key="paper:dx_edge"
+            )
+            if parsed is not None:
+                parsed["domain"] = "dx"
+                parsed["label"] = "DX-Edge"
+                parsed["file"] = dx_path.name
+                self._inject_state_extras(parsed, dx_path)
+                results.append(parsed)
+
         return results
+
+    @staticmethod
+    def _inject_state_extras(parsed: dict[str, Any], path: Path) -> None:
+        """Add state_age_s and normalize kill_switch_active."""
+        try:
+            parsed["state_age_s"] = round(time.time() - path.stat().st_mtime, 1)
+        except OSError:
+            parsed["state_age_s"] = None
+        # Normalize kill switch — different formats across domains
+        ks = parsed.get("kill_switch", {})
+        if isinstance(ks, dict):
+            parsed["kill_switch_active"] = bool(
+                ks.get("triggered") or ks.get("active") or ks.get("killed")
+            )
+        else:
+            parsed["kill_switch_active"] = False
 
     @staticmethod
     def _parse_paper_state(path: Path | None) -> dict[str, Any] | None:
@@ -99,7 +181,7 @@ class DashboardDataReader:
 
         # Extract version from filename: paper_state_v11.json → "v11"
         stem = path.stem  # "paper_state_v11"
-        version = stem.replace("paper_state_", "")
+        version = stem.replace("paper_state_", "").replace("paper_", "").replace("_state", "")
 
         initial = raw.get("initial_equity_cents", 0)
         cash = raw.get("cash_cents", 0)
@@ -117,7 +199,7 @@ class DashboardDataReader:
         equity_series = [h.get("equity_cents", 0) for h in pnl_history]
         metrics = _compute_metrics(equity_series, initial)
 
-        return {
+        result: dict[str, Any] = {
             "version": version,
             "initial_equity_cents": initial,
             "cash_cents": cash,
@@ -132,11 +214,104 @@ class DashboardDataReader:
             "positions": positions,
             "pnl_history": pnl_history,
             "start_time": raw.get("start_time"),
+            "kill_switch": raw.get("kill_switch", {}),
             "sharpe": metrics["sharpe"],
             "sortino": metrics["sortino"],
             "calmar": metrics["calmar"],
             "max_drawdown_pct": metrics["max_drawdown_pct"],
         }
+
+        # Pass through domain-specific extras
+        for key in (
+            "last_vrp", "last_vix", "last_realized_vol", "vrp_snapshots",
+            "signals_generated", "scan_count",
+            "quotes_generated", "total_fills", "bid_fills", "ask_fills",
+            "spread_captured_cents",
+            "contracts_scanned", "last_scan",
+        ):
+            if key in raw:
+                val = raw[key]
+                # Trim vrp_snapshots to last 5
+                if key == "vrp_snapshots" and isinstance(val, list):
+                    val = val[-5:]
+                result[key] = val
+
+        return result
+
+    @staticmethod
+    def _parse_ocaml_checkpoint(path: Path | None) -> dict[str, Any] | None:
+        """Parse OCaml sibyl-dx checkpoint → standard paper state format."""
+        if path is None or not path.is_file():
+            return None
+        try:
+            raw = json.loads(path.read_text())
+        except (json.JSONDecodeError, OSError):
+            return None
+
+        # Detect OCaml format: has total_equity_cents but not initial_equity_cents
+        if "total_equity_cents" not in raw or "initial_equity_cents" in raw:
+            # Not an OCaml checkpoint — fall back to standard parser
+            return DashboardDataReader._parse_paper_state(path)
+
+        pnl_state = raw.get("pnl_tracker_state", {})
+        initial = pnl_state.get("initial_equity_cents", 1_000_000)
+        total_equity = raw.get("total_equity_cents", initial)
+        realized = pnl_state.get("realized_pnl_cents", total_equity - initial)
+        unrealized = pnl_state.get("unrealized_pnl_cents", 0)
+        trade_count = raw.get("total_orders", 0)
+        winning = pnl_state.get("winning_trades", 0)
+
+        # Convert OCaml variant-tagged positions
+        positions: dict[str, Any] = {}
+        for p in raw.get("positions", []):
+            inst = p.get("instrument", [])
+            if isinstance(inst, list) and len(inst) >= 2 and isinstance(inst[1], dict):
+                key = inst[1].get("contract_id", f"pos_{len(positions)}")
+            else:
+                key = f"pos_{len(positions)}"
+            positions[key] = {
+                "quantity": p.get("quantity", 0),
+                "fills_fifo": [[p.get("avg_price_cents", 50), abs(p.get("quantity", 0))]],
+            }
+
+        pnl_history = pnl_state.get("pnl_history", [])
+        total_pnl_cents = realized + unrealized
+        win_rate = (winning / trade_count * 100) if trade_count > 0 else 0.0
+
+        equity_series = [h.get("equity_cents", 0) for h in pnl_history]
+        metrics = _compute_metrics(equity_series, initial)
+
+        result: dict[str, Any] = {
+            "version": "dx-edge",
+            "initial_equity_cents": initial,
+            "cash_cents": raw.get("available_cents", 0),
+            "realized_pnl_cents": realized,
+            "unrealized_pnl_cents": unrealized,
+            "total_pnl_cents": total_pnl_cents,
+            "total_pnl_pct": (total_pnl_cents / initial * 100) if initial else 0.0,
+            "trade_count": trade_count,
+            "winning_trades": winning,
+            "win_rate": round(win_rate, 1),
+            "open_positions": len(positions),
+            "positions": positions,
+            "pnl_history": pnl_history,
+            "start_time": raw.get("saved_at"),
+            "kill_switch": raw.get("kill_switch_state", {}),
+            "sharpe": metrics["sharpe"],
+            "sortino": metrics["sortino"],
+            "calmar": metrics["calmar"],
+            "max_drawdown_pct": metrics["max_drawdown_pct"],
+        }
+
+        # DX-specific extras
+        for key in ("cycle_count", "total_orders", "greeks_snapshot"):
+            if key in raw:
+                result[key] = raw[key]
+        slippage = raw.get("slippage_state")
+        if slippage:
+            result["slippage_summary"] = slippage
+
+        return result
 
     # -- trade logs ----------------------------------------------------------
 
@@ -247,6 +422,9 @@ class DashboardDataReader:
     def read_ipc_status(self) -> dict[str, Any]:
         """Check all /tmp/sibyl-dx/*.json files for health."""
         known_files = [
+            "contract_edges.json",
+            "heartbeat.json",
+            "halt.json",
             "vol_regime.json",
             "vol_arb_summary.json",
             "hedge_weights.json",
@@ -271,6 +449,23 @@ class DashboardDataReader:
                     try:
                         data = json.loads(path.read_text())
                         info["updated_at"] = data.get("updated_at")
+                        # Edge-specific enrichments
+                        if name == "contract_edges.json":
+                            edges = data.get("edges", [])
+                            info["edge_count"] = len(edges)
+                            info["scan_cycle"] = data.get("scan_cycle")
+                            if edges:
+                                domains: dict[str, int] = {}
+                                for e in edges:
+                                    d = e.get("domain", "?")
+                                    domains[d] = domains.get(d, 0) + 1
+                                info["domains"] = domains
+                        elif name == "heartbeat.json":
+                            info["dx_last"] = data.get("dx_last_seen")
+                            info["scanner_last"] = data.get("sibyl_last_seen")
+                        elif name == "halt.json":
+                            info["halted"] = data.get("halted", False)
+                            info["stale"] = False  # halt doesn't age out
                     except (json.JSONDecodeError, OSError):
                         pass
                 except OSError:
@@ -364,11 +559,7 @@ class DashboardDataReader:
         ipc = self.read_ipc_status()
 
         # Check kill switch across active paper states
-        kill_active = False
-        for s in states:
-            for _cid, pos in s.get("positions", {}).items():
-                if isinstance(pos, dict) and pos.get("kill_switch_active"):
-                    kill_active = True
+        kill_active = any(s.get("kill_switch_active") for s in states)
 
         total_positions = sum(s.get("open_positions", 0) for s in states)
 
@@ -377,7 +568,10 @@ class DashboardDataReader:
             "total_open_positions": total_positions,
             "ipc_active": ipc.get("active_files", 0),
             "ipc_stale": ipc.get("stale_files", 0),
-            "active_versions": [s["version"] for s in states if s.get("open_positions", 0) > 0],
+            "active_versions": [
+                s.get("label", s["version"])
+                for s in states if s.get("open_positions", 0) > 0
+            ],
         }
 
     # -- equities ------------------------------------------------------------
@@ -528,6 +722,16 @@ class DashboardDataReader:
         total_positions = sum(s.get("open_positions", 0) for s in active)
         production_models = [m for m in models if m.get("status") == "production"]
 
+        # Per-domain P&L breakdown
+        by_domain: dict[str, dict[str, int]] = {}
+        for s in active:
+            d = s.get("domain", "unknown")
+            if d not in by_domain:
+                by_domain[d] = {"pnl_cents": 0, "trades": 0, "positions": 0}
+            by_domain[d]["pnl_cents"] += s.get("total_pnl_cents", 0)
+            by_domain[d]["trades"] += s.get("trade_count", 0)
+            by_domain[d]["positions"] += s.get("open_positions", 0)
+
         return {
             "total_pnl_cents": total_pnl,
             "total_pnl_dollars": round(total_pnl / 100, 2),
@@ -538,8 +742,178 @@ class DashboardDataReader:
             "models_production": len(production_models),
             "ipc_active": ipc.get("active_files", 0),
             "ipc_stale": ipc.get("stale_files", 0),
+            "by_domain": by_domain,
             "timestamp": datetime.now(UTC).isoformat(),
         }
+
+    # -- settlement calendar --------------------------------------------------
+
+    def read_settlements(self) -> dict[str, Any]:
+        """Extract upcoming settlement dates from all open positions."""
+        states = self.read_paper_states()
+        now = datetime.now(UTC)
+        settlements: list[dict[str, Any]] = []
+
+        for s in states:
+            label = s.get("label", s.get("version", "?"))
+            domain = s.get("domain", "?")
+            positions = s.get("positions", {})
+            pos_iter: Any
+            if isinstance(positions, dict):
+                pos_iter = positions.values()
+            elif isinstance(positions, list):
+                pos_iter = positions
+            else:
+                continue
+
+            for pos in pos_iter:
+                if not isinstance(pos, dict):
+                    continue
+                # Try multiple date field names
+                settle_str = (
+                    pos.get("settlement_date")
+                    or pos.get("expiry")
+                    or pos.get("expires_at")
+                    or pos.get("expiration")
+                )
+                if not settle_str:
+                    continue
+                try:
+                    dt = datetime.fromisoformat(settle_str)
+                    if dt.tzinfo is None:
+                        dt = dt.replace(tzinfo=UTC)
+                    days_until = (dt - now).total_seconds() / 86400
+                    settlements.append({
+                        "trader": label,
+                        "domain": domain,
+                        "contract": pos.get("ticker", pos.get("contract_id", "?")),
+                        "side": pos.get("side", "?"),
+                        "quantity": pos.get("quantity", 0),
+                        "settlement_date": settle_str,
+                        "days_until": round(days_until, 1),
+                        "overdue": days_until < 0,
+                    })
+                except (ValueError, TypeError):
+                    pass
+
+        settlements.sort(key=lambda x: x["days_until"])
+        overdue = sum(1 for s in settlements if s["overdue"])
+        within_24h = sum(1 for s in settlements if 0 <= s["days_until"] < 1)
+        within_7d = sum(1 for s in settlements if 0 <= s["days_until"] < 7)
+
+        return {
+            "settlements": settlements,
+            "total": len(settlements),
+            "overdue": overdue,
+            "within_24h": within_24h,
+            "within_7d": within_7d,
+            "timestamp": now.isoformat(),
+        }
+
+    # -- process health ------------------------------------------------------
+
+    def read_process_health(self) -> dict[str, Any]:
+        """Check liveness of paper trading processes via PID files and state mtime."""
+        data_dir = self.project_root / "data"
+        processes: list[dict[str, Any]] = []
+
+        states = self.read_paper_states()
+
+        for s in states:
+            entry: dict[str, Any] = {
+                "label": s.get("label", s.get("version", "?")),
+                "domain": s.get("domain", "unknown"),
+                "state_age_s": s.get("state_age_s"),
+                "alive": False,
+                "pid": None,
+            }
+
+            # Try PID file: data/paper_{domain}_pid
+            domain = s.get("domain", "")
+            pid_path = data_dir / f"paper_{domain}_pid"
+            if pid_path.is_file():
+                try:
+                    pid = int(pid_path.read_text().strip())
+                    entry["pid"] = pid
+                    entry["alive"] = Path(f"/proc/{pid}").is_dir()
+                except (ValueError, OSError):
+                    pass
+
+            # Fallback: state file modified within 120s = likely alive
+            if not entry["alive"] and entry["state_age_s"] is not None:
+                entry["alive"] = entry["state_age_s"] < 120
+
+            processes.append(entry)
+
+        alive_count = sum(1 for p in processes if p["alive"])
+        stale_count = sum(
+            1 for p in processes
+            if p.get("state_age_s") is not None and p["state_age_s"] > 600
+        )
+        kill_switched = sum(
+            1 for s in states
+            if s.get("kill_switch_active")
+        )
+        return {
+            "processes": processes,
+            "alive": alive_count,
+            "total": len(processes),
+            "stale_checkpoints": stale_count,
+            "kill_switches_tripped": kill_switched,
+        }
+
+    # -- supervisor state ----------------------------------------------------
+
+    def read_supervisor_state(self) -> dict[str, Any]:
+        """Read supervisor state from data/supervisor_state.json."""
+        path = self.project_root / "data" / "supervisor_state.json"
+        result: dict[str, Any] = self._cached_read(path, self._parse_supervisor, "supervisor")
+        return result
+
+    @staticmethod
+    def _parse_supervisor(path: Path | None) -> dict[str, Any]:
+        if path is None or not path.is_file():
+            return {"available": False}
+        try:
+            data: dict[str, Any] = json.loads(path.read_text())
+        except (json.JSONDecodeError, OSError):
+            return {"available": False}
+        data["available"] = True
+        last_cycle = data.get("last_watch_cycle")
+        if last_cycle:
+            try:
+                dt = datetime.fromisoformat(last_cycle)
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=UTC)
+                age_s = (datetime.now(UTC) - dt).total_seconds()
+                data["cycle_age_s"] = round(age_s, 1)
+                data["stale"] = age_s > 600  # >10 min = stale
+            except (ValueError, TypeError):
+                data["stale"] = True
+        return data
+
+    # -- data freshness ------------------------------------------------------
+
+    def read_data_freshness(self) -> dict[str, Any]:
+        """Check mtime of key data files for staleness."""
+        sources: list[dict[str, Any]] = []
+        for name, rel_path, threshold_s in _DATA_SOURCES:
+            p = self.project_root / rel_path
+            entry: dict[str, Any] = {"name": name, "path": rel_path}
+            if p.is_file():
+                age_s = time.time() - p.stat().st_mtime
+                entry["exists"] = True
+                entry["age_s"] = round(age_s, 1)
+                entry["stale"] = age_s > threshold_s
+                entry["last_updated"] = datetime.fromtimestamp(
+                    p.stat().st_mtime, tz=UTC
+                ).isoformat()
+            else:
+                entry["exists"] = False
+                entry["stale"] = True
+            sources.append(entry)
+        stale_count = sum(1 for s in sources if s.get("stale"))
+        return {"sources": sources, "stale_count": stale_count}
 
 
 # ---------------------------------------------------------------------------
@@ -639,7 +1013,7 @@ def create_app(project_root: Path | None = None) -> Any:
     app = FastAPI(
         title="Sibyl Ops Dashboard",
         description="Read-only view of Sibyl trading system state",
-        version="0.1.0",
+        version="0.2.0",
     )
 
     @app.get("/", response_class=HTMLResponse)
@@ -656,14 +1030,22 @@ def create_app(project_root: Path | None = None) -> Any:
         # Cross-reference with model registry for status badges
         models = reader.read_model_registry()
         model_status: dict[str, str] = {}
+        domain_status: dict[str, str] = {}
         for m in models:
             mid = m.get("model_id", "")
             # crypto_v11 → v11
             version_key = mid.split("_", 1)[-1] if "_" in mid else ""
             if version_key:
                 model_status[version_key] = m.get("status", "")
+            d = m.get("domain", "")
+            s = m.get("status", "")
+            if d and s == "production":
+                domain_status[d] = "production"
         for s in states:
-            s["model_status"] = model_status.get(s["version"], "unknown")
+            status = model_status.get(s["version"], "unknown")
+            if status == "unknown":
+                status = domain_status.get(s.get("domain", ""), "unknown")
+            s["model_status"] = status
         return states
 
     @app.get("/api/models")
@@ -703,6 +1085,22 @@ def create_app(project_root: Path | None = None) -> Any:
     @app.get("/api/execution-quality")
     async def api_execution_quality() -> dict[str, Any]:
         return reader.read_execution_quality()
+
+    @app.get("/api/processes")
+    async def api_processes() -> dict[str, Any]:
+        return reader.read_process_health()
+
+    @app.get("/api/supervisor")
+    async def api_supervisor() -> dict[str, Any]:
+        return reader.read_supervisor_state()
+
+    @app.get("/api/data-freshness")
+    async def api_data_freshness() -> dict[str, Any]:
+        return reader.read_data_freshness()
+
+    @app.get("/api/settlements")
+    async def api_settlements() -> dict[str, Any]:
+        return reader.read_settlements()
 
     return app
 

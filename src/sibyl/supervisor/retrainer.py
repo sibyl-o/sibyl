@@ -66,7 +66,7 @@ def _find_candidate_metrics(output_dir: Path) -> dict[str, Any] | None:
                     metrics = dict(data["metrics"])
                     metrics["n_features"] = data.get("n_features", 0)
                     return metrics
-                return data
+                return dict(data)
             except (json.JSONDecodeError, OSError):
                 logger.warning("Failed to read %s", path)
     return None
@@ -120,8 +120,8 @@ class SupervisorRetrainer:
             "n_observations": refit.n_observations,
         }
         if prod_entry:
-            pre_metrics["production_accuracy"] = prod_metrics.get("accuracy")  # type: ignore[union-attr]
-            pre_metrics["production_auc"] = prod_metrics.get("auc") or prod_metrics.get("roc_auc")  # type: ignore[union-attr]
+            pre_metrics["production_accuracy"] = prod_metrics.get("accuracy")  # type: ignore[union-attr, assignment]
+            pre_metrics["production_auc"] = prod_metrics.get("auc") or prod_metrics.get("roc_auc")  # type: ignore[union-attr, assignment]
 
         if self._config.dry_run:
             logger.info(

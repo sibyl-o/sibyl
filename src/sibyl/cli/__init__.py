@@ -4391,7 +4391,7 @@ def watch(
         console.print(table)
 
 
-@supervisor_app.command(name="status")
+@supervisor_app.command("status")
 def supervisor_status() -> None:
     """Show supervisor state: pending refits, cooldowns, last actions."""
     from sibyl.supervisor.intervention_tracker import InterventionTracker

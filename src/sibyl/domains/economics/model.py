@@ -763,4 +763,4 @@ class EconomicsPredictionModel(PredictionModel):
 
         # P(max > threshold) = 1 - (1 - p_single)^effective_N
         prob = 1.0 - (1.0 - p_single) ** effective_n
-        return prob
+        return float(prob)

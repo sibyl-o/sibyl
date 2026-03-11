@@ -186,9 +186,9 @@ class VRPHarvestStrategy(TradingStrategy):
         kelly = self._compute_kelly()
 
         # Compute quantity from Kelly and bankroll
-        mid_cents = market_data.mid_cents
+        mid_cents = int(market_data.mid_cents)
         if mid_cents <= 0:
-            mid_cents = market_data.last_price_cents
+            mid_cents = int(market_data.last_price_cents)
         if mid_cents <= 0:
             return signals
 
@@ -200,7 +200,7 @@ class VRPHarvestStrategy(TradingStrategy):
         model_prob = min(0.85, 0.5 + self._vrp_percentile * 0.35)
 
         # Edge: model thinks YES is worth model_prob, market says mid_cents
-        model_cents = round(model_prob * 100)
+        model_cents = int(round(model_prob * 100))
         edge_cents = model_cents - mid_cents
 
         signal = Signal(

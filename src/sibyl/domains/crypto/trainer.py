@@ -940,7 +940,7 @@ class CryptoModelTrainer:
             _true_labels = val_cal_calibrate_df["label"].values
             _pred_labels = (_pred_prob >= 0.5).astype(int)
             _rmse = float(np.sqrt(np.mean((y_pred_proba_cal - y_val_cal) ** 2)))
-            metrics = {
+            metrics: dict[str, Any] = {
                 "accuracy": float(accuracy_score(_true_labels, _pred_labels)),
                 "auc": float(roc_auc_score(_true_labels, _pred_prob)),
                 "brier": float(brier_score_loss(_true_labels, _pred_prob)),

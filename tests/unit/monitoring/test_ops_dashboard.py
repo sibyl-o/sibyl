@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import os
 import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -36,13 +38,15 @@ def _write_paper_state(
     data_dir: Path,
     version: int,
     *,
+    filename: str | None = None,
     cash_cents: int = 1_000_000,
     realized_pnl_cents: int = 0,
     trade_count: int = 0,
     winning_trades: int = 0,
     pnl_history: list[dict] | None = None,
+    **extra: Any,
 ) -> Path:
-    state = {
+    state: dict[str, Any] = {
         "initial_equity_cents": 1_000_000,
         "cash_cents": cash_cents,
         "realized_pnl_cents": realized_pnl_cents,
@@ -54,7 +58,9 @@ def _write_paper_state(
         "start_time": "2026-02-28T00:00:00+00:00",
         "pnl_history": pnl_history or [],
     }
-    path = data_dir / f"paper_state_v{version}.json"
+    state.update(extra)
+    fname = filename or f"paper_state_v{version}.json"
+    path = data_dir / fname
     path.write_text(json.dumps(state))
     return path
 
@@ -209,7 +215,7 @@ class TestReadIpcStatus:
     def test_missing_ipc_files(self, reader: DashboardDataReader):
         result = reader.read_ipc_status()
         assert result["active_files"] == 0
-        assert len(result["files"]) == 4  # 4 known files
+        assert len(result["files"]) == 7  # 7 known files
 
     def test_present_ipc_file(self, reader: DashboardDataReader):
         ipc_dir = reader.ipc_dir
@@ -544,6 +550,413 @@ class TestReadAllocation:
         (project_root / "data" / "allocation.json").write_text("{bad")
         result = reader.read_allocation()
         assert result["configured"] is False
+
+
+# ============================================================
+# CLI registration
+# ============================================================
+
+
+# ============================================================
+# Universal paper state discovery
+# ============================================================
+
+
+class TestUniversalDiscovery:
+    def test_discovers_economics_state(self, reader: DashboardDataReader, project_root: Path):
+        _write_paper_state(
+            project_root / "data", 0,
+            filename="paper_economics_state.json",
+            trade_count=12,
+        )
+        states = reader.read_paper_states()
+        econ = [s for s in states if s["domain"] == "economics"]
+        assert len(econ) == 1
+        assert econ[0]["label"] == "Economics"
+        assert econ[0]["trade_count"] == 12
+
+    def test_discovers_nhl_state(self, reader: DashboardDataReader, project_root: Path):
+        _write_paper_state(
+            project_root / "data", 0,
+            filename="paper_nhl_state.json",
+            trade_count=30,
+        )
+        states = reader.read_paper_states()
+        nhl = [s for s in states if s["domain"] == "nhl"]
+        assert len(nhl) == 1
+        assert nhl[0]["label"] == "NHL"
+
+    def test_discovers_vrp_state(self, reader: DashboardDataReader, project_root: Path):
+        _write_paper_state(
+            project_root / "data", 0,
+            filename="paper_vrp_state.json",
+            signals_generated=5,
+            last_vix=23.5,
+            last_vrp=10.0,
+            last_realized_vol=13.5,
+            scan_count=3,
+        )
+        states = reader.read_paper_states()
+        vrp = [s for s in states if s["domain"] == "vrp"]
+        assert len(vrp) == 1
+        assert vrp[0]["label"] == "VRP Harvest"
+        assert vrp[0]["signals_generated"] == 5
+        assert vrp[0]["last_vix"] == 23.5
+
+    def test_discovers_ocaml_checkpoint(self, reader: DashboardDataReader, project_root: Path):
+        dx_dir = project_root / "ocaml" / "data"
+        dx_dir.mkdir(parents=True)
+        checkpoint = {
+            "total_equity_cents": 1_010_000,
+            "available_cents": 960_000,
+            "positions": [
+                {
+                    "instrument": ["Binary", {"contract_id": "ABC-123"}],
+                    "quantity": 10,
+                    "avg_price_cents": 45,
+                },
+            ],
+            "cycle_count": 50,
+            "total_orders": 15,
+            "saved_at": "2026-03-01T12:00:00Z",
+            "kill_switch_state": {"triggered": False},
+            "pnl_tracker_state": {
+                "initial_equity_cents": 1_000_000,
+                "realized_pnl_cents": 10_000,
+                "unrealized_pnl_cents": 0,
+                "winning_trades": 8,
+                "pnl_history": [],
+            },
+            "greeks_snapshot": {"delta": 0.5, "gamma": 0.1},
+        }
+        (dx_dir / "dx_edge_harvest_checkpoint.json").write_text(json.dumps(checkpoint))
+
+        states = reader.read_paper_states()
+        dx = [s for s in states if s["domain"] == "dx"]
+        assert len(dx) == 1
+        assert dx[0]["label"] == "DX-Edge"
+        assert dx[0]["initial_equity_cents"] == 1_000_000
+        assert dx[0]["realized_pnl_cents"] == 10_000
+        assert dx[0]["open_positions"] == 1
+        assert "ABC-123" in dx[0]["positions"]
+        assert dx[0]["cycle_count"] == 50
+        assert dx[0]["greeks_snapshot"]["delta"] == 0.5
+
+    def test_mixed_discovery(self, reader: DashboardDataReader, project_root: Path):
+        # Crypto versioned
+        _write_paper_state(project_root / "data", 11, trade_count=100)
+        # Economics domain
+        _write_paper_state(
+            project_root / "data", 0,
+            filename="paper_economics_state.json",
+            trade_count=20,
+        )
+        # VRP domain
+        _write_paper_state(
+            project_root / "data", 0,
+            filename="paper_vrp_state.json",
+            trade_count=5,
+        )
+        states = reader.read_paper_states()
+        assert len(states) == 3
+        domains = {s["domain"] for s in states}
+        assert domains == {"crypto", "economics", "vrp"}
+
+    def test_kill_switch_normalization_triggered(
+        self, reader: DashboardDataReader, project_root: Path
+    ):
+        _write_paper_state(
+            project_root / "data", 0,
+            filename="paper_economics_state.json",
+            kill_switch={"triggered": True, "peak_equity_cents": 1_000_000},
+        )
+        states = reader.read_paper_states()
+        econ = [s for s in states if s["domain"] == "economics"]
+        assert econ[0]["kill_switch_active"] is True
+
+    def test_kill_switch_normalization_active(
+        self, reader: DashboardDataReader, project_root: Path
+    ):
+        _write_paper_state(
+            project_root / "data", 0,
+            filename="paper_nhl_state.json",
+            kill_switch={"active": True},
+        )
+        states = reader.read_paper_states()
+        nhl = [s for s in states if s["domain"] == "nhl"]
+        assert nhl[0]["kill_switch_active"] is True
+
+    def test_kill_switch_not_triggered(
+        self, reader: DashboardDataReader, project_root: Path
+    ):
+        _write_paper_state(
+            project_root / "data", 11,
+            kill_switch={"triggered": False},
+        )
+        states = reader.read_paper_states()
+        assert states[0]["kill_switch_active"] is False
+
+    def test_state_age_present(self, reader: DashboardDataReader, project_root: Path):
+        _write_paper_state(project_root / "data", 11)
+        states = reader.read_paper_states()
+        assert states[0]["state_age_s"] is not None
+        assert states[0]["state_age_s"] >= 0
+
+    def test_domain_and_label_for_crypto_versions(
+        self, reader: DashboardDataReader, project_root: Path
+    ):
+        _write_paper_state(project_root / "data", 11)
+        states = reader.read_paper_states()
+        assert states[0]["domain"] == "crypto"
+        assert states[0]["label"] == "v11"
+
+    def test_weather_version_gets_weather_domain(
+        self, reader: DashboardDataReader, project_root: Path
+    ):
+        _write_paper_state(
+            project_root / "data", 0,
+            filename="paper_state_weather_v2.json",
+        )
+        states = reader.read_paper_states()
+        assert states[0]["domain"] == "weather"
+
+    def test_status_includes_by_domain(self, reader: DashboardDataReader, project_root: Path):
+        _write_paper_state(project_root / "data", 11, realized_pnl_cents=5000, trade_count=10)
+        _write_paper_state(
+            project_root / "data", 0,
+            filename="paper_economics_state.json",
+            realized_pnl_cents=2000,
+            trade_count=5,
+        )
+        status = reader.read_status()
+        assert "by_domain" in status
+        assert status["by_domain"]["crypto"]["pnl_cents"] == 5000
+        assert status["by_domain"]["economics"]["pnl_cents"] == 2000
+
+    def test_mm_economics_extras(self, reader: DashboardDataReader, project_root: Path):
+        _write_paper_state(
+            project_root / "data", 0,
+            filename="paper_mm_economics_state.json",
+            quotes_generated=10,
+            total_fills=4,
+            bid_fills=2,
+            ask_fills=2,
+            spread_captured_cents=30,
+        )
+        states = reader.read_paper_states()
+        mm = [s for s in states if s["label"] == "Econ MM"]
+        assert len(mm) == 1
+        assert mm[0]["quotes_generated"] == 10
+        assert mm[0]["total_fills"] == 4
+        assert mm[0]["spread_captured_cents"] == 30
+
+    def test_weather_fx_extras(self, reader: DashboardDataReader, project_root: Path):
+        _write_paper_state(
+            project_root / "data", 0,
+            filename="paper_weather_fx_state.json",
+            signals_generated=481,
+            contracts_scanned=483,
+            last_scan="2026-03-01T12:00:00Z",
+        )
+        states = reader.read_paper_states()
+        wx = [s for s in states if s["label"] == "Weather FX"]
+        assert len(wx) == 1
+        assert wx[0]["signals_generated"] == 481
+        assert wx[0]["contracts_scanned"] == 483
+
+
+# ============================================================
+# Process health
+# ============================================================
+
+
+class TestProcessHealth:
+    def test_process_alive_via_mtime(self, reader: DashboardDataReader, project_root: Path):
+        _write_paper_state(project_root / "data", 11)
+        result = reader.read_process_health()
+        assert result["total"] >= 1
+        # Recently written → alive
+        procs = [p for p in result["processes"] if p["label"] == "v11"]
+        assert len(procs) == 1
+        assert procs[0]["alive"] is True
+
+    def test_process_dead_stale_mtime(self, reader: DashboardDataReader, project_root: Path):
+        path = _write_paper_state(project_root / "data", 11)
+        old_time = time.time() - 300  # 5 minutes ago
+        os.utime(path, (old_time, old_time))
+        # Clear cache so re-read picks up new mtime
+        reader._cache.clear()
+        result = reader.read_process_health()
+        procs = [p for p in result["processes"] if p["label"] == "v11"]
+        assert len(procs) == 1
+        assert procs[0]["alive"] is False
+
+    def test_pid_file_found(self, reader: DashboardDataReader, project_root: Path):
+        _write_paper_state(project_root / "data", 11)
+        # Write a PID file — use PID 1 which always exists on Linux
+        pid_file = project_root / "data" / "paper_crypto_pid"
+        pid_file.write_text("1")
+        result = reader.read_process_health()
+        procs = [p for p in result["processes"] if p["label"] == "v11"]
+        assert procs[0]["pid"] == 1
+        assert procs[0]["alive"] is True
+
+    def test_alive_count(self, reader: DashboardDataReader, project_root: Path):
+        _write_paper_state(project_root / "data", 11)
+        _write_paper_state(
+            project_root / "data", 0,
+            filename="paper_economics_state.json",
+        )
+        result = reader.read_process_health()
+        assert result["alive"] >= 2
+        assert result["total"] >= 2
+
+
+# ============================================================
+# Supervisor state
+# ============================================================
+
+
+class TestSupervisorState:
+    def test_reads_supervisor(self, reader: DashboardDataReader, project_root: Path):
+        state = {
+            "last_watch_cycle": "2026-03-01T12:00:00+00:00",
+            "pending_refits": [],
+            "domain_cooldowns": {},
+        }
+        (project_root / "data" / "supervisor_state.json").write_text(json.dumps(state))
+        result = reader.read_supervisor_state()
+        assert result["available"] is True
+        assert "cycle_age_s" in result
+
+    def test_supervisor_stale_detection(self, reader: DashboardDataReader, project_root: Path):
+        # 20 minutes ago → stale
+        old_time = "2020-01-01T00:00:00+00:00"
+        state = {"last_watch_cycle": old_time}
+        (project_root / "data" / "supervisor_state.json").write_text(json.dumps(state))
+        result = reader.read_supervisor_state()
+        assert result["available"] is True
+        assert result["stale"] is True
+
+    def test_supervisor_missing(self, reader: DashboardDataReader):
+        result = reader.read_supervisor_state()
+        assert result["available"] is False
+
+
+# ============================================================
+# Data freshness
+# ============================================================
+
+
+class TestDataFreshness:
+    def test_fresh_file(self, reader: DashboardDataReader, project_root: Path):
+        # Create a data file that's in the freshness check list
+        p = project_root / "models" / "registry.json"
+        p.write_text("{}")
+        result = reader.read_data_freshness()
+        registry_entry = next(
+            (s for s in result["sources"] if s["name"] == "Model Registry"), None
+        )
+        assert registry_entry is not None
+        assert registry_entry["exists"] is True
+        assert registry_entry["stale"] is False
+
+    def test_stale_file(self, reader: DashboardDataReader, project_root: Path):
+        p = project_root / "models" / "registry.json"
+        p.write_text("{}")
+        old_time = time.time() - 700_000  # ~8 days
+        os.utime(p, (old_time, old_time))
+        result = reader.read_data_freshness()
+        registry_entry = next(
+            (s for s in result["sources"] if s["name"] == "Model Registry"), None
+        )
+        assert registry_entry is not None
+        assert registry_entry["stale"] is True
+
+    def test_missing_file(self, reader: DashboardDataReader):
+        result = reader.read_data_freshness()
+        # BTC parquet won't exist in tmp_path
+        btc_entry = next(
+            (s for s in result["sources"] if s["name"] == "BTC OHLCV (1h)"), None
+        )
+        assert btc_entry is not None
+        assert btc_entry["exists"] is False
+        assert btc_entry["stale"] is True
+
+    def test_stale_count(self, reader: DashboardDataReader):
+        result = reader.read_data_freshness()
+        # All missing → all stale
+        assert result["stale_count"] == len(result["sources"])
+
+
+# ============================================================
+# API endpoints — new
+# ============================================================
+
+
+class TestAPINew:
+    @pytest.fixture()
+    def client(self, project_root: Path, tmp_path: Path):
+        try:
+            from fastapi.testclient import TestClient
+        except ImportError:
+            pytest.skip("fastapi not installed")
+
+        from sibyl.monitoring.ops_dashboard import create_app
+
+        app = create_app(project_root)
+        return TestClient(app)
+
+    def test_processes_endpoint(self, client):
+        r = client.get("/api/processes")
+        assert r.status_code == 200
+        data = r.json()
+        assert "processes" in data
+        assert "alive" in data
+        assert "total" in data
+
+    def test_supervisor_endpoint(self, client):
+        r = client.get("/api/supervisor")
+        assert r.status_code == 200
+        data = r.json()
+        assert "available" in data
+
+    def test_data_freshness_endpoint(self, client):
+        r = client.get("/api/data-freshness")
+        assert r.status_code == 200
+        data = r.json()
+        assert "sources" in data
+        assert "stale_count" in data
+
+    def test_status_has_by_domain(self, client, project_root: Path):
+        _write_paper_state(project_root / "data", 11, realized_pnl_cents=1000)
+        r = client.get("/api/status")
+        data = r.json()
+        assert "by_domain" in data
+
+    def test_trading_domain_status_fallback(self, client, project_root: Path):
+        """Domain-specific traders get model status from domain when version key misses."""
+        _write_paper_state(
+            project_root / "data", 0,
+            filename="paper_economics_state.json",
+            trade_count=5,
+        )
+        # Write model registry with economics production model
+        registry = {
+            "economics_bayesian_v3": {
+                "domain": "economics",
+                "version": 3,
+                "status": "production",
+                "metrics": {},
+            },
+        }
+        (project_root / "models" / "registry.json").write_text(json.dumps(registry))
+
+        r = client.get("/api/trading")
+        data = r.json()
+        econ = [s for s in data if s.get("domain") == "economics"]
+        assert len(econ) == 1
+        assert econ[0]["model_status"] == "production"
 
 
 # ============================================================

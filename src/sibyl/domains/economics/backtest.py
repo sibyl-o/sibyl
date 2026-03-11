@@ -207,7 +207,7 @@ class EconomicsBacktester:
                 else:
                     pnl = -(100 - event.market_mid_cents)  # Lost buy cost
         else:
-            pnl = 0.0  # No trade — edge below threshold
+            pnl = 0  # No trade — edge below threshold
 
         indicator = parsed.extra.get("indicator", "UNKNOWN")
 

@@ -198,7 +198,7 @@ class SupervisorAnalyst:
         if text.startswith("```"):
             text = text.split("\n", 1)[-1].rsplit("```", 1)[0].strip()
 
-        digest = json.loads(text)
+        digest: dict[str, Any] = json.loads(text)
         digest["used_llm"] = True
         return digest
 

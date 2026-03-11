@@ -103,7 +103,8 @@ def _vrp_status() -> dict | None:
     if not p.exists():
         return None
     try:
-        s = json.load(open(p))
+        with open(p) as f:
+            s = json.load(f)
         return {
             "vrp": s.get("last_vrp"),
             "vix": s.get("last_vix"),

@@ -314,6 +314,16 @@ class KillSwitch:
                 self._current_equity_cents / 100,
             )
 
+    def trigger(self, reason: str) -> KillSwitchEvent:
+        """Public: manually activate the kill switch (e.g. supervisor emergency)."""
+        return self._trigger(
+            reason=reason,
+            value=0.0,
+            threshold=0.0,
+            positions_open=0,
+            orders_open=0,
+        )
+
     def _trigger(
         self,
         reason: str,
