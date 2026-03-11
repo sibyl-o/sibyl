@@ -76,8 +76,13 @@ class EdgeScannerService:
         from sibyl.exchanges.kalshi.client import KalshiClient
         from sibyl.ipc.bridge import DXBridge
 
+        from sibyl.exchanges.kalshi.client import KalshiClientConfig
+
         auth = KalshiAuth.from_env()
-        self._client = KalshiClient(auth=auth)
+        self._client = KalshiClient(
+            auth=auth,
+            config=KalshiClientConfig(timeout_seconds=10.0),
+        )
         self._bridge = DXBridge()
         logger.info("Kalshi client + IPC bridge initialized")
 
@@ -198,6 +203,11 @@ class EdgeScannerService:
                     await domain.discover_contracts()
 
         edges: list[ContractEdge] = []
+
+        # Clear per-cycle context caches so each cycle gets fresh data
+        # but avoids redundant HTTP calls within the same cycle.
+        for domain in self._domains:
+            domain.clear_ctx_cache()
 
         for domain in self._domains:
             for ticker in domain._contract_cache:

@@ -133,10 +133,16 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () =
             let position_value =
               Float.of_int config.bankroll_cents *. f
             in
+            let entry_price_cents =
+              if edge.gross_edge_cents > 0 then edge.yes_ask_cents
+              else 100 - edge.yes_bid_cents
+            in
             let quantity =
-              Int.min
-                (Float.to_int (position_value /. Float.of_int edge.yes_ask_cents))
-                config.max_position_per_contract
+              if entry_price_cents <= 0 then 0
+              else
+                Int.min
+                  (Float.to_int (position_value /. Float.of_int entry_price_cents))
+                  config.max_position_per_contract
             in
             if quantity <= 0 then None
             else Some (edge_to_signal edge ~quantity)

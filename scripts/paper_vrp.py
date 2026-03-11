@@ -28,14 +28,13 @@ import argparse
 import asyncio
 import json
 import logging
+import os
 import signal
-import sys
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-import numpy as np
 import pandas as pd
 
 logging.basicConfig(
@@ -59,20 +58,92 @@ def kalshi_fee_cents(price_cents: float) -> float:
 
 
 # ---------------------------------------------------------------------------
-# VIX → synthetic contract mid pricing
+# VIX → synthetic contract mid pricing (term-structure grounded)
 # ---------------------------------------------------------------------------
 
-def _vix_to_market_mid(vix: float) -> int:
-    """Map current VIX level to a synthetic contract mid price (cents).
+# Cache for VIX3M to avoid repeated fetches within a cycle
+_vix3m_cache: dict[str, tuple[float, float]] = {}  # date_str -> (value, fetch_time)
 
-    Models a binary contract "VRP will be positive at settlement".
-    Low VIX → high historical win rate → higher price.
-    High VIX → more uncertain (stress regime) → lower price.
 
-    Linear interpolation: VIX 12 → 75¢, VIX 35 → 30¢.
+def _fetch_vix3m() -> float | None:
+    """Fetch VIX3M (3-month VIX) for term-structure spread.
+
+    VIX3M - VIX measures term structure slope:
+    - Contango (VIX3M > VIX): market expects vol mean-reversion → VRP likely positive
+    - Backwardation (VIX3M < VIX): stress regime → VRP uncertain
     """
-    mid = 75.0 - (vix - 12.0) * (75.0 - 30.0) / (35.0 - 12.0)
-    return max(20, min(80, int(round(mid))))
+    cached = _vix3m_cache.get("vix3m")
+    if cached and (time.time() - cached[1]) < 300:  # 5-min cache
+        return cached[0]
+
+    try:
+        import yfinance as yf
+        vix3m = yf.Ticker("^VIX3M")
+        hist = vix3m.history(period="5d")
+        if not hist.empty:
+            val = float(hist["Close"].iloc[-1])
+            _vix3m_cache["vix3m"] = (val, time.time())
+            return val
+    except Exception:
+        pass
+    return None
+
+
+def _vix_to_market_mid(vix: float, realized_vol: float | None = None) -> int:
+    """Map VIX level to a synthetic contract mid price (cents).
+
+    Uses a multi-signal approach grounded in actual market data:
+
+    1. **Base rate**: Historical VRP is positive ~82% of the time (Bollerslev 2009),
+       so the unconditional prior is 82¢.
+
+    2. **VIX term structure**: VIX3M vs VIX spot. Contango (VIX3M > VIX) signals
+       vol mean-reversion → VRP likely positive. Backwardation signals stress.
+       Adjustment: +/- up to 8¢ based on term structure slope.
+
+    3. **Current VRP magnitude**: If realized vol is available, the current VRP
+       spread itself is informative. Large positive VRP → higher confidence.
+       Adjustment: +/- up to 5¢.
+
+    4. **VIX level regime**: Extreme VIX (>30) increases uncertainty regardless
+       of term structure. Penalty: up to -10¢ above VIX 25.
+    """
+    # 1. Base rate: 82% historical VRP positive
+    mid = 82.0
+
+    # 2. Term structure signal
+    vix3m = _fetch_vix3m()
+    if vix3m is not None and vix > 0:
+        # Contango ratio: (VIX3M / VIX) - 1
+        # Typical range: -0.15 (backwardation) to +0.15 (contango)
+        contango = (vix3m / vix) - 1.0
+        # Scale: ±0.15 contango → ±8¢
+        ts_adj = max(-8, min(8, contango * 53.0))
+        mid += ts_adj
+        logger.debug("Term structure: VIX3M=%.1f contango=%.3f adj=%+.1f¢", vix3m, contango, ts_adj)
+    else:
+        # Fallback: mild VIX-level adjustment (less aggressive than old linear)
+        # VIX 15 → +3¢, VIX 20 → 0¢, VIX 30 → -6¢
+        vix_adj = max(-8, min(5, -(vix - 18.0) * 0.6))
+        mid += vix_adj
+
+    # 3. Current VRP magnitude (if realized vol available)
+    if realized_vol is not None and realized_vol > 0:
+        current_vrp = vix - realized_vol
+        # Large positive VRP → higher confidence; negative → lower
+        # VRP of 5 pts → +3¢, VRP of -5 → -5¢ (asymmetric — downside is scarier)
+        if current_vrp >= 0:
+            vrp_adj = min(5, current_vrp * 0.6)
+        else:
+            vrp_adj = max(-5, current_vrp * 1.0)
+        mid += vrp_adj
+
+    # 4. VIX regime penalty: extreme VIX increases uncertainty
+    if vix > 25:
+        regime_penalty = min(10, (vix - 25) * 1.0)
+        mid -= regime_penalty
+
+    return max(20, min(90, int(round(mid))))
 
 
 # ---------------------------------------------------------------------------
@@ -345,10 +416,10 @@ class VRPPaperTrader:
     # Mark-to-market
     # -------------------------------------------------------------------
 
-    def _update_unrealized_pnl(self, current_vix: float) -> None:
+    def _update_unrealized_pnl(self, current_vix: float, realized_vol: float | None = None) -> None:
         """Mark all open positions to market using VIX-derived pricing."""
         unrealized = 0
-        current_mid = _vix_to_market_mid(current_vix)
+        current_mid = _vix_to_market_mid(current_vix, realized_vol)
 
         for _ticker, pos in self._state["positions"].items():
             side = pos.get("side", "yes")
@@ -370,12 +441,14 @@ class VRPPaperTrader:
     # Position exits — profit take, stop loss, settlement
     # -------------------------------------------------------------------
 
-    def _check_exits(self, current_vix: float, current_vrp: float) -> int:
+    def _check_exits(
+        self, current_vix: float, current_vrp: float, realized_vol: float | None = None,
+    ) -> int:
         """Check profit take, stop loss, and settlement for all positions.
 
         Returns the number of positions closed this cycle.
         """
-        current_mid = _vix_to_market_mid(current_vix)
+        current_mid = _vix_to_market_mid(current_vix, realized_vol)
         now = datetime.now(UTC)
         to_close: list[tuple[str, str, int]] = []
 
@@ -622,7 +695,8 @@ class VRPPaperTrader:
             logger.warning("Could not fetch VIX level")
             return None, 0, 0
         if spy_df is None or len(spy_df) < 22:
-            logger.warning("Insufficient SPY price data (%d rows)", 0 if spy_df is None else len(spy_df))
+            n = 0 if spy_df is None else len(spy_df)
+            logger.warning("Insufficient SPY price data (%d rows)", n)
             return None, 0, 0
 
         # Compute VRP
@@ -651,8 +725,8 @@ class VRPPaperTrader:
         if len(snapshots) > 100:
             self._state["vrp_snapshots"] = snapshots[-100:]
 
-        # Derive market mid from VIX
-        market_mid = _vix_to_market_mid(vix)
+        # Derive market mid from VIX + realized vol + term structure
+        market_mid = _vix_to_market_mid(vix, vrp_state.realized_vol)
 
         # Initialize strategy once (preserves cooldown)
         if self._strategy is None:
@@ -711,7 +785,7 @@ class VRPPaperTrader:
                 net_edge = sig.edge_cents - fees
                 if net_edge < self._min_edge_cents:
                     logger.info(
-                        "SKIP: net_edge=%.1f\u00a2 < min=%d\u00a2 (gross=%.1f\u00a2 fees=%.1f\u00a2)",
+                        "SKIP: net_edge=%.1f¢ < min=%d¢ (gross=%.1f¢ fees=%.1f¢)",
                         net_edge, self._min_edge_cents, sig.edge_cents, fees,
                     )
                     continue
@@ -728,11 +802,11 @@ class VRPPaperTrader:
                 trades_this_cycle += 1
                 n_open += 1
 
-        # Mark to market
-        self._update_unrealized_pnl(vix)
+        # Mark to market (with realized vol for term-structure grounded pricing)
+        self._update_unrealized_pnl(vix, vrp_state.realized_vol)
 
         # Check exits (profit take, stop loss, settlement)
-        exits_this_cycle = self._check_exits(vix, vrp_state.vrp)
+        exits_this_cycle = self._check_exits(vix, vrp_state.vrp, vrp_state.realized_vol)
 
         # Update drawdown
         self._update_drawdown()
@@ -849,8 +923,15 @@ def main() -> None:
             state_path.unlink()
             logger.info("Reset: deleted %s", state_path)
 
-    trader = VRPPaperTrader(config)
-    trader.run(once=args.once)
+    # Write PID file for dashboard process detection
+    pid_file = Path("data/paper_vrp_pid")
+    pid_file.parent.mkdir(parents=True, exist_ok=True)
+    pid_file.write_text(str(os.getpid()))
+    try:
+        trader = VRPPaperTrader(config)
+        trader.run(once=args.once)
+    finally:
+        pid_file.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":

@@ -19,6 +19,7 @@ import argparse
 import asyncio
 import json
 import logging
+import os
 import signal
 import sys
 import time
@@ -770,8 +771,15 @@ def main() -> None:
     if args.poll_interval is not None:
         config.setdefault("trader", {})["poll_interval_seconds"] = args.poll_interval
 
-    trader = PaperEconomicsTrader(config)
-    trader.run(once=args.once)
+    # Write PID file for dashboard process detection
+    pid_file = Path("data/paper_economics_pid")
+    pid_file.parent.mkdir(parents=True, exist_ok=True)
+    pid_file.write_text(str(os.getpid()))
+    try:
+        trader = PaperEconomicsTrader(config)
+        trader.run(once=args.once)
+    finally:
+        pid_file.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":

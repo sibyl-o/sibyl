@@ -136,6 +136,11 @@ class DomainAdapter:
         self.allocation_pct = allocation_pct
         self._contract_cache: list[str] = []
         self._last_discovery: float = 0.0
+        self._ctx_cache: dict[str, dict[str, Any]] = {}
+
+    def clear_ctx_cache(self) -> None:
+        """Clear prediction context cache (call once per scan cycle)."""
+        self._ctx_cache.clear()
 
     async def discover_contracts(self) -> list[str]:
         """Discover active contracts via the domain scanner."""
@@ -156,12 +161,20 @@ class DomainAdapter:
             return self._contract_cache
 
     def predict(self, ticker: str) -> dict[str, Any] | None:
-        """Run model prediction for a contract."""
+        """Run model prediction for a contract.
+
+        Caches prediction context per indicator (economics) or domain
+        (crypto) to avoid redundant HTTP calls across bracket contracts.
+        """
         metadata = self.parser.parse(ticker)
         if metadata is None:
             return None
         try:
-            ctx = self.plugin.get_prediction_context(metadata)
+            # Cache key: indicator for economics, domain name for others
+            cache_key = metadata.extra.get("indicator", self.name)
+            if cache_key not in self._ctx_cache:
+                self._ctx_cache[cache_key] = self.plugin.get_prediction_context(metadata)
+            ctx = self._ctx_cache[cache_key]
             result = self.model.predict_full(ticker, metadata, **ctx)
             return result
         except Exception as e:
@@ -756,6 +769,10 @@ class EdgeHarvester:
         all_edges: list[dict] = []
         trades_this_cycle = 0
         market_prices: dict[str, dict] = {}
+
+        # Clear per-cycle context caches
+        for domain in self._domains:
+            domain.clear_ctx_cache()
 
         for domain in self._domains:
             tickers = domain._contract_cache

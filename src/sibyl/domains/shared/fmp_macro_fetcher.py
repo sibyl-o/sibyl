@@ -12,6 +12,7 @@ Usage:
 
 from __future__ import annotations
 
+import datetime as _dt
 import logging
 import os
 import time
@@ -65,16 +66,14 @@ class FMPMacroFetcher:
             return None
 
         try:
-            from datetime import date, timedelta
-
             # Endpoint requires a date param; use previous trading day
-            today = date.today()
-            query_date = today - timedelta(days=1)
+            today = _dt.date.today()
+            query_date = today - _dt.timedelta(days=1)
             # Skip weekends
             if query_date.weekday() == 6:  # Sunday
-                query_date -= timedelta(days=2)
+                query_date -= _dt.timedelta(days=2)
             elif query_date.weekday() == 5:  # Saturday
-                query_date -= timedelta(days=1)
+                query_date -= _dt.timedelta(days=1)
 
             resp = httpx.get(
                 _FMP_SECTOR_URL,

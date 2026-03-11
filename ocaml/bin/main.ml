@@ -183,6 +183,8 @@ let status_command =
 let parse_instrument_for_exchange ~(exchange : exchange) name =
   match exchange with
   | Alpaca -> Sibyl_exchange.Alpaca.parse_instrument_name name
+  | Kalshi | Polymarket ->
+    Some (Binary { contract_id = name; domain = "unknown"; exchange })
   | _ -> Sibyl_exchange.Deribit.parse_instrument_name name
 
 (** Parse instrument name or return exchange-appropriate default. *)
@@ -813,6 +815,10 @@ let paper_command =
                  Core.printf "  Resetting kill switch for fresh session.\n";
                  Sibyl_risk.Kill_switch.reset ctx.kill_switch
                end;
+               (* Clear stale halt.json from prior graceful shutdown *)
+               (match Sibyl_ipc.Bridge.clear_halt ctx.bridge with
+                | Ok () -> Core.printf "  Cleared stale halt sentinel\n"
+                | Error _ -> ());
                (ckpt.cycle_count, ckpt.total_orders)
              | Ok None ->
                Core.printf "  No checkpoint found — starting fresh\n";

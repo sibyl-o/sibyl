@@ -36,6 +36,27 @@ a { color: var(--blue); text-decoration: none; }
   cursor: pointer; font-family: inherit; font-size: 12px;
 }
 .status-bar .refresh-btn:hover { background: var(--bg3); color: var(--fg); }
+.domain-breakdown { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 2px; }
+.domain-breakdown .domain-chip {
+  font-size: 11px; padding: 1px 8px; background: var(--bg2); border-radius: 8px;
+}
+
+/* Process bar */
+.process-bar {
+  display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+  padding: 8px 16px; background: var(--bg1); border: 1px solid var(--bg2);
+  border-radius: 6px; margin-bottom: 12px;
+}
+.process-bar .process-label { color: var(--fg-muted); font-size: 11px; text-transform: uppercase; letter-spacing: 0.5px; margin-right: 4px; }
+.process-pill {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 2px 10px; border-radius: 10px; font-size: 12px;
+  background: var(--bg2);
+}
+.process-pill .dot { width: 6px; height: 6px; border-radius: 50%; display: inline-block; }
+.dot-alive { background: var(--green); }
+.dot-stale { background: var(--yellow); }
+.dot-dead { background: var(--red); }
 
 /* Sections */
 .section {
@@ -54,8 +75,8 @@ a { color: var(--blue); text-decoration: none; }
 .section-header .toggle { color: var(--fg-dim); font-size: 12px; }
 .section-body { padding: 12px 16px; }
 .section.collapsed .section-body { display: none; }
-.section.collapsed .toggle::after { content: '▸'; }
-.section:not(.collapsed) .toggle::after { content: '▾'; }
+.section.collapsed .toggle::after { content: '\25B8'; }
+.section:not(.collapsed) .toggle::after { content: '\25BE'; }
 .section-header .count {
   font-size: 11px; color: var(--fg-muted); margin-left: 8px;
   background: var(--bg2); padding: 1px 8px; border-radius: 10px;
@@ -74,6 +95,8 @@ td {
   white-space: nowrap;
 }
 tr:hover td { background: rgba(80,73,69,0.2); }
+tr.detail-row td { background: var(--bg); padding: 8px 16px; white-space: normal; }
+tr.detail-row:hover td { background: var(--bg); }
 .num { text-align: right; font-variant-numeric: tabular-nums; }
 .pos { color: var(--green); }
 .neg { color: var(--red); }
@@ -91,6 +114,21 @@ tr:hover td { background: rgba(80,73,69,0.2); }
 .badge-deprecated { background: rgba(80,73,69,0.5); color: var(--fg-muted); }
 .badge-proposed { background: rgba(131,165,152,0.2); color: var(--blue); }
 .badge-implemented { background: rgba(184,187,38,0.2); color: var(--green); }
+
+/* Domain badges */
+.badge-crypto { background: rgba(184,187,38,0.2); color: var(--green); }
+.badge-economics { background: rgba(131,165,152,0.2); color: var(--blue); }
+.badge-nhl, .badge-mlb { background: rgba(211,134,155,0.2); color: var(--purple); }
+.badge-weather { background: rgba(142,192,124,0.2); color: var(--aqua); }
+.badge-vrp { background: rgba(254,128,25,0.2); color: var(--orange); }
+.badge-dx { background: rgba(250,189,47,0.2); color: var(--yellow); }
+
+/* Domain group separator */
+.domain-group-sep td {
+  padding: 4px 10px; font-size: 11px; text-transform: uppercase;
+  letter-spacing: 0.5px; color: var(--fg-muted); background: var(--bg2);
+  border-bottom: 1px solid var(--bg3);
+}
 
 /* Canvas chart */
 .chart-container {
@@ -129,14 +167,24 @@ tr:hover td { background: rgba(80,73,69,0.2); }
 /* Loading */
 .loading { color: var(--fg-muted); padding: 20px; text-align: center; }
 .error-msg { color: var(--red); padding: 10px; }
+
+/* Freshness table status */
+.freshness-fresh { color: var(--green); }
+.freshness-stale { color: var(--yellow); }
+.freshness-missing { color: var(--red); }
+
+/* Supervisor detail */
+.supervisor-grid { display: grid; grid-template-columns: auto 1fr; gap: 4px 16px; font-size: 14px; }
+.supervisor-grid .label { color: var(--fg-dim); text-align: right; }
 </style>
 </head>
 <body>
 
 <!-- Status Bar -->
 <div class="status-bar" id="statusBar">
-  <span class="logo">◈ SIBYL</span>
+  <span class="logo">&loz; SIBYL</span>
   <span class="stat">P&L: <b id="totalPnl">--</b></span>
+  <span id="domainBreakdown" class="domain-breakdown"></span>
   <span class="stat">Positions: <b id="totalPositions">--</b></span>
   <span class="stat">Trades: <b id="totalTrades">--</b></span>
   <span class="stat">Models: <b id="modelCount">--</b></span>
@@ -149,7 +197,13 @@ tr:hover td { background: rgba(80,73,69,0.2); }
     <option value="30000">30s</option>
     <option value="60000">1m</option>
   </select>
-  <button class="refresh-btn" onclick="refreshAll()">↻ Refresh</button>
+  <button class="refresh-btn" onclick="refreshAll()">&orarr; Refresh</button>
+</div>
+
+<!-- Process Health Bar -->
+<div class="process-bar" id="processBar">
+  <span class="process-label">PROCESSES</span>
+  <span class="dim" style="font-size:12px">Loading...</span>
 </div>
 
 <!-- Equity Curve -->
@@ -159,7 +213,7 @@ tr:hover td { background: rgba(80,73,69,0.2); }
   </div>
   <div class="section-body">
     <div style="margin-bottom:8px;display:flex;align-items:center;gap:10px">
-      <label style="color:var(--fg-dim);font-size:12px">Version:</label>
+      <label style="color:var(--fg-dim);font-size:12px">Trader:</label>
       <select id="equityVersion" onchange="onEquityVersionChange()" style="background:var(--bg2);color:var(--fg);border:1px solid var(--bg3);border-radius:4px;padding:3px 8px;font-family:inherit;font-size:12px">
         <option value="__longest">Longest history</option>
       </select>
@@ -193,6 +247,22 @@ tr:hover td { background: rgba(80,73,69,0.2); }
   <div class="section-body"><div id="ipcTable" class="loading">Loading...</div></div>
 </div>
 
+<!-- Supervisor -->
+<div class="section collapsed" id="secSupervisor">
+  <div class="section-header" onclick="toggleSection('secSupervisor')">
+    <h2>Supervisor</h2><span class="count" id="supervisorBadge">&mdash;</span><span class="toggle"></span>
+  </div>
+  <div class="section-body"><div id="supervisorContent" class="loading">Loading...</div></div>
+</div>
+
+<!-- Data Freshness -->
+<div class="section collapsed" id="secFreshness">
+  <div class="section-header" onclick="toggleSection('secFreshness')">
+    <h2>Data Freshness</h2><span class="count" id="freshnessBadge">&mdash;</span><span class="toggle"></span>
+  </div>
+  <div class="section-body"><div id="freshnessContent" class="loading">Loading...</div></div>
+</div>
+
 <!-- Recent Trades -->
 <div class="section" id="secTrades">
   <div class="section-header" onclick="toggleSection('secTrades')">
@@ -204,7 +274,7 @@ tr:hover td { background: rgba(80,73,69,0.2); }
 <!-- Portfolio Allocation -->
 <div class="section" id="secAllocation">
   <div class="section-header" onclick="toggleSection('secAllocation')">
-    <h2>Portfolio Allocation</h2><span class="count" id="allocationBadge">—</span><span class="toggle"></span>
+    <h2>Portfolio Allocation</h2><span class="count" id="allocationBadge">&mdash;</span><span class="toggle"></span>
   </div>
   <div class="section-body"><div id="allocationContent" class="loading">Loading...</div></div>
 </div>
@@ -229,26 +299,37 @@ tr:hover td { background: rgba(80,73,69,0.2); }
 // -- Helpers --
 function $(id) { return document.getElementById(id); }
 function toggleSection(id) { $(id).classList.toggle('collapsed'); }
-function fmt(n, d) { return n == null ? '—' : Number(n).toFixed(d ?? 2); }
-function fmtPct(n) { return n == null ? '—' : fmt(n, 1) + '%'; }
+function fmt(n, d) { return n == null ? '\u2014' : Number(n).toFixed(d ?? 2); }
+function fmtPct(n) { return n == null ? '\u2014' : fmt(n, 1) + '%'; }
 function pnlClass(n) { return n > 0 ? 'pos' : n < 0 ? 'neg' : 'dim'; }
 function pnlSign(n) { return n > 0 ? '+' : ''; }
 function badge(status) {
   const cls = { production: 'badge-production', experimental: 'badge-experimental',
     deprecated: 'badge-deprecated', proposed: 'badge-proposed',
     implemented: 'badge-implemented' }[status] || '';
-  return '<span class="badge ' + cls + '">' + (status || '—') + '</span>';
+  return '<span class="badge ' + cls + '">' + (status || '\u2014') + '</span>';
+}
+function domainBadge(domain) {
+  const cls = 'badge-' + (domain || 'unknown');
+  return '<span class="badge ' + cls + '">' + (domain || '?') + '</span>';
 }
 function timeAgo(iso) {
-  if (!iso) return '—';
+  if (!iso) return '\u2014';
   const s = (Date.now() - new Date(iso).getTime()) / 1000;
   if (s < 60) return Math.round(s) + 's ago';
   if (s < 3600) return Math.round(s / 60) + 'm ago';
   if (s < 86400) return Math.round(s / 3600) + 'h ago';
   return Math.round(s / 86400) + 'd ago';
 }
+function fmtAge(s) {
+  if (s == null) return '?';
+  if (s < 60) return Math.round(s) + 's';
+  if (s < 3600) return Math.round(s / 60) + 'm';
+  if (s < 86400) return Math.round(s / 3600) + 'h';
+  return Math.round(s / 86400) + 'd';
+}
 function shortTs(iso) {
-  if (!iso) return '—';
+  if (!iso) return '\u2014';
   const d = new Date(iso);
   return d.toLocaleString('en-US', {month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false});
 }
@@ -278,11 +359,39 @@ async function refreshStatus() {
   $('totalTrades').textContent = d.total_trades || 0;
   $('modelCount').textContent = d.models_production + '/' + d.models_total;
   $('lastRefresh').textContent = 'Updated ' + new Date().toLocaleTimeString();
+
+  // Per-domain P&L breakdown
+  const byDomain = d.by_domain || {};
+  const parts = Object.entries(byDomain)
+    .filter(function(e) { return e[1].pnl_cents !== 0; })
+    .sort(function(a, b) { return Math.abs(b[1].pnl_cents) - Math.abs(a[1].pnl_cents); })
+    .map(function(e) {
+      var k = e[0], v = e[1];
+      var cls = v.pnl_cents >= 0 ? 'pos' : 'neg';
+      return '<span class="domain-chip ' + cls + '">' + k + ' ' + pnlSign(v.pnl_cents) + '$' + (Math.abs(v.pnl_cents) / 100).toFixed(0) + '</span>';
+    });
+  $('domainBreakdown').innerHTML = parts.join('');
+}
+
+// -- Process health bar --
+async function refreshProcesses() {
+  const d = await api('processes');
+  if (!d) return;
+  var html = '<span class="process-label">PROCESSES</span>';
+  d.processes.forEach(function(p) {
+    var dotClass = p.alive ? 'dot-alive' : (p.state_age_s != null && p.state_age_s < 600 ? 'dot-stale' : 'dot-dead');
+    var age = fmtAge(p.state_age_s);
+    html += '<span class="process-pill"><span class="dot ' + dotClass + '"></span>' + p.label + ' <span class="dim">' + age + '</span></span>';
+  });
+  if (d.processes.length === 0) {
+    html += '<span class="dim" style="font-size:12px">No paper traders detected</span>';
+  }
+  $('processBar').innerHTML = html;
 }
 
 // -- Equity curve (Canvas) --
-let chartState = null;  // saved for hover crosshair
-let chartBaseImage = null;  // cached base render for fast hover redraws
+let chartState = null;
+let chartBaseImage = null;
 
 function drawEquity(series, hoverIdx) {
   const canvas = $('equityCanvas');
@@ -304,15 +413,14 @@ function drawEquity(series, hoverIdx) {
     return;
   }
 
-  // Deduplicate consecutive identical values — keep only transitions
-  const raw = series.map(p => p.equity_cents / 100);
-  const rawTs = series.map(p => p.ts || '');
+  const raw = series.map(function(p) { return p.equity_cents / 100; });
+  const rawTs = series.map(function(p) { return p.ts || ''; });
   const vals = [raw[0]], ts = [rawTs[0]];
   for (let i = 1; i < raw.length; i++) {
     if (raw[i] !== raw[i - 1] || i === raw.length - 1) { vals.push(raw[i]); ts.push(rawTs[i]); }
   }
 
-  const minV = Math.min(...vals), maxV = Math.max(...vals);
+  const minV = Math.min.apply(null, vals), maxV = Math.max.apply(null, vals);
   const spread = maxV - minV;
   const yPad = spread > 0 ? spread * 0.1 : 1;
   const range = spread + yPad * 2;
@@ -320,10 +428,8 @@ function drawEquity(series, hoverIdx) {
   const pad = { t: 20, r: 60, b: 25, l: 10 };
   const cW = W - pad.l - pad.r, cH = H - pad.t - pad.b;
 
-  // Save state for hover
-  chartState = { vals, ts, chartMin, range, pad, cW, cH, W, H };
+  chartState = { vals: vals, ts: ts, chartMin: chartMin, range: range, pad: pad, cW: cW, cH: cH, W: W, H: H };
 
-  // Grid lines
   ctx.strokeStyle = '#504945'; ctx.lineWidth = 0.5;
   for (let i = 0; i <= 4; i++) {
     const y = pad.t + (cH * i / 4);
@@ -333,7 +439,6 @@ function drawEquity(series, hoverIdx) {
     ctx.fillText('$' + val.toFixed(0), W - pad.r + 4, y + 3);
   }
 
-  // Line
   const lineColor = vals[vals.length - 1] >= vals[0] ? '#b8bb26' : '#fb4934';
   ctx.beginPath();
   ctx.strokeStyle = lineColor;
@@ -345,7 +450,6 @@ function drawEquity(series, hoverIdx) {
   }
   ctx.stroke();
 
-  // Fill under
   const lastX = pad.l + cW, lastY = pad.t + (1 - (vals[vals.length - 1] - chartMin) / range) * cH;
   ctx.lineTo(lastX, pad.t + cH);
   ctx.lineTo(pad.l, pad.t + cH);
@@ -354,14 +458,11 @@ function drawEquity(series, hoverIdx) {
     ? 'rgba(184,187,38,0.08)' : 'rgba(251,73,52,0.08)';
   ctx.fill();
 
-  // Current value label
   ctx.fillStyle = '#ebdbb2'; ctx.font = 'bold 11px monospace'; ctx.textAlign = 'right';
   ctx.fillText('$' + vals[vals.length - 1].toFixed(2), W - pad.r - 4, lastY - 6);
 
-  // Cache base image for hover redraws
   chartBaseImage = ctx.getImageData(0, 0, canvas.width, canvas.height);
 
-  // Draw hover crosshair if index provided
   if (hoverIdx != null) drawCrosshair(ctx, hoverIdx, dpr);
 }
 
@@ -374,7 +475,6 @@ function drawCrosshair(ctx, ci, dpr) {
   const pointY = s.pad.t + (1 - (val - s.chartMin) / s.range) * s.cH;
 
   ctx.save();
-  // Dashed crosshair lines
   ctx.setLineDash([4, 3]);
   ctx.strokeStyle = '#a89984';
   ctx.lineWidth = 0.5;
@@ -382,7 +482,6 @@ function drawCrosshair(ctx, ci, dpr) {
   ctx.beginPath(); ctx.moveTo(s.pad.l, pointY); ctx.lineTo(s.W - s.pad.r, pointY); ctx.stroke();
   ctx.restore();
 
-  // Dot
   ctx.beginPath();
   ctx.arc(pointX, pointY, 4, 0, Math.PI * 2);
   ctx.fillStyle = pnl >= 0 ? '#b8bb26' : '#fb4934';
@@ -391,13 +490,11 @@ function drawCrosshair(ctx, ci, dpr) {
   ctx.lineWidth = 1;
   ctx.stroke();
 
-  // Value label at crosshair
   ctx.fillStyle = '#ebdbb2'; ctx.font = 'bold 11px monospace';
   ctx.textAlign = pointX > s.W / 2 ? 'right' : 'left';
   const labelX = pointX > s.W / 2 ? pointX - 8 : pointX + 8;
   ctx.fillText('$' + val.toFixed(2), labelX, pointY - 8);
 
-  // P&L label
   ctx.fillStyle = pnl >= 0 ? '#b8bb26' : '#fb4934';
   ctx.font = '10px monospace';
   ctx.fillText((pnl >= 0 ? '+' : '') + '$' + pnl.toFixed(2), labelX, pointY + 14);
@@ -408,7 +505,6 @@ function drawCrosshair(ctx, ci, dpr) {
   const canvas = $('equityCanvas');
   const container = canvas.parentElement;
 
-  // Tooltip element
   const tip = document.createElement('div');
   tip.style.cssText = 'position:absolute;background:#3c3836ee;border:1px solid #504945;' +
     'border-radius:4px;padding:5px 10px;font-size:12px;color:#ebdbb2;pointer-events:none;' +
@@ -429,13 +525,11 @@ function drawCrosshair(ctx, ci, dpr) {
       return;
     }
 
-    // Find nearest data point
     const frac = (mx - s.pad.l) / s.cW;
     const ci = Math.max(0, Math.min(Math.round(frac * (s.vals.length - 1)), s.vals.length - 1));
     const val = s.vals[ci];
     const pnl = val - s.vals[0];
 
-    // Restore base then draw crosshair
     const ctx = canvas.getContext('2d');
     const dpr = window.devicePixelRatio || 1;
     ctx.putImageData(chartBaseImage, 0, 0);
@@ -443,7 +537,6 @@ function drawCrosshair(ctx, ci, dpr) {
     drawCrosshair(ctx, ci, dpr);
     ctx.restore();
 
-    // Tooltip content
     const ts = s.ts[ci] ? new Date(s.ts[ci]).toLocaleString('en-US',
       {month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false}) : '';
     tip.innerHTML = '<b>$' + val.toFixed(2) + '</b>' +
@@ -469,62 +562,161 @@ function drawCrosshair(ctx, ci, dpr) {
 
 let allTradingData = [];
 let selectedEquityVersion = '__longest';
+let expandedRow = null;
+
 function onEquityVersionChange() {
   selectedEquityVersion = $('equityVersion').value;
   updateEquityChart();
 }
 function updateEquityChart() {
   if (!allTradingData.length) return;
-  let series = [];
+  var series = [];
   if (selectedEquityVersion === '__longest') {
-    allTradingData.forEach(v => {
+    allTradingData.forEach(function(v) {
       if (v.pnl_history && v.pnl_history.length > series.length) series = v.pnl_history;
     });
   } else {
-    const v = allTradingData.find(v => v.version === selectedEquityVersion);
+    var v = allTradingData.find(function(v) { return v.version === selectedEquityVersion; });
     if (v) series = v.pnl_history || [];
   }
   const info = $('equityInfo');
-  const raw = series.map(p => p.equity_cents / 100);
+  const raw = series.map(function(p) { return p.equity_cents / 100; });
   if (raw.length > 1) {
     const pnl = raw[raw.length - 1] - raw[0];
-    info.textContent = raw.length + ' points · $' + raw[raw.length - 1].toFixed(2) + ' · ' +
+    info.textContent = raw.length + ' points \u00b7 $' + raw[raw.length - 1].toFixed(2) + ' \u00b7 ' +
       (pnl >= 0 ? '+' : '') + '$' + pnl.toFixed(2);
   } else { info.textContent = ''; }
   drawEquity(series);
 }
+
+function buildDetailHtml(v) {
+  var parts = [];
+  var domain = v.domain || 'unknown';
+
+  // Common
+  if (v.kill_switch_active != null) {
+    parts.push('Kill switch: ' + (v.kill_switch_active ? '<span class="neg">ACTIVE</span>' : '<span class="ok">OK</span>'));
+  }
+  if (v.max_drawdown_pct != null) {
+    parts.push('Max DD: ' + fmtPct(v.max_drawdown_pct));
+  }
+  if (v.state_age_s != null) {
+    parts.push('State age: ' + fmtAge(v.state_age_s));
+  }
+
+  // VRP
+  if (domain === 'vrp') {
+    if (v.last_vix != null) parts.push('VIX: ' + fmt(v.last_vix, 2));
+    if (v.last_realized_vol != null) parts.push('RealVol: ' + fmt(v.last_realized_vol, 2));
+    if (v.last_vrp != null) parts.push('VRP: ' + fmt(v.last_vrp, 2));
+    if (v.signals_generated != null) parts.push('Signals: ' + v.signals_generated);
+    if (v.scan_count != null) parts.push('Scans: ' + v.scan_count);
+  }
+  // MM
+  if (v.quotes_generated != null) {
+    parts.push('Quotes: ' + v.quotes_generated);
+    parts.push('Fills: ' + (v.total_fills || 0) + ' (bid:' + (v.bid_fills || 0) + ' / ask:' + (v.ask_fills || 0) + ')');
+    if (v.spread_captured_cents != null) parts.push('Spread: ' + v.spread_captured_cents + '\u00a2');
+  }
+  // Weather FX
+  if (domain === 'weather' && v.contracts_scanned != null) {
+    parts.push('Scanned: ' + v.contracts_scanned);
+    if (v.signals_generated != null) parts.push('Signals: ' + v.signals_generated);
+    if (v.last_scan) parts.push('Last scan: ' + shortTs(v.last_scan));
+  }
+  // DX-Edge
+  if (domain === 'dx') {
+    if (v.cycle_count != null) parts.push('Cycles: ' + v.cycle_count);
+    if (v.total_orders != null) parts.push('Orders: ' + v.total_orders);
+    if (v.greeks_snapshot) {
+      var g = v.greeks_snapshot;
+      parts.push('\u03b4=' + fmt(g.delta, 3) + ' \u03b3=' + fmt(g.gamma, 3) + ' \u03b8=' + fmt(g.theta, 3));
+    }
+  }
+
+  return parts.join(' &nbsp;\u00b7&nbsp; ');
+}
+
+function toggleDetail(idx) {
+  var existing = document.querySelector('tr.detail-row');
+  if (existing) {
+    var prevIdx = existing.dataset.idx;
+    existing.remove();
+    if (prevIdx == idx) { expandedRow = null; return; }
+  }
+  var v = allTradingData[idx];
+  if (!v) return;
+  var detailHtml = buildDetailHtml(v);
+  if (!detailHtml) return;
+  var rows = document.querySelectorAll('#tradingTable table tbody tr:not(.detail-row):not(.domain-group-sep)');
+  var targetRow = null;
+  // Find the row by data-idx
+  var allRows = document.querySelectorAll('#tradingTable table tr[data-idx]');
+  allRows.forEach(function(r) { if (r.dataset.idx == idx) targetRow = r; });
+  if (!targetRow) return;
+  var newRow = document.createElement('tr');
+  newRow.className = 'detail-row';
+  newRow.dataset.idx = idx;
+  var colSpan = targetRow.querySelectorAll('td').length;
+  newRow.innerHTML = '<td colspan="' + colSpan + '" style="font-size:13px">' + detailHtml + '</td>';
+  targetRow.parentNode.insertBefore(newRow, targetRow.nextSibling);
+  expandedRow = idx;
+}
+
 async function refreshTrading() {
   const d = await api('trading');
   if (!d) return;
   allTradingData = d;
   $('tradingCount').textContent = d.length;
 
-  // Populate version dropdown
+  // Populate equity curve dropdown with label or version
   const sel = $('equityVersion');
   const prev = sel.value;
   const opts = ['<option value="__longest">Longest history</option>'];
-  d.forEach(v => {
-    if (v.pnl_history && v.pnl_history.length > 0)
-      opts.push('<option value="' + v.version + '">' + v.version + ' (' + v.pnl_history.length + ' pts)</option>');
+  d.forEach(function(v) {
+    if (v.pnl_history && v.pnl_history.length > 0) {
+      var displayName = v.label || v.version;
+      opts.push('<option value="' + v.version + '">' + displayName + ' (' + v.pnl_history.length + ' pts)</option>');
+    }
   });
   sel.innerHTML = opts.join('');
-  sel.value = prev && opts.some(o => o.includes('value="' + prev + '"')) ? prev : '__longest';
+  sel.value = prev && opts.some(function(o) { return o.indexOf('value="' + prev + '"') >= 0; }) ? prev : '__longest';
   selectedEquityVersion = sel.value;
   updateEquityChart();
 
-  // Sort: production first, then experimental, then by version number desc
-  const statusOrder = {production: 0, experimental: 1, deprecated: 2, unknown: 3};
-  const vnum = v => parseInt((v.version || '').replace(/\D/g, '')) || 0;
-  d.sort((a, b) => (statusOrder[a.model_status] ?? 3) - (statusOrder[b.model_status] ?? 3)
-    || vnum(b) - vnum(a));
+  // Sort: group by domain order, then production first, then by version desc
+  var domainOrder = {crypto: 0, economics: 1, nhl: 2, mlb: 3, weather: 4, vrp: 5, dx: 6};
+  var statusOrder = {production: 0, experimental: 1, deprecated: 2, unknown: 3};
+  var vnum = function(v) { return parseInt((v.version || '').replace(/\D/g, '')) || 0; };
+  d.sort(function(a, b) {
+    var da = domainOrder[a.domain] != null ? domainOrder[a.domain] : 99;
+    var db = domainOrder[b.domain] != null ? domainOrder[b.domain] : 99;
+    if (da !== db) return da - db;
+    var sa = statusOrder[a.model_status] != null ? statusOrder[a.model_status] : 3;
+    var sb = statusOrder[b.model_status] != null ? statusOrder[b.model_status] : 3;
+    if (sa !== sb) return sa - sb;
+    return vnum(b) - vnum(a);
+  });
 
-  let html = '<table><tr><th>Version</th><th>Status</th><th class="num">P&L</th><th class="num">P&L %</th>' +
+  var html = '<table><tr><th>Label</th><th>Domain</th><th>Status</th><th class="num">P&L</th><th class="num">P&L %</th>' +
     '<th class="num">Win Rate</th><th class="num">Trades</th><th class="num">Positions</th>' +
     '<th class="num">Sharpe</th><th class="num">Sortino</th><th class="num">Max DD</th></tr>';
-  d.forEach(v => {
-    const pc = pnlClass(v.total_pnl_cents);
-    const dimRow = (v.model_status === 'deprecated') ? ' style="opacity:0.4"' : '';
-    html += '<tr' + dimRow + '><td><b>' + v.version + '</b></td>' +
+
+  var lastDomain = null;
+  d.forEach(function(v, idx) {
+    // Domain group separator
+    if (v.domain !== lastDomain) {
+      var domainLabel = (v.domain || 'unknown').toUpperCase();
+      html += '<tr class="domain-group-sep"><td colspan="11">' + domainLabel + '</td></tr>';
+      lastDomain = v.domain;
+    }
+
+    var pc = pnlClass(v.total_pnl_cents);
+    var dimRow = (v.model_status === 'deprecated') ? ' style="opacity:0.4"' : '';
+    var displayLabel = v.label || v.version;
+    html += '<tr data-idx="' + idx + '" style="cursor:pointer' + (dimRow ? ';opacity:0.4' : '') + '" onclick="toggleDetail(' + idx + ')">' +
+      '<td><b>' + displayLabel + '</b></td>' +
+      '<td>' + domainBadge(v.domain) + '</td>' +
       '<td>' + badge(v.model_status || 'unknown') + '</td>' +
       '<td class="num ' + pc + '">' + pnlSign(v.total_pnl_cents) + '$' + fmt(v.total_pnl_cents / 100) + '</td>' +
       '<td class="num ' + pc + '">' + pnlSign(v.total_pnl_pct) + fmtPct(v.total_pnl_pct) + '</td>' +
@@ -549,12 +741,12 @@ async function refreshModels() {
   let html = '<table><tr><th>Model</th><th>Domain</th><th>Status</th>' +
     '<th class="num">Features</th><th class="num">Accuracy</th><th class="num">AUC</th>' +
     '<th class="num">Brier</th><th>Trained</th></tr>';
-  d.sort((a, b) => (a.domain || '').localeCompare(b.domain || '') || (b.version || 0) - (a.version || 0));
-  d.forEach(m => {
+  d.sort(function(a, b) { return (a.domain || '').localeCompare(b.domain || '') || (b.version || 0) - (a.version || 0); });
+  d.forEach(function(m) {
     html += '<tr><td><b>' + m.model_id + '</b></td>' +
-      '<td>' + (m.domain || '—') + '</td>' +
+      '<td>' + (m.domain || '\u2014') + '</td>' +
       '<td>' + badge(m.status) + '</td>' +
-      '<td class="num">' + (m.n_features || '—') + (m.n_features_original ? '/' + m.n_features_original : '') + '</td>' +
+      '<td class="num">' + (m.n_features || '\u2014') + (m.n_features_original ? '/' + m.n_features_original : '') + '</td>' +
       '<td class="num">' + fmtPct(m.accuracy != null ? m.accuracy * 100 : null) + '</td>' +
       '<td class="num">' + fmt(m.auc, 3) + '</td>' +
       '<td class="num">' + fmt(m.brier, 3) + '</td>' +
@@ -570,41 +762,125 @@ async function refreshIpc() {
   if (!d) return;
   $('ipcCount').textContent = d.active_files + '/' + d.files.length;
 
-  let html = '<table><tr><th>File</th><th>Status</th><th class="num">Age</th><th>Last Updated</th></tr>';
-  d.files.forEach(f => {
-    const status = !f.exists ? '<span class="dim">missing</span>'
+  let html = '<table><tr><th>File</th><th>Status</th><th class="num">Age</th><th>Details</th></tr>';
+  d.files.forEach(function(f) {
+    let status = !f.exists ? '<span class="dim">missing</span>'
       : f.stale ? '<span class="warn">stale</span>'
       : '<span class="ok">active</span>';
+    // Halt file: show halted state
+    if (f.file === 'halt.json' && f.exists) {
+      status = f.halted ? '<span class="warn">HALTED</span>' : '<span class="ok">clear</span>';
+    }
+    let detail = f.last_updated ? shortTs(f.last_updated) : '\u2014';
+    // Edge file: show edge count + domains
+    if (f.file === 'contract_edges.json' && f.edge_count != null) {
+      detail = f.edge_count + ' edges';
+      if (f.domains) detail += ' (' + Object.entries(f.domains).map(function(e){return e[0]+':'+e[1]}).join(', ') + ')';
+      if (f.scan_cycle) detail += ' cycle ' + f.scan_cycle;
+    }
+    // Heartbeat: show last seen times
+    if (f.file === 'heartbeat.json' && f.dx_last) {
+      detail = 'dx:' + shortTs(f.dx_last) + (f.scanner_last ? ' py:' + shortTs(f.scanner_last) : '');
+    }
     html += '<tr><td>' + f.file + '</td><td>' + status + '</td>' +
-      '<td class="num">' + (f.age_seconds != null ? f.age_seconds + 's' : '—') + '</td>' +
-      '<td class="dim">' + (f.last_updated ? shortTs(f.last_updated) : '—') + '</td></tr>';
+      '<td class="num">' + (f.age_seconds != null ? f.age_seconds + 's' : '\u2014') + '</td>' +
+      '<td class="dim">' + detail + '</td></tr>';
   });
   html += '</table>';
   $('ipcTable').innerHTML = html;
+}
+
+// -- Supervisor --
+async function refreshSupervisor() {
+  const d = await api('supervisor');
+  if (!d) return;
+  if (!d.available) {
+    $('supervisorBadge').textContent = 'inactive';
+    $('supervisorContent').innerHTML = '<div class="dim" style="padding:10px">No supervisor state found</div>';
+    return;
+  }
+
+  var staleClass = d.stale ? 'warn' : 'ok';
+  $('supervisorBadge').textContent = d.stale ? 'stale' : 'active';
+  $('supervisorBadge').style.color = d.stale ? 'var(--yellow)' : 'var(--green)';
+
+  var html = '<div class="supervisor-grid">';
+  html += '<span class="label">Last cycle:</span><span class="' + staleClass + '">' +
+    (d.last_watch_cycle ? shortTs(d.last_watch_cycle) : '\u2014') +
+    (d.cycle_age_s != null ? ' (' + fmtAge(d.cycle_age_s) + ' ago)' : '') + '</span>';
+
+  var refits = d.pending_refits || [];
+  html += '<span class="label">Pending refits:</span><span>' +
+    (refits.length > 0 ? refits.map(function(r) { return r.domain || r; }).join(', ') : '<span class="dim">none</span>') + '</span>';
+
+  var cooldowns = d.domain_cooldowns || {};
+  var cooldownKeys = Object.keys(cooldowns);
+  if (cooldownKeys.length > 0) {
+    html += '<span class="label">Cooldowns:</span><span class="dim">' +
+      cooldownKeys.map(function(k) { return k + ': ' + cooldowns[k]; }).join(', ') + '</span>';
+  }
+
+  var interventions = d.interventions || [];
+  if (interventions.length > 0) {
+    html += '<span class="label">Interventions:</span><span>';
+    interventions.slice(-5).forEach(function(i) {
+      html += '<div style="font-size:13px">' + (i.type || '') + ' ' + (i.domain || '') + ' ' + (i.timestamp ? shortTs(i.timestamp) : '') + '</div>';
+    });
+    html += '</span>';
+  }
+
+  html += '</div>';
+  $('supervisorContent').innerHTML = html;
+}
+
+// -- Data Freshness --
+async function refreshDataFreshness() {
+  const d = await api('data-freshness');
+  if (!d) return;
+  var staleCount = d.stale_count || 0;
+  $('freshnessBadge').textContent = staleCount > 0 ? staleCount + ' stale' : 'all fresh';
+  $('freshnessBadge').style.color = staleCount > 0 ? 'var(--yellow)' : 'var(--green)';
+
+  var html = '<table><tr><th>Source</th><th>Status</th><th class="num">Age</th><th>Last Updated</th></tr>';
+  d.sources.forEach(function(s) {
+    var statusHtml;
+    if (!s.exists) {
+      statusHtml = '<span class="freshness-missing">missing</span>';
+    } else if (s.stale) {
+      statusHtml = '<span class="freshness-stale">stale</span>';
+    } else {
+      statusHtml = '<span class="freshness-fresh">fresh</span>';
+    }
+    html += '<tr><td>' + s.name + '</td>' +
+      '<td>' + statusHtml + '</td>' +
+      '<td class="num">' + (s.age_s != null ? fmtAge(s.age_s) : '\u2014') + '</td>' +
+      '<td class="dim">' + (s.last_updated ? shortTs(s.last_updated) : '\u2014') + '</td></tr>';
+  });
+  html += '</table>';
+  $('freshnessContent').innerHTML = html;
 }
 
 // -- Recent Trades --
 async function refreshTrades() {
   const d = await api('trades?limit=200');
   if (!d) return;
-  // Filter to signal/fill/settlement events (skip equity_snapshot noise)
-  const meaningful = d.filter(t => t.event !== 'equity_snapshot');
+  const meaningful = d.filter(function(t) { return t.event !== 'equity_snapshot'; });
   $('tradeLogCount').textContent = meaningful.length;
 
   let html = '<table><tr><th>Time</th><th>Event</th><th>Contract</th>' +
     '<th>Side</th><th class="num">Price</th><th class="num">Edge</th><th>Strategy</th></tr>';
-  meaningful.slice(0, 100).forEach(t => {
+  meaningful.slice(0, 100).forEach(function(t) {
     const data = t.data || {};
     const ev = t.event || '';
     const evColor = ev === 'fill' ? 'ok' : ev === 'signal' ? 'dim' : ev === 'settlement' ? 'warn' : '';
     const sideColor = data.side === 'yes' ? 'pos' : data.side === 'no' ? 'neg' : '';
     html += '<tr><td class="dim">' + shortTs(t.timestamp) + '</td>' +
       '<td class="' + evColor + '">' + ev + '</td>' +
-      '<td>' + (data.contract_id || '—') + '</td>' +
-      '<td class="' + sideColor + '">' + (data.side || '—') + '</td>' +
-      '<td class="num">' + (data.price_cents != null ? data.price_cents + '¢' : '—') + '</td>' +
-      '<td class="num">' + (data.edge_cents != null ? pnlSign(data.edge_cents) + data.edge_cents + '¢' : '—') + '</td>' +
-      '<td class="dim">' + (data.strategy || '—') + '</td></tr>';
+      '<td>' + (data.contract_id || '\u2014') + '</td>' +
+      '<td class="' + sideColor + '">' + (data.side || '\u2014') + '</td>' +
+      '<td class="num">' + (data.price_cents != null ? data.price_cents + '\u00a2' : '\u2014') + '</td>' +
+      '<td class="num">' + (data.edge_cents != null ? pnlSign(data.edge_cents) + data.edge_cents + '\u00a2' : '\u2014') + '</td>' +
+      '<td class="dim">' + (data.strategy || '\u2014') + '</td></tr>';
   });
   html += '</table>';
   $('tradesTable').innerHTML = html;
@@ -617,13 +893,14 @@ async function refreshResearch() {
   $('researchCount').textContent = d.total;
 
   let html = '<div style="margin-bottom:10px;color:var(--fg-dim)">' +
-    '<span class="ok">' + d.implemented + ' implemented</span> · ' +
-    '<span style="color:var(--blue)">' + d.proposed + ' proposed</span> · ' +
-    '<span class="dim">' + (d.superseded || 0) + ' superseded</span> · ' +
+    '<span class="ok">' + d.implemented + ' implemented</span> \u00b7 ' +
+    '<span style="color:var(--blue)">' + d.proposed + ' proposed</span> \u00b7 ' +
+    '<span class="dim">' + (d.superseded || 0) + ' superseded</span> \u00b7 ' +
     '<b>' + d.total + ' total</b></div>';
 
-  const cats = Object.entries(d.categories || {}).sort((a, b) => b[1].total - a[1].total);
-  cats.forEach(([name, c]) => {
+  const cats = Object.entries(d.categories || {}).sort(function(a, b) { return b[1].total - a[1].total; });
+  cats.forEach(function(e) {
+    var name = e[0], c = e[1];
     const total = c.total || 1;
     html += '<div class="bar-container" style="margin-bottom:4px">' +
       '<span class="bar-label">' + name + '</span>' +
@@ -642,16 +919,16 @@ async function refreshAllocation() {
   const d = await api('allocation');
   if (!d) return;
   if (!d.configured) {
-    $('allocationBadge').textContent = '—';
+    $('allocationBadge').textContent = '\u2014';
     $('allocationContent').innerHTML = '<div class="dim" style="padding:10px">Run <code>sibyl allocate</code> to compute weights</div>';
     return;
   }
 
   const regimeLabels = {'-1': 'N/A', '0': 'Low', '1': 'Normal', '2': 'High'};
   const regimeColors = {'0': 'ok', '1': 'dim', '2': 'warn', '-1': 'dim'};
-  const regime = String(d.correlation_regime ?? -1);
-  const exposure = d.exposure_factor ?? 1.0;
-  const bankroll = d.total_bankroll_cents ?? 0;
+  const regime = String(d.correlation_regime != null ? d.correlation_regime : -1);
+  const exposure = d.exposure_factor != null ? d.exposure_factor : 1.0;
+  const bankroll = d.total_bankroll_cents || 0;
   const effectiveBankroll = Math.round(bankroll * exposure);
   const domains = d.domains || {};
   const domainKeys = Object.keys(domains).sort();
@@ -667,9 +944,8 @@ async function refreshAllocation() {
     html += '<span class="stat dim">Rebalanced ' + timeAgo(d.updated_at) + '</span>';
   html += '</div>';
 
-  // Weight bars
-  const maxWeight = Math.max(...domainKeys.map(k => domains[k].weight || 0), 0.01);
-  domainKeys.forEach(k => {
+  const maxWeight = Math.max.apply(null, domainKeys.map(function(k) { return domains[k].weight || 0; }).concat([0.01]));
+  domainKeys.forEach(function(k) {
     const w = domains[k].weight || 0;
     const b = domains[k].bankroll_cents || 0;
     const barPct = (w / maxWeight * 100).toFixed(1);
@@ -690,7 +966,7 @@ async function refreshEquities() {
   $('equitiesCount').textContent = holdings.length;
 
   if (holdings.length === 0) {
-    $('equitiesContent').innerHTML = '<div class="dim" style="padding:10px">No equity positions — run paper trading first</div>';
+    $('equitiesContent').innerHTML = '<div class="dim" style="padding:10px">No equity positions</div>';
     return;
   }
 
@@ -703,9 +979,9 @@ async function refreshEquities() {
 
   html += '<table><tr><th>Ticker</th><th class="num">Shares</th><th class="num">Cost Basis</th>' +
     '<th class="num">Current</th><th class="num">P&L</th><th class="num">Weight</th></tr>';
-  holdings.forEach(h => {
+  holdings.forEach(function(h) {
     const hpnl = (h.pnl_cents || 0);
-    html += '<tr><td><b>' + (h.ticker || '—') + '</b></td>' +
+    html += '<tr><td><b>' + (h.ticker || '\u2014') + '</b></td>' +
       '<td class="num">' + fmt(h.shares, 2) + '</td>' +
       '<td class="num">$' + fmt(h.cost_basis_cents / 100) + '</td>' +
       '<td class="num">$' + fmt(h.current_price_cents / 100) + '</td>' +
@@ -720,9 +996,12 @@ async function refreshEquities() {
 async function refreshAll() {
   await Promise.all([
     refreshStatus(),
+    refreshProcesses(),
     refreshTrading(),
     refreshModels(),
     refreshIpc(),
+    refreshSupervisor(),
+    refreshDataFreshness(),
     refreshTrades(),
     refreshAllocation(),
     refreshEquities(),
@@ -743,7 +1022,7 @@ refreshAll();
 setRefreshInterval();
 
 // Redraw chart on resize
-window.addEventListener('resize', () => updateEquityChart());
+window.addEventListener('resize', function() { updateEquityChart(); });
 </script>
 </body>
 </html>

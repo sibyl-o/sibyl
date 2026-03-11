@@ -26,6 +26,7 @@ max_consecutive_errors = 10
 initial_balance_cents = 1000000
 
 [general]
+instruments = ["KXBTC-PLACEHOLDER"]
 checkpoint_path = "data/dx_edge_harvest_checkpoint.json"
 log_level = "info"
 flatten_on_shutdown = true
