@@ -1,0 +1,15 @@
+[Unit]
+Description=Sibyl Supervisor Watcher (scan + detect + queue refits)
+After=network.target
+
+[Service]
+Type=oneshot
+User=dro
+WorkingDirectory=/home/dro/rice/sibyl
+ExecStart=/home/dro/.local/bin/uv run sibyl supervisor watch
+Nice=5
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

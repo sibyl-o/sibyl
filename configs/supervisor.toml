@@ -1,0 +1,41 @@
+# Supervisor — autonomous paper trading oversight
+#
+# Timers:
+#   Watch  = every 5 min (scan, detect, queue)
+#   Digest = daily 6 AM (Claude Haiku diagnosis)
+#
+# Default: dry_run=true (read-only, no actions).
+# Set dry_run=false after soaking alongside paper traders.
+
+[supervisor]
+enabled = true
+dry_run = true
+watch_interval_seconds = 300.0
+state_path = "data/supervisor_state.json"
+log_path = "data/supervisor_log.jsonl"
+
+# Refit trigger thresholds
+default_accuracy_threshold = 0.52
+default_min_observations = 30
+
+# Emergency drawdown threshold (fraction of initial equity)
+emergency_drawdown_pct = 0.15
+
+# Per-domain cooldown after retrain (hours)
+[supervisor.domain_cooldown_hours]
+crypto = 48
+nfl = 168
+economics = 24
+weather = 72
+nhl = 168
+mlb = 168
+equities = 72
+
+# Retrainer
+max_concurrent_retrains = 1
+retrain_nice = 10
+
+# Analyst (Claude Haiku)
+analyst_model = "claude-haiku-4-5-20251001"
+analyst_max_tokens = 800
+analyst_daily_budget_usd = 0.01

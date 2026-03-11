@@ -1,0 +1,16 @@
+[Unit]
+Description=Sibyl Supervisor Daily Digest (Claude Haiku diagnosis)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=dro
+WorkingDirectory=/home/dro/rice/sibyl
+ExecStart=/home/dro/.local/bin/uv run sibyl supervisor digest
+Nice=10
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

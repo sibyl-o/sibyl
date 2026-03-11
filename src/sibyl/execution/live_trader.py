@@ -157,6 +157,9 @@ class LiveTrader:
         # Reconciliation escalation counter
         self._consecutive_recon_critical = 0
 
+        # Supervisor integration: reload flag set by SIGUSR1
+        self._reload_requested = False
+
         # Stats
         self._cycles = 0
         self._signals_generated = 0
@@ -234,6 +237,9 @@ class LiveTrader:
         if self._sd_notify:
             self._sd_notify("READY=1")
 
+        # Write PID file for supervisor signal integration
+        self._write_pid_file()
+
         logger.info("LiveTrader started (mode=%s)", self._config.mode)
 
     async def stop(self) -> None:
@@ -280,6 +286,9 @@ class LiveTrader:
         if self._sd_notify:
             self._sd_notify("STOPPING=1")
 
+        # Remove PID file
+        self._remove_pid_file()
+
         logger.info("LiveTrader stopped")
 
     async def run(self) -> None:
@@ -303,6 +312,11 @@ class LiveTrader:
 
                 with log_timing(logger, "poll_cycle", cycle=self._cycles + 1):
                     await self._poll_cycle()
+
+                # Hot-reload monitor overrides when supervisor sends SIGUSR1
+                if self._reload_requested:
+                    self._apply_override_reload()
+                    self._reload_requested = False
 
                 # Tell systemd watchdog we're alive
                 if self._sd_notify:
@@ -1115,6 +1129,86 @@ class LiveTrader:
         }
 
     # ------------------------------------------------------------------
+    # Supervisor integration
+    # ------------------------------------------------------------------
+
+    def _write_pid_file(self) -> None:
+        """Write PID file so supervisor can send SIGUSR1 for hot-reload."""
+        if not self._config.checkpoint_path:
+            return
+        import os
+
+        ckpt = Path(self._config.checkpoint_path)
+        # Derive domain from checkpoint filename (paper_crypto_state.json → crypto)
+        name = ckpt.stem  # e.g. "paper_crypto_state"
+        parts = name.replace("paper_", "").replace("_state", "").split("_")
+        domain = parts[0] if parts else "unknown"
+        pid_path = ckpt.parent / f"paper_{domain}_pid"
+        try:
+            pid_path.write_text(str(os.getpid()))
+            logger.debug("Wrote PID file %s (pid=%d)", pid_path, os.getpid())
+        except OSError:
+            logger.warning("Failed to write PID file %s", pid_path)
+
+    def _remove_pid_file(self) -> None:
+        """Remove PID file on shutdown."""
+        if not self._config.checkpoint_path:
+            return
+        ckpt = Path(self._config.checkpoint_path)
+        name = ckpt.stem
+        parts = name.replace("paper_", "").replace("_state", "").split("_")
+        domain = parts[0] if parts else "unknown"
+        pid_path = ckpt.parent / f"paper_{domain}_pid"
+        try:
+            pid_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+    def _apply_override_reload(self) -> None:
+        """Re-read monitor overrides and apply to running strategy.
+
+        Called when SIGUSR1 sets ``_reload_requested``.  Reads the
+        ConfigAdjuster sidecar and patches strategy parameters in place.
+        """
+        try:
+            from sibyl.monitoring.config_adjuster import ConfigAdjuster
+
+            adjuster = ConfigAdjuster()
+            overrides = adjuster.load()
+            if not overrides:
+                logger.info("No overrides to apply")
+                return
+
+            applied = []
+
+            # Patch strategy parameters if accessible
+            strategy = self._strategy
+            if hasattr(strategy, "_config"):
+                cfg = strategy._config
+                if "min_edge_cents" in overrides and hasattr(cfg, "min_edge_cents"):
+                    old = cfg.min_edge_cents
+                    cfg.min_edge_cents = int(overrides["min_edge_cents"])
+                    applied.append(f"min_edge_cents: {old}→{cfg.min_edge_cents}")
+                if "kelly_fraction_cap" in overrides and hasattr(cfg, "kelly_fraction_cap"):
+                    old = cfg.kelly_fraction_cap
+                    cfg.kelly_fraction_cap = float(overrides["kelly_fraction_cap"])
+                    applied.append(f"kelly_fraction_cap: {old}→{cfg.kelly_fraction_cap}")
+
+            # Check kill switch override
+            if overrides.get("kill_switch_active"):
+                if not self._risk_manager.kill_switch.is_triggered:
+                    self._risk_manager.kill_switch.trigger("supervisor emergency pause")
+                    applied.append("kill_switch: triggered")
+
+            if applied:
+                logger.info("Applied overrides: %s", ", ".join(applied))
+            else:
+                logger.info("Overrides present but no applicable fields")
+
+        except Exception:
+            logger.warning("Failed to reload overrides", exc_info=True)
+
+    # ------------------------------------------------------------------
     # Signal handlers
     # ------------------------------------------------------------------
 
@@ -1138,7 +1232,7 @@ class LiveTrader:
         self._running = False
 
     def _handle_sigusr1(self) -> None:
-        """SIGUSR1 → dump stats to log for remote health checks."""
+        """SIGUSR1 → dump stats + request config reload on next cycle."""
         s = self.stats
         pnl = self._pnl_tracker.total_equity_cents
         logger.info(
@@ -1151,3 +1245,6 @@ class LiveTrader:
             pnl,
             self._risk_manager.kill_switch.is_triggered,
         )
+        # Flag for config/override hot-reload on next poll cycle
+        self._reload_requested = True
+        logger.info("Config reload requested (will apply on next cycle)")

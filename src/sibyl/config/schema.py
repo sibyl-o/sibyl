@@ -604,4 +604,5 @@ class SibylConfig:
     execution_ml: ExecutionMLConfig = field(default_factory=ExecutionMLConfig)
     allocation: AllocationConfig = field(default_factory=AllocationConfig)
     llm_budget: LLMBudgetConfig = field(default_factory=LLMBudgetConfig)
+    supervisor: dict = field(default_factory=dict)  # Loaded via configs/supervisor.toml
     paper_mode: bool = True  # Default to paper trading (safe)

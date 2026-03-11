@@ -1,0 +1,314 @@
+"""Supervisor retrainer — subprocess train → validate → deploy.
+
+Processes the pending refit queue from SupervisorState:
+  1. Pop highest-confidence PendingRefit
+  2. Set active_retraining in state
+  3. Run subprocess: uv run sibyl train {domain} ...
+  4. Load candidate metrics from training output
+  5. Validate via ModelValidator
+  6. If passes: ModelRegistry.register() → promote() → update config
+  7. If fails: log reason, move to refit_history, do NOT deploy
+  8. Set domain cooldown
+  9. Record Intervention with pre-metrics
+
+Safety: Nice=10, one retrain at a time, dry-run default.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import signal
+import subprocess
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from sibyl.supervisor.config import SupervisorConfig
+from sibyl.supervisor.state import Intervention, SupervisorState
+from sibyl.supervisor.validation import validate_candidate
+
+logger = logging.getLogger(__name__)
+
+# Domain-specific train commands
+_TRAIN_COMMANDS: dict[str, list[str]] = {
+    "crypto": ["uv", "run", "sibyl", "train", "crypto", "--consensus"],
+    "nfl": ["uv", "run", "sibyl", "train", "nfl"],
+    "nhl": ["uv", "run", "sibyl", "train", "nhl"],
+    "mlb": ["uv", "run", "sibyl", "train", "mlb"],
+    "weather": ["uv", "run", "sibyl", "train", "weather"],
+    "equities": ["uv", "run", "sibyl", "train", "equities"],
+    # Economics uses Bayesian recalibration, not XGBoost retrain
+    "economics": ["uv", "run", "sibyl", "train", "economics"],
+}
+
+
+def _get_train_command(domain: str, output_dir: str) -> list[str]:
+    """Build the training subprocess command for a domain."""
+    base = _TRAIN_COMMANDS.get(domain)
+    if base is None:
+        msg = f"No train command defined for domain '{domain}'"
+        raise ValueError(msg)
+    return [*base, "--output", output_dir]
+
+
+def _find_candidate_metrics(output_dir: Path) -> dict[str, Any] | None:
+    """Load candidate model metrics from training output directory."""
+    # Try metrics.json first (crypto), then metadata.json (sports)
+    for name in ("metrics.json", "metadata.json"):
+        path = output_dir / name
+        if path.exists():
+            try:
+                data = json.loads(path.read_text())
+                # metadata.json nests metrics under "metrics" key
+                if name == "metadata.json" and "metrics" in data:
+                    metrics = dict(data["metrics"])
+                    metrics["n_features"] = data.get("n_features", 0)
+                    return metrics
+                return data
+            except (json.JSONDecodeError, OSError):
+                logger.warning("Failed to read %s", path)
+    return None
+
+
+class SupervisorRetrainer:
+    """Process pending refits: train → validate → deploy."""
+
+    def __init__(
+        self,
+        config: SupervisorConfig | None = None,
+    ) -> None:
+        self._config = config or SupervisorConfig()
+
+    def process_queue(self) -> dict[str, Any]:
+        """Process the highest-priority pending refit.
+
+        Returns a summary dict for logging / CLI display.
+        """
+        state = SupervisorState.load(self._config.state_path)
+
+        # Don't start if something is already retraining
+        if state.active_retraining is not None:
+            pid = state.active_retraining.get("pid")
+            if pid and _is_process_running(pid):
+                return {
+                    "status": "busy",
+                    "detail": f"Retrain already active for {state.active_retraining.get('domain')}",
+                }
+            # Stale lock — clear it
+            state.active_retraining = None
+
+        refit = state.pop_highest_confidence_refit()
+        if refit is None:
+            return {"status": "empty", "detail": "No pending refits"}
+
+        domain = refit.domain
+        output_dir = Path(f"models/{domain}_staged")
+        output_dir.mkdir(parents=True, exist_ok=True)
+
+        # Get production model metrics for comparison
+        from sibyl.models.registry import ModelRegistry
+
+        registry = ModelRegistry()
+        prod_entry = registry.get_production(domain)
+        prod_metrics = prod_entry.metrics if prod_entry else None
+
+        # Snapshot pre-metrics
+        pre_metrics = {
+            "accuracy_posterior": refit.accuracy_posterior,
+            "n_observations": refit.n_observations,
+        }
+        if prod_entry:
+            pre_metrics["production_accuracy"] = prod_metrics.get("accuracy")  # type: ignore[union-attr]
+            pre_metrics["production_auc"] = prod_metrics.get("auc") or prod_metrics.get("roc_auc")  # type: ignore[union-attr]
+
+        if self._config.dry_run:
+            logger.info(
+                "DRY RUN: would retrain %s (reason: %s)", domain, refit.reason,
+            )
+            cmd = _get_train_command(domain, str(output_dir))
+            state.save(self._config.state_path)
+            return {
+                "status": "dry_run",
+                "domain": domain,
+                "reason": refit.reason,
+                "command": " ".join(cmd),
+            }
+
+        # Run training subprocess
+        try:
+            cmd = _get_train_command(domain, str(output_dir))
+        except ValueError as e:
+            logger.error("Cannot retrain: %s", e)
+            state.save(self._config.state_path)
+            return {"status": "error", "detail": str(e)}
+
+        state.active_retraining = {
+            "domain": domain,
+            "started_at": datetime.now(UTC).isoformat(),
+        }
+        state.save(self._config.state_path)
+
+        logger.info("Starting retrain for %s: %s", domain, " ".join(cmd))
+
+        try:
+            result = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=3600,  # 1 hour max
+                preexec_fn=lambda: os.nice(self._config.retrain_nice),
+            )
+        except subprocess.TimeoutExpired:
+            logger.error("Retrain for %s timed out after 1 hour", domain)
+            state.active_retraining = None
+            state.save(self._config.state_path)
+            return {"status": "timeout", "domain": domain}
+        except OSError as e:
+            logger.error("Retrain subprocess failed: %s", e)
+            state.active_retraining = None
+            state.save(self._config.state_path)
+            return {"status": "error", "domain": domain, "detail": str(e)}
+        finally:
+            state.active_retraining = None
+
+        if result.returncode != 0:
+            logger.error(
+                "Retrain for %s failed (rc=%d): %s",
+                domain, result.returncode, result.stderr[-500:],
+            )
+            state.record_refit_completion({
+                "domain": domain,
+                "status": "train_failed",
+                "returncode": result.returncode,
+                "stderr": result.stderr[-500:],
+                "completed_at": datetime.now(UTC).isoformat(),
+            })
+            state.save(self._config.state_path)
+            return {"status": "train_failed", "domain": domain}
+
+        # Load candidate metrics
+        candidate_metrics = _find_candidate_metrics(output_dir)
+        if candidate_metrics is None:
+            logger.error("No metrics found in %s after training", output_dir)
+            state.record_refit_completion({
+                "domain": domain,
+                "status": "no_metrics",
+                "completed_at": datetime.now(UTC).isoformat(),
+            })
+            state.save(self._config.state_path)
+            return {"status": "no_metrics", "domain": domain}
+
+        # Validate candidate
+        validation = validate_candidate(candidate_metrics, prod_metrics)
+
+        if not validation.passed:
+            failed_checks = [c["name"] for c in validation.checks if not c["passed"]]
+            logger.warning(
+                "Candidate for %s FAILED validation: %s", domain, failed_checks,
+            )
+            state.record_refit_completion({
+                "domain": domain,
+                "status": "validation_failed",
+                "failed_checks": failed_checks,
+                "candidate_metrics": candidate_metrics,
+                "completed_at": datetime.now(UTC).isoformat(),
+            })
+            state.save(self._config.state_path)
+            return {
+                "status": "validation_failed",
+                "domain": domain,
+                "failed_checks": failed_checks,
+            }
+
+        # Deploy: register + promote
+        self._deploy_model(domain, output_dir, candidate_metrics, registry)
+
+        # Set cooldown
+        cooldown_hours = self._config.domain_cooldown_hours.get(domain, 72)
+        cooldown_until = datetime.now(UTC) + timedelta(hours=cooldown_hours)
+        state.set_cooldown(domain, cooldown_until.isoformat())
+
+        # Record intervention
+        intervention = Intervention(
+            timestamp=datetime.now(UTC).isoformat(),
+            domain=domain,
+            trigger="refit_accuracy",
+            action="retrain",
+            details={
+                "reason": refit.reason,
+                "confidence": refit.confidence,
+                "output_dir": str(output_dir),
+            },
+            pre_metrics=pre_metrics,
+        )
+        state.record_intervention(intervention)
+
+        state.record_refit_completion({
+            "domain": domain,
+            "status": "deployed",
+            "candidate_metrics": candidate_metrics,
+            "completed_at": datetime.now(UTC).isoformat(),
+        })
+        state.save(self._config.state_path)
+
+        # Signal trader to reload (SIGUSR1 if running)
+        self._signal_trader_reload(domain)
+
+        return {
+            "status": "deployed",
+            "domain": domain,
+            "candidate_metrics": candidate_metrics,
+        }
+
+    def _deploy_model(
+        self,
+        domain: str,
+        output_dir: Path,
+        metrics: dict[str, Any],
+        registry: Any,
+    ) -> None:
+        """Register and promote a validated candidate model."""
+        from sibyl.models.registry import ModelEntry
+
+        # Determine next version
+        prod = registry.get_production(domain)
+        next_version = (prod.version + 1) if prod else 1
+
+        model_id = f"{domain}_v{next_version}"
+        entry = ModelEntry(
+            model_id=model_id,
+            domain=domain,
+            version=next_version,
+            path=str(output_dir),
+            status="staging",
+            trained_at=datetime.now(UTC).isoformat(),
+            registered_at=datetime.now(UTC).isoformat(),
+            n_features=metrics.get("n_features", 0),
+            metrics=metrics,
+        )
+        registry.register(entry)
+        registry.promote(model_id, to_status="production")
+        logger.info("Deployed %s as production for %s", model_id, domain)
+
+    def _signal_trader_reload(self, domain: str) -> None:
+        """Send SIGUSR1 to paper trader PID if found in paper state."""
+        pid_file = Path(f"data/paper_{domain}_pid")
+        if not pid_file.exists():
+            return
+        try:
+            pid = int(pid_file.read_text().strip())
+            os.kill(pid, signal.SIGUSR1)
+            logger.info("Sent SIGUSR1 to trader PID %d for %s", pid, domain)
+        except (ValueError, OSError, ProcessLookupError):
+            logger.debug("Could not signal trader for %s", domain)
+
+
+def _is_process_running(pid: int) -> bool:
+    """Check if a process is still running."""
+    try:
+        os.kill(pid, 0)
+        return True
+    except (OSError, ProcessLookupError):
+        return False

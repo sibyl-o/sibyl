@@ -2543,6 +2543,350 @@
     {
       "ts": "2026-03-09T01:16:25.286154+00:00",
       "equity_cents": 999655
+    },
+    {
+      "ts": "2026-03-09T01:21:09.354590+00:00",
+      "equity_cents": 999655
+    },
+    {
+      "ts": "2026-03-09T01:22:09.416978+00:00",
+      "equity_cents": 999655
+    },
+    {
+      "ts": "2026-03-09T01:26:52.911108+00:00",
+      "equity_cents": 999655
+    },
+    {
+      "ts": "2026-03-09T01:27:52.973164+00:00",
+      "equity_cents": 999655
+    },
+    {
+      "ts": "2026-03-09T01:28:58.557342+00:00",
+      "equity_cents": 999655
+    },
+    {
+      "ts": "2026-03-09T01:30:14.684948+00:00",
+      "equity_cents": 999655
+    },
+    {
+      "ts": "2026-03-09T01:31:19.995928+00:00",
+      "equity_cents": 999655
+    },
+    {
+      "ts": "2026-03-09T01:32:38.308764+00:00",
+      "equity_cents": 999655
+    },
+    {
+      "ts": "2026-03-09T01:33:38.370977+00:00",
+      "equity_cents": 999655
+    },
+    {
+      "ts": "2026-03-09T01:38:24.646813+00:00",
+      "equity_cents": 999655
+    },
+    {
+      "ts": "2026-03-09T01:39:24.687407+00:00",
+      "equity_cents": 999655
+    },
+    {
+      "ts": "2026-03-09T01:44:08.366854+00:00",
+      "equity_cents": 999655
+    },
+    {
+      "ts": "2026-03-09T01:45:08.392436+00:00",
+      "equity_cents": 999655
+    },
+    {
+      "ts": "2026-03-09T01:49:52.340875+00:00",
+      "equity_cents": 999655
+    },
+    {
+      "ts": "2026-03-09T01:50:52.345349+00:00",
+      "equity_cents": 999655
+    },
+    {
+      "ts": "2026-03-09T01:51:58.384747+00:00",
+      "equity_cents": 999655
+    },
+    {
+      "ts": "2026-03-09T01:53:14.759778+00:00",
+      "equity_cents": 999655
+    },
+    {
+      "ts": "2026-03-09T01:54:20.352922+00:00",
+      "equity_cents": 999655
+    },
+    {
+      "ts": "2026-03-09T01:55:37.416975+00:00",
+      "equity_cents": 999655
+    },
+    {
+      "ts": "2026-03-09T01:56:37.479140+00:00",
+      "equity_cents": 999655
+    },
+    {
+      "ts": "2026-03-09T02:01:22.230186+00:00",
+      "equity_cents": 999655
+    },
+    {
+      "ts": "2026-03-09T02:02:22.292067+00:00",
+      "equity_cents": 999655
+    },
+    {
+      "ts": "2026-03-09T02:07:06.155776+00:00",
+      "equity_cents": 999655
+    },
+    {
+      "ts": "2026-03-09T02:08:06.216613+00:00",
+      "equity_cents": 999655
+    },
+    {
+      "ts": "2026-03-09T02:12:50.278573+00:00",
+      "equity_cents": 999655
+    },
+    {
+      "ts": "2026-03-09T02:13:50.341730+00:00",
+      "equity_cents": 999655
+    },
+    {
+      "ts": "2026-03-09T02:14:56.922217+00:00",
+      "equity_cents": 999655
+    },
+    {
+      "ts": "2026-03-09T02:16:13.182289+00:00",
+      "equity_cents": 999655
+    },
+    {
+      "ts": "2026-03-09T02:17:18.508512+00:00",
+      "equity_cents": 999655
+    },
+    {
+      "ts": "2026-03-09T02:18:37.267974+00:00",
+      "equity_cents": 999655
+    },
+    {
+      "ts": "2026-03-09T02:19:37.329893+00:00",
+      "equity_cents": 999655
+    },
+    {
+      "ts": "2026-03-09T02:24:21.188282+00:00",
+      "equity_cents": 999655
+    },
+    {
+      "ts": "2026-03-09T02:25:21.249796+00:00",
+      "equity_cents": 999655
+    },
+    {
+      "ts": "2026-03-09T02:30:04.374305+00:00",
+      "equity_cents": 999655
+    },
+    {
+      "ts": "2026-03-09T02:31:04.438535+00:00",
+      "equity_cents": 999655
+    },
+    {
+      "ts": "2026-03-09T02:35:48.348037+00:00",
+      "equity_cents": 999655
+    },
+    {
+      "ts": "2026-03-09T02:36:48.410935+00:00",
+      "equity_cents": 999655
+    },
+    {
+      "ts": "2026-03-09T02:37:53.709604+00:00",
+      "equity_cents": 999655
+    },
+    {
+      "ts": "2026-03-09T02:39:09.959489+00:00",
+      "equity_cents": 999655
+    },
+    {
+      "ts": "2026-03-09T02:40:15.381462+00:00",
+      "equity_cents": 999655
+    },
+    {
+      "ts": "2026-03-09T02:41:32.049289+00:00",
+      "equity_cents": 999655
+    },
+    {
+      "ts": "2026-03-09T02:42:32.108525+00:00",
+      "equity_cents": 999655
+    },
+    {
+      "ts": "2026-03-09T02:47:17.138681+00:00",
+      "equity_cents": 999655
+    },
+    {
+      "ts": "2026-03-09T02:48:17.195137+00:00",
+      "equity_cents": 999655
+    },
+    {
+      "ts": "2026-03-09T02:53:02.212804+00:00",
+      "equity_cents": 999655
+    },
+    {
+      "ts": "2026-03-09T02:54:02.275230+00:00",
+      "equity_cents": 999655
+    },
+    {
+      "ts": "2026-03-09T02:58:46.512882+00:00",
+      "equity_cents": 999655
+    },
+    {
+      "ts": "2026-03-09T02:59:46.575463+00:00",
+      "equity_cents": 999655
+    },
+    {
+      "ts": "2026-03-09T03:00:52.489847+00:00",
+      "equity_cents": 999655
+    },
+    {
+      "ts": "2026-03-09T03:02:09.100974+00:00",
+      "equity_cents": 999655
+    },
+    {
+      "ts": "2026-03-09T03:03:14.536084+00:00",
+      "equity_cents": 999655
+    },
+    {
+      "ts": "2026-03-09T03:04:31.082199+00:00",
+      "equity_cents": 999655
+    },
+    {
+      "ts": "2026-03-09T03:05:31.142413+00:00",
+      "equity_cents": 999655
+    },
+    {
+      "ts": "2026-03-09T03:10:14.852010+00:00",
+      "equity_cents": 999655
+    },
+    {
+      "ts": "2026-03-09T03:11:14.911655+00:00",
+      "equity_cents": 999655
+    },
+    {
+      "ts": "2026-03-10T20:18:33.703608+00:00",
+      "equity_cents": 999655
+    },
+    {
+      "ts": "2026-03-10T20:19:33.757747+00:00",
+      "equity_cents": 999655
+    },
+    {
+      "ts": "2026-03-10T20:24:26.813635+00:00",
+      "equity_cents": 999655
+    },
+    {
+      "ts": "2026-03-10T20:25:26.831291+00:00",
+      "equity_cents": 999655
+    },
+    {
+      "ts": "2026-03-10T20:26:34.280547+00:00",
+      "equity_cents": 999655
+    },
+    {
+      "ts": "2026-03-10T20:27:44.005593+00:00",
+      "equity_cents": 999655
+    },
+    {
+      "ts": "2026-03-10T20:28:54.941002+00:00",
+      "equity_cents": 999655
+    },
+    {
+      "ts": "2026-03-10T20:30:28.617714+00:00",
+      "equity_cents": 999655
+    },
+    {
+      "ts": "2026-03-10T20:31:28.681106+00:00",
+      "equity_cents": 999655
+    },
+    {
+      "ts": "2026-03-10T20:36:30.520150+00:00",
+      "equity_cents": 999655
+    },
+    {
+      "ts": "2026-03-10T20:37:30.584779+00:00",
+      "equity_cents": 999655
+    },
+    {
+      "ts": "2026-03-10T20:42:31.719080+00:00",
+      "equity_cents": 999655
+    },
+    {
+      "ts": "2026-03-10T20:43:31.785367+00:00",
+      "equity_cents": 999655
+    },
+    {
+      "ts": "2026-03-10T20:48:32.963903+00:00",
+      "equity_cents": 999655
+    },
+    {
+      "ts": "2026-03-10T20:49:33.028988+00:00",
+      "equity_cents": 999655
+    },
+    {
+      "ts": "2026-03-10T20:50:40.642329+00:00",
+      "equity_cents": 999655
+    },
+    {
+      "ts": "2026-03-10T20:51:46.641822+00:00",
+      "equity_cents": 999655
+    },
+    {
+      "ts": "2026-03-10T20:52:52.213547+00:00",
+      "equity_cents": 999655
+    },
+    {
+      "ts": "2026-03-10T20:54:20.191920+00:00",
+      "equity_cents": 999655
+    },
+    {
+      "ts": "2026-03-10T20:55:20.255035+00:00",
+      "equity_cents": 999655
+    },
+    {
+      "ts": "2026-03-10T21:00:07.794863+00:00",
+      "equity_cents": 999655
+    },
+    {
+      "ts": "2026-03-10T21:01:07.856983+00:00",
+      "equity_cents": 999655
+    },
+    {
+      "ts": "2026-03-10T21:05:53.183565+00:00",
+      "equity_cents": 999655
+    },
+    {
+      "ts": "2026-03-10T21:06:53.247301+00:00",
+      "equity_cents": 999655
+    },
+    {
+      "ts": "2026-03-10T21:11:37.552571+00:00",
+      "equity_cents": 999655
+    },
+    {
+      "ts": "2026-03-10T21:12:37.616491+00:00",
+      "equity_cents": 999655
+    },
+    {
+      "ts": "2026-03-10T21:13:45.683284+00:00",
+      "equity_cents": 999655
+    },
+    {
+      "ts": "2026-03-10T21:14:50.883655+00:00",
+      "equity_cents": 999655
+    },
+    {
+      "ts": "2026-03-10T21:15:56.367724+00:00",
+      "equity_cents": 999655
+    },
+    {
+      "ts": "2026-03-11T11:47:49.211033+00:00",
+      "equity_cents": 999655
+    },
+    {
+      "ts": "2026-03-11T11:48:50.747124+00:00",
+      "equity_cents": 999655
     }
   ],
   "kill_switch": {
@@ -2550,7 +2894,7 @@
     "peak_equity_cents": 1000000,
     "current_equity_cents": 999655,
     "day_start_equity_cents": 999655,
-    "current_day": "2026-03-09",
+    "current_day": "2026-03-11",
     "consecutive_errors": 0
   },
   "drawdown": {
@@ -2561,263 +2905,224 @@
   },
   "tracked_orders": [
     {
-      "order_id": "2766cb18-912d-4a16-a751-6463672c99e7",
-      "contract_id": "KXFEDDECISION-26MAR-H0",
-      "side": "no",
-      "price_cents": 23,
-      "quantity": 50,
-      "edge_cents": 15,
-      "model_prob": 0.38697987341089946,
-      "strategy": "directional",
-      "status": "open",
-      "submitted_at": "2026-03-09T01:15:25.229145+00:00",
-      "attempts": 1
-    },
-    {
-      "order_id": "580e9f49-c7a2-43e3-95f1-10ecb3c54633",
-      "contract_id": "KXFEDDECISION-26MAR-C1",
-      "side": "no",
-      "price_cents": 41,
-      "quantity": 44,
-      "edge_cents": 19,
-      "model_prob": 0.6119798734108994,
-      "strategy": "directional",
-      "status": "open",
-      "submitted_at": "2026-03-09T01:15:25.230442+00:00",
-      "attempts": 1
-    },
-    {
-      "order_id": "41742625-3f9a-4a60-8079-69c0ab58bf3d",
-      "contract_id": "KXFEDDECISION-26MAY-H0",
-      "side": "no",
-      "price_cents": 23,
-      "quantity": 50,
-      "edge_cents": 15,
-      "model_prob": 0.38697987341089946,
-      "strategy": "directional",
-      "status": "open",
-      "submitted_at": "2026-03-09T01:15:25.230618+00:00",
-      "attempts": 1
-    },
-    {
-      "order_id": "4f396e59-1972-47c0-b83e-9614d3bc7bcd",
+      "order_id": "e9915b65-bf27-4fba-a4b2-cb76760b86c0",
       "contract_id": "KXFEDDECISION-26MAR-H0",
       "side": "no",
       "price_cents": 20,
       "quantity": 50,
       "edge_cents": 15,
-      "model_prob": 0.38697987341089946,
+      "model_prob": 0.3869640828416917,
       "strategy": "directional",
       "status": "open",
-      "submitted_at": "2026-03-09T01:15:25.230756+00:00",
+      "submitted_at": "2026-03-11T11:47:27.194255+00:00",
       "attempts": 1
     },
     {
-      "order_id": "61647b2e-bbab-4af3-9187-0ed9b5b69924",
+      "order_id": "76aa8eed-19f6-4110-b095-6afa14bff78b",
       "contract_id": "KXFEDDECISION-26MAR-C1",
       "side": "no",
       "price_cents": 38,
       "quantity": 44,
       "edge_cents": 19,
-      "model_prob": 0.6119798734108994,
+      "model_prob": 0.6119640828416917,
       "strategy": "directional",
       "status": "open",
-      "submitted_at": "2026-03-09T01:15:25.230886+00:00",
+      "submitted_at": "2026-03-11T11:47:27.194523+00:00",
       "attempts": 1
     },
     {
-      "order_id": "92327470-d6e7-4371-bfa5-938616c2f102",
+      "order_id": "ccd12756-3ec2-4222-8582-9e8925fba4f1",
       "contract_id": "KXFEDDECISION-26MAY-H0",
       "side": "no",
       "price_cents": 20,
       "quantity": 50,
       "edge_cents": 15,
-      "model_prob": 0.38697987341089946,
+      "model_prob": 0.3869640828416917,
       "strategy": "directional",
       "status": "open",
-      "submitted_at": "2026-03-09T01:15:25.231010+00:00",
+      "submitted_at": "2026-03-11T11:47:27.194675+00:00",
       "attempts": 1
     },
     {
-      "order_id": "8492a91f-7197-46bd-9418-1480f85f60eb",
+      "order_id": "48fd19aa-ff8d-4a57-9df7-f21e88caf7a6",
+      "contract_id": "KXFEDDECISION-26MAR-H0",
+      "side": "no",
+      "price_cents": 18,
+      "quantity": 50,
+      "edge_cents": 15,
+      "model_prob": 0.3869640828416917,
+      "strategy": "directional",
+      "status": "open",
+      "submitted_at": "2026-03-11T11:47:27.194798+00:00",
+      "attempts": 1
+    },
+    {
+      "order_id": "fe35ccee-a2c7-4cc9-8542-fcba0691d506",
+      "contract_id": "KXFEDDECISION-26MAR-C1",
+      "side": "no",
+      "price_cents": 36,
+      "quantity": 44,
+      "edge_cents": 19,
+      "model_prob": 0.6119640828416917,
+      "strategy": "directional",
+      "status": "open",
+      "submitted_at": "2026-03-11T11:47:27.194919+00:00",
+      "attempts": 1
+    },
+    {
+      "order_id": "fbc6af1f-4beb-490e-b3e5-b286ddf23e84",
+      "contract_id": "KXFEDDECISION-26MAY-H0",
+      "side": "no",
+      "price_cents": 18,
+      "quantity": 50,
+      "edge_cents": 15,
+      "model_prob": 0.3869640828416917,
+      "strategy": "directional",
+      "status": "open",
+      "submitted_at": "2026-03-11T11:47:27.195034+00:00",
+      "attempts": 1
+    },
+    {
+      "order_id": "f002bbab-661d-407c-8df0-62cde2bb5206",
       "contract_id": "KXFEDDECISION-26MAY-C1",
       "side": "no",
-      "price_cents": 38,
+      "price_cents": 36,
       "quantity": 44,
       "edge_cents": 19,
-      "model_prob": 0.6119798734108994,
+      "model_prob": 0.6119640828416917,
       "strategy": "directional",
       "status": "open",
-      "submitted_at": "2026-03-09T01:15:25.231128+00:00",
+      "submitted_at": "2026-03-11T11:47:27.195148+00:00",
       "attempts": 1
     },
     {
-      "order_id": "a96dd1ce-6ae7-4c0c-b873-5a42b7ad98dd",
+      "order_id": "796052ae-b5f4-45d8-93be-31edad730a29",
       "contract_id": "KXFEDDECISION-26JUN-C1",
       "side": "no",
-      "price_cents": 38,
+      "price_cents": 36,
       "quantity": 44,
       "edge_cents": 19,
-      "model_prob": 0.6119798734108994,
+      "model_prob": 0.6119640828416917,
       "strategy": "directional",
       "status": "open",
-      "submitted_at": "2026-03-09T01:15:25.231236+00:00",
+      "submitted_at": "2026-03-11T11:47:27.195268+00:00",
       "attempts": 1
     },
     {
-      "order_id": "820756bb-b6e3-4f44-932b-90fe2fedbbca",
+      "order_id": "50f5430e-c4e6-4554-8ab0-9b4cc79e0f6e",
       "contract_id": "KXFEDCOMBO-26MAR-0-T0",
       "side": "no",
-      "price_cents": 30,
+      "price_cents": 28,
       "quantity": 47,
       "edge_cents": 15,
-      "model_prob": 0.49197987341089944,
+      "model_prob": 0.4919640828416917,
       "strategy": "directional",
       "status": "open",
-      "submitted_at": "2026-03-09T01:15:25.231342+00:00",
+      "submitted_at": "2026-03-11T11:47:27.195383+00:00",
       "attempts": 1
     },
     {
-      "order_id": "5eeaab1d-d436-415f-811e-cb44875f3af1",
+      "order_id": "ebd944c4-2313-434c-8090-4cc603134e19",
       "contract_id": "KXLCPIMAXYOY-26-P3.5",
       "side": "no",
-      "price_cents": 49,
+      "price_cents": 47,
       "quantity": 36,
       "edge_cents": 15,
-      "model_prob": 0.6817787973414569,
+      "model_prob": 0.6817630067722491,
       "strategy": "directional",
       "status": "open",
-      "submitted_at": "2026-03-09T01:15:25.231447+00:00",
+      "submitted_at": "2026-03-11T11:47:27.195497+00:00",
       "attempts": 1
     },
     {
-      "order_id": "899e9b43-a95f-4be9-a98d-9ae634d55606",
+      "order_id": "07a97907-1ae7-45e9-b124-f85f326565c5",
       "contract_id": "KXCPI-26MAR-T3.3",
       "side": "no",
-      "price_cents": 48,
+      "price_cents": 46,
       "quantity": 37,
       "edge_cents": 15,
       "model_prob": 0.6710537238739853,
       "strategy": "directional",
       "status": "open",
-      "submitted_at": "2026-03-09T01:15:25.231817+00:00",
+      "submitted_at": "2026-03-11T11:47:27.195612+00:00",
       "attempts": 1
     },
     {
-      "order_id": "887c23fb-fb67-4848-8bca-218a7d11f1f0",
+      "order_id": "cc60097a-1bca-4fc8-900b-c90c742220ee",
       "contract_id": "KXGDP-26Q1-T2.0",
       "side": "no",
-      "price_cents": 42,
+      "price_cents": 40,
       "quantity": 41,
       "edge_cents": 48,
       "model_prob": 0.9378794257042758,
       "strategy": "directional",
       "status": "open",
-      "submitted_at": "2026-03-09T01:15:25.232062+00:00",
+      "submitted_at": "2026-03-11T11:47:27.195730+00:00",
       "attempts": 1
     },
     {
-      "order_id": "e788fe1c-2ba3-4fdd-9ec4-766b579a10ec",
+      "order_id": "caa89f35-7428-47b2-afe1-a561bf75917b",
       "contract_id": "KXGDP-26Q2-T1.5",
       "side": "no",
-      "price_cents": 42,
+      "price_cents": 40,
       "quantity": 41,
       "edge_cents": 44,
       "model_prob": 0.9043906404008388,
       "strategy": "directional",
       "status": "open",
-      "submitted_at": "2026-03-09T01:15:25.232257+00:00",
+      "submitted_at": "2026-03-11T11:47:27.195839+00:00",
       "attempts": 1
     },
     {
-      "order_id": "41964fbe-d355-4e3b-8032-722da2bcfde2",
+      "order_id": "7920138c-1c79-43c3-bdf0-ac133074d8f7",
       "contract_id": "KXGDP-26Q1",
       "side": "no",
-      "price_cents": 42,
+      "price_cents": 40,
       "quantity": 41,
       "edge_cents": 6,
-      "model_prob": 0.5169798734108995,
+      "model_prob": 0.5169640828416917,
       "strategy": "directional",
       "status": "open",
-      "submitted_at": "2026-03-09T01:15:25.232423+00:00",
+      "submitted_at": "2026-03-11T11:47:27.195959+00:00",
       "attempts": 1
     },
     {
-      "order_id": "8224a7cc-6e1c-473f-ab07-540b80fa4816",
+      "order_id": "ea4b26a8-a4e7-4372-be2b-d0d4f2b7d92e",
       "contract_id": "KXPAYROLLS-26MAR",
       "side": "no",
-      "price_cents": 45,
+      "price_cents": 43,
       "quantity": 39,
       "edge_cents": 7,
-      "model_prob": 0.5569798734108995,
+      "model_prob": 0.5569640828416917,
       "strategy": "directional",
       "status": "open",
-      "submitted_at": "2026-03-09T01:15:25.232538+00:00",
+      "submitted_at": "2026-03-11T11:47:27.196072+00:00",
       "attempts": 1
     },
     {
-      "order_id": "1929bff5-99a4-4f3c-9a15-70d85fde85ff",
+      "order_id": "8ca271bc-dd7b-4e64-bfb4-c611873896f1",
       "contract_id": "KXFEDDECISION-26MAR-H0",
       "side": "no",
-      "price_cents": 18,
+      "price_cents": 17,
       "quantity": 50,
       "edge_cents": 15,
-      "model_prob": 0.38697987341089946,
+      "model_prob": 0.3869640828416917,
       "strategy": "directional",
       "status": "open",
-      "submitted_at": "2026-03-09T01:15:25.232651+00:00",
+      "submitted_at": "2026-03-11T11:48:38.998662+00:00",
       "attempts": 1
     },
     {
-      "order_id": "90f96388-daa5-4fd2-a086-4c78d99024da",
+      "order_id": "564ce7c9-7c37-492f-b76a-29bb67329711",
       "contract_id": "KXFEDDECISION-26MAR-C1",
       "side": "no",
-      "price_cents": 36,
+      "price_cents": 35,
       "quantity": 44,
       "edge_cents": 19,
-      "model_prob": 0.6119798734108994,
+      "model_prob": 0.6119640828416917,
       "strategy": "directional",
       "status": "open",
-      "submitted_at": "2026-03-09T01:15:25.232760+00:00",
-      "attempts": 1
-    },
-    {
-      "order_id": "4636981e-6d9a-4c89-bc3d-76835267835a",
-      "contract_id": "KXFEDDECISION-26MAY-H0",
-      "side": "no",
-      "price_cents": 18,
-      "quantity": 50,
-      "edge_cents": 15,
-      "model_prob": 0.38697987341089946,
-      "strategy": "directional",
-      "status": "open",
-      "submitted_at": "2026-03-09T01:15:25.232864+00:00",
-      "attempts": 1
-    },
-    {
-      "order_id": "d091a027-8fb9-4c5c-84ee-923119462507",
-      "contract_id": "KXFEDDECISION-26MAY-C1",
-      "side": "no",
-      "price_cents": 36,
-      "quantity": 44,
-      "edge_cents": 19,
-      "model_prob": 0.6119798734108994,
-      "strategy": "directional",
-      "status": "open",
-      "submitted_at": "2026-03-09T01:15:25.232979+00:00",
-      "attempts": 1
-    },
-    {
-      "order_id": "e58368f4-301c-4325-b186-ed3718fb9b94",
-      "contract_id": "KXFEDDECISION-26JUN-C1",
-      "side": "no",
-      "price_cents": 36,
-      "quantity": 44,
-      "edge_cents": 19,
-      "model_prob": 0.6119798734108994,
-      "strategy": "directional",
-      "status": "open",
-      "submitted_at": "2026-03-09T01:15:25.233092+00:00",
+      "submitted_at": "2026-03-11T11:48:50.745447+00:00",
       "attempts": 1
     }
   ]

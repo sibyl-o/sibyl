@@ -1,0 +1,10 @@
+{
+  "domain": "nhl",
+  "model_name": "nhl_production",
+  "accuracy_threshold": 0.52,
+  "min_observations": 30,
+  "prior_strength": 5.0,
+  "alpha": 5.0,
+  "beta": 5.0,
+  "n_observations": 0
+}

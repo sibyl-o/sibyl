@@ -1,0 +1,336 @@
+"""Supervisor watcher — scans paper state and queues refits.
+
+Runs every 5 minutes via systemd timer.  Purely deterministic — no LLM.
+
+Data sources:
+  - data/paper_*_state.json — equity, positions, kill switches
+  - data/settlements.jsonl — settlement outcomes (if present)
+  - data/refit_triggers/*.json — persisted refit trigger state (if present)
+
+Logic per cycle:
+  1. Load all paper state files → per-domain metrics
+  2. Load or replay settlements into BayesianRefitTrigger per domain
+  3. For each domain where should_refit() AND cooldown expired → add PendingRefit
+  4. Emergency: drawdown > threshold → ConfigAdjuster pause override
+  5. Write updated state, append to supervisor_log.jsonl
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from sibyl.supervisor.config import SupervisorConfig
+from sibyl.supervisor.intervention_tracker import InterventionTracker
+from sibyl.supervisor.state import Intervention, PendingRefit, SupervisorState
+
+logger = logging.getLogger(__name__)
+
+# Map paper state filenames to domains
+_PAPER_STATE_PATTERNS = {
+    "paper_economics_state.json": "economics",
+    "paper_mm_economics_state.json": "economics",
+    "paper_crypto_state.json": "crypto",
+    "paper_nfl_state.json": "nfl",
+    "paper_nhl_state.json": "nhl",
+    "paper_mlb_state.json": "mlb",
+    "paper_weather_fx_state.json": "weather",
+    "paper_weather_state.json": "weather",
+    "paper_equities_state.json": "equities",
+    "paper_vrp_state.json": "crypto",
+}
+
+
+def _parse_domain_from_filename(filename: str) -> str | None:
+    """Extract domain from paper state filename."""
+    return _PAPER_STATE_PATTERNS.get(filename)
+
+
+def _load_paper_states(data_dir: Path) -> dict[str, dict[str, Any]]:
+    """Load all paper_*_state.json files → {domain: metrics}."""
+    domain_metrics: dict[str, dict[str, Any]] = {}
+
+    for path in sorted(data_dir.glob("paper_*_state.json")):
+        domain = _parse_domain_from_filename(path.name)
+        if domain is None:
+            logger.debug("Skipping unrecognized paper state: %s", path.name)
+            continue
+        try:
+            data = json.loads(path.read_text())
+        except (json.JSONDecodeError, OSError):
+            logger.warning("Failed to read %s", path)
+            continue
+
+        initial = data.get("initial_equity_cents", 100_000)
+        cash = data.get("cash_cents", initial)
+        unrealized = data.get("unrealized_pnl_cents", 0)
+        equity = cash + unrealized
+        trade_count = data.get("trade_count", 0)
+        winning = data.get("winning_trades", 0)
+        positions = data.get("positions", {})
+        kill_switch = data.get("kill_switch_active", False)
+
+        drawdown_pct = 0.0
+        if initial > 0:
+            drawdown_pct = max(0.0, (initial - equity) / initial)
+
+        win_rate = winning / trade_count if trade_count > 0 else 0.0
+
+        # Aggregate per domain (take worst drawdown, sum trades)
+        if domain in domain_metrics:
+            existing = domain_metrics[domain]
+            existing["equity_cents"] += equity - initial  # net P&L additive
+            existing["drawdown_pct"] = max(existing["drawdown_pct"], drawdown_pct)
+            existing["trade_count"] += trade_count
+            existing["winning_trades"] += winning
+            existing["n_positions"] += len(positions)
+            existing["kill_switch"] = existing["kill_switch"] or kill_switch
+        else:
+            domain_metrics[domain] = {
+                "equity_cents": equity,
+                "initial_equity_cents": initial,
+                "drawdown_pct": drawdown_pct,
+                "trade_count": trade_count,
+                "winning_trades": winning,
+                "win_rate": win_rate,
+                "n_positions": len(positions),
+                "kill_switch": kill_switch,
+                "state_file": str(path),
+            }
+
+    return domain_metrics
+
+
+def _load_or_create_trigger(
+    domain: str,
+    triggers_dir: Path,
+    config: SupervisorConfig,
+) -> Any:
+    """Load persisted BayesianRefitTrigger or create a fresh one."""
+    from sibyl.learning.refit_trigger import BayesianRefitTrigger
+
+    trigger_path = triggers_dir / f"{domain}.json"
+    if trigger_path.exists():
+        try:
+            return BayesianRefitTrigger.load(trigger_path)
+        except (json.JSONDecodeError, KeyError, OSError):
+            logger.warning("Failed to load trigger for %s, creating fresh", domain)
+
+    return BayesianRefitTrigger(
+        domain=domain,
+        model_name=f"{domain}_production",
+        accuracy_threshold=config.default_accuracy_threshold,
+        min_observations=config.default_min_observations,
+    )
+
+
+def _replay_settlements(
+    triggers: dict[str, Any],
+    settlements_path: Path,
+) -> None:
+    """Replay settlement events into refit triggers."""
+    from sibyl.learning.settlement_bus import SettlementEvent
+
+    if not settlements_path.exists():
+        return
+
+    try:
+        lines = settlements_path.read_text().strip().splitlines()
+    except OSError:
+        logger.warning("Failed to read settlements from %s", settlements_path)
+        return
+
+    for line in lines:
+        if not line.strip():
+            continue
+        try:
+            data = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+
+        domain = data.get("domain", "")
+        trigger = triggers.get(domain)
+        if trigger is None:
+            continue
+
+        event = SettlementEvent(
+            contract_id=data.get("contract_id", ""),
+            predicted_prob=float(data.get("predicted_prob", 0.5)),
+            # LiveTrader writes "outcome_yes", test fixtures use "outcome"
+            outcome=bool(data.get("outcome_yes", data.get("outcome", False))),
+            realized_pnl_cents=int(data.get("realized_pnl_cents", 0)),
+            side=data.get("side", "yes"),
+            domain=domain,
+            settled_at=datetime.fromisoformat(
+                data.get("settled_at", data.get("timestamp", datetime.now(UTC).isoformat())),
+            ),
+        )
+        trigger.on_settlement(event)
+
+
+class SupervisorWatcher:
+    """Scans paper trading state, detects problems, queues refits."""
+
+    def __init__(
+        self,
+        config: SupervisorConfig | None = None,
+        data_dir: str | Path = "data",
+    ) -> None:
+        self._config = config or SupervisorConfig()
+        self._data_dir = Path(data_dir)
+        self._triggers_dir = self._data_dir / "refit_triggers"
+        self._intervention_tracker = InterventionTracker()
+
+    def run_cycle(self) -> dict[str, Any]:
+        """Execute one watcher scan cycle.
+
+        Returns a summary dict for logging / CLI display.
+        """
+        state = SupervisorState.load(self._config.state_path)
+        domain_metrics = _load_paper_states(self._data_dir)
+
+        # Build refit triggers (load persisted or create fresh)
+        triggers: dict[str, Any] = {}
+        for domain in domain_metrics:
+            triggers[domain] = _load_or_create_trigger(
+                domain, self._triggers_dir, self._config,
+            )
+
+        # Replay settlements into triggers (if no persisted trigger state)
+        # LiveTrader writes to logs/trading/settlements.jsonl;
+        # also check data/settlements.jsonl for backwards compat
+        for settlements_path in [
+            self._data_dir.parent / "logs" / "trading" / "settlements.jsonl",
+            self._data_dir / "settlements.jsonl",
+        ]:
+            if settlements_path.exists():
+                _replay_settlements(triggers, settlements_path)
+                break  # Use first found
+
+        # Check each domain
+        new_refits: list[str] = []
+        emergencies: list[str] = []
+
+        for domain, metrics in domain_metrics.items():
+            # Emergency drawdown check
+            if metrics["drawdown_pct"] > self._config.emergency_drawdown_pct:
+                self._handle_emergency(domain, metrics, state)
+                emergencies.append(domain)
+                continue
+
+            # Check refit trigger
+            trigger = triggers.get(domain)
+            if trigger is None:
+                continue
+
+            rec = trigger.get_recommendation()
+            if rec is None:
+                continue
+
+            # Check cooldown
+            if state.is_cooldown_active(domain):
+                logger.info(
+                    "Refit recommended for %s but cooldown active", domain,
+                )
+                continue
+
+            refit = PendingRefit(
+                domain=domain,
+                reason=rec.reason,
+                confidence=rec.confidence,
+                accuracy_posterior=rec.accuracy_posterior,
+                n_observations=rec.n_observations,
+                queued_at=datetime.now(UTC).isoformat(),
+            )
+            state.add_pending_refit(refit)
+            new_refits.append(domain)
+            logger.info(
+                "Queued refit for %s: %s (confidence=%.2f)",
+                domain, rec.reason, rec.confidence,
+            )
+
+        # Update intervention outcomes
+        self._intervention_tracker.evaluate_pending(
+            state, domain_metrics,
+        )
+
+        # Save state
+        state.last_watch_cycle = datetime.now(UTC).isoformat()
+        state.save(self._config.state_path)
+
+        # Persist triggers
+        self._triggers_dir.mkdir(parents=True, exist_ok=True)
+        for domain, trigger in triggers.items():
+            trigger.save(self._triggers_dir / f"{domain}.json")
+
+        # Append to log
+        summary = {
+            "timestamp": datetime.now(UTC).isoformat(),
+            "event": "watch_cycle",
+            "domains_scanned": list(domain_metrics.keys()),
+            "new_refits": new_refits,
+            "emergencies": emergencies,
+            "pending_refits": len(state.pending_refits),
+            "domain_metrics": {
+                d: {
+                    "equity_cents": m["equity_cents"],
+                    "drawdown_pct": round(m["drawdown_pct"], 4),
+                    "trade_count": m["trade_count"],
+                    "win_rate": round(m.get("win_rate", 0), 4),
+                }
+                for d, m in domain_metrics.items()
+            },
+        }
+        self._append_log(summary)
+
+        return summary
+
+    def _handle_emergency(
+        self,
+        domain: str,
+        metrics: dict[str, Any],
+        state: SupervisorState,
+    ) -> None:
+        """Handle emergency drawdown — pause trading via ConfigAdjuster."""
+        from sibyl.monitoring.config_adjuster import ConfigAdjuster
+
+        logger.warning(
+            "EMERGENCY: %s drawdown %.1f%% > %.1f%% threshold",
+            domain,
+            metrics["drawdown_pct"] * 100,
+            self._config.emergency_drawdown_pct * 100,
+        )
+
+        if not self._config.dry_run:
+            adjuster = ConfigAdjuster()
+            adjuster.set(
+                "kill_switch_active",
+                True,
+                reason=f"supervisor emergency: {domain} drawdown {metrics['drawdown_pct']:.1%}",
+            )
+
+        intervention = Intervention(
+            timestamp=datetime.now(UTC).isoformat(),
+            domain=domain,
+            trigger="emergency_drawdown",
+            action="pause" if not self._config.dry_run else "pause_dry_run",
+            details={
+                "drawdown_pct": metrics["drawdown_pct"],
+                "threshold": self._config.emergency_drawdown_pct,
+            },
+            pre_metrics={
+                "equity_cents": metrics["equity_cents"],
+                "drawdown_pct": metrics["drawdown_pct"],
+            },
+        )
+        state.record_intervention(intervention)
+
+    def _append_log(self, entry: dict[str, Any]) -> None:
+        """Append entry to supervisor JSONL log."""
+        log_path = Path(self._config.log_path)
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        with log_path.open("a") as f:
+            f.write(json.dumps(entry, default=str) + "\n")
