@@ -60,6 +60,27 @@ let implied_vol params ~f ~k ~tte =
         in
         Some (alpha *. z_over_xz *. (1.0 +. correction *. tte)))))
 
+(** Check that SABR wings are well-behaved: implied vol is positive at ±3σ.
+
+    Returns [false] if any input is degenerate or if wing IVs are not positive.
+    Use this after calibration to detect explosive vol-of-vol regimes. *)
+let wing_check params ~f ~tte =
+  if Float.(tte <= 0.0) || Float.(f <= 0.0) || Float.(params.alpha <= 0.0)
+  then false
+  else
+    let sigma_atm = match implied_vol params ~f ~k:f ~tte with
+      | None -> 0.50
+      | Some iv -> iv
+    in
+    let check_strike s =
+      match implied_vol params ~f ~k:s ~tte with
+      | None -> false
+      | Some iv -> Float.(iv > 0.0)
+    in
+    let up = f *. Float.exp (3.0 *. sigma_atm *. Float.sqrt tte) in
+    let down = f *. Float.exp (Float.neg 3.0 *. sigma_atm *. Float.sqrt tte) in
+    check_strike up && check_strike down
+
 (** Calibrate SABR (α, ρ, ν) from market vol observations via Nelder-Mead.
     Requires ≥ 4 points. Returns None if calibration fails. *)
 let calibrate (points : Vol_surface.vol_point list) ~(spot : float) ~(rate : float) : params option =

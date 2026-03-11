@@ -416,6 +416,8 @@ class CryptoFeatureExtractor:
             # eSSVI requires ≥2 expiry slices
             "vol_surface_term_slope", "vol_surface_power_law_gamma",
             "vol_surface_vol_of_vol",
+            # Implied skewness requires SVI params
+            "implied_skewness_25d",
             # Liquidity features depend on volume quality
             "amihud_illiquidity_20d", "amihud_illiquidity_60d",
             "roll_spread_20d", "roll_spread_60d",
@@ -535,6 +537,8 @@ class CryptoFeatureExtractor:
             # eSSVI surface (Hendriks & Martini 2019)
             "vol_surface_term_slope", "vol_surface_power_law_gamma",
             "vol_surface_vol_of_vol",
+            # Implied skewness (SVI 25-delta)
+            "implied_skewness_25d",
             # CUSUM structural break
             "cusum_pos", "cusum_neg", "cusum_break_count",
             "cusum_time_since_break_pct", "cusum_max_stat",
@@ -1769,9 +1773,10 @@ class CryptoFeatureExtractor:
             ESSVIFitter,
             VolPoint,
             VolSurfaceFitter,
+            _svi_total_variance,
         )
 
-        all_names = VOL_SURFACE_FEATURE_NAMES + ESSVI_FEATURE_NAMES
+        all_names = VOL_SURFACE_FEATURE_NAMES + ESSVI_FEATURE_NAMES + ["implied_skewness_25d"]
         nan_dict: dict[str, float] = {n: float("nan") for n in all_names}
 
         if options_chain is None or options_chain.empty:
@@ -1859,6 +1864,14 @@ class CryptoFeatureExtractor:
         essvi_fitter = ESSVIFitter()
         essvi_params = essvi_fitter.fit(points, spot=current_price)
         result.update(essvi_fitter.extract_features(essvi_params))
+
+        # Implied skewness: w(k=-0.25) - w(k=+0.25) from fitted SVI
+        if params is not None:
+            w_put = float(_svi_total_variance(-0.25, params))
+            w_call = float(_svi_total_variance(0.25, params))
+            result["implied_skewness_25d"] = w_put - w_call
+        else:
+            result["implied_skewness_25d"] = float("nan")
 
         return result
 

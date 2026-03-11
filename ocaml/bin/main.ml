@@ -331,14 +331,14 @@ let backtest_command =
                ; hedge_instrument = parse_instrument_or_default ~exchange:bt_ex dh_config.hedge_instrument
                ; max_hedge_lots = dh_config.max_hedge_lots
                ; rate = config.rate
-               ; vol_override = None
+               ; hedge_vol = Implied; delta_convention = BS_delta
                ; use_whalley_wilmott = false
                ; transaction_cost = 0.001
                ; risk_aversion = 3.0
                }
              in
              Sibyl_trading.Delta_hedge.create_strategy
-               ~config:dh_strat_config ~positions:[] ~spot_price:0.0
+               ~config:dh_strat_config ~positions:[] ~spot_price:0.0 ()
          in
          let risk_limits : Sibyl_risk.Greeks_risk.limits =
            { max_abs_delta = config.risk.max_abs_delta
@@ -565,7 +565,7 @@ let build_trading_context
         ; hedge_instrument = parse_instrument_or_default ~exchange dh_config.hedge_instrument
         ; max_hedge_lots = dh_config.max_hedge_lots
         ; rate = config.rate
-        ; vol_override = None
+        ; hedge_vol = Implied; delta_convention = BS_delta
         ; use_whalley_wilmott = false
         ; transaction_cost = 0.001
         ; risk_aversion = 3.0
@@ -573,7 +573,7 @@ let build_trading_context
       in
       let strat =
         Sibyl_trading.Delta_hedge.create_strategy
-          ~config:dh_strat_config ~positions ~spot_price:0.0
+          ~config:dh_strat_config ~positions ~spot_price:0.0 ()
       in
       (strat, Time_float.Span.of_sec dh_config.rebalance_interval_s)
   in

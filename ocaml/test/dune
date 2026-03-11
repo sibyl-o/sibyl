@@ -73,7 +73,8 @@
   test_edge_harvester
   test_kalshi_client
   test_polymarket_client
-  test_arb_executor)
+  test_arb_executor
+  test_covered_call)
  (libraries
   alcotest
   core

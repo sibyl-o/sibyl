@@ -118,3 +118,67 @@ let fit (points : vol_point list) ~(spot : float) : params option =
        || Float.(p.sigma <= 0.0) || Float.(residual > 0.1)
     then None
     else Some p
+
+(** Fit quality diagnostics for SVI arbitrage checks. *)
+type fit_diagnostics =
+  { mse : float
+  ; max_abs_error : float
+  ; butterfly_violations : int
+  ; calendar_violations : int
+  ; fit_method : string
+  }
+[@@deriving compare, sexp]
+
+(** Compute fit quality diagnostics: MSE, max error, butterfly arbitrage violations.
+
+    Butterfly condition (Gatheral 2004): g(k) >= 0 where
+      g = (1 - k w'/2w)^2 - w'^2/4 (1/w + 1/4) + w''/2
+
+    A negative g(k) means the density is negative — calendar/butterfly arb. *)
+let fit_quality (p : params) (ks : float array) (market_w : float array) : fit_diagnostics =
+  let n = Array.length ks in
+  let mse = ref 0.0 in
+  let max_abs = ref 0.0 in
+  let butterfly_violations = ref 0 in
+  for i = 0 to n - 1 do
+    let model_w = total_variance p ks.(i) in
+    let err = Float.abs (market_w.(i) -. model_w) in
+    mse := !mse +. (err *. err);
+    if Float.(err > !max_abs) then max_abs := err;
+    let k = ks.(i) in
+    let w = Float.max 1e-12 model_w in
+    let dk = 0.001 in
+    let w_plus = total_variance p (k +. dk) in
+    let w_minus = total_variance p (k -. dk) in
+    let w_prime = (w_plus -. w_minus) /. (2.0 *. dk) in
+    let w_double_prime = (w_plus -. 2.0 *. w +. w_minus) /. (dk *. dk) in
+    let term1 = 1.0 -. k *. w_prime /. (2.0 *. w) in
+    let g = (term1 *. term1) -. (w_prime *. w_prime /. 4.0) *. (1.0 /. w +. 0.25) +. (w_double_prime /. 2.0) in
+    if Float.(g < -1e-8) then Int.incr butterfly_violations
+  done;
+  let n_f = Float.of_int n in
+  { mse = !mse /. n_f
+  ; max_abs_error = !max_abs
+  ; butterfly_violations = !butterfly_violations
+  ; calendar_violations = 0
+  ; fit_method = "nelder_mead"
+  }
+
+(** Fit SVI params with diagnostics: returns (params, fit_diagnostics) option. *)
+let fit_with_diagnostics (points : vol_point list) ~(spot : float) : (params * fit_diagnostics) option =
+  match fit points ~spot with
+  | None -> None
+  | Some p ->
+    let points_arr = Array.of_list points in
+    let ks = Array.map points_arr ~f:(fun pt ->
+      if Float.(pt.log_moneyness <> 0.0) then pt.log_moneyness
+      else Float.log (pt.strike /. spot)) in
+    let market_w = Array.map points_arr ~f:(fun pt -> pt.iv *. pt.iv *. pt.tte_years) in
+    let diag = fit_quality p ks market_w in
+    Some (p, diag)
+
+(** Analytical dw/dk — derivative of SVI total variance with respect to log-moneyness. *)
+let total_variance_slope params k =
+  let diff = k -. params.m in
+  let disc = Float.sqrt ((diff *. diff) +. (params.sigma *. params.sigma)) in
+  params.b *. (params.rho +. diff /. disc)

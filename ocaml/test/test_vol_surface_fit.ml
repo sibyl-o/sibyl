@@ -128,6 +128,67 @@ let test_fit_negative_rho () =
   | Some p ->
     Alcotest.(check bool) "rho negative" true Float.(p.rho < 0.0)
 
+(* ── Test: fit_diagnostics fields populated ── *)
+let test_fit_diagnostics_populated () =
+  let known : Sibyl_pricing.Vol_surface.params =
+    { a = 0.04; b = 0.1; rho = -0.3; m = 0.0; sigma = 0.1 }
+  in
+  let spot = 100.0 in
+  let tte = 0.5 in
+  let strikes = [ 80.0; 85.0; 90.0; 95.0; 100.0; 105.0; 110.0; 115.0; 120.0 ] in
+  let points = List.map strikes ~f:(fun strike ->
+    let k = Float.log (strike /. spot) in
+    let w = Sibyl_pricing.Vol_surface.total_variance known k in
+    let iv = Float.sqrt (w /. tte) in
+    Sibyl_pricing.Vol_surface.{ strike; tte_years = tte; iv; log_moneyness = k }) in
+  match Sibyl_pricing.Vol_surface.fit_with_diagnostics points ~spot with
+  | None -> Alcotest.fail "fit_with_diagnostics returned None"
+  | Some (_p, diag) ->
+    Alcotest.(check bool) "mse >= 0" true Float.(diag.mse >= 0.0);
+    Alcotest.(check bool) "max_abs >= 0" true Float.(diag.max_abs_error >= 0.0);
+    Alcotest.(check bool) "butterfly >= 0" true (diag.butterfly_violations >= 0);
+    Alcotest.(check string) "method" "nelder_mead" diag.fit_method
+
+(* ── Test: zero butterfly violations on well-behaved params ── *)
+let test_fit_diagnostics_no_butterfly () =
+  let known : Sibyl_pricing.Vol_surface.params =
+    { a = 0.04; b = 0.1; rho = -0.3; m = 0.0; sigma = 0.1 }
+  in
+  let spot = 100.0 in
+  let tte = 0.5 in
+  let strikes = [ 80.0; 85.0; 90.0; 95.0; 100.0; 105.0; 110.0; 115.0; 120.0 ] in
+  let points = List.map strikes ~f:(fun strike ->
+    let k = Float.log (strike /. spot) in
+    let w = Sibyl_pricing.Vol_surface.total_variance known k in
+    let iv = Float.sqrt (w /. tte) in
+    Sibyl_pricing.Vol_surface.{ strike; tte_years = tte; iv; log_moneyness = k }) in
+  match Sibyl_pricing.Vol_surface.fit_with_diagnostics points ~spot with
+  | None -> Alcotest.fail "fit returned None"
+  | Some (_, diag) ->
+    Alcotest.(check bool) "no butterfly violations" true (diag.butterfly_violations = 0)
+
+(* ── Test: total_variance_slope at ATM ── *)
+let test_total_variance_slope_atm () =
+  let p : Sibyl_pricing.Vol_surface.params =
+    { a = 0.04; b = 0.1; rho = -0.3; m = 0.0; sigma = 0.1 }
+  in
+  let slope = Sibyl_pricing.Vol_surface.total_variance_slope p 0.0 in
+  let expected = p.b *. p.rho in
+  Alcotest.(check (float 0.001)) "ATM slope = b*rho" expected slope
+
+(* ── Test: total_variance_slope numerical check ── *)
+let test_total_variance_slope_numerical () =
+  let p : Sibyl_pricing.Vol_surface.params =
+    { a = 0.04; b = 0.15; rho = -0.5; m = -0.05; sigma = 0.15 }
+  in
+  let k = 0.1 in
+  let dk = 1e-6 in
+  let numerical = (Sibyl_pricing.Vol_surface.total_variance p (k +. dk)
+                   -. Sibyl_pricing.Vol_surface.total_variance p (k -. dk))
+                  /. (2.0 *. dk) in
+  let analytical = Sibyl_pricing.Vol_surface.total_variance_slope p k in
+  Alcotest.(check (float 1e-4)) "analytical = numerical" numerical analytical
+
 (* ── Runner ── *)
 
 let () =
@@ -144,5 +205,11 @@ let () =
         ; Alcotest.test_case "atm_roundtrip" `Quick test_fit_atm_roundtrip
         ; Alcotest.test_case "empty" `Quick test_fit_empty
         ; Alcotest.test_case "negative_rho" `Quick test_fit_negative_rho
+        ] )
+    ; ( "diagnostics"
+      , [ Alcotest.test_case "fields_populated" `Quick test_fit_diagnostics_populated
+        ; Alcotest.test_case "no_butterfly" `Quick test_fit_diagnostics_no_butterfly
+        ; Alcotest.test_case "slope_atm" `Quick test_total_variance_slope_atm
+        ; Alcotest.test_case "slope_numerical" `Quick test_total_variance_slope_numerical
         ] )
     ]

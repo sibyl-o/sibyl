@@ -111,12 +111,69 @@ let char_fn (p : params) ~(r : float) ~(tau : float) (u : C.t) : C.t =
   in
   exp (add c_coeff (mul d_coeff (c_of_float v0)))
 
+(** Price with Kahl-Jäckel rotation tracking for long maturities.
+
+    A variant of the Lewis (2001) formula that tracks branch rotations
+    in the complex characteristic function to avoid discontinuities
+    when d*tau wraps around 2π.  Use for tte > 2.0. *)
+let price_kj (p : params) ~(spot : float) ~(strike : float) ~(tte : float)
+    ~(rate : float) ~(option_type : Sibyl_contract.Instrument.option_type)
+  : float option
+  =
+  if Float.(tte <= 0.0) || Float.(spot <= 0.0) || Float.(strike <= 0.0)
+  then None
+  else
+    let log_ks = Float.log (strike /. spot) in
+    let df = Float.exp (Float.neg rate *. tte) in
+    let integral = ref 0.0 in
+    for i = 0 to 31 do
+      let u_val = gl_nodes.(i) in
+      if Float.(gl_weights.(i) > 0.0) then begin
+        let u_shifted = C.{ re = u_val; im = -0.5 } in
+        let phi = char_fn p ~r:rate ~tau:tte u_shifted in
+        (* Kahl-Jäckel: compute d*tau to track branch rotations *)
+        let kf = c_of_float p.kappa in
+        let sf = c_of_float p.sigma in
+        let rf = c_of_float p.rho in
+        let rsi_u = C.mul (C.mul rf sf) (C.mul c_i u_shifted) in
+        let a = C.sub kf rsi_u in
+        let s2 = c_of_float (p.sigma *. p.sigma) in
+        let u2 = C.mul u_shifted u_shifted in
+        let iu = C.mul c_i u_shifted in
+        let b = C.mul s2 (C.add iu u2) in
+        let d = C.sqrt (C.add (C.mul a a) b) in
+        let d_tau = C.mul d (c_of_float tte) in
+        let n_rot = Float.round_down (d_tau.im /. (2.0 *. Float.pi)) in
+        let phase_correction = 2.0 *. Float.pi *. n_rot in
+        let phi_corrected =
+          if Float.(Float.abs phase_correction > 1e-10)
+          then C.mul phi (C.exp C.{ re = 0.0; im = phase_correction })
+          else phi
+        in
+        let exponent = C.mul C.{ re = 0.0; im = Float.neg u_val } (c_of_float log_ks) in
+        let phase = C.exp exponent in
+        let denom = u_val *. u_val +. 0.25 in
+        let integrand = C.div (C.mul phase phi_corrected) (c_of_float denom) in
+        integral := !integral +. (integrand.re *. gl_weights.(i) *. Float.exp u_val)
+      end
+    done;
+    let call_price = spot -. (Float.sqrt (spot *. strike) *. df /. Float.pi) *. !integral in
+    let option_price =
+      match option_type with
+      | Call -> call_price
+      | Put -> call_price -. spot +. strike *. df
+    in
+    if Float.is_nan option_price || Float.(option_price < 0.0)
+    then None
+    else Some option_price
+
 (** Price a European option using the Lewis (2001) single-strike formula.
 
     C = S - (sqrt(S*K) * exp(-r*T) / pi) * integral_0^inf
         Re[exp(-i*u*ln(K/S)) * phi(u - i/2) / (u^2 + 1/4)] du
 
     Evaluated via 32-node Gauss-Laguerre quadrature.
+    For tte > 2.0, delegates to [price_kj] to avoid branch-cut issues.
     Returns [None] if result is negative or NaN. *)
 let price (p : params) ~(spot : float) ~(strike : float) ~(tte : float)
     ~(rate : float) ~(option_type : Sibyl_contract.Instrument.option_type)
@@ -124,6 +181,8 @@ let price (p : params) ~(spot : float) ~(strike : float) ~(tte : float)
   =
   if Float.(tte <= 0.0) || Float.(spot <= 0.0) || Float.(strike <= 0.0)
   then None
+  else if Float.(tte > 2.0)
+  then price_kj p ~spot ~strike ~tte ~rate ~option_type
   else
     let log_ks = Float.log (strike /. spot) in
     let df = Float.exp (Float.neg rate *. tte) in
@@ -240,6 +299,46 @@ let calibrate (points : Vol_surface.vol_point list) ~(spot : float)
       }
     in
     let residual = objective result in
+    (* Phase 2: Rho pinning — if |rho| > 0.95, pin at ±0.90 and re-optimize *)
+    let p, residual =
+      if Float.(Float.abs p.rho > 0.95) then begin
+        let pinned_rho = if Float.(p.rho > 0.0) then 0.90 else -0.90 in
+        let x0_pinned = [| p.v0; p.kappa; p.theta; p.sigma |] in
+        let objective_pinned x =
+          let v0 = Float.abs x.(0) in
+          let kappa = Float.abs x.(1) in
+          let theta = Float.abs x.(2) in
+          let sigma = Float.abs x.(3) in
+          let pp = { v0; kappa; theta; sigma; rho = pinned_rho } in
+          let feller_gap = sigma *. sigma -. 2.0 *. kappa *. theta in
+          let feller_penalty =
+            if Float.(feller_gap > 0.0) then 100.0 *. feller_gap *. feller_gap else 0.0
+          in
+          let mse = ref 0.0 in
+          for i = 0 to n - 1 do
+            let pt = points_arr.(i) in
+            let fwd = spot *. Float.exp (rate *. pt.tte_years) in
+            match implied_vol pp ~f:fwd ~k:pt.strike ~tte:pt.tte_years ~rate with
+            | Some model_iv ->
+              let diff = model_iv -. pt.iv in
+              mse := !mse +. (diff *. diff)
+            | None -> mse := !mse +. 1.0
+          done;
+          !mse /. n_f +. feller_penalty
+        in
+        let result_pinned = Math_utils.minimize ~f:objective_pinned ~x0:x0_pinned ~max_iter:2000 ~tol:1e-6 () in
+        let pp =
+          { v0 = Float.abs result_pinned.(0)
+          ; kappa = Float.abs result_pinned.(1)
+          ; theta = Float.abs result_pinned.(2)
+          ; sigma = Float.abs result_pinned.(3)
+          ; rho = pinned_rho
+          }
+        in
+        (pp, objective_pinned result_pinned)
+      end else
+        (p, residual)
+    in
     if Float.(p.v0 <= 0.0) || Float.(p.kappa <= 0.0) || Float.(p.theta <= 0.0)
        || Float.(p.sigma <= 0.0) || Float.(Float.abs p.rho >= 1.0)
        || Float.(residual > 0.01)

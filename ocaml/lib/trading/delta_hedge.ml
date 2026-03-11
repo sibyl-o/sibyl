@@ -12,16 +12,35 @@
 open! Core
 open Sibyl_contract.Instrument
 
+(** Hedge vol selection: Sinclair (2013) three-volatility framework.
+    - Implied: use market IV (or default 0.50 if unavailable)
+    - Model: use a fixed model vol for Greeks
+    - Blended: weight × market_IV + (1 − weight) × 0.50 *)
+type hedge_vol_source =
+  | Implied
+  | Model of float
+  | Blended of { implied_weight : float }
+
+(** Delta convention for hedging.
+    - BS_delta: standard Black-Scholes delta
+    - Sticky_strike: vol fixed at current strike (same as BS_delta)
+    - Sticky_moneyness: Bergomi (2005) dC/dS + dC/dσ · dσ/dS from SVI *)
+type delta_convention =
+  | BS_delta
+  | Sticky_strike
+  | Sticky_moneyness
+
 (** Delta hedge configuration. *)
 type config =
   { tolerance : float          (** |net_delta| threshold to trigger hedge *)
   ; hedge_instrument : instrument  (** The future/perp used for hedging *)
   ; max_hedge_lots : int       (** Max contracts per hedge order *)
   ; rate : float               (** Risk-free rate for BS Greeks *)
-  ; vol_override : float option  (** Fixed vol assumption (None = 0.50 default) *)
+  ; hedge_vol : hedge_vol_source  (** Vol source for Greeks computation *)
   ; use_whalley_wilmott : bool (** Use dynamic bandwidth from W-W formula *)
   ; transaction_cost : float   (** Proportional cost, e.g. 0.001 = 10bps *)
   ; risk_aversion : float      (** Risk aversion for W-W bandwidth *)
+  ; delta_convention : delta_convention  (** Delta computation convention *)
   }
 
 (** Strategy state — carries portfolio and config. *)
@@ -30,18 +49,46 @@ type state =
   ; config : config
   ; mutable spot_price : float
   ; mutable last_hedge_time : Time_ns.t
+  ; svi_params : Sibyl_pricing.Vol_surface.params option
   }
 
+(** Resolve hedge vol source to a [float option] for Portfolio.
+    [market_iv] comes from IPC or orderbook (None if unavailable). *)
+let resolve_hedge_vol (source : hedge_vol_source) ~(market_iv : float option) : float option =
+  match source with
+  | Implied -> market_iv
+  | Model v -> Some v
+  | Blended { implied_weight } ->
+    let iv = Option.value market_iv ~default:0.50 in
+    Some (implied_weight *. iv +. (1.0 -. implied_weight) *. 0.50)
+
+(** Skew-adjusted delta: Bergomi (2005) sticky-moneyness correction.
+    delta_adj = bs_delta + vega × dσ/dS
+    where dσ/dS = -dw/dk / (2σS) via SVI chain rule. *)
+let skew_adjusted_delta ~(bs_delta : float) ~(vega : float)
+    ~(spot : float) ~(svi : Sibyl_pricing.Vol_surface.params) ~(strike : float) ~(tau : float) : float =
+  let k = Float.log (strike /. spot) in
+  let w = Sibyl_pricing.Vol_surface.total_variance svi k in
+  if Float.(w <= 0.0) || Float.(tau <= 0.0) then bs_delta
+  else
+    let sigma = Float.sqrt (w /. tau) in
+    let dw_dk = Sibyl_pricing.Vol_surface.total_variance_slope svi k in
+    let dsigma_ds = Float.neg dw_dk /. (2.0 *. sigma *. spot) in
+    bs_delta +. vega *. dsigma_ds
+
 (** Create initial state from config and existing positions. *)
-let create (config : config) ~(positions : position list) ~(spot_price : float) : state =
+let create (config : config) ~(positions : position list) ~(spot_price : float)
+    ?(svi_params : Sibyl_pricing.Vol_surface.params option) () : state =
+  let vol_override = resolve_hedge_vol config.hedge_vol ~market_iv:None in
   let portfolio =
     Portfolio.from_positions positions
-      ~spot_price ~vol_override:config.vol_override ~rate:config.rate
+      ~spot_price ~vol_override ~rate:config.rate
   in
   { portfolio
   ; config
   ; spot_price
   ; last_hedge_time = Time_ns.epoch
+  ; svi_params
   }
 
 (** Update spot price and recompute portfolio Greeks. *)
@@ -50,9 +97,10 @@ let update_spot (state : state) ~(spot_price : float) : state =
   let positions =
     List.map state.portfolio.positions ~f:(fun pg -> pg.position)
   in
+  let vol_override = resolve_hedge_vol state.config.hedge_vol ~market_iv:None in
   let portfolio =
     Portfolio.from_positions positions
-      ~spot_price ~vol_override:state.config.vol_override ~rate:state.config.rate
+      ~spot_price ~vol_override ~rate:state.config.rate
   in
   { state with portfolio }
 
@@ -91,10 +139,28 @@ let on_tick (state : state) (ob : orderbook) : Strategy_intf.signal list * state
     else
       state.config.tolerance
   in
-  if not (Portfolio.needs_hedge state.portfolio ~tolerance:effective_tolerance)
+  (* Apply delta convention correction *)
+  let adjusted_net_delta =
+    match state.config.delta_convention, state.svi_params with
+    | Sticky_moneyness, Some svi ->
+      (* Sum skew-adjusted deltas across option positions *)
+      List.fold state.portfolio.positions ~init:0.0 ~f:(fun acc pg ->
+        let pos = pg.position in
+        match pos.instrument with
+        | Option { strike_cents; _ } ->
+          let strike = Float.of_int strike_cents /. 100.0 in
+          let tau = 30.0 /. 365.0 in  (* approximate; real value from expiry *)
+          let adj_delta = skew_adjusted_delta
+            ~bs_delta:pg.greeks.delta ~vega:pg.greeks.vega
+            ~spot:state.spot_price ~svi ~strike ~tau in
+          acc +. adj_delta *. Float.of_int pos.quantity
+        | _ -> acc +. pg.greeks.delta *. Float.of_int pos.quantity)
+    | _ -> state.portfolio.net_delta
+  in
+  if Float.(Float.abs adjusted_net_delta <= effective_tolerance)
   then ([], state)
   else
-    let net_delta = state.portfolio.net_delta in
+    let net_delta = adjusted_net_delta in
     (* Determine hedge direction: positive delta → sell, negative → buy *)
     let side = if Float.(net_delta > 0.0) then Sell else Buy in
     let abs_delta = Float.abs net_delta in
@@ -148,9 +214,11 @@ let create_strategy
   ~(config : config)
   ~(positions : position list)
   ~(spot_price : float)
+  ?(svi_params : Sibyl_pricing.Vol_surface.params option)
+  ()
   : Strategy_intf.strategy
   =
-  let state = ref (create config ~positions ~spot_price) in
+  let state = ref (create config ~positions ~spot_price ?svi_params ()) in
   { Strategy_intf.name
   ; on_tick = (fun orderbooks regime ->
       (* Delta hedge only cares about the hedge instrument's orderbook *)

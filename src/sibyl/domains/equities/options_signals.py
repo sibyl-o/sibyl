@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 from dataclasses import asdict, dataclass
 from datetime import date, timedelta
 from pathlib import Path
@@ -225,6 +226,28 @@ class OptionsSignalGenerator:
             "strike": best.strike_price,
             "expiry": best.expiration_date,
         }
+
+    @staticmethod
+    def optimal_covered_call_strike(
+        spot: float, iv: float, tau: float, otm_factor: float = 0.50
+    ) -> float:
+        """Optimal covered call strike at otm_factor × σ√τ OTM.
+
+        Places the short call strike at a fraction of one standard deviation
+        above spot, balancing premium income against assignment risk.
+
+        Reference: Israelov & Nielsen (2015), "Covered Calls Uncovered."
+
+        Args:
+            spot: Current underlying price.
+            iv: Annualized implied volatility.
+            tau: Time to expiry in years.
+            otm_factor: Fraction of σ√τ OTM (0.50 = half-sigma, default).
+
+        Returns:
+            Optimal strike price.
+        """
+        return spot * math.exp(otm_factor * iv * math.sqrt(tau))
 
     def write_signals_ipc(self, signals: list[OptionsSignal]) -> Path | None:
         """Write signals to IPC file for OCaml sibyl-dx consumption.

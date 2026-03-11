@@ -218,6 +218,24 @@ let test_implied_vol_positive () =
       Alcotest.(check bool) (sprintf "IV positive for K=%.0f" k)
         true Float.(iv > 0.0))
 
+(* ── Wing check: normal params → true ── *)
+let test_wing_check_normal () =
+  let p = { Sabr.alpha = 0.20; rho = -0.3; nu = 0.40 } in
+  let ok = Sabr.wing_check p ~f:100.0 ~tte:1.0 in
+  Alcotest.(check bool) "wings healthy" true ok
+
+(* ── Wing check: extreme params (doesn't crash) ── *)
+let test_wing_check_extreme () =
+  let p = { Sabr.alpha = 5.0; rho = -0.99; nu = 5.0 } in
+  let _ok = Sabr.wing_check p ~f:100.0 ~tte:1.0 in
+  ()
+
+(* ── Wing check: invalid inputs → false ── *)
+let test_wing_check_invalid () =
+  let p = default_params in
+  Alcotest.(check bool) "f=0" false (Sabr.wing_check p ~f:0.0 ~tte:1.0);
+  Alcotest.(check bool) "tte=0" false (Sabr.wing_check p ~f:100.0 ~tte:0.0)
+
 (* ── Runner ─────────────────────────────────── *)
 
 let () =
@@ -242,6 +260,11 @@ let () =
     ; ( "price"
       , [ Alcotest.test_case "call_atm" `Quick test_price_call_atm
         ; Alcotest.test_case "put_call_parity" `Quick test_put_call_parity
+        ] )
+    ; ( "wing_check"
+      , [ Alcotest.test_case "normal" `Quick test_wing_check_normal
+        ; Alcotest.test_case "extreme" `Quick test_wing_check_extreme
+        ; Alcotest.test_case "invalid" `Quick test_wing_check_invalid
         ] )
     ; ( "integration"
       , [ Alcotest.test_case "vol_arb_sabr_mode" `Quick test_vol_arb_sabr_mode

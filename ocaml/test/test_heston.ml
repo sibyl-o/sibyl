@@ -298,6 +298,98 @@ let test_vol_arb_heston_mode () =
   Alcotest.(check bool) "no SVI surface" true (Option.is_none state.surface);
   Alcotest.(check bool) "no SABR surface" true (Option.is_none state.sabr_surface)
 
+(* ── Rho pinning triggers at |rho| > 0.95 ── *)
+let test_rho_pinning () =
+  let extreme_params = { Heston.v0 = 0.04; kappa = 2.0; theta = 0.04;
+                          sigma = 0.30; rho = -0.98 } in
+  let spot = 100.0 and rate = 0.05 and tte = 0.5 in
+  let f = fwd ~spot ~rate ~tte in
+  let strikes = [| 80.0; 85.0; 90.0; 95.0; 100.0; 105.0; 110.0; 115.0; 120.0 |] in
+  let points = Array.to_list (Array.filter_map strikes ~f:(fun k ->
+    match Heston.implied_vol extreme_params ~f ~k ~tte ~rate with
+    | Some iv ->
+      let log_m = Float.log (k /. spot) in
+      Some Vol_surface.{ strike = k; tte_years = tte; iv; log_moneyness = log_m }
+    | None -> None)) in
+  match Heston.calibrate points ~spot ~rate with
+  | None -> ()
+  | Some fitted ->
+    Alcotest.(check bool) "|rho| <= 0.91" true Float.(Float.abs fitted.rho <= 0.91)
+
+(* ── No pinning for moderate rho ── *)
+let test_no_pinning_moderate () =
+  let true_params = { Heston.v0 = 0.04; kappa = 2.0; theta = 0.04;
+                       sigma = 0.30; rho = -0.5 } in
+  let spot = 100.0 and rate = 0.05 and tte = 0.5 in
+  let f = fwd ~spot ~rate ~tte in
+  let strikes = [| 80.0; 85.0; 90.0; 95.0; 100.0; 105.0; 110.0; 115.0; 120.0 |] in
+  let points = Array.to_list (Array.filter_map strikes ~f:(fun k ->
+    match Heston.implied_vol true_params ~f ~k ~tte ~rate with
+    | Some iv ->
+      let log_m = Float.log (k /. spot) in
+      Some Vol_surface.{ strike = k; tte_years = tte; iv; log_moneyness = log_m }
+    | None -> None)) in
+  match Heston.calibrate points ~spot ~rate with
+  | None -> Alcotest.fail "should succeed"
+  | Some fitted ->
+    Alcotest.(check bool) "moderate rho" true Float.(Float.abs fitted.rho < 0.91)
+
+(* ── Long maturity pricing ── *)
+let test_price_long_maturity () =
+  match Heston.price default_params ~spot:100.0 ~strike:100.0 ~tte:5.0
+          ~rate:0.05 ~option_type:Sibyl_contract.Instrument.Call with
+  | None -> Alcotest.fail "long maturity should price"
+  | Some px ->
+    Alcotest.(check bool) "positive" true Float.(px > 0.0);
+    Alcotest.(check bool) "reasonable" true Float.(px < 200.0)
+
+(* ── Continuity at tau=2.0 threshold ── *)
+let test_price_continuity_threshold () =
+  let spot = 100.0 and strike = 100.0 and rate = 0.05 in
+  let p1 = Heston.price default_params ~spot ~strike ~tte:1.99
+    ~rate ~option_type:Sibyl_contract.Instrument.Call in
+  let p2 = Heston.price default_params ~spot ~strike ~tte:2.01
+    ~rate ~option_type:Sibyl_contract.Instrument.Call in
+  match p1, p2 with
+  | Some a, Some b ->
+    Alcotest.(check bool) "continuous" true Float.(Float.abs (a -. b) < 1.0)
+  | _ -> Alcotest.fail "both should price"
+
+(* ── KJ matches standard for short tau ── *)
+let test_kj_matches_standard () =
+  let spot = 100.0 and strike = 100.0 and tte = 0.5 and rate = 0.05 in
+  let standard = Heston.price default_params ~spot ~strike ~tte ~rate
+    ~option_type:Sibyl_contract.Instrument.Call in
+  let kj = Heston.price_kj default_params ~spot ~strike ~tte ~rate
+    ~option_type:Sibyl_contract.Instrument.Call in
+  match standard, kj with
+  | Some a, Some b ->
+    Alcotest.(check bool) "KJ ≈ standard" true Float.(Float.abs (a -. b) < 0.01)
+  | _ -> Alcotest.fail "both should price"
+
+(* ── Long maturity put-call parity ── *)
+let test_long_put_call_parity () =
+  let spot = 100.0 and strike = 105.0 and tte = 5.0 and rate = 0.03 in
+  let call = Heston.price default_params ~spot ~strike ~tte ~rate
+    ~option_type:Sibyl_contract.Instrument.Call in
+  let put = Heston.price default_params ~spot ~strike ~tte ~rate
+    ~option_type:Sibyl_contract.Instrument.Put in
+  match call, put with
+  | Some c, Some pv ->
+    let parity_rhs = spot -. strike *. Float.exp (Float.neg rate *. tte) in
+    Alcotest.(check bool) "parity" true Float.(Float.abs ((c -. pv) -. parity_rhs) < 0.10)
+  | _ -> Alcotest.fail "both should price"
+
+(* ── High vol-of-vol stress test ── *)
+let test_high_volvol_long () =
+  let p = { Heston.v0 = 0.04; kappa = 2.0; theta = 0.04;
+            sigma = 1.0; rho = -0.7 } in
+  match Heston.price p ~spot:100.0 ~strike:100.0 ~tte:5.0
+          ~rate:0.05 ~option_type:Sibyl_contract.Instrument.Call with
+  | None -> ()
+  | Some px ->
+    Alcotest.(check bool) "positive" true Float.(px > 0.0)
+
 (* ── Runner ─────────────────────────────────── *)
 
 let () =
@@ -327,6 +419,19 @@ let () =
       , [ Alcotest.test_case "synthetic_roundtrip" `Quick test_calibrate_synthetic_roundtrip
         ; Alcotest.test_case "too_few_points" `Quick test_calibrate_too_few_points
         ; Alcotest.test_case "bad_data" `Quick test_calibrate_bad_data
+        ] )
+    ; ( "rho_pinning"
+      , [ Alcotest.test_case "pinning_extreme" `Quick test_rho_pinning
+        ; Alcotest.test_case "no_pinning_moderate" `Quick test_no_pinning_moderate
+        ] )
+    ; ( "long_maturity"
+      , [ Alcotest.test_case "prices_5y" `Quick test_price_long_maturity
+        ; Alcotest.test_case "continuity_2y" `Quick test_price_continuity_threshold
+        ; Alcotest.test_case "put_call_parity_5y" `Quick test_long_put_call_parity
+        ; Alcotest.test_case "high_volvol" `Quick test_high_volvol_long
+        ] )
+    ; ( "kahl_jackel"
+      , [ Alcotest.test_case "matches_standard" `Quick test_kj_matches_standard
         ] )
     ; ( "integration"
       , [ Alcotest.test_case "vol_arb_heston_mode" `Quick test_vol_arb_heston_mode

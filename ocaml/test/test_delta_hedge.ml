@@ -28,7 +28,7 @@ let default_config =
     ; hedge_instrument = btc_perp
     ; max_hedge_lots = 10
     ; rate = 0.05
-    ; vol_override = Some 0.65
+    ; hedge_vol = Model 0.65; delta_convention = BS_delta
     ; use_whalley_wilmott = false
     ; transaction_cost = 0.001
     ; risk_aversion = 3.0
@@ -45,7 +45,7 @@ let make_ob ~bid ~ask =
 
 let test_no_hedge_within_tolerance () =
   let state = Sibyl_trading.Delta_hedge.create default_config
-    ~positions:[] ~spot_price:95000.0 in
+    ~positions:[] ~spot_price:95000.0 () in
   let signals, _state =
     Sibyl_trading.Delta_hedge.on_tick state (make_ob ~bid:9500_00 ~ask:9501_00) in
   Alcotest.(check int) "no signals" 0 (List.length signals)
@@ -55,7 +55,7 @@ let test_no_hedge_within_tolerance () =
 let test_hedge_sell_positive_delta () =
   (* 3 long futures → net_delta = 3, exceeds tolerance 0.5 *)
   let state = Sibyl_trading.Delta_hedge.create default_config
-    ~positions:[ pos btc_perp ~qty:3 ] ~spot_price:95000.0 in
+    ~positions:[ pos btc_perp ~qty:3 ] ~spot_price:95000.0 () in
   let signals, _state =
     Sibyl_trading.Delta_hedge.on_tick state (make_ob ~bid:9500_00 ~ask:9510_00) in
   Alcotest.(check int) "1 signal" 1 (List.length signals);
@@ -69,7 +69,7 @@ let test_hedge_sell_positive_delta () =
 let test_hedge_buy_negative_delta () =
   (* 2 short futures → net_delta = -2, exceeds tolerance *)
   let state = Sibyl_trading.Delta_hedge.create default_config
-    ~positions:[ pos btc_perp ~qty:(-2) ] ~spot_price:95000.0 in
+    ~positions:[ pos btc_perp ~qty:(-2) ] ~spot_price:95000.0 () in
   let signals, _state =
     Sibyl_trading.Delta_hedge.on_tick state (make_ob ~bid:9500_00 ~ask:9510_00) in
   Alcotest.(check int) "1 signal" 1 (List.length signals);
@@ -83,7 +83,7 @@ let test_hedge_buy_negative_delta () =
 let test_cap_max_lots () =
   let config = { default_config with max_hedge_lots = 2 } in
   let state = Sibyl_trading.Delta_hedge.create config
-    ~positions:[ pos btc_perp ~qty:5 ] ~spot_price:95000.0 in
+    ~positions:[ pos btc_perp ~qty:5 ] ~spot_price:95000.0 () in
   let signals, _state =
     Sibyl_trading.Delta_hedge.on_tick state (make_ob ~bid:9500_00 ~ask:9510_00) in
   let sig_ = List.hd_exn signals in
@@ -93,7 +93,7 @@ let test_cap_max_lots () =
 
 let test_fill_updates_portfolio () =
   let state = Sibyl_trading.Delta_hedge.create default_config
-    ~positions:[ pos btc_perp ~qty:3 ] ~spot_price:95000.0 in
+    ~positions:[ pos btc_perp ~qty:3 ] ~spot_price:95000.0 () in
   (* Simulate hedge fill: sell 3 *)
   let fill : fill =
     { order_id = "P-1"; instrument = btc_perp; side = Sell
@@ -110,7 +110,7 @@ let test_fill_updates_portfolio () =
 let test_spot_recomputes () =
   let positions = [ pos (btc_call ~strike_cents:9500000) ~qty:1 ] in
   let state = Sibyl_trading.Delta_hedge.create default_config
-    ~positions ~spot_price:95000.0 in
+    ~positions ~spot_price:95000.0 () in
   let delta1 = state.portfolio.net_delta in
   (* Update spot price *)
   let state2 = Sibyl_trading.Delta_hedge.update_spot state ~spot_price:100000.0 in
@@ -125,7 +125,7 @@ let test_option_hedge () =
   let positions = [ pos (btc_call ~strike_cents:9000000) ~qty:5 ] in
   let state = Sibyl_trading.Delta_hedge.create
     { default_config with tolerance = 0.1 }
-    ~positions ~spot_price:95000.0 in
+    ~positions ~spot_price:95000.0 () in
   let signals, _state =
     Sibyl_trading.Delta_hedge.on_tick state (make_ob ~bid:9500_00 ~ask:9510_00) in
   (* ITM call with 5 contracts should have significant delta *)
@@ -137,7 +137,7 @@ let test_option_hedge () =
 
 let test_sequential_converge () =
   let state = Sibyl_trading.Delta_hedge.create default_config
-    ~positions:[ pos btc_perp ~qty:5 ] ~spot_price:95000.0 in
+    ~positions:[ pos btc_perp ~qty:5 ] ~spot_price:95000.0 () in
   let ob = make_ob ~bid:9500_00 ~ask:9510_00 in
   let signals, state2 = Sibyl_trading.Delta_hedge.on_tick state ob in
   Alcotest.(check bool) "has signal" true (not (List.is_empty signals));
@@ -157,7 +157,7 @@ let test_sequential_converge () =
 
 let test_empty_ob_uses_spot () =
   let state = Sibyl_trading.Delta_hedge.create default_config
-    ~positions:[ pos btc_perp ~qty:3 ] ~spot_price:95000.0 in
+    ~positions:[ pos btc_perp ~qty:3 ] ~spot_price:95000.0 () in
   let ob = { instrument = btc_perp; bids = []; asks = []
            ; timestamp = Time_ns.now () } in
   let signals, _state = Sibyl_trading.Delta_hedge.on_tick state ob in
@@ -194,11 +194,84 @@ let test_ww_enabled_hedge () =
   let config = { default_config with
     use_whalley_wilmott = true; transaction_cost = 0.001; risk_aversion = 3.0 } in
   let state = Sibyl_trading.Delta_hedge.create config
-    ~positions:[ pos btc_perp ~qty:3 ] ~spot_price:95000.0 in
+    ~positions:[ pos btc_perp ~qty:3 ] ~spot_price:95000.0 () in
   let signals, _state =
     Sibyl_trading.Delta_hedge.on_tick state (make_ob ~bid:9500_00 ~ask:9501_00) in
   (* With W-W enabled and 3 lots delta, should still trigger (large delta) *)
   Alcotest.(check bool) "has signal" true (not (List.is_empty signals))
+
+(* ── resolve_hedge_vol ──────────────────────── *)
+
+let test_resolve_implied_no_market () =
+  let v = Sibyl_trading.Delta_hedge.resolve_hedge_vol Implied ~market_iv:None in
+  Alcotest.(check (option (float 0.01))) "None" None v
+
+let test_resolve_implied_with_market () =
+  let v = Sibyl_trading.Delta_hedge.resolve_hedge_vol Implied ~market_iv:(Some 0.40) in
+  Alcotest.(check (option (float 0.01))) "Some 0.40" (Some 0.40) v
+
+let test_resolve_model () =
+  let v = Sibyl_trading.Delta_hedge.resolve_hedge_vol (Model 0.65) ~market_iv:(Some 0.40) in
+  Alcotest.(check (option (float 0.01))) "Some 0.65" (Some 0.65) v
+
+let test_resolve_blended () =
+  let v = Sibyl_trading.Delta_hedge.resolve_hedge_vol
+    (Blended { implied_weight = 0.5 }) ~market_iv:(Some 0.80) in
+  (* 0.5 * 0.80 + 0.5 * 0.50 = 0.65 *)
+  Alcotest.(check (option (float 0.01))) "blended 0.65" (Some 0.65) v
+
+let test_resolve_blended_no_market () =
+  let v = Sibyl_trading.Delta_hedge.resolve_hedge_vol
+    (Blended { implied_weight = 0.5 }) ~market_iv:None in
+  (* 0.5 * 0.50 + 0.5 * 0.50 = 0.50 *)
+  Alcotest.(check (option (float 0.01))) "blended default" (Some 0.50) v
+
+(* ── Skew-adjusted delta ──────────────────────── *)
+
+let test_skew_adjusted_flat () =
+  (* rho=0 → symmetric smile → no skew correction *)
+  let svi = Sibyl_pricing.Vol_surface.{ a = 0.04; b = 0.2; rho = 0.0; m = 0.0; sigma = 0.1 } in
+  let adj = Sibyl_trading.Delta_hedge.skew_adjusted_delta
+    ~bs_delta:0.50 ~vega:0.10 ~spot:100.0 ~svi ~strike:100.0 ~tau:0.25 in
+  (* At ATM with rho=0, slope dw/dk at k=0 = b*rho = 0, so adj = bs *)
+  Alcotest.(check (float 0.001)) "flat skew → no change" 0.50 adj
+
+let test_skew_adjusted_negative_rho () =
+  (* rho < 0 → puts expensive → dσ/dS > 0 → delta increases for calls *)
+  let svi = Sibyl_pricing.Vol_surface.{ a = 0.04; b = 0.3; rho = -0.5; m = 0.0; sigma = 0.1 } in
+  let adj = Sibyl_trading.Delta_hedge.skew_adjusted_delta
+    ~bs_delta:0.50 ~vega:0.10 ~spot:100.0 ~svi ~strike:100.0 ~tau:0.25 in
+  (* Negative rho → dw/dk < 0 at ATM → dσ/dS > 0 → delta > bs_delta *)
+  Alcotest.(check bool) "negative rho → higher delta" true Float.(adj > 0.50)
+
+let test_skew_adjusted_positive_rho () =
+  let svi = Sibyl_pricing.Vol_surface.{ a = 0.04; b = 0.3; rho = 0.5; m = 0.0; sigma = 0.1 } in
+  let adj = Sibyl_trading.Delta_hedge.skew_adjusted_delta
+    ~bs_delta:0.50 ~vega:0.10 ~spot:100.0 ~svi ~strike:100.0 ~tau:0.25 in
+  (* Positive rho → dw/dk > 0 at ATM → dσ/dS < 0 → delta < bs_delta *)
+  Alcotest.(check bool) "positive rho → lower delta" true Float.(adj < 0.50)
+
+(* ── BS_delta convention → same as before ───── *)
+
+let test_bs_delta_convention () =
+  let config = { default_config with delta_convention = Sibyl_trading.Delta_hedge.BS_delta } in
+  let state = Sibyl_trading.Delta_hedge.create config
+    ~positions:[ pos btc_perp ~qty:3 ] ~spot_price:95000.0 () in
+  let signals, _state =
+    Sibyl_trading.Delta_hedge.on_tick state (make_ob ~bid:9500_00 ~ask:9510_00) in
+  Alcotest.(check int) "1 signal" 1 (List.length signals)
+
+(* ── Sticky_moneyness with no SVI → fallback ── *)
+
+let test_sticky_no_svi_fallback () =
+  let config = { default_config with
+    delta_convention = Sibyl_trading.Delta_hedge.Sticky_moneyness } in
+  let state = Sibyl_trading.Delta_hedge.create config
+    ~positions:[ pos btc_perp ~qty:3 ] ~spot_price:95000.0 () in
+  (* No SVI params → falls back to standard net_delta *)
+  let signals, _state =
+    Sibyl_trading.Delta_hedge.on_tick state (make_ob ~bid:9500_00 ~ask:9510_00) in
+  Alcotest.(check int) "1 signal" 1 (List.length signals)
 
 (* ── Runner ─────────────────────────────────── *)
 
@@ -228,5 +301,19 @@ let () =
         ; Alcotest.test_case "zero_cost" `Quick test_ww_bandwidth_zero_cost
         ; Alcotest.test_case "scales" `Quick test_ww_bandwidth_scales_with_cost
         ; Alcotest.test_case "enabled" `Quick test_ww_enabled_hedge
+        ] )
+    ; ( "hedge_vol"
+      , [ Alcotest.test_case "implied_no_market" `Quick test_resolve_implied_no_market
+        ; Alcotest.test_case "implied_with_market" `Quick test_resolve_implied_with_market
+        ; Alcotest.test_case "model" `Quick test_resolve_model
+        ; Alcotest.test_case "blended" `Quick test_resolve_blended
+        ; Alcotest.test_case "blended_no_market" `Quick test_resolve_blended_no_market
+        ] )
+    ; ( "skew_delta"
+      , [ Alcotest.test_case "flat_skew" `Quick test_skew_adjusted_flat
+        ; Alcotest.test_case "negative_rho" `Quick test_skew_adjusted_negative_rho
+        ; Alcotest.test_case "positive_rho" `Quick test_skew_adjusted_positive_rho
+        ; Alcotest.test_case "bs_convention" `Quick test_bs_delta_convention
+        ; Alcotest.test_case "no_svi_fallback" `Quick test_sticky_no_svi_fallback
         ] )
     ]

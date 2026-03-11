@@ -66,7 +66,7 @@ class TestExtract:
         assert set(features.keys()) == set(expected_names)
 
     def test_feature_count(self, extractor):
-        assert len(extractor.feature_names()) == 181
+        assert len(extractor.feature_names()) == 182
 
     def test_insufficient_data_returns_nan(self, extractor):
         prices = _make_prices(1)
@@ -896,6 +896,8 @@ class TestBackwardCompat:
             "econ_cpi_surprise_z", "econ_inflation_momentum",
             "econ_yield_spread_change", "econ_rate_momentum",
             "econ_fed_sentiment", "econ_hawkish_prob",
+            # Implied skewness
+            "implied_skewness_25d",
         }
         assert supplementary == expected_supplementary
 
@@ -1524,3 +1526,43 @@ class TestRVRatioFeatures:
         assert "rv_ratio" in names
         assert "norm_momentum" in names
         assert "rv_regime" in names
+
+
+class TestImpliedSkewnessFeature:
+    """Tests for implied_skewness_25d feature (SVI-based)."""
+
+    def test_in_feature_names(self, extractor):
+        assert "implied_skewness_25d" in extractor.feature_names()
+
+    def test_nan_without_options_chain(self, extractor):
+        """Without options chain → NaN."""
+        prices = _make_prices(200)
+        meta = _make_meta()
+        as_of = prices["timestamp"].iloc[-1].to_pydatetime()
+        features = extractor.extract(prices, meta, as_of)
+        assert math.isnan(features["implied_skewness_25d"])
+
+    def test_supplementary_not_core(self, extractor):
+        """Should be supplementary, not core."""
+        core = extractor.core_feature_names()
+        assert "implied_skewness_25d" not in core
+
+    def test_positive_for_negative_rho(self):
+        """With negative rho (typical equity/crypto skew), put vol > call vol."""
+        from sibyl.domains.crypto.vol_surface import SVIParams, _svi_total_variance
+
+        params = SVIParams(a=0.04, b=0.15, rho=-0.5, m=0.0, sigma=0.1)
+        w_put = float(_svi_total_variance(-0.25, params))
+        w_call = float(_svi_total_variance(0.25, params))
+        skew = w_put - w_call
+        assert skew > 0, "Negative rho should produce positive skew"
+
+    def test_near_zero_for_zero_rho(self):
+        """With rho=0 (symmetric), skew should be near zero."""
+        from sibyl.domains.crypto.vol_surface import SVIParams, _svi_total_variance
+
+        params = SVIParams(a=0.04, b=0.15, rho=0.0, m=0.0, sigma=0.1)
+        w_put = float(_svi_total_variance(-0.25, params))
+        w_call = float(_svi_total_variance(0.25, params))
+        skew = w_put - w_call
+        assert abs(skew) < 0.01, "Zero rho should produce near-zero skew"

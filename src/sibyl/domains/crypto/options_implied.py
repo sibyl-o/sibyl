@@ -46,6 +46,9 @@ class ImpliedProbResult:
     zscore_prob: float | None
     touch_prob: float | None
     american_prob: float | None = None  # BAW American option pricing
+    bem: float | None = None  # Binary expected move probability
+    breeden_litz: float | None = None  # Breeden-Litzenberger PDF probability
+    disagreement_std: float = 0.0  # Standard deviation across methods
     consensus: float = 0.5  # Weighted average of available methods
     n_methods: int = 0    # Number of methods that produced results
 
@@ -170,6 +173,98 @@ class OptionsImpliedCalculator:
         p = 2.0 * abs(delta)
         return max(0.01, min(0.99, p))
 
+    def _binary_expected_move(
+        self,
+        spot: float,
+        strike: float,
+        expiry_hours: float,
+        iv: float,
+    ) -> float | None:
+        """Binary Expected Move — N(d2) with event-scaled volatility.
+
+        For short-duration events, scales vol by sqrt(hours/8760) instead of
+        sqrt(days/365) for more accurate intraday probability estimates.
+
+        Args:
+            spot: Current spot price.
+            strike: Target strike price.
+            expiry_hours: Hours to event/expiry.
+            iv: Annualized implied volatility (decimal, e.g. 0.60).
+
+        Returns:
+            P(spot > strike at expiry), or None if inputs invalid.
+        """
+        if spot <= 0 or strike <= 0 or expiry_hours <= 0 or iv <= 0:
+            return None
+
+        sigma_event = iv * math.sqrt(expiry_hours / 8760.0)
+        if sigma_event <= 0:
+            return None
+
+        log_ratio = math.log(spot / strike)
+        d2 = (log_ratio - 0.5 * sigma_event * sigma_event) / sigma_event
+
+        prob = _normal_cdf(d2)
+        return max(0.01, min(0.99, prob))
+
+    def _breeden_litzenberger(
+        self,
+        strikes: list[float],
+        call_prices: list[float],
+        spot: float,
+        rate: float,
+        tau: float,
+    ) -> float | None:
+        """Risk-neutral probability via Breeden-Litzenberger (1978).
+
+        Extracts the risk-neutral PDF from the second derivative of call prices
+        with respect to strike: pdf(K) = e^(rT) * d²C/dK².
+        Integrates to get P(S > K) = 1 - CDF(K).
+
+        Requires >=3 strikes with monotonically decreasing call prices.
+
+        Args:
+            strikes: Sorted strike prices (ascending).
+            call_prices: Corresponding call prices (monotone decreasing).
+            spot: Current spot price.
+            rate: Risk-free rate.
+            tau: Time to expiry in years.
+
+        Returns:
+            P(spot > last strike), or None if data insufficient.
+        """
+        if len(strikes) < 3 or len(strikes) != len(call_prices):
+            return None
+        if tau <= 0:
+            return None
+
+        # Check monotonicity: call prices should decrease with strike
+        for i in range(1, len(call_prices)):
+            if call_prices[i] >= call_prices[i - 1]:
+                return None
+
+        discount_factor = math.exp(rate * tau)
+
+        # Compute PDF via central differences and integrate for CDF
+        cdf = 0.0
+        for i in range(1, len(strikes) - 1):
+            dk = (strikes[i + 1] - strikes[i - 1]) / 2.0
+            if dk <= 0:
+                return None
+            d2c = call_prices[i + 1] - 2.0 * call_prices[i] + call_prices[i - 1]
+            dK_sq = ((strikes[i + 1] - strikes[i - 1]) / 2.0) ** 2
+            if dK_sq <= 0:
+                return None
+            pdf_k = discount_factor * d2c / dK_sq
+            if pdf_k < 0:
+                pdf_k = 0.0  # Clamp numerical artifacts
+            cdf += pdf_k * dk
+
+        prob = max(0.0, min(1.0, 1.0 - cdf))
+        if prob <= 0:
+            return None
+        return max(0.01, min(0.99, prob))
+
     def implied_prob(
         self,
         spot: float,
@@ -234,6 +329,15 @@ class OptionsImpliedCalculator:
             except Exception:
                 logger.debug("BAW pricing failed", exc_info=True)
 
+        # Method 5: Binary Expected Move
+        bem_prob: float | None = None
+        if iv is not None:
+            expiry_hours = days_to_expiry * 24.0
+            bem_prob = self._binary_expected_move(spot, target, expiry_hours, iv)
+
+        # Method 6: Breeden-Litzenberger (opt-in, requires explicit call)
+        bl_prob: float | None = None
+
         # Build consensus
         probs: list[tuple[float, float]] = []  # (prob, weight)
         if z_prob is not None:
@@ -244,20 +348,38 @@ class OptionsImpliedCalculator:
             probs.append((t_prob, 0.5))     # Touch prob (upper bound)
         if a_prob is not None:
             probs.append((a_prob, 0.6))     # American option (BAW)
+        if bem_prob is not None:
+            probs.append((bem_prob, 0.7))   # Binary expected move
 
         n_methods = len(probs)
+        disagreement = 0.0
         if n_methods == 0:
             consensus = 0.5  # No data → uninformative
         else:
             total_weight = sum(w for _, w in probs)
             consensus = sum(p * w for p, w in probs) / total_weight
 
+            # Compute disagreement across methods
+            if n_methods >= 2:
+                method_probs = [p for p, _ in probs]
+                mean_p = sum(method_probs) / len(method_probs)
+                variance = sum((p - mean_p) ** 2 for p in method_probs) / len(method_probs)
+                disagreement = math.sqrt(variance)
+
+            # Shrink toward 0.5 when methods strongly disagree
+            if disagreement > 0.15:
+                shrinkage = min(0.3, disagreement - 0.15)
+                consensus = consensus * (1.0 - shrinkage) + 0.5 * shrinkage
+
         return ImpliedProbResult(
             vertical_spread_prob=v_prob,
             zscore_prob=z_prob,
             touch_prob=t_prob,
             american_prob=a_prob,
+            bem=bem_prob,
+            breeden_litz=bl_prob,
             consensus=max(0.01, min(0.99, consensus)),
+            disagreement_std=disagreement,
             n_methods=n_methods,
         )
 

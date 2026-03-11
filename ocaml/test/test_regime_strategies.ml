@@ -57,7 +57,7 @@ let test_delta_hedge_bear_triggers () =
     ; hedge_instrument = btc_perp
     ; max_hedge_lots = 10
     ; rate = 0.05
-    ; vol_override = Some 0.65
+    ; hedge_vol = Model 0.65; delta_convention = BS_delta
     ; use_whalley_wilmott = false
     ; transaction_cost = 0.001
     ; risk_aversion = 3.0
@@ -67,7 +67,7 @@ let test_delta_hedge_bear_triggers () =
   let positions = [ { instrument = btc_perp; quantity = 1
                     ; avg_price_cents = 5000000; unrealized_pnl_cents = 0 } ] in
   let strat = Sibyl_trading.Delta_hedge.create_strategy
-    ~config ~positions ~spot_price:50000.0 in
+    ~config ~positions ~spot_price:50000.0 () in
   (* No regime → tolerance 1.0, delta ~1.0 → should still hedge (1.0 >= 1.0) *)
   let signals_none = strat.on_tick [ default_ob ] None in
   (* Bear+high → tolerance 0.5, delta ~1.0 → definitely hedges *)
@@ -83,7 +83,7 @@ let test_delta_hedge_bull_relaxes () =
     ; hedge_instrument = btc_perp
     ; max_hedge_lots = 10
     ; rate = 0.05
-    ; vol_override = Some 0.65
+    ; hedge_vol = Model 0.65; delta_convention = BS_delta
     ; use_whalley_wilmott = false
     ; transaction_cost = 0.001
     ; risk_aversion = 3.0
@@ -93,7 +93,7 @@ let test_delta_hedge_bull_relaxes () =
   let positions = [ { instrument = btc_perp; quantity = 1
                     ; avg_price_cents = 5000000; unrealized_pnl_cents = 0 } ] in
   let strat = Sibyl_trading.Delta_hedge.create_strategy
-    ~config ~positions ~spot_price:50000.0 in
+    ~config ~positions ~spot_price:50000.0 () in
   let signals_none = strat.on_tick [ default_ob ] None in
   (* Bull+low → tolerance = 0.8 * 1.5 = 1.2, delta 1.0 < 1.2 → no hedge *)
   let signals_bull = strat.on_tick [ default_ob ] (Some bull_low) in
@@ -107,7 +107,7 @@ let test_delta_hedge_none_unchanged () =
     ; hedge_instrument = btc_perp
     ; max_hedge_lots = 10
     ; rate = 0.05
-    ; vol_override = Some 0.65
+    ; hedge_vol = Model 0.65; delta_convention = BS_delta
     ; use_whalley_wilmott = false
     ; transaction_cost = 0.001
     ; risk_aversion = 3.0
@@ -116,11 +116,11 @@ let test_delta_hedge_none_unchanged () =
   let positions = [ { instrument = btc_perp; quantity = 3
                     ; avg_price_cents = 5000000; unrealized_pnl_cents = 0 } ] in
   let strat = Sibyl_trading.Delta_hedge.create_strategy
-    ~config ~positions ~spot_price:50000.0 in
+    ~config ~positions ~spot_price:50000.0 () in
   let signals1 = strat.on_tick [ default_ob ] None in
   (* Recreate to reset state *)
   let strat2 = Sibyl_trading.Delta_hedge.create_strategy
-    ~config ~positions ~spot_price:50000.0 in
+    ~config ~positions ~spot_price:50000.0 () in
   let signals2 = strat2.on_tick [ default_ob ] None in
   Alcotest.(check int) "same signal count"
     (List.length signals1) (List.length signals2)
@@ -132,7 +132,7 @@ let test_delta_hedge_config_restored () =
     ; hedge_instrument = btc_perp
     ; max_hedge_lots = 10
     ; rate = 0.05
-    ; vol_override = Some 0.65
+    ; hedge_vol = Model 0.65; delta_convention = BS_delta
     ; use_whalley_wilmott = false
     ; transaction_cost = 0.001
     ; risk_aversion = 3.0
@@ -141,7 +141,7 @@ let test_delta_hedge_config_restored () =
   let positions = [ { instrument = btc_perp; quantity = 1
                     ; avg_price_cents = 5000000; unrealized_pnl_cents = 0 } ] in
   let strat = Sibyl_trading.Delta_hedge.create_strategy
-    ~config ~positions ~spot_price:50000.0 in
+    ~config ~positions ~spot_price:50000.0 () in
   (* Call with bear regime (tolerance halved) *)
   let _signals1 = strat.on_tick [ default_ob ] (Some bear_high) in
   (* Call again with None — should use original tolerance, not the adapted one *)
@@ -348,7 +348,7 @@ let test_all_regimes_no_crash () =
   let vols = [ Low_vol; Normal_vol; High_vol ] in
   let dh_config : Sibyl_trading.Delta_hedge.config =
     { tolerance = 0.5; hedge_instrument = btc_perp; max_hedge_lots = 10
-    ; rate = 0.05; vol_override = Some 0.65
+    ; rate = 0.05; hedge_vol = Model 0.65; delta_convention = BS_delta
     ; use_whalley_wilmott = false; transaction_cost = 0.001; risk_aversion = 3.0 }
   in
   let positions = [ { instrument = btc_perp; quantity = 1
@@ -367,7 +367,7 @@ let test_all_regimes_no_crash () =
     List.iter vols ~f:(fun vol ->
       let rs = { default_regime_state with direction = dir; vol_level = vol } in
       let dh = Sibyl_trading.Delta_hedge.create_strategy
-        ~config:dh_config ~positions ~spot_price:50000.0 in
+        ~config:dh_config ~positions ~spot_price:50000.0 () in
       let _dh_sigs = dh.on_tick [ ob ] (Some rs) in
       let mm = Sibyl_trading.Market_maker.create_strategy ~config:mm_config () in
       let _mm_sigs = mm.on_tick [ ob ] (Some rs) in
@@ -384,7 +384,7 @@ let test_option_hedge_with_regime () =
     ; hedge_instrument = btc_perp
     ; max_hedge_lots = 10
     ; rate = 0.05
-    ; vol_override = Some 0.65
+    ; hedge_vol = Model 0.65; delta_convention = BS_delta
     ; use_whalley_wilmott = false
     ; transaction_cost = 0.001
     ; risk_aversion = 3.0
@@ -393,7 +393,7 @@ let test_option_hedge_with_regime () =
   let positions = [ { instrument = btc_call ~strike_cents:4500000; quantity = 5
                     ; avg_price_cents = 100000; unrealized_pnl_cents = 0 } ] in
   let strat = Sibyl_trading.Delta_hedge.create_strategy
-    ~config ~positions ~spot_price:50000.0 in
+    ~config ~positions ~spot_price:50000.0 () in
   let signals = strat.on_tick [ default_ob ] (Some bear_high) in
   (* ITM call with 5 contracts → significant delta → should hedge *)
   Alcotest.(check bool) "option hedge with regime"

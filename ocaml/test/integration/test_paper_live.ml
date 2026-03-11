@@ -67,13 +67,13 @@ let () =
            ; hedge_instrument = btc_perp
            ; max_hedge_lots = 10
            ; rate = 0.05
-           ; vol_override = None
+           ; hedge_vol = Implied; delta_convention = BS_delta
            ; use_whalley_wilmott = false
            ; transaction_cost = 0.001
            ; risk_aversion = 3.0
            }
            ~positions:initial_positions
-           ~spot_price:spot)
+           ~spot_price:spot ())
       in
       Core.printf "  [OK] Delta hedge initialized (net_delta=%.2f)\n"
         (!dh_state).portfolio.net_delta;
