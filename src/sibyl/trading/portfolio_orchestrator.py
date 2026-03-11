@@ -52,6 +52,15 @@ class OrchestratorConfig:
     vol_target_annual: float = 0.10  # 10% annualized target vol
     vol_target_max_leverage: float = 2.0
 
+    # Item 5.7: Smart rebalancing (Alpha Architect 2024)
+    max_turnover_pct: float = 1.0  # Max portfolio turnover per rebalance (1.0 = unlimited)
+    priority_rebalance: bool = False  # Trade strongest signals first (priority-best)
+
+    # Item 4.3: Multi-asset Kelly leverage
+    use_portfolio_kelly: bool = False
+    portfolio_kelly_cap: float = 0.25  # Cap at quarter-Kelly
+    kelly_lookback_days: int = 252
+
 
 @dataclass(frozen=True)
 class AllocationResult:
@@ -71,6 +80,77 @@ class PortfolioOrchestrator:
 
     def __init__(self, config: OrchestratorConfig | None = None) -> None:
         self._config = config or OrchestratorConfig()
+
+    def priority_best_filter(
+        self,
+        trades: list[dict],
+        current_weights: dict[str, float],
+        max_turnover_pct: float | None = None,
+    ) -> list[dict]:
+        """Filter trades by priority-best: strongest signals first.
+
+        Alpha Architect (2024): priority-best beats proportional and
+        priority-worst for turnover-constrained portfolios. Rank by
+        |edge| descending, execute until turnover budget exhausted.
+
+        Args:
+            trades: List of dicts with 'domain', 'target_weight', 'edge'.
+            current_weights: Current portfolio weights by domain.
+            max_turnover_pct: Override config max_turnover_pct.
+
+        Returns:
+            Filtered list within turnover budget, strongest-first.
+        """
+        budget = max_turnover_pct if max_turnover_pct is not None else self._config.max_turnover_pct
+        if budget >= 1.0:
+            return trades  # No limit
+
+        # Sort by |edge| descending (strongest first)
+        ranked = sorted(trades, key=lambda t: abs(t.get("edge", 0)), reverse=True)
+
+        selected: list[dict] = []
+        used_turnover = 0.0
+        for trade in ranked:
+            domain = trade["domain"]
+            current = current_weights.get(domain, 0.0)
+            target = trade["target_weight"]
+            trade_turnover = abs(target - current)
+            if used_turnover + trade_turnover > budget:
+                continue
+            selected.append(trade)
+            used_turnover += trade_turnover
+
+        return selected
+
+    def _compute_portfolio_kelly_leverage(self, returns: pd.DataFrame) -> float:
+        """Portfolio-level Kelly leverage: f* = Sigma^{-1} x mu (capped).
+
+        Two-step (Quant SE #10): HRP determines weights, Kelly
+        determines portfolio-level leverage multiplier.
+
+        For single-asset: f = mu/sigma^2 (continuous Kelly).
+        For multi-asset: norm of f = C^{-1} x M.
+
+        Returns leverage in [0, portfolio_kelly_cap].
+        """
+        if len(returns) < 30:
+            return 1.0
+
+        # Use log returns (Item 4.4)
+        log_rets = np.log1p(returns.clip(lower=-0.99))
+        mu = log_rets.mean().values
+        cov = log_rets.cov().values
+
+        try:
+            cov_inv = np.linalg.pinv(cov)
+            kelly_vec = cov_inv @ mu
+            # Portfolio leverage = sqrt(f' Sigma f) — portfolio vol of Kelly bet
+            leverage = float(np.sqrt(np.abs(kelly_vec @ cov @ kelly_vec)))
+        except (np.linalg.LinAlgError, ValueError):
+            return 1.0
+
+        capped = min(leverage, self._config.portfolio_kelly_cap)
+        return max(0.0, capped)
 
     def allocate(self, returns: pd.DataFrame) -> AllocationResult:
         """Compute allocation weights from domain return histories.
@@ -131,9 +211,15 @@ class PortfolioOrchestrator:
                 vol_leverage, self._config.vol_target_annual * 100,
             )
 
+        # Item 4.3: Multi-asset Kelly leverage
+        portfolio_kelly_lev = 1.0
+        if self._config.use_portfolio_kelly:
+            portfolio_kelly_lev = self._compute_portfolio_kelly_leverage(returns)
+            logger.info("Portfolio Kelly leverage: %.3f", portfolio_kelly_lev)
+
         # 5. Compute per-domain bankroll
         effective_bankroll = int(
-            self._config.total_bankroll_cents * exposure_factor * vol_leverage
+            self._config.total_bankroll_cents * exposure_factor * vol_leverage * portfolio_kelly_lev
         )
         bankroll_cents = {}
         for domain, w in weights.items():

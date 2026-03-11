@@ -365,6 +365,20 @@ class CryptoFeatureExtractor:
             for key in _ECON_KEYS:
                 features[key] = float("nan")
 
+        # --- Bar Portion feature (Stoikov 2024, Item 5.5) ---
+        if "open" in df.columns and "high" in df.columns and "low" in df.columns and "close" in df.columns:
+            open_val = float(df["open"].iloc[-1])
+            high_val = float(df["high"].iloc[-1])
+            low_val = float(df["low"].iloc[-1])
+            close_val = float(df["close"].iloc[-1])
+            range_ = high_val - low_val
+            if range_ > 1e-8:
+                features["bar_portion"] = (close_val - open_val) / range_
+            else:
+                features["bar_portion"] = 0.0
+        else:
+            features["bar_portion"] = float("nan")
+
         return features
 
     def feature_names(self) -> list[str]:
@@ -462,6 +476,8 @@ class CryptoFeatureExtractor:
             "econ_rate_momentum", "econ_yield_spread_change",
             "econ_inflation_momentum", "econ_hawkish_prob",
             "econ_cpi_surprise_z", "econ_fed_sentiment",
+            # Bar portion uses OHLCV but grouped with supplementary
+            "bar_portion",
         }
         return [n for n in self.feature_names() if n not in supplementary]
 
@@ -602,6 +618,8 @@ class CryptoFeatureExtractor:
             "econ_hawkish_prob",
             "econ_cpi_surprise_z",
             "econ_fed_sentiment",
+            # Bar Portion (Stoikov 2024, Item 5.5)
+            "bar_portion",
         ]
         return {n: float("nan") for n in names}
 

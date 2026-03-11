@@ -336,3 +336,37 @@ let create_strategy ~(config : config) ?pin_model () : Strategy_intf.strategy =
       Sibyl_contract.Greeks.zero)
   ; get_vol_arb_status = None
   }
+
+(* -- Lambda calibration (Item 5.1) ---------------------------------------- *)
+
+type calibration_bucket =
+  { distance_cents : float
+  ; fill_count : int
+  ; duration_hours : float
+  }
+
+let calibrate_intensity (buckets : calibration_bucket list) : (float * float) option =
+  let valid = List.filter buckets ~f:(fun b ->
+    b.fill_count >= 2 && Float.(b.duration_hours > 0.01)) in
+  if List.length valid < 3 then None
+  else
+    let points = List.map valid ~f:(fun b ->
+      let rate = Float.of_int b.fill_count /. b.duration_hours in
+      (b.distance_cents, Float.log rate)) in
+    let n = Float.of_int (List.length points) in
+    let x_sum = List.sum (module Float) points ~f:fst in
+    let y_sum = List.sum (module Float) points ~f:snd in
+    let x_mean = x_sum /. n in
+    let y_mean = y_sum /. n in
+    let xy = List.sum (module Float) points ~f:(fun (x, y) ->
+      (x -. x_mean) *. (y -. y_mean)) in
+    let xx = List.sum (module Float) points ~f:(fun (x, _) ->
+      (x -. x_mean) *. (x -. x_mean)) in
+    if Float.(xx < 1e-12) then None
+    else
+      let slope = xy /. xx in
+      let intercept = y_mean -. slope *. x_mean in
+      let k = Float.neg slope in
+      let big_a = Float.exp intercept in
+      if Float.(k <= 0.0) then None
+      else Some (big_a, k)

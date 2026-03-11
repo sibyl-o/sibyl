@@ -106,6 +106,9 @@ class IBKRClient(MarketClient):
         # Contract spec cache: contract_id → IBKRContractSpec
         self._contract_cache: dict[str, IBKRContractSpec] = {}
 
+        # Item 5.8: Decision price cache — last known mid per contract
+        self._decision_prices: dict[str, int] = {}
+
         logger.info(
             "IBKRClient initialized (default_product=%s, paper=%s)",
             self._config.default_product,
@@ -204,9 +207,26 @@ class IBKRClient(MarketClient):
         """Submit a limit order via IBKR.
 
         For ForecastEx: transparently converts sells into buy-opposing.
+        Captures decision price (mid at order time) for IS tracking (Item 5.8).
         """
         await self._gateway.ensure_connected()
         self._order_strategies[order.order_id] = order.strategy
+
+        # Item 5.8: Capture decision price (mid at order creation time)
+        decision_price = self._decision_prices.get(order.contract_id, 0)
+        if order.metadata is None:
+            order = Order(
+                order_id=order.order_id,
+                contract_id=order.contract_id,
+                side=order.side,
+                price_cents=order.price_cents,
+                quantity=order.quantity,
+                status=order.status,
+                strategy=order.strategy,
+                metadata={"decision_price_cents": decision_price},
+            )
+        else:
+            order.metadata["decision_price_cents"] = decision_price
 
         side = order.side
         contract_id = order.contract_id
@@ -375,10 +395,22 @@ class IBKRClient(MarketClient):
             raise ContractNotFoundError(f"No data for {contract_id}")
 
         t = tickers[0]
+
+        # Item 5.8: Cache mid price as decision price for IS tracking
+        bid = t.bid if t.bid > 0 else 0
+        ask = t.ask if t.ask > 0 else 0
+        if bid > 0 and ask > 0:
+            from sibyl.exchanges.ibkr.schemas import _dollars_to_cents, _forecastex_to_cents
+            if self._is_forecastex(contract_id):
+                mid_cents = _forecastex_to_cents((bid + ask) / 2)
+            else:
+                mid_cents = _dollars_to_cents((bid + ask) / 2)
+            self._decision_prices[contract_id] = mid_cents
+
         return parse_ticker_data(
             contract_id=contract_id,
-            bid=t.bid if t.bid > 0 else 0,
-            ask=t.ask if t.ask > 0 else 0,
+            bid=bid,
+            ask=ask,
             last=t.last if t.last > 0 else 0,
             volume=int(t.volume) if t.volume > 0 else 0,
             is_forecastex=self._is_forecastex(contract_id),

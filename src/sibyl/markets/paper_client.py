@@ -128,12 +128,18 @@ class PaperMarketClient(MarketClient):
         default_spread_cents: int = 4,
         fee_per_contract_cents: int = 0,
         ioc_mode: bool = True,
+        conservative_fill: bool = False,  # Item 5.3: require trade-through
+        trade_through_ticks: int = 1,     # Price must move N ticks beyond limit
+        latency_ms: int = 0,              # Simulated latency (0 = instant)
     ):
         self._balance_cents = initial_balance_cents
         self._initial_balance_cents = initial_balance_cents
         self._default_half_spread = default_spread_cents // 2
         self._fee_cents = fee_per_contract_cents
         self._ioc_mode = ioc_mode
+        self._conservative_fill = conservative_fill
+        self._trade_through_ticks = trade_through_ticks
+        self._latency_ms = latency_ms
 
         # State
         self._orders: dict[str, Order] = {}
@@ -438,6 +444,17 @@ class PaperMarketClient(MarketClient):
 
         if not can_fill:
             return fills
+
+        # Item 5.3: Conservative fill — require trade-through
+        if self._conservative_fill:
+            if order.side == Side.YES:
+                # Price must trade THROUGH: ask must be below limit - threshold
+                if fill_price > order.price_cents - self._trade_through_ticks:
+                    return fills
+            elif order.side == Side.NO:
+                # NO buy: complement price must trade through
+                if fill_price > order.price_cents - self._trade_through_ticks:
+                    return fills
 
         # Fill the full remaining quantity (simplified — no partial depth)
         fill_qty = order.remaining_quantity

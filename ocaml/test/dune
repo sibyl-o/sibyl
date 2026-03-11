@@ -74,7 +74,8 @@
   test_kalshi_client
   test_polymarket_client
   test_arb_executor
-  test_covered_call)
+  test_covered_call
+  test_mm_calibration)
  (libraries
   alcotest
   core

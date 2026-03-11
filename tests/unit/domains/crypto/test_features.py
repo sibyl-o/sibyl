@@ -66,7 +66,7 @@ class TestExtract:
         assert set(features.keys()) == set(expected_names)
 
     def test_feature_count(self, extractor):
-        assert len(extractor.feature_names()) == 182
+        assert len(extractor.feature_names()) == 183
 
     def test_insufficient_data_returns_nan(self, extractor):
         prices = _make_prices(1)
@@ -898,6 +898,8 @@ class TestBackwardCompat:
             "econ_fed_sentiment", "econ_hawkish_prob",
             # Implied skewness
             "implied_skewness_25d",
+            # Bar portion (Stoikov 2024)
+            "bar_portion",
         }
         assert supplementary == expected_supplementary
 

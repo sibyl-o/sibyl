@@ -158,6 +158,39 @@ class ImplementationShortfallTracker:
         self._history.append(result)
         return result
 
+    # ---- decision price gap (Item 5.8) -------------------------------------
+
+    def record_decision_fill_gap(
+        self,
+        decision_price_cents: int,
+        fill_price_cents: int,
+        side: str,
+        quantity: int,
+    ) -> float:
+        """Record gap between decision price and actual fill.
+
+        Item 5.8: IBKR decision price logging. Tracks the true realized
+        slippage from the moment an order was decided to the moment it filled.
+
+        Args:
+            decision_price_cents: Mid price at order creation time.
+            fill_price_cents: Actual fill price.
+            side: "buy" or "sell".
+            quantity: Number of contracts.
+
+        Returns:
+            Slippage in cents per contract (positive = unfavorable).
+        """
+        if side == "buy":
+            slippage = fill_price_cents - decision_price_cents
+        else:
+            slippage = decision_price_cents - fill_price_cents
+        _logger.info(
+            "Decision-fill gap: %+d¢/contract (%s %d @ %d, decided @ %d)",
+            slippage, side, quantity, fill_price_cents, decision_price_cents,
+        )
+        return float(slippage)
+
     # ---- aggregation -------------------------------------------------------
 
     def get_stats(self) -> ShortfallStats:

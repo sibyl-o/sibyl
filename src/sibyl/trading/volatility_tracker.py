@@ -122,6 +122,36 @@ class VolatilityTracker:
         t = min((vol - target) / target, 1.0)
         return 1.0 - t * (1.0 - self._config.min_kelly_scale)
 
+    def tail_index(self) -> float | None:
+        """Estimate tail index nu from excess kurtosis of return history.
+
+        Uses method-of-moments: nu = 6/kappa + 4 for kappa > 0 (Student-t).
+        Returns None if insufficient data or kurtosis <= 0 (thin tails).
+        """
+        if len(self._return_history) < 30:
+            return None
+        arr = np.array(self._return_history)
+        mean = float(np.mean(arr))
+        var = float(np.var(arr, ddof=1))
+        if var < 1e-12:
+            return None
+        kurt = float(np.mean((arr - mean) ** 4) / (var**2) - 3.0)
+        if kurt <= 0:
+            return None
+        nu = 6.0 / kurt + 4.0
+        return max(2.01, nu)
+
+    def prospect_kelly_scale(self) -> float:
+        """Fat-tail Kelly adjustment: min(1.0, (nu-2)/nu).
+
+        For Student-t returns, optimal Kelly fraction is reduced by
+        this factor. Returns 1.0 when tail index unavailable or nu > 30.
+        """
+        nu = self.tail_index()
+        if nu is None or nu > 30:
+            return 1.0
+        return min(1.0, (nu - 2.0) / nu)
+
     @property
     def n_updates(self) -> int:
         return self._n_updates

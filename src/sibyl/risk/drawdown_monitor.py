@@ -224,6 +224,24 @@ class DrawdownMonitor:
         current = self.current_equity_cents
         return max(0.0, (self._peak_equity_cents - current) / self._peak_equity_cents)
 
+    def subaccount_fraction(self, max_dd_budget: float = 0.15) -> float:
+        """Kelly subaccount fraction: min(1.0, equity/peak) * D.
+
+        Ernie Chan's subaccount method: allocate D% of equity for active
+        trading, apply full Kelly within it. Overall leverage = K * D.
+        Mathematically guarantees max drawdown <= D%.
+
+        Args:
+            max_dd_budget: Maximum drawdown budget D (default 15%).
+
+        Returns:
+            Subaccount fraction in [0, max_dd_budget].
+        """
+        if self._peak_equity_cents <= 0:
+            return max_dd_budget
+        ratio = min(1.0, self._snapshots[-1].equity_cents / self._peak_equity_cents)
+        return ratio * max_dd_budget
+
     @property
     def max_drawdown_pct(self) -> float:
         """Maximum drawdown ever observed."""

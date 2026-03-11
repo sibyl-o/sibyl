@@ -74,6 +74,7 @@ class AvellanedaStoikovConfig:
     horizon_seconds: float = 3600.0  # 1 hour
     min_spread_cents: int = 2
     max_spread_cents: int = 20
+    bar_portion_alpha: float = 0.0  # Weight for bar-portion signal (0 = disabled)
 
     def __post_init__(self) -> None:
         if self.gamma <= 0:
@@ -129,11 +130,27 @@ class AvellanedaStoikov:
     def config(self) -> AvellanedaStoikovConfig:
         return self._config
 
+    @staticmethod
+    def bar_portion(
+        open_cents: float, high_cents: float,
+        low_cents: float, close_cents: float,
+    ) -> float:
+        """Bar Portion signal: BP = (close - open) / (high - low).
+
+        Stoikov (2024): directional signal in [-1, +1].
+        +1 = strong bullish, -1 = strong bearish, 0 = doji.
+        """
+        range_ = high_cents - low_cents
+        if range_ < 0.01:
+            return 0.0
+        return (close_cents - open_cents) / range_
+
     def reservation_price(
         self,
         mid_cents: float,
         inventory: float,
         elapsed_seconds: float,
+        bar_portion_signal: float = 0.0,
     ) -> float:
         """Compute the reservation (indifference) price.
 
@@ -143,6 +160,7 @@ class AvellanedaStoikov:
             mid_cents: Current mid-price in cents.
             inventory: Net position (positive = long).
             elapsed_seconds: Time elapsed since start.
+            bar_portion_signal: Bar Portion directional signal in [-1, +1].
 
         Returns:
             Reservation price in cents (can be fractional).
@@ -154,7 +172,11 @@ class AvellanedaStoikov:
         gamma = self._config.gamma
         sigma = self._config.sigma
 
-        return mid_cents - inventory * gamma * sigma * sigma * tau
+        r = mid_cents - inventory * gamma * sigma * sigma * tau
+        # Stoikov (2024): bar-portion directional term
+        if self._config.bar_portion_alpha != 0 and bar_portion_signal != 0:
+            r += self._config.bar_portion_alpha * bar_portion_signal
+        return r
 
     def optimal_spread(self, elapsed_seconds: float) -> float:
         """Compute the optimal total spread.
@@ -185,6 +207,7 @@ class AvellanedaStoikov:
         mid_cents: float,
         inventory: float,
         elapsed_seconds: float,
+        bar_portion_signal: float = 0.0,
     ) -> ASQuotes:
         """Compute optimal bid and ask quotes.
 
@@ -192,6 +215,7 @@ class AvellanedaStoikov:
             mid_cents: Current mid-price (cents).
             inventory: Net position (positive = long).
             elapsed_seconds: Time elapsed since start.
+            bar_portion_signal: Bar Portion directional signal in [-1, +1].
 
         Returns:
             ASQuotes with optimal bid/ask and diagnostics.
@@ -200,7 +224,10 @@ class AvellanedaStoikov:
         t = min(elapsed_seconds, T)
         tau_frac = (T - t) / T if T > 0 else 0.0
 
-        reservation = self.reservation_price(mid_cents, inventory, elapsed_seconds)
+        reservation = self.reservation_price(
+            mid_cents, inventory, elapsed_seconds,
+            bar_portion_signal=bar_portion_signal,
+        )
         spread = self.optimal_spread(elapsed_seconds)
 
         # Clamp spread
@@ -234,3 +261,145 @@ def _clamp_price(price: float) -> int | None:
     if rounded < 1 or rounded > 99:
         return None
     return rounded
+
+
+@dataclass
+class FillBucket:
+    """Fill-rate observation at a given price distance from mid."""
+    distance_cents: float
+    fill_rate: float
+    n_observations: int
+
+
+class ASCalibrator:
+    """Calibrate A-S intensity parameters from fill history.
+
+    λ(δ) = A · exp(-k · δ)
+
+    Fit via log-linear regression: ln(λ) = ln(A) - k·δ
+
+    Reference: Quant SE #4 — pitfalls:
+    - Record fill rates, not jump rates
+    - Fill rates must decrease with δ (k > 0)
+    """
+
+    def __init__(self, n_buckets: int = 10, max_distance_cents: float = 20.0):
+        self._n_buckets = n_buckets
+        self._max_distance = max_distance_cents
+        self._fill_history: list[tuple[float, float]] = []  # (distance, timestamp)
+        self._last_calibration_n: int = 0
+
+    def record_fill(self, distance_cents: float, timestamp: float) -> None:
+        """Record a fill at given distance from mid."""
+        if distance_cents < 0:
+            return
+        self._fill_history.append((distance_cents, timestamp))
+
+    def calibrate(self) -> tuple[float, float] | None:
+        """Fit A, k from fill history via log-linear regression.
+
+        Returns (A, k) or None if insufficient data or invalid fit.
+        """
+        if len(self._fill_history) < 20:
+            return None
+
+        bucket_width = self._max_distance / self._n_buckets
+        buckets: dict[int, list[float]] = {}
+        for dist, ts in self._fill_history:
+            b = min(int(dist / bucket_width), self._n_buckets - 1)
+            buckets.setdefault(b, []).append(ts)
+
+        points: list[tuple[float, float]] = []
+        for b, timestamps in sorted(buckets.items()):
+            if len(timestamps) < 2:
+                continue
+            ts_sorted = sorted(timestamps)
+            duration_hrs = (ts_sorted[-1] - ts_sorted[0]) / 3600.0
+            if duration_hrs < 0.01:
+                continue
+            rate = len(timestamps) / duration_hrs
+            mid_distance = (b + 0.5) * bucket_width
+            points.append((mid_distance, rate))
+
+        if len(points) < 3:
+            return None
+
+        import numpy as np
+
+        distances = np.array([p[0] for p in points])
+        log_rates = np.log(np.array([p[1] for p in points]))
+
+        n = len(distances)
+        x_mean = float(np.mean(distances))
+        y_mean = float(np.mean(log_rates))
+        xy = float(np.sum((distances - x_mean) * (log_rates - y_mean)))
+        xx = float(np.sum((distances - x_mean) ** 2))
+
+        if xx < 1e-12:
+            return None
+
+        slope = xy / xx  # -k
+        intercept = y_mean - slope * x_mean  # ln(A)
+
+        k = -slope
+        A = math.exp(intercept)
+
+        if k <= 0:
+            return None
+
+        self._last_calibration_n = len(self._fill_history)
+        return (A, k)
+
+    def needs_recalibration(self, threshold: int = 50) -> bool:
+        """True when enough new fills since last calibration."""
+        return len(self._fill_history) - self._last_calibration_n >= threshold
+
+
+class AdverseSelectionSkew:
+    """Real-time fill asymmetry detector for market making.
+
+    Tracks buy/sell fill counts over a rolling window. When one side
+    fills 2x+ the other, signals informed flow -> widen spread + shift mid.
+
+    Reference: Elite Trader #12 -- fill asymmetry detection.
+    """
+
+    def __init__(self, window: int = 50) -> None:
+        from collections import deque
+        self._buys: deque[float] = deque(maxlen=window)
+        self._sells: deque[float] = deque(maxlen=window)
+
+    def record_fill(self, side: str, timestamp: float) -> None:
+        """Record a fill. side must be 'buy' or 'sell'."""
+        if side == "buy":
+            self._buys.append(timestamp)
+        elif side == "sell":
+            self._sells.append(timestamp)
+
+    @property
+    def asymmetry_ratio(self) -> float:
+        """Ratio of dominant side to weak side. 1.0 = balanced, 2.0+ = informed."""
+        b, s = len(self._buys), len(self._sells)
+        if b == 0 and s == 0:
+            return 1.0
+        return max(b, s) / max(min(b, s), 1)
+
+    @property
+    def informed_flow_detected(self) -> bool:
+        """True when fill asymmetry >= 2.0."""
+        return self.asymmetry_ratio >= 2.0
+
+    def spread_multiplier(self) -> float:
+        """Spread widening factor: 1.0 normal, up to 1.5 for informed flow."""
+        ratio = self.asymmetry_ratio
+        if ratio < 2.0:
+            return 1.0
+        return min(1.5, 1.0 + (ratio - 2.0) * 0.1)
+
+    def mid_shift_cents(self) -> float:
+        """Shift mid away from dominant side. +ve = shift up (more buys)."""
+        b, s = len(self._buys), len(self._sells)
+        if b + s < 10:
+            return 0.0
+        imbalance = (b - s) / (b + s)
+        return imbalance * 2.0  # Max +/-2c shift
