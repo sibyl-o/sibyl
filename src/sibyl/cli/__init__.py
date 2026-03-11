@@ -4285,15 +4285,13 @@ def allocate(
 
 
 def _discover_checkpoints(
-    ckpt_dir: "Path", domains: list[str],
+    ckpt_dir: Path, domains: list[str],
 ) -> dict[str, str]:
     """Auto-discover paper trading checkpoint files in a directory.
 
     Matches patterns: paper_state_{domain}.json, paper_{domain}_state.json,
     paper_{domain}_state.json, paper_state_{model_name}.json
     """
-    from pathlib import Path
-
     # Map known checkpoint filenames to domains
     domain_patterns: dict[str, list[str]] = {
         "crypto": ["paper_state_v11.json", "paper_state_v14.json", "paper_state_v13.json"],
@@ -4393,8 +4391,8 @@ def watch(
         console.print(table)
 
 
-@supervisor_app.command()
-def status() -> None:
+@supervisor_app.command(name="status")
+def supervisor_status() -> None:
     """Show supervisor state: pending refits, cooldowns, last actions."""
     from sibyl.supervisor.intervention_tracker import InterventionTracker
     from sibyl.supervisor.state import SupervisorState

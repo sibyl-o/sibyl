@@ -88,7 +88,7 @@ def _build_state_summary(state: SupervisorState, data_dir: Path) -> str:
     # Recent interventions
     recent_iv = [iv for iv in state.interventions if iv.outcome != "pending"][-5:]
     if recent_iv:
-        lines.append(f"\nRecent interventions:")
+        lines.append("\nRecent interventions:")
         for iv in recent_iv:
             lines.append(f"  {iv.domain}/{iv.trigger} → {iv.action} → {iv.outcome}")
 

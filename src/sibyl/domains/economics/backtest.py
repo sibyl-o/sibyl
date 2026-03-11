@@ -21,7 +21,6 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
-from sibyl.domains.base import ContractMetadata
 from sibyl.domains.economics.parser import EconomicsContractParser
 
 logger = logging.getLogger(__name__)

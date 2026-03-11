@@ -189,7 +189,7 @@ class MicrostructureFeatureExtractor:
 
         # Spike indicator: volume > 2x median
         spikes = (vol_window > 2.0 * median_vol).astype(float)
-        spike_rate = float(np.mean(spikes))
+        _ = float(np.mean(spikes))  # spike_rate reserved for future use
 
         # Exponentially weighted intensity (recent spikes count more)
         # Decay = exp(-0.1 * bars_ago)
@@ -266,16 +266,16 @@ class MicrostructureFeatureExtractor:
             return {"micro_spread_info_share": nan}
 
         h = high[-window:]
-        l = low[-window:]
+        lo = low[-window:]
         c = close[-window:]
 
         # Corwin-Schultz spread from high-low ratio
         with np.errstate(divide="ignore", invalid="ignore"):
-            beta = np.log(h / l) ** 2
+            beta = np.log(h / lo) ** 2
         # 2-bar high-low estimator
         beta_sum = beta[:-1] + beta[1:]
         gamma = np.log(
-            np.maximum(h[:-1], h[1:]) / np.minimum(l[:-1], l[1:])
+            np.maximum(h[:-1], h[1:]) / np.minimum(lo[:-1], lo[1:])
         ) ** 2
 
         valid = np.isfinite(beta_sum) & np.isfinite(gamma) & (beta_sum > 0)
