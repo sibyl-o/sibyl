@@ -25,6 +25,10 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from sibyl.learning.regime_state import RegimeState
 
 logger = logging.getLogger(__name__)
 
@@ -162,3 +166,50 @@ class RegimeExecutionTactics:
             self.adjust_min_edge(base_min_edge_cents, hmm_regime),
             self.adjust_kelly_cap(base_kelly_cap, hmm_regime),
         )
+
+    def adjust_from_state(
+        self,
+        base_min_edge_cents: int,
+        base_kelly_cap: float,
+        state: RegimeState | None,
+    ) -> tuple[int, float]:
+        """Overlay HMM + macro/credit/VIX-COR regime gating.
+
+        First applies the standard HMM adjust(), then multiplicatively
+        reduces Kelly for crisis conditions from other detectors:
+          - macro_regime == 3 (crisis) → Kelly × 0.5
+          - credit_regime == 2 (risk_off) → Kelly × 0.7
+          - vix_cor_quadrant == 3 (panic) → Kelly × 0.3
+
+        These reductions compound, so a crisis + risk-off + panic
+        scenario applies 0.5 × 0.7 × 0.3 = 0.105 multiplier.
+
+        Args:
+            base_min_edge_cents: Base min edge in cents.
+            base_kelly_cap: Base Kelly fraction cap.
+            state: Composite RegimeState, or None for fallback.
+
+        Returns:
+            (adjusted_min_edge_cents, adjusted_kelly_cap)
+        """
+        if state is None:
+            return self.adjust(base_min_edge_cents, base_kelly_cap, None)
+
+        # Start with HMM-based adjustment
+        min_edge, kelly = self.adjust(
+            base_min_edge_cents, base_kelly_cap, state.hmm_regime,
+        )
+
+        # Overlay macro regime
+        if state.macro_regime == 3:
+            kelly *= 0.5
+
+        # Overlay credit regime
+        if state.credit_regime == 2:
+            kelly *= 0.7
+
+        # Overlay VIX × COR panic
+        if state.vix_cor_quadrant == 3:
+            kelly *= 0.3
+
+        return min_edge, max(0.01, kelly)

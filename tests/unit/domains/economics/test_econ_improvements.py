@@ -572,7 +572,7 @@ class TestFeatureCounts:
     def test_economics_feature_count_is_67(self, extractor):
         """After expansion: 57 → 61 → 67 features."""
         names = extractor.feature_names()
-        assert len(names) == 67
+        assert len(names) == 71
 
     def test_new_fmp_features_present(self, extractor):
         names = extractor.feature_names()
@@ -590,7 +590,7 @@ class TestFeatureCounts:
             macro=None,
             as_of=_AS_OF,
         )
-        assert len(features) == 67
+        assert len(features) == 71
         assert "fmp_defensive_rotation" in features
         assert "fmp_sector_dispersion" in features
         assert "equity_earnings_beat_ratio" in features

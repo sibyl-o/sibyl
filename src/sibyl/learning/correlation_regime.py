@@ -292,3 +292,54 @@ class CorrelationRegimeDetector:
         detector._fitted = True
 
         return detector
+
+
+# ---------------------------------------------------------------------------
+# VIX × COR quadrant classifier (Item 2.1)
+# ---------------------------------------------------------------------------
+QUADRANT_CALM = 0           # Low VIX + Low COR
+QUADRANT_HERDING = 1        # Low VIX + High COR
+QUADRANT_IDIO_STRESS = 2    # High VIX + Low COR
+QUADRANT_PANIC = 3          # High VIX + High COR
+
+
+@dataclass(frozen=True)
+class VixCorQuadrantConfig:
+    """Thresholds for VIX × COR quadrant classification."""
+
+    vix_threshold: float = 20.0
+    cor_threshold: float = 0.5
+
+
+def classify_vix_cor_quadrant(
+    vix: float,
+    mean_abs_corr: float,
+    config: VixCorQuadrantConfig | None = None,
+) -> int:
+    """Classify VIX × COR1M regime matrix into quadrant 0-3.
+
+    2×2 matrix:
+                    Low COR             High COR
+        Low VIX     0 (calm)            1 (herding)
+        High VIX    2 (idio stress)     3 (panic)
+
+    Args:
+        vix: Current VIX level.
+        mean_abs_corr: Mean absolute pairwise correlation.
+        config: Optional threshold configuration.
+
+    Returns:
+        Quadrant integer 0-3.
+    """
+    cfg = config or VixCorQuadrantConfig()
+    high_vix = vix >= cfg.vix_threshold
+    high_cor = mean_abs_corr >= cfg.cor_threshold
+
+    if high_vix and high_cor:
+        return QUADRANT_PANIC
+    elif high_vix:
+        return QUADRANT_IDIO_STRESS
+    elif high_cor:
+        return QUADRANT_HERDING
+    else:
+        return QUADRANT_CALM

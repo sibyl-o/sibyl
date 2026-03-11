@@ -32,12 +32,16 @@ Usage:
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from typing import TYPE_CHECKING
 
 from sibyl.markets.base import MarketData, OrderBook, Position, Side
 from sibyl.trading.signal import Signal
 from sibyl.trading.strategy import StrategyConfig, TradingStrategy
+
+if TYPE_CHECKING:
+    from sibyl.learning.regime_state import RegimeState
 
 logger = logging.getLogger(__name__)
 
@@ -58,6 +62,35 @@ class VRPHarvestConfig(StrategyConfig):
     base_kelly: float = 0.10  # Base Kelly fraction (conservative)
     max_kelly: float = 0.25  # Cap on Kelly fraction
     bankroll_cents: int = 10_000_00  # $10,000 default
+
+    # Historical calibration (Item 1.2) — blend historical win rate with percentile
+    vrp_historical_win_rate: float = 0.868  # VRP positive 86.8% of the time
+    vrp_avg_spread_pct: float = 4.4  # Avg VRP spread in vol points
+    vrp_quartile_window: int = 90  # Days for quartile-based percentile
+
+    # VIX tier sizing (Item 1.1) — Kelly multiplier per VIX tier
+    vix_tier_thresholds: list[float] = field(
+        default_factory=lambda: [20.0, 30.0, 40.0, 50.0]
+    )
+    vix_tier_sizing: list[float] = field(
+        default_factory=lambda: [1.0, 0.8, 0.5, 0.25, 0.0]
+    )
+
+    # IVTS gate (Item 1.1) — VIX/VXV term structure inversion check
+    ivts_enabled: bool = True
+    ivts_backwardation_threshold: float = 1.0  # VIX/VXV > 1.0 = exit
+
+    # GARCH vol direction gate (Item 1.6) — block entry when vol rising
+    use_garch_gate: bool = False
+
+    # Vol term structure carry (Item 1.9)
+    use_term_structure_carry: bool = False
+    carry_boost_threshold: float = 0.05  # annualized carry rate threshold
+    carry_boost_kelly_mult: float = 1.15  # Kelly multiplier in steep contango
+
+    # Gap slippage (Item 1.8) — stop-loss fills worse in high-VIX regimes
+    gap_slippage_min_pct: float = 0.30  # 30% worse at VIX=20
+    gap_slippage_max_pct: float = 0.50  # 50% worse at VIX=40+
 
     # Contract sizing
     default_quantity: int = 1  # Contracts per signal
@@ -96,6 +129,18 @@ class VRPHarvestStrategy(TradingStrategy):
         self._realized_vol: float = 0.0
         self._vrp_percentile: float = 0.5
         self._is_premium_fat: bool = False
+
+        # IVTS state (Item 1.1) — VIX / VXV ratio
+        self._ivts: float = 0.0
+
+        # Term structure carry state (Item 1.9)
+        self._term_carry: float = 0.0  # (VIX3M - VIX) / 90 annualized
+
+        # GARCH vol direction gate (Item 1.6)
+        self._garch_vol_increasing: bool = False
+
+        # Composite regime state for regime gating
+        self._regime_state: RegimeState | None = None
 
         # Live bankroll for Kelly sizing
         self._live_bankroll_cents: int = cfg.bankroll_cents
@@ -141,6 +186,41 @@ class VRPHarvestStrategy(TradingStrategy):
         """Update live bankroll for Kelly sizing."""
         self._live_bankroll_cents = equity_cents
 
+    def update_ivts(self, vix: float, vxv: float) -> None:
+        """Update IVTS ratio (VIX / VXV).
+
+        IVTS > 1.0 means VIX term structure is in backwardation (stress).
+        Egloff, Leippold & Wu (2010) — IVTS as crash predictor.
+        """
+        if vxv > 0:
+            self._ivts = vix / vxv
+        else:
+            self._ivts = 0.0
+        logger.debug("IVTS updated: %.3f (vix=%.1f vxv=%.1f)", self._ivts, vix, vxv)
+
+    def update_term_structure(self, vix: float, vix3m: float) -> None:
+        """Update vol term structure carry.
+
+        Carry = (VIX3M - VIX) / 90 (annualized days-to-convergence).
+        Steep contango → positive carry → favorable for VRP harvesting.
+        """
+        self._term_carry = (vix3m - vix) / 90.0 if vix3m > 0 else 0.0
+        logger.debug(
+            "Term carry updated: %.4f (vix=%.1f vix3m=%.1f)",
+            self._term_carry, vix, vix3m,
+        )
+
+    def update_regime_state(self, state: RegimeState) -> None:
+        """Update composite regime state for regime gating."""
+        self._regime_state = state
+
+    def update_garch_forecast(self, vol_increasing: bool) -> None:
+        """Update GARCH vol direction forecast.
+
+        When vol is predicted to increase, entry is blocked (if gate enabled).
+        """
+        self._garch_vol_increasing = vol_increasing
+
     async def on_market_data(
         self,
         contract_id: str,
@@ -165,6 +245,36 @@ class VRPHarvestStrategy(TradingStrategy):
                 self._vix, self._config.panic_vix,
             )
             return signals
+
+        # Circuit breaker: VIX > 50 hard block (Item 1.1)
+        if self._vix > 50.0:
+            logger.debug("VRP harvest: VIX %.1f > 50, hard block", self._vix)
+            return signals
+
+        # IVTS gate: backwardation = exit (Item 1.1)
+        if (
+            self._config.ivts_enabled
+            and self._ivts > self._config.ivts_backwardation_threshold
+        ):
+            logger.debug(
+                "VRP harvest: IVTS %.3f > threshold %.3f, blocked",
+                self._ivts, self._config.ivts_backwardation_threshold,
+            )
+            return signals
+
+        # GARCH vol direction gate (Item 1.6)
+        if self._config.use_garch_gate and self._garch_vol_increasing:
+            logger.debug("VRP harvest: GARCH predicts vol increase, blocked")
+            return signals
+
+        # Composite regime gating (Item 2)
+        if self._regime_state is not None:
+            if self._regime_state.macro_regime == 3:
+                logger.debug("VRP harvest: macro crisis regime, blocked")
+                return signals
+            if self._regime_state.credit_regime == 2:
+                logger.debug("VRP harvest: credit risk-off regime, blocked")
+                return signals
 
         # No signal if VRP is negative (inverted — market stress)
         if self._vrp <= 0:
@@ -248,13 +358,48 @@ class VRPHarvestStrategy(TradingStrategy):
         )
         return 1.0 - 0.7 * frac
 
+    def _vix_tier_sizing(self) -> float:
+        """VIX tier-based Kelly multiplier (Item 1.1).
+
+        Returns a sizing multiplier in [0, 1] based on which VIX tier
+        the current VIX level falls into.  Thresholds and multipliers
+        are configurable via ``vix_tier_thresholds`` and ``vix_tier_sizing``.
+        """
+        thresholds = self._config.vix_tier_thresholds
+        sizing = self._config.vix_tier_sizing
+        for i, t in enumerate(thresholds):
+            if self._vix < t:
+                return sizing[i] if i < len(sizing) else sizing[-1]
+        # Above all thresholds
+        return sizing[-1] if sizing else 0.0
+
     def _compute_kelly(self) -> float:
-        """Compute Kelly fraction from VRP percentile and VIX damping."""
+        """Compute Kelly fraction with calibrated blend and regime sizing.
+
+        Blends historical win rate (70%) with current VRP percentile (30%)
+        instead of raw percentile alone (Item 1.2).  Applies VIX tier
+        sizing (Item 1.1) and optional term structure carry boost (Item 1.9).
+        """
+        # Calibrated blend: 70% historical win rate + 30% current percentile
+        calibrated_p = (
+            0.7 * self._config.vrp_historical_win_rate
+            + 0.3 * self._vrp_percentile
+        )
+
         kelly = (
             self._config.base_kelly
-            * self._vrp_percentile
+            * calibrated_p
             * self._vix_damping()
+            * self._vix_tier_sizing()
         )
+
+        # Term structure carry boost (Item 1.9)
+        if (
+            self._config.use_term_structure_carry
+            and self._term_carry > self._config.carry_boost_threshold
+        ):
+            kelly *= self._config.carry_boost_kelly_mult
+
         return min(kelly, self._config.max_kelly)
 
     def _compute_quantity(self, kelly: float, mid_cents: int) -> int:

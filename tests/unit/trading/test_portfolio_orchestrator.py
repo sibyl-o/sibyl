@@ -209,3 +209,142 @@ class TestReturnExtraction:
             bankroll_cents=100_000,
         )
         assert returns.empty
+
+
+# ---- Volatility targeting (Item 1.7) ----
+
+class TestVolTargeting:
+    def test_vol_targeting_disabled_by_default(self) -> None:
+        config = OrchestratorConfig(
+            domains=["a", "b"],
+            total_bankroll_cents=100_000,
+            correlation_regime_scaling=False,
+        )
+        orch = PortfolioOrchestrator(config)
+        returns = _make_returns(["a", "b"])
+        result = orch.allocate(returns)
+        assert result.vol_target_leverage == 1.0
+
+    def test_vol_targeting_enabled(self, tmp_output: Path) -> None:
+        config = OrchestratorConfig(
+            domains=["a", "b"],
+            total_bankroll_cents=100_000,
+            correlation_regime_scaling=False,
+            vol_targeting_enabled=True,
+            vol_target_annual=0.10,
+            vol_target_max_leverage=2.0,
+            output_path=str(tmp_output),
+        )
+        orch = PortfolioOrchestrator(config)
+        returns = _make_returns(["a", "b"])
+        result = orch.allocate(returns)
+        # Vol targeting should produce a leverage != 1.0 (unless vol happens to match target)
+        assert 0.0 <= result.vol_target_leverage <= 2.0
+
+    def test_vol_targeting_capped(self, tmp_output: Path) -> None:
+        config = OrchestratorConfig(
+            domains=["a", "b"],
+            total_bankroll_cents=100_000,
+            correlation_regime_scaling=False,
+            vol_targeting_enabled=True,
+            vol_target_annual=10.0,  # Extremely high target → would want huge leverage
+            vol_target_max_leverage=2.0,
+            output_path=str(tmp_output),
+        )
+        orch = PortfolioOrchestrator(config)
+        returns = _make_returns(["a", "b"])
+        result = orch.allocate(returns)
+        assert result.vol_target_leverage <= 2.0
+
+    def test_vol_targeting_scales_bankroll(self, tmp_output: Path) -> None:
+        """With vol targeting, effective bankroll should scale with leverage."""
+        config = OrchestratorConfig(
+            domains=["a", "b"],
+            total_bankroll_cents=100_000,
+            correlation_regime_scaling=False,
+            vol_targeting_enabled=True,
+            vol_target_annual=0.10,
+            vol_target_max_leverage=2.0,
+            output_path=str(tmp_output),
+        )
+        orch = PortfolioOrchestrator(config)
+        returns = _make_returns(["a", "b"])
+        result = orch.allocate(returns)
+        total = sum(result.bankroll_cents.values())
+        expected = int(100_000 * result.vol_target_leverage)
+        assert total == expected
+
+    def test_vol_targeting_in_saved_json(self, tmp_output: Path) -> None:
+        config = OrchestratorConfig(
+            domains=["a", "b"],
+            total_bankroll_cents=100_000,
+            correlation_regime_scaling=False,
+            vol_targeting_enabled=True,
+            vol_target_annual=0.10,
+            output_path=str(tmp_output),
+        )
+        orch = PortfolioOrchestrator(config)
+        returns = _make_returns(["a", "b"])
+        result = orch.allocate(returns)
+        orch.save(result)
+        data = json.loads(tmp_output.read_text())
+        assert "vol_target_leverage" in data
+
+    def test_vol_targeting_config_defaults(self) -> None:
+        config = OrchestratorConfig()
+        assert config.vol_targeting_enabled is False
+        assert config.vol_target_annual == 0.10
+        assert config.vol_target_max_leverage == 2.0
+
+
+# ---- RegimeState integration (Item 2) ----
+
+class TestRegimeState:
+    def test_regime_state_populated(self) -> None:
+        config = OrchestratorConfig(
+            domains=["a", "b"],
+            total_bankroll_cents=100_000,
+            correlation_regime_scaling=True,
+        )
+        orch = PortfolioOrchestrator(config)
+        returns = _make_returns(["a", "b"])
+        result = orch.allocate(returns)
+        assert result.regime_state is not None
+
+    def test_regime_state_has_correlation_regime(self) -> None:
+        config = OrchestratorConfig(
+            domains=["a", "b"],
+            total_bankroll_cents=100_000,
+        )
+        orch = PortfolioOrchestrator(config)
+        returns = _make_returns(["a", "b"])
+        result = orch.allocate(returns)
+        state = result.regime_state
+        assert state is not None
+        assert state.correlation_regime in {0, 1, 2}
+
+    def test_regime_state_has_cor_level(self) -> None:
+        config = OrchestratorConfig(
+            domains=["a", "b"],
+            total_bankroll_cents=100_000,
+        )
+        orch = PortfolioOrchestrator(config)
+        returns = _make_returns(["a", "b"])
+        result = orch.allocate(returns)
+        state = result.regime_state
+        assert state is not None
+        assert state.cor_level is not None
+        assert 0.0 <= state.cor_level <= 1.0
+
+    def test_regime_state_matches_old_detect_regime(self) -> None:
+        """RegimeState correlation regime matches _detect_regime() output."""
+        config = OrchestratorConfig(
+            domains=["a", "b"],
+            total_bankroll_cents=100_000,
+            correlation_regime_scaling=True,
+        )
+        orch = PortfolioOrchestrator(config)
+        returns = _make_returns(["a", "b"])
+        result = orch.allocate(returns)
+        assert result.regime_state is not None
+        assert result.regime_state.correlation_regime == result.correlation_regime

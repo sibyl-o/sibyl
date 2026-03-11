@@ -224,6 +224,85 @@ class TestCustomConfig:
 # ── Regime constants ─────────────────────────────────────────────────────
 
 
+# ── adjust_from_state() — composite regime overlay ─────────────────────
+
+
+from sibyl.learning.regime_state import RegimeState
+
+
+class TestAdjustFromState:
+    def setup_method(self):
+        self.tactics = RegimeExecutionTactics()
+
+    def test_none_state_fallback(self):
+        """None state → same as adjust(None)."""
+        edge, kelly = self.tactics.adjust_from_state(8, 0.25, None)
+        assert edge == 8
+        assert abs(kelly - 0.25) < 1e-9
+
+    def test_all_none_fields_fallback(self):
+        """RegimeState with all None fields → same as adjust(None)."""
+        state = RegimeState()
+        edge, kelly = self.tactics.adjust_from_state(8, 0.25, state)
+        assert edge == 8
+        assert abs(kelly - 0.25) < 1e-9
+
+    def test_hmm_only(self):
+        """HMM regime applied, no overlay."""
+        state = RegimeState(hmm_regime=REGIME_BEAR)
+        edge, kelly = self.tactics.adjust_from_state(8, 0.25, state)
+        assert edge == 6  # bear: 8 * 0.75
+        assert abs(kelly - 0.15) < 1e-9  # bear: 0.25 * 0.6
+
+    def test_crisis_macro_halves_kelly(self):
+        """macro_regime=3 → Kelly × 0.5."""
+        state = RegimeState(hmm_regime=REGIME_NEUTRAL, macro_regime=3)
+        _, kelly = self.tactics.adjust_from_state(8, 0.25, state)
+        assert abs(kelly - 0.125) < 1e-9  # 0.25 * 1.0 * 0.5
+
+    def test_credit_risk_off(self):
+        """credit_regime=2 → Kelly × 0.7."""
+        state = RegimeState(hmm_regime=REGIME_NEUTRAL, credit_regime=2)
+        _, kelly = self.tactics.adjust_from_state(8, 0.25, state)
+        assert abs(kelly - 0.175) < 1e-9  # 0.25 * 1.0 * 0.7
+
+    def test_panic_quadrant(self):
+        """vix_cor_quadrant=3 → Kelly × 0.3."""
+        state = RegimeState(hmm_regime=REGIME_NEUTRAL, vix_cor_quadrant=3)
+        _, kelly = self.tactics.adjust_from_state(8, 0.25, state)
+        assert abs(kelly - 0.075) < 1e-9  # 0.25 * 1.0 * 0.3
+
+    def test_compound_all_overlays(self):
+        """All three overlays compound multiplicatively."""
+        state = RegimeState(
+            hmm_regime=REGIME_BEAR,
+            macro_regime=3,
+            credit_regime=2,
+            vix_cor_quadrant=3,
+        )
+        _, kelly = self.tactics.adjust_from_state(8, 0.25, state)
+        # bear: 0.25 * 0.6 = 0.15
+        # crisis: 0.15 * 0.5 = 0.075
+        # risk_off: 0.075 * 0.7 = 0.0525
+        # panic: 0.0525 * 0.3 = 0.01575
+        assert abs(kelly - 0.01575) < 1e-9
+
+    def test_kelly_floor_at_001(self):
+        """Even with extreme compounding, Kelly floored at 0.01."""
+        state = RegimeState(
+            hmm_regime=REGIME_BEAR,
+            macro_regime=3,
+            credit_regime=2,
+            vix_cor_quadrant=3,
+        )
+        _, kelly = self.tactics.adjust_from_state(8, 0.05, state)
+        # 0.05 * 0.6 * 0.5 * 0.7 * 0.3 = 0.00315 → floored to 0.01
+        assert abs(kelly - 0.01) < 1e-9
+
+
+# ── Regime constants ─────────────────────────────────────────────────
+
+
 class TestRegimeConstants:
     def test_regime_values(self):
         assert REGIME_BULL == 0

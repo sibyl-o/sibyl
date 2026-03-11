@@ -31,7 +31,7 @@ def _make_macro(n: int = 60) -> dict[str, pd.DataFrame]:
 
 class TestFeatureCount:
     def test_feature_count(self, extractor):
-        assert len(extractor.feature_names()) == 67
+        assert len(extractor.feature_names()) == 71
 
 
 class TestRatesFeatures:
@@ -186,3 +186,70 @@ class TestAllFeaturesReturned:
 
         expected = set(extractor.feature_names())
         assert set(features.keys()) == expected
+
+
+# ── Inflation regime features (Item 2.6) ─────────────────────────────
+
+import numpy as np
+
+
+def _make_macro_with_cpi_hy(
+    n: int = 60,
+    cpi_direction: str = "up",
+) -> dict[str, pd.DataFrame]:
+    """Create macro data with CPI and HY OAS for inflation regime tests."""
+    dates = [datetime(2024, 1, 1, tzinfo=UTC) + timedelta(days=i) for i in range(n)]
+    ts = pd.to_datetime(dates, utc=True)
+
+    # CPI index levels — monthly-ish data
+    base_cpi = 310.0
+    if cpi_direction == "up":
+        cpi_vals = [base_cpi + i * 0.3 for i in range(n)]  # rising
+    elif cpi_direction == "down":
+        cpi_vals = [base_cpi - i * 0.3 for i in range(n)]  # falling
+    else:
+        # Mixed: alternating up/down
+        cpi_vals = [base_cpi + (0.3 if i % 2 == 0 else -0.3) for i in range(n)]
+
+    hy_vals = [350.0 + i * 0.5 for i in range(n)]
+
+    macro = _make_macro(n)
+    macro["CPIAUCSL"] = pd.DataFrame({"timestamp": ts, "value": cpi_vals})
+    macro["BAMLH0A0HYM2"] = pd.DataFrame({"timestamp": ts, "value": hy_vals})
+    return macro
+
+
+class TestInflationRegimeFeatures:
+    def test_cpi_rising_inflation_up(self, extractor):
+        """Two consecutive positive MoM → inflation_regime = 2 (UP)."""
+        macro = _make_macro_with_cpi_hy(60, "up")
+        as_of = datetime(2024, 2, 15, tzinfo=UTC)
+        features = extractor.extract(macro, as_of)
+        assert features["inflation_regime"] == 2.0
+
+    def test_cpi_falling_inflation_down(self, extractor):
+        """Two consecutive negative MoM → inflation_regime = 0 (DOWN)."""
+        macro = _make_macro_with_cpi_hy(60, "down")
+        as_of = datetime(2024, 2, 15, tzinfo=UTC)
+        features = extractor.extract(macro, as_of)
+        assert features["inflation_regime"] == 0.0
+
+    def test_cpi_mixed_stable(self, extractor):
+        """Mixed MoM → inflation_regime = 1 (STABLE)."""
+        macro = _make_macro_with_cpi_hy(60, "mixed")
+        as_of = datetime(2024, 2, 15, tzinfo=UTC)
+        features = extractor.extract(macro, as_of)
+        assert features["inflation_regime"] == 1.0
+
+    def test_hy_oas_zscore_computed(self, extractor):
+        macro = _make_macro_with_cpi_hy(60)
+        as_of = datetime(2024, 2, 15, tzinfo=UTC)
+        features = extractor.extract(macro, as_of)
+        assert not math.isnan(features["hy_oas_spread_zscore_1yr"])
+
+    def test_none_macro_all_nan(self, extractor):
+        features = extractor.extract(None, datetime(2024, 2, 15, tzinfo=UTC))
+        assert math.isnan(features["inflation_regime"])
+        assert math.isnan(features["cpi_mom_2m_direction"])
+        assert math.isnan(features["stock_bond_corr_60d"])
+        assert math.isnan(features["hy_oas_spread_zscore_1yr"])

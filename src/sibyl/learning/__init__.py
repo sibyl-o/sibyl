@@ -13,13 +13,19 @@ from sibyl.learning.conformal_prediction import (
 from sibyl.learning.correlation_regime import (
     CorrelationRegimeConfig,
     CorrelationRegimeDetector,
+    VixCorQuadrantConfig,
+    classify_vix_cor_quadrant,
 )
+from sibyl.learning.credit_regime import CreditRegimeConfig, CreditRegimeDetector
+from sibyl.learning.crypto_hmm_regime import CryptoHMMConfig, CryptoHMMRegime
 from sibyl.learning.dirichlet_stacker import DirichletStacker
 from sibyl.learning.economics_refit_trigger import EconomicsRefitTrigger
 from sibyl.learning.elo_refit_trigger import EloRefitTrigger
 from sibyl.learning.ensemble_base import BaseLearner
 from sibyl.learning.feature_drift import PCADriftDetector
 from sibyl.learning.hmm_regime import HMMRegimeDetector
+from sibyl.learning.hurst_regime import HurstConfig, HurstRegimeDetector
+from sibyl.learning.macro_regime import MacroRegimeConfig, MacroRegimeDetector
 from sibyl.learning.lascal import LaSCalConfig, LaSCalRecalibrator
 from sibyl.learning.meta_labeler import MetaLabeler
 from sibyl.learning.model_tracker import PerModelTracker
@@ -28,6 +34,7 @@ from sibyl.learning.online_feature_selection import (
     OnlineFeatureSelectorConfig,
 )
 from sibyl.learning.refit_trigger import BayesianRefitTrigger, RefitRecommendation
+from sibyl.learning.regime_state import RegimeState
 from sibyl.learning.rfe_stability import RFEStabilityResult, RFEStabilitySelector
 from sibyl.learning.venn_abers import VennAbersCalibrator
 
@@ -44,12 +51,20 @@ __all__ = [
     "ConformalInterval",
     "CorrelationRegimeConfig",
     "CorrelationRegimeDetector",
+    "CreditRegimeConfig",
+    "CreditRegimeDetector",
+    "CryptoHMMConfig",
+    "CryptoHMMRegime",
     "DirichletStacker",
     "EconomicsRefitTrigger",
     "EloRefitTrigger",
     "HMMRegimeDetector",
+    "HurstConfig",
+    "HurstRegimeDetector",
     "LaSCalConfig",
     "LaSCalRecalibrator",
+    "MacroRegimeConfig",
+    "MacroRegimeDetector",
     "MetaLabeler",
     "OnlineFeatureSelector",
     "OnlineFeatureSelectorConfig",
@@ -58,6 +73,9 @@ __all__ = [
     "RFEStabilityResult",
     "RFEStabilitySelector",
     "RefitRecommendation",
+    "RegimeState",
     "SplitConformalPredictor",
     "VennAbersCalibrator",
+    "VixCorQuadrantConfig",
+    "classify_vix_cor_quadrant",
 ]

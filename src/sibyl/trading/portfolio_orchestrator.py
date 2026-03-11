@@ -18,10 +18,13 @@ import logging
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pandas as pd
+
+if TYPE_CHECKING:
+    from sibyl.learning.regime_state import RegimeState
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +47,11 @@ class OrchestratorConfig:
     min_weight: float = 0.05
     max_weight: float = 0.60
 
+    # Volatility targeting (Item 1.7)
+    vol_targeting_enabled: bool = False
+    vol_target_annual: float = 0.10  # 10% annualized target vol
+    vol_target_max_leverage: float = 2.0
+
 
 @dataclass(frozen=True)
 class AllocationResult:
@@ -53,6 +61,8 @@ class AllocationResult:
     bankroll_cents: dict[str, int]
     correlation_regime: int  # -1=disabled, 0=low, 1=normal, 2=high
     exposure_factor: float  # 1.0 = full, <1.0 = scaled down
+    vol_target_leverage: float = 1.0  # Vol targeting multiplier (Item 1.7)
+    regime_state: RegimeState | None = None  # Composite regime state (Item 2)
     updated_at: str = ""
 
 
@@ -98,9 +108,10 @@ class PortfolioOrchestrator:
         if self._config.use_entropy_pooling:
             weights = self._apply_entropy_views(returns, weights)
 
-        # 3. Correlation regime detection
+        # 3. Correlation regime detection + RegimeState
         regime = -1
         exposure_factor = 1.0
+        regime_state = self._build_regime_state(returns)
         if self._config.correlation_regime_scaling:
             regime = self._detect_regime(returns)
             if regime == 2:  # High correlation
@@ -111,9 +122,18 @@ class PortfolioOrchestrator:
                     regime, exposure_factor * 100,
                 )
 
-        # 4. Compute per-domain bankroll
+        # 4. Volatility targeting (Item 1.7)
+        vol_leverage = 1.0
+        if self._config.vol_targeting_enabled:
+            vol_leverage = self._compute_vol_leverage(returns)
+            logger.info(
+                "Vol targeting: leverage=%.2f (target=%.1f%%)",
+                vol_leverage, self._config.vol_target_annual * 100,
+            )
+
+        # 5. Compute per-domain bankroll
         effective_bankroll = int(
-            self._config.total_bankroll_cents * exposure_factor
+            self._config.total_bankroll_cents * exposure_factor * vol_leverage
         )
         bankroll_cents = {}
         for domain, w in weights.items():
@@ -132,8 +152,68 @@ class PortfolioOrchestrator:
             bankroll_cents=bankroll_cents,
             correlation_regime=regime,
             exposure_factor=exposure_factor,
+            vol_target_leverage=vol_leverage,
+            regime_state=regime_state,
             updated_at=now,
         )
+
+    def _compute_vol_leverage(self, returns: pd.DataFrame) -> float:
+        """Compute volatility-targeting leverage from portfolio returns (Item 1.7).
+
+        Uses the trailing 21-day realized vol of the equal-weighted portfolio
+        to compute a target/realized leverage ratio, capped at max_leverage.
+
+        Moreira & Muir (2017) — "Volatility-Managed Portfolios".
+        """
+        try:
+            # Portfolio return = equal-weighted mean across domains
+            portfolio_returns = returns.mean(axis=1)
+            if len(portfolio_returns) < 21:
+                return 1.0
+
+            trailing = portfolio_returns.iloc[-21:]
+            realized_vol = float(trailing.std() * np.sqrt(252))
+            if realized_vol <= 0:
+                return 1.0
+
+            leverage = self._config.vol_target_annual / realized_vol
+            return min(
+                max(leverage, 0.0),
+                self._config.vol_target_max_leverage,
+            )
+        except Exception:
+            logger.warning("Vol leverage computation failed", exc_info=True)
+            return 1.0
+
+    def _build_regime_state(self, returns: pd.DataFrame) -> RegimeState | None:
+        """Build a RegimeState from return data.
+
+        Currently populates correlation_regime and cor_level from the
+        same logic as _detect_regime(). Additional detectors can be
+        wired in here as they become available.
+        """
+        from sibyl.learning.regime_state import RegimeState
+
+        try:
+            corr_matrix = returns.corr().values
+            mask = np.triu(np.ones_like(corr_matrix, dtype=bool), k=1)
+            pairwise = np.abs(corr_matrix[mask])
+            mean_abs_corr = float(pairwise.mean()) if len(pairwise) > 0 else 0.0
+
+            if mean_abs_corr > 0.6:
+                cor_regime = 2
+            elif mean_abs_corr > 0.3:
+                cor_regime = 1
+            else:
+                cor_regime = 0
+
+            return RegimeState(
+                correlation_regime=cor_regime,
+                cor_level=mean_abs_corr,
+            )
+        except Exception:
+            logger.debug("_build_regime_state failed", exc_info=True)
+            return None
 
     def _detect_regime(self, returns: pd.DataFrame) -> int:
         """Detect correlation regime using mean absolute correlation thresholds."""
@@ -182,6 +262,7 @@ class PortfolioOrchestrator:
             "total_bankroll_cents": self._config.total_bankroll_cents,
             "correlation_regime": result.correlation_regime,
             "exposure_factor": result.exposure_factor,
+            "vol_target_leverage": result.vol_target_leverage,
             "domains": {},
         }
         for domain in sorted(result.weights):

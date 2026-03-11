@@ -66,7 +66,7 @@ class TestExtract:
         assert set(features.keys()) == set(expected_names)
 
     def test_feature_count(self, extractor):
-        assert len(extractor.feature_names()) == 178
+        assert len(extractor.feature_names()) == 181
 
     def test_insufficient_data_returns_nan(self, extractor):
         prices = _make_prices(1)
@@ -1476,3 +1476,51 @@ class TestIPCFeatures:
         assert math.isnan(features["ocaml_vol_percentile"])
         assert math.isnan(features["vol_arb_mean_zscore"])
         assert math.isnan(features["vol_arb_net_skew"])
+
+
+class TestRVRatioFeatures:
+    """RV ratio and normalized momentum features (Item 2.5)."""
+
+    def test_rv_ratio_computed(self, extractor):
+        """With sufficient data, rv_ratio should be finite."""
+        prices = _make_prices(200)
+        meta = _make_meta()
+        as_of = prices["timestamp"].iloc[-1].to_pydatetime()
+        features = extractor.extract(prices, meta, as_of)
+        assert not math.isnan(features["rv_ratio"])
+        assert features["rv_ratio"] > 0
+
+    def test_rv_regime_in_range(self, extractor):
+        """rv_regime should be 0, 1, or 2 when computed."""
+        prices = _make_prices(200)
+        meta = _make_meta()
+        as_of = prices["timestamp"].iloc[-1].to_pydatetime()
+        features = extractor.extract(prices, meta, as_of)
+        if not math.isnan(features["rv_regime"]):
+            assert features["rv_regime"] in {0.0, 1.0, 2.0}
+
+    def test_short_data_nan(self, extractor):
+        """Insufficient data → NaN for all RV features."""
+        prices = _make_prices(5)
+        meta = _make_meta()
+        as_of = prices["timestamp"].iloc[-1].to_pydatetime()
+        features = extractor.extract(prices, meta, as_of)
+        assert math.isnan(features["rv_ratio"])
+        assert math.isnan(features["norm_momentum"])
+        assert math.isnan(features["rv_regime"])
+
+    def test_norm_momentum_computed(self, extractor):
+        """Normalized momentum should be finite with sufficient data."""
+        prices = _make_prices(200)
+        meta = _make_meta()
+        as_of = prices["timestamp"].iloc[-1].to_pydatetime()
+        features = extractor.extract(prices, meta, as_of)
+        if not math.isnan(features["rv_ratio"]):
+            assert not math.isnan(features["norm_momentum"])
+
+    def test_rv_features_in_feature_names(self, extractor):
+        """RV features should be in the feature name list."""
+        names = extractor.feature_names()
+        assert "rv_ratio" in names
+        assert "norm_momentum" in names
+        assert "rv_regime" in names

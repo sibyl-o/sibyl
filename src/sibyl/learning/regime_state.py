@@ -1,0 +1,74 @@
+"""Composite regime state aggregating all regime detector outputs.
+
+A single dataclass that collects signals from HMM, correlation, Hurst,
+VIX x COR quadrant, GMM macro, credit spread, vol percentile, crypto HMM,
+inflation regime, and RV ratio detectors.
+
+All fields default to None (detector hasn't run yet). Consumers guard
+with ``if state.field is not None`` before using values.
+
+Usage::
+
+    state = RegimeState()
+    state.hmm_regime = 0       # bull
+    state.macro_regime = 3     # crisis
+    state.credit_regime = 2    # risk-off
+    # pass to RegimeExecutionTactics.adjust_from_state(...)
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+
+@dataclass
+class RegimeState:
+    """Aggregated regime state across all detectors.
+
+    Fields are grouped by detector source. All default to None,
+    meaning the corresponding detector has not run or has no opinion.
+    """
+
+    # HMM direction (existing hmm_regime.py)
+    hmm_regime: int | None = None           # 0=bull, 1=neutral, 2=bear
+    hmm_bull_prob: float | None = None
+    hmm_bear_prob: float | None = None
+
+    # Correlation (existing correlation_regime.py)
+    correlation_regime: int | None = None   # 0=low, 1=normal, 2=high
+    cor_level: float | None = None          # mean |rho|
+
+    # VIX x COR quadrant (Item 2.1)
+    vix_cor_quadrant: int | None = None     # 0=calm, 1=herding, 2=idio_stress, 3=panic
+    vix_level: float | None = None
+    # cor_level shared with correlation regime above
+
+    # Hurst exponent (Item 2.2)
+    hurst: float | None = None
+    hurst_regime: int | None = None         # 0=mean_revert, 1=random_walk, 2=momentum
+
+    # Vol percentile (existing vol_regime.py)
+    vol_regime: int | None = None           # 0=low, 1=medium, 2=high
+    vol_percentile: float | None = None
+
+    # GMM macro (Item 2.4)
+    macro_regime: int | None = None         # 0=growth, 1=inflation, 2=precarious, 3=crisis
+    macro_regime_prob: float | None = None
+
+    # Crypto RV ratio (Item 2.5)
+    rv_ratio: float | None = None
+    norm_momentum: float | None = None
+    rv_regime: int | None = None            # 0=contraction, 1=neutral, 2=expansion
+
+    # Inflation regime (Item 2.6)
+    inflation_regime: int | None = None     # 0=down, 1=stable, 2=up
+    stock_bond_corr: float | None = None
+
+    # Credit spread (Item 2.7)
+    credit_regime: int | None = None        # 0=risk_on, 1=caution, 2=risk_off
+    hy_oas_bps: float | None = None
+    hy_oas_zscore: float | None = None
+
+    # Crypto HMM 4H (Item 2.8)
+    crypto_hmm_regime: int | None = None    # 0=bull, 1=neutral, 2=bear
+    crypto_hmm_confirmed: bool | None = None

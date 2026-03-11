@@ -407,3 +407,49 @@ class TestFitWithoutHmmlearn:
         assert result is det
         assert det.fitted is False
         assert det.predict() == REGIME_NORMAL_CORR
+
+
+# ── VIX × COR quadrant classifier (Item 2.1) ─────────────────────────
+
+
+from sibyl.learning.correlation_regime import (
+    QUADRANT_CALM,
+    QUADRANT_HERDING,
+    QUADRANT_IDIO_STRESS,
+    QUADRANT_PANIC,
+    VixCorQuadrantConfig,
+    classify_vix_cor_quadrant,
+)
+
+
+class TestVixCorQuadrant:
+    def test_calm_low_vix_low_cor(self):
+        assert classify_vix_cor_quadrant(15.0, 0.3) == QUADRANT_CALM
+
+    def test_herding_low_vix_high_cor(self):
+        assert classify_vix_cor_quadrant(15.0, 0.7) == QUADRANT_HERDING
+
+    def test_idio_stress_high_vix_low_cor(self):
+        assert classify_vix_cor_quadrant(30.0, 0.3) == QUADRANT_IDIO_STRESS
+
+    def test_panic_high_vix_high_cor(self):
+        assert classify_vix_cor_quadrant(30.0, 0.7) == QUADRANT_PANIC
+
+    def test_boundary_vix_exact(self):
+        """VIX exactly at threshold → high VIX."""
+        assert classify_vix_cor_quadrant(20.0, 0.3) == QUADRANT_IDIO_STRESS
+
+    def test_boundary_cor_exact(self):
+        """COR exactly at threshold → high COR."""
+        assert classify_vix_cor_quadrant(15.0, 0.5) == QUADRANT_HERDING
+
+    def test_custom_config(self):
+        cfg = VixCorQuadrantConfig(vix_threshold=25.0, cor_threshold=0.6)
+        # VIX=22 < 25, COR=0.55 < 0.6 → calm
+        assert classify_vix_cor_quadrant(22.0, 0.55, config=cfg) == QUADRANT_CALM
+
+    def test_quadrant_constants(self):
+        assert QUADRANT_CALM == 0
+        assert QUADRANT_HERDING == 1
+        assert QUADRANT_IDIO_STRESS == 2
+        assert QUADRANT_PANIC == 3

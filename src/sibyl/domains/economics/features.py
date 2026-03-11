@@ -113,6 +113,7 @@ class EconomicsFeatureExtractor:
         features.update(self._equity_signal_features(equity_signals))
         features.update(self._crypto_vol_features(crypto_signals))
         features.update(self._analyst_aggregate_features(analyst_aggregate))
+        features.update(self._inflation_regime_features(macro, as_of))
 
         return features
 
@@ -168,6 +169,9 @@ class EconomicsFeatureExtractor:
             "crypto_vol_spillover", "crypto_fear_greed",
             # Analyst aggregate (2)
             "equity_eps_revision_aggregate", "equity_analyst_dispersion",
+            # Inflation regime (Item 2.6) (4)
+            "inflation_regime", "cpi_mom_2m_direction",
+            "stock_bond_corr_60d", "hy_oas_spread_zscore_1yr",
         ]
         return {n: float("nan") for n in names}
 
@@ -769,4 +773,75 @@ class EconomicsFeatureExtractor:
                     features[key] = float(val)
                 except (TypeError, ValueError):
                     pass
+        return features
+
+    def _inflation_regime_features(
+        self,
+        macro: dict[str, pd.DataFrame] | None,
+        as_of: datetime,
+    ) -> dict[str, float]:
+        """Inflation regime features for regime conditioning (Item 2.6).
+
+        CPI MoM direction:
+            2 consecutive positive MoM → UP (2)
+            2 consecutive negative MoM → DOWN (0)
+            else → STABLE (1)
+
+        Also includes:
+            - HY OAS z-score (1-year window)
+            - Stock-bond correlation proxy (60-day rolling)
+        """
+        features: dict[str, float] = {
+            "inflation_regime": float("nan"),
+            "cpi_mom_2m_direction": float("nan"),
+            "stock_bond_corr_60d": float("nan"),
+            "hy_oas_spread_zscore_1yr": float("nan"),
+        }
+        if macro is None:
+            return features
+
+        # CPI MoM direction from CPIAUCSL
+        from sibyl.domains.shared.macro_provider import MacroDataProvider
+
+        cpi_arr = MacroDataProvider.series_array(macro, "CPIAUCSL", as_of, 4)
+        if cpi_arr is not None and len(cpi_arr) >= 3:
+            # Compute MoM changes from index levels
+            mom_changes = np.diff(cpi_arr)
+            last_2 = mom_changes[-2:]
+            if len(last_2) >= 2:
+                if last_2[0] > 0 and last_2[1] > 0:
+                    features["inflation_regime"] = 2.0  # UP
+                    features["cpi_mom_2m_direction"] = 1.0
+                elif last_2[0] < 0 and last_2[1] < 0:
+                    features["inflation_regime"] = 0.0  # DOWN
+                    features["cpi_mom_2m_direction"] = -1.0
+                else:
+                    features["inflation_regime"] = 1.0  # STABLE
+                    features["cpi_mom_2m_direction"] = 0.0
+
+        # HY OAS z-score (1-year window)
+        hy_arr = MacroDataProvider.series_array(macro, "BAMLH0A0HYM2", as_of, 252)
+        if hy_arr is not None and len(hy_arr) >= 20:
+            hy_mean = float(np.mean(hy_arr))
+            hy_std = float(np.std(hy_arr, ddof=1))
+            if hy_std > 1e-10:
+                hy_current = float(hy_arr[-1])
+                features["hy_oas_spread_zscore_1yr"] = (hy_current - hy_mean) / hy_std
+
+        # Stock-bond correlation proxy: correlation of DGS10 vs VIXCLS over 60 days
+        y10_arr = MacroDataProvider.series_array(macro, "DGS10", as_of, 60)
+        vix_arr = MacroDataProvider.series_array(macro, "VIXCLS", as_of, 60)
+        if (
+            y10_arr is not None and vix_arr is not None
+            and len(y10_arr) >= 20 and len(vix_arr) >= 20
+        ):
+            min_len = min(len(y10_arr), len(vix_arr))
+            y10_recent = y10_arr[-min_len:]
+            vix_recent = vix_arr[-min_len:]
+            valid = np.isfinite(y10_recent) & np.isfinite(vix_recent)
+            if valid.sum() >= 10:
+                corr = float(np.corrcoef(y10_recent[valid], vix_recent[valid])[0, 1])
+                if np.isfinite(corr):
+                    features["stock_bond_corr_60d"] = corr
+
         return features

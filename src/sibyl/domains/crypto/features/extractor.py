@@ -478,6 +478,8 @@ class CryptoFeatureExtractor:
             "moneyness", "tte_days", "norm_distance", "iv_rv_gap",
             # Regime
             "rsi_14", "trend_strength", "drawdown_from_ath",
+            # RV ratio (Item 2.5)
+            "rv_ratio", "norm_momentum", "rv_regime",
             # Calendar
             "hour_sin", "dow_sin", "month_sin",
             # Microstructure (151 Trading Strategies)
@@ -793,6 +795,32 @@ class CryptoFeatureExtractor:
             features["drawdown_from_ath"] = (float(close[-1]) - ath) / ath if ath > 0 else 0.0
         else:
             features["drawdown_from_ath"] = float("nan")
+
+        # RV ratio and normalized momentum (Item 2.5)
+        b5 = self._bars(5)
+        b30 = self._bars(30)
+        features["rv_ratio"] = float("nan")
+        features["norm_momentum"] = float("nan")
+        features["rv_regime"] = float("nan")
+
+        if n >= b30 + 1:
+            log_ret = np.diff(np.log(close))
+            rv_5d = float(np.std(log_ret[-b5:])) if len(log_ret) >= b5 else 0.0
+            rv_30d = float(np.std(log_ret[-b30:]))
+            if rv_30d > 1e-15:
+                rv_ratio = rv_5d / rv_30d
+                features["rv_ratio"] = rv_ratio
+                # Normalized momentum: return / vol (risk-adjusted)
+                if rv_5d > 1e-15:
+                    mom = (close[-1] / close[-b5] - 1.0) if b5 <= n else 0.0
+                    features["norm_momentum"] = mom / rv_5d
+                    # RV regime: expansion+positive mom → 2, contraction → 0, else → 1
+                    if rv_ratio > 1.2 and mom > 0:
+                        features["rv_regime"] = 2.0  # expansion
+                    elif rv_ratio < 0.8:
+                        features["rv_regime"] = 0.0  # contraction
+                    else:
+                        features["rv_regime"] = 1.0  # neutral
 
         return features
 
