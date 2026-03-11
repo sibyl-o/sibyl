@@ -12,9 +12,6 @@ import numpy as np
 MODELS = [
     ("v11", "data/paper_state_v11.json", "models/crypto_v11"),
     ("v14", "data/paper_state_v14.json", "models/crypto_v14"),
-    ("v13", "data/paper_state_v13.json", "models/crypto_v13"),
-    ("NHL", "data/paper_nhl_state.json", "models/nhl_v1"),
-    ("Weath", "data/paper_state_weather_v2.json", "models/weather_v2"),
     ("Econ", "data/paper_economics_state.json", "models/economics_bayesian_v3"),
     ("VRP", "data/paper_vrp_state.json", None),
     ("DX-Edge", "ocaml/data/dx_edge_harvest_checkpoint.json", None),

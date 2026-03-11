@@ -1,26 +1,31 @@
 # Session Handoff
 
-## Last Completed (Strategy Pivot Phase 1+2, 2026-03-07)
-- Phase 1: Extended economics parser (KXFEDDECISION/KXFEDCOMBO/KXLCPIMAXYOY), 3 model methods, edge scan + VRP analysis scripts
-- Phase 2: ForecastExWeatherScanner (FX- prefix, offline+online modes), VRPHarvestStrategy (VIX-damped Kelly, panic breaker), EconomicsBacktester (FOMC replay), weather parser FX- prefix support
-- 85 new tests across 3 test files, 10010 total unit tests
-- Commits: 4cf012b (Phase 1), ac63cfe (Phase 2 + doc sync)
+## Last Completed (VRP Paper Trader Rewrite + Market Monitor, 2026-03-11)
+- Rewrote `scripts/paper_vrp.py` with full trade lifecycle (VIX-derived pricing, FIFO positions, mark-to-market, profit take/stop loss exits)
+- Created `scripts/market_monitor.py` Rich terminal dashboard (equities, crypto, bonds, commodities, fear gauges)
+- Fixed FMP `sector-performance` → `sector-performance-snapshot` endpoint migration (date param, new field names)
+- Swapped Anthropic API key in `.env` (credits are per-key, not per-workspace)
+- Added yfinance as project dependency
+- Supervisor module added in prior commit (39d6f4b): watcher, retrainer, analyst, intervention_tracker
+- /sync documentation audit completed
 
 ## Uncommitted Work
-- models/equities_v7* and v8/v9 directories (experimental model artifacts)
-- reports/equities_hparam_sweep/ and equities_robustness_gate/ (experiment reports)
-- scripts/ingest_insider_edgar.py (new script)
-- .serena/ config changes (local only)
+- `scripts/paper_vrp.py` rewrite (full trade lifecycle)
+- `scripts/market_monitor.py` (new Rich dashboard)
+- `src/sibyl/domains/shared/fmp_macro_fetcher.py` (endpoint fix)
+- `.env` (Anthropic API key swap)
+- `data/paper_economics_state.json`, `data/paper_nhl_state.json` (paper state updates)
+- `scripts/compare_paper.py` (minor updates)
 
 ## What's Next
-- Start IB Gateway for live ForecastEx weather contract validation
-- Run economics backtest with FRED data loaded
-- Deploy VRP strategy to paper trading
-- Paper validate crypto v14 with configs/paper_crypto_v14.toml
+- Commit VRP rewrite + market monitor + FMP fix
+- Train crypto v15
+- Live integration test (Python scanner + OCaml executor, 2 terminals)
+- Polymarket US access when available
 - Ingest MLB boxscore data, train MLB v3 model
 
 ## Branch State
-- On `main`, latest commit ac63cfe
-- Python: 503 source files (455 Py + 39 R + 4 SQL + 5 Stan) + 34 deploy, 10010 unit + 113 integration tests
-- Research registry: 193 items (171 implemented, 21 proposed, 1 superseded)
-- OCaml: 74 lib + 72 test files, 943 tests across 70 suites
+- On `main`, latest commit e0b8b96
+- Python: 512 source files (464 Py + 39 R + 4 SQL + 5 Stan) + 84 OCaml lib + 36 deploy
+- 10171 unit + 113 integration tests (all passing)
+- OCaml: 84 lib + 76 test files, ~996 tests across 74 suites

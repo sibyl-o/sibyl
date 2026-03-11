@@ -2,12 +2,12 @@
 
 > Extracted from CLAUDE.md. Full implementation history by session.
 
-## Summary Stats (as of 2026-03-07)
+## Summary Stats (as of 2026-03-11)
 
 > Note: Per-session entries below are complete through Phase 5. Sessions after Phase 5 (Phase 6, equities training, sector ETF, NHL audit, MLB v3, crypto alpha overhaul, etc.) are tracked in MEMORY.md session history.
 
-- 503 source files (455 Python + 39 R + 4 SQL + 5 Stan) + 34 deploy files, ~137K LOC src, ~145K LOC tests
-- 10010 unit tests + 113 integration tests (all passing, 113 deselected)
+- 512 source files (464 Python + 39 R + 4 SQL + 5 Stan) + 84 OCaml lib + 36 deploy files, ~139K LOC src, ~147K LOC tests
+- 10171 unit tests + 113 integration tests (all passing, 113 deselected)
 - Integration tests excluded by default (`addopts`), opt-in via `uv run pytest -m integration`
 - ruff src/ tests/: 0 errors
 - 7 domains: NFL (19 DB tables + 1 view, XGBoost + 5-seed ensemble), Crypto (BS baseline + XGBoost + diverse ensemble (XGB+LGB+CB) + beta calibration + DirichletStacker + MetaLabeler + options-implied 3rd expert, parquet store, EWMA correlation tracker), Economics (rule-based + Bayesian HMM, FRED), MLB (6 DB tables, XGBoost win/spread/total + beta calibration, ~80 features), NHL (5 DB tables, XGBoost win/puck_line/total + beta calibration, ~80+ features, 7 sub-extractors), Weather (bias-corrected GFS, normal CDF, Open-Meteo + NWS + GFS Ensemble), Equities (Claude LLM analyst, XGBoost outperformance, Polygon/FMP/SEC EDGAR data, Alpaca brokerage)
@@ -517,3 +517,27 @@ Economics parser extension, ForecastEx scanner, VRP strategy, economics backtest
 - **Edge Scan Script** (`scripts/economics_edge_scan.py`): Live Kalshi economics contract edge comparison (model prob vs market mid).
 - **VRP History Script** (`scripts/analyze_vrp_history.py`): Historical VRP analysis from local VIX/SPY parquets.
 - 3 new source files, 3 new test files, 2 new scripts. +85 tests. Stats: 503 source files (455 Python), 10010 unit tests + 113 integration.
+
+### Edge Harvesting Engine (Phase 3B + 4)
+OCaml exchange clients + arb scanning pipeline:
+- **Polymarket cost model** (`poly_rt_cost_cents`), cross-exchange arb scanning wired to `edge_scanner_service.py --arb`.
+- Bidirectional arb detection (buy_kalshi_sell_poly + inverse). OCaml Kalshi+Polymarket exchange clients, edge harvester strategy, arb executor.
+- Combined arb floor: 7.60¢ at 50¢ (Kalshi 5.50¢ + Poly 2.10¢).
+- 31 files, 4863 LOC. Stats: 510 source files (456 Python), 10117 unit tests + 113 integration. 996 OCaml tests.
+
+### Supervisor Module
+Autonomous paper trading oversight (commit 39d6f4b):
+- **Watcher** (5-min scan): paper state monitoring, settlement replay, refit queue.
+- **Retrainer**: Subprocess train → validate → deploy.
+- **Analyst**: Daily Claude Haiku diagnosis + meta-learning.
+- **InterventionTracker**: Meta-learning from supervisor actions.
+- 8 new source files (supervisor/). Stats: 512 source files (464 Python), 10171 unit tests + 113 integration.
+
+### VRP Paper Trader Rewrite + Market Monitor (2026-03-11)
+Fixed zero-trades bug — full trade lifecycle now operational:
+- **paper_vrp.py rewrite**: VIX-derived synthetic contract pricing (`_vix_to_market_mid`: VIX 12→75¢, VIX 35→30¢), FIFO position tracking, Kalshi-style taker fees, profit take (50%) / stop loss (200%) exits, mark-to-market P&L, yfinance live data with FRED parquet fallback.
+- **market_monitor.py**: Rich terminal dashboard (SPY/QQQ/IWM/VIX/Oil/Gold/Defense/DXY/BTC/ETH/TLT/10Y), stress indicators, VRP paper status inline, 60s refresh.
+- **FMP endpoint fix**: `sector-performance` → `sector-performance-snapshot` (requires `date` param, `averageChange` field, aggregates NASDAQ+NYSE per sector).
+- **API key swap**: Anthropic credits are per-key (not per-workspace). Swapped `.env` key.
+- **yfinance** added as project dependency.
+- Stats: 512 source files (464 Python), 10171 unit tests + 113 integration.

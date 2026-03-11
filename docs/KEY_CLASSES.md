@@ -316,3 +316,12 @@
 - Portfolio multiplier fix (`ocaml/lib/trading/portfolio.ml`) — Greeks scaled by qty × multiplier (100 for equity options)
 - `OptionsSignalGenerator` (`domains/equities/options_signals.py`) — converts directional forecasts → ATM option signals → IPC JSON for OCaml signal_consumer
 - `OptionsSignal` — dataclass: symbol, underlying, direction, confidence, option_type, strike, expiry, quantity, source
+
+### Supervisor (`src/sibyl/supervisor/`)
+- `SupervisorConfig` (`config.py`) — configuration for autonomous paper trading oversight
+- `SupervisorState` (`state.py`) — persistent state tracking for supervisor
+- `Watcher` (`watcher.py`) — 5-min scanner: paper state monitoring, settlement replay, refit queue
+- `Retrainer` (`retrainer.py`) — subprocess train → validate → deploy pipeline
+- `Analyst` (`analyst.py`) — daily Claude Haiku diagnosis + meta-learning
+- `InterventionTracker` (`intervention_tracker.py`) — meta-learning from supervisor actions
+- `ValidationGate` (`validation.py`) — model validation gates for supervisor-driven retraining

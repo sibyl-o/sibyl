@@ -479,6 +479,11 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
                                  })
       in
       let all_signals = to_execute @ pending_signals in
+      (* Capture pre-execution positions for realized PnL on closes *)
+      let%bind pre_positions =
+        let%bind pos_res = E.get_positions state.conn in
+        return (match pos_res with Ok p -> p | Error _ -> [])
+      in
       (* Execute all signals through risk pipeline *)
       let%bind () =
         Deferred.List.iter ~how:`Sequential all_signals ~f:(fun (sig_ : Strategy_intf.signal) ->
@@ -680,12 +685,31 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
                       ~slippage_bps:slip_bps
                       ~partial:(filled.filled_quantity < final_qty)
                   | None -> ());
-                 (* Record P&L from fill *)
+                 (* Record realized P&L from position closes *)
                  (match pnl_tracker with
                   | Some pt ->
+                    let key = instrument_to_string sig_.instrument in
+                    let pre_qty = match List.find pre_positions
+                      ~f:(fun p -> String.equal (instrument_to_string p.instrument) key) with
+                      | Some p -> p.quantity
+                      | None -> 0
+                    in
+                    let was_long = pre_qty > 0 in
+                    let is_closing =
+                      (was_long && equal_side filled.side Sell)
+                      || ((not was_long) && pre_qty < 0 && equal_side filled.side Buy)
+                    in
                     let realized =
-                      (filled.price_cents - sig_.price_cents) * filled.filled_quantity
-                      * (if equal_side filled.side Sell then 1 else -1)
+                      if is_closing then
+                        let avg_entry = match List.find pre_positions
+                          ~f:(fun p -> String.equal (instrument_to_string p.instrument) key) with
+                          | Some p -> p.avg_price_cents
+                          | None -> filled.price_cents
+                        in
+                        let closed_qty = Int.min (Int.abs pre_qty) filled.filled_quantity in
+                        (filled.price_cents - avg_entry) * closed_qty
+                        * (if was_long then 1 else -1)
+                      else 0  (* opening trade: no realized PnL yet *)
                     in
                     Pnl_tracker.record_fill pt ~realized_cents:realized
                   | None -> ());

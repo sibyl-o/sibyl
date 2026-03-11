@@ -1,62 +1,63 @@
 {
   "initial_equity_cents": 500000,
   "realized_pnl_cents": 0,
-  "unrealized_pnl_cents": 0,
-  "trade_count": 0,
+  "unrealized_pnl_cents": -4,
+  "trade_count": 1,
   "winning_trades": 0,
-  "positions": {},
+  "positions": {
+    "VRP-sell_spread-20260311-121411": {
+      "ticker": "VRP-sell_spread-20260311-121411",
+      "side": "yes",
+      "quantity": 2,
+      "avg_price": 53,
+      "entry_time": "2026-03-11T12:14:11.882341+00:00",
+      "fills_fifo": [
+        [
+          53,
+          2
+        ]
+      ],
+      "model_prob_at_entry": 0.6974,
+      "vix_at_entry": 23.75,
+      "realized_vol_at_entry": 12.8,
+      "vrp_at_entry": 10.95,
+      "signal_type": "sell_spread",
+      "settlement_date": "2026-04-10T12:14:11.882351+00:00",
+      "fees_cents": 7.0
+    }
+  },
   "pnl_history": [
     {
-      "ts": "2026-03-07T17:50:00.044929+00:00",
-      "equity_cents": 500000
-    },
-    {
-      "ts": "2026-03-07T17:50:12.235802+00:00",
-      "equity_cents": 500000
-    },
-    {
-      "ts": "2026-03-07T17:50:23.175200+00:00",
-      "equity_cents": 500000
-    },
-    {
-      "ts": "2026-03-07T18:12:03.292656+00:00",
-      "equity_cents": 500000
+      "ts": "2026-03-11T12:14:11.882010+00:00",
+      "equity_cents": 499996
     }
   ],
   "kill_switch": {
     "active": false
   },
   "drawdown": {
-    "max_drawdown_pct": 0.0
+    "max_drawdown_pct": 8e-06
   },
-  "start_time": "2026-03-07T17:49:24.313805+00:00",
+  "start_time": "2026-03-11T12:14:11.817196+00:00",
+  "trade_log": [
+    {
+      "ticker": "VRP-sell_spread-20260311-121411",
+      "side": "yes",
+      "price_cents": 53,
+      "quantity": 2,
+      "edge_cents": 14.5,
+      "model_prob": 0.6974,
+      "signal_type": "sell_spread",
+      "vrp": 10.95,
+      "vix_at_entry": 23.75,
+      "realized_vol_at_entry": 12.8,
+      "settlement_date": "2026-04-10T12:14:11.882351+00:00",
+      "timestamp": "2026-03-11T12:14:11.882341+00:00"
+    }
+  ],
   "vrp_snapshots": [
     {
-      "ts": "2026-03-07T17:50:00.044929+00:00",
-      "vix": 23.75,
-      "vrp": 10.95,
-      "realized_vol": 12.8,
-      "vrp_percentile": 0.564,
-      "is_premium_fat": true
-    },
-    {
-      "ts": "2026-03-07T17:50:12.235802+00:00",
-      "vix": 23.75,
-      "vrp": 10.95,
-      "realized_vol": 12.8,
-      "vrp_percentile": 0.564,
-      "is_premium_fat": true
-    },
-    {
-      "ts": "2026-03-07T17:50:23.175200+00:00",
-      "vix": 23.75,
-      "vrp": 10.95,
-      "realized_vol": 12.8,
-      "vrp_percentile": 0.564,
-      "is_premium_fat": true
-    },
-    {
-      "ts": "2026-03-07T18:12:03.292656+00:00",
+      "ts": "2026-03-11T12:14:11.882010+00:00",
       "vix": 23.75,
       "vrp": 10.95,
       "realized_vol": 12.8,
@@ -64,8 +65,12 @@
       "is_premium_fat": true
     }
   ],
-  "signals_generated": 3,
+  "signals_generated": 1,
   "last_vrp": 10.95,
   "last_vix": 23.75,
-  "last_realized_vol": 12.8
+  "last_realized_vol": 12.8,
+  "scan_count": 1,
+  "errors": [],
+  "settled_positions": [],
+  "last_scan_time": "2026-03-11T12:14:11.882010+00:00"
 }

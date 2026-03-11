@@ -6,7 +6,7 @@ At the start of every session, activate Serena for code intelligence:
 ```
 call mcp__plugin_serena_serena__activate_project with project="sibyl"
 ```
-Use Serena's symbolic tools (`find_symbol`, `get_symbols_overview`, `find_referencing_symbols`) for navigating the 500-file codebase instead of grepping entire files.
+Use Serena's symbolic tools (`find_symbol`, `get_symbols_overview`, `find_referencing_symbols`) for navigating the 512-file codebase instead of grepping entire files.
 
 ## Overview
 
@@ -65,6 +65,7 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | `src/sibyl/cli/` | Typer CLI: `sibyl markets/model/research/compare/arb/calibrate/logs/monitor/execution-report/dashboard/allocate` |
 | `src/sibyl/research/` | Research registry (193 items, 17 per-category files, CLI with --phase filter) |
 | `src/sibyl/config/` | TOML config loader, schema (TraderConfig, MonitorConfig, PPOTunerConfig, AllocationConfig) |
+| `src/sibyl/supervisor/` | Autonomous paper trading oversight: Watcher (5-min scan, settlement replay, refit queue), Retrainer (subprocess train → validate → deploy), Analyst (daily Claude Haiku diagnosis + meta-learning), InterventionTracker |
 | `src/sibyl/agents/` | Trading validator, portfolio monitor, execution auditor |
 | `src/sibyl/integrations/` | Optional: MLflow, DuckDB analytics, Prefect workflows |
 | `src/sibyl/backtesting/` | MultiDomainBacktester (portfolio-level cross-domain backtesting, Kelly simulation, diversification ratio) |
@@ -76,7 +77,7 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 
 > Full class catalog with descriptions: `docs/KEY_CLASSES.md`
 
-- `TradingStrategy` → DirectionalStrategy, MarketMaker, HybridStrategy, ArbitrageStrategy, StatArbStrategy, CrossExchangeArbStrategy, LongshotFaderStrategy, MeanReversionStrategy, IntraMarketMicroArbStrategy, VRPHarvestStrategy, VRPHarvestStrategy
+- `TradingStrategy` → DirectionalStrategy, MarketMaker, HybridStrategy, ArbitrageStrategy, StatArbStrategy, CrossExchangeArbStrategy, LongshotFaderStrategy, MeanReversionStrategy, IntraMarketMicroArbStrategy, VRPHarvestStrategy
 - `MarketClient` → KalshiClient, PolymarketClient, AlpacaClient, KrakenClient, IBKRClient, PaperMarketClient
 - `DomainPlugin` → NFL, Crypto, Economics, MLB, NHL, Weather, Equities
 - `PredictionModel` → NFLPredictionModel (XGBoost), NFLFuturesModel (Elo+MC), CryptoPredictionModel (XGBoost+BS+Dirichlet+options+TFT), EconomicsPredictionModel (rule-based+Bayesian), MLBPredictionModel (XGBoost), NHLPredictionModel (XGBoost), WeatherPredictionModel (GFS+CDF), EquitiesPredictionModel (XGBoost+Claude)
@@ -149,7 +150,7 @@ Simple commit messages. NEVER add Co-Authored-By or AI attribution headers.
 ## Dependencies
 
 Core: httpx, websockets, cryptography, typer, rich, tomli, river, structlog, typing-extensions
-ML/Data: xgboost, pandas, numpy, scikit-learn, pyarrow
+ML/Data: xgboost, pandas, numpy, scikit-learn, pyarrow, yfinance
 Deep Learning: torch (ROCm 6.4 — `pyproject.toml` uses `pytorch-rocm` index). 7 DL modules auto-detect GPU via `_get_device()`. XGBoost GPU does NOT work on AMD/ROCm — silently falls back to CPU.
 Optional: anthropic, prefect, duckdb, mlflow (install separately, conflicts w/ pyarrow>=23), pybaseball, fastapi+uvicorn (dashboard extra), ib_async (IBKR extra)
 Dev: pytest, ruff, mypy
@@ -177,11 +178,11 @@ Dev: pytest, ruff, mypy
 
 ## Stats
 
-- 510 source files (456 Python + 39 R + 4 SQL + 5 Stan + 6 new OCaml exchange/arb) + 34 deploy files, ~142K LOC src, ~150K LOC tests
-- 10117 unit tests + 113 integration tests (all passing)
+- 512 source files (464 Python + 39 R + 4 SQL + 5 Stan) + 84 OCaml lib + 36 deploy files, ~139K LOC src, ~147K LOC tests
+- 10171 unit tests + 113 integration tests (all passing)
 - Exchanges: Kalshi (live, $100), Polymarket (waitlist), Alpaca (paper), Kraken (new), IBKR/ForecastEx (new)
 - 7 domains: NFL, Crypto, Economics, MLB, NHL, Weather, Equities
-- Trained models: NFL v3 (418 features, 61.8% acc, 0.661 AUC), Crypto v11 (31 features from 129, 87.45% acc, 0.963 AUC, PBO 0.838, +ChronosLite +NeuralRegime +HMM passthrough +liquidity features), Economics Bayesian v3 (15 features, 6000 draws, Rhat 1.004, ESS 1757, 0 divergences, CPI per-indicator model) — production; Crypto v6-v10 experimental/deprecated, Crypto v12 (32 features from 129, 76.21% acc, 0.879 AUC, PBO 0.810, all 6 DL expert artifacts) — experimental, Crypto v13 (60 features from 129, 76.4% acc, 0.883 AUC) — experimental, Crypto v14 (32 features from 82, 84.5% acc, 0.941 AUC, 0.323 RMSE, PBO 0.000, edge_residual mode, 5 ensemble + 3 DL experts) — experimental, Weather v1 (bias-corrected GFS), Economics Bayesian v1/v2 — deprecated
+- Trained models: NFL v3 (418 features, 61.8% acc, 0.661 AUC), Crypto v11 (31 features from 129, 87.45% acc, 0.963 AUC, PBO 0.838, +ChronosLite +NeuralRegime +HMM passthrough +liquidity features), Economics Bayesian v3 (15 features, 6000 draws, Rhat 1.004, ESS 1757, 0 divergences, CPI per-indicator model) — production; Crypto v6-v10 experimental/deprecated, Crypto v12 (32 features from 129, 76.21% acc, 0.879 AUC, PBO 0.810, all 6 DL expert artifacts) — experimental, Crypto v13 (60 features from 129, 76.4% acc, 0.883 AUC) — experimental, Crypto v14 (32 features from 82, 84.5% acc, 0.941 AUC, 0.323 RMSE, PBO 0.000, edge_residual mode, 5 ensemble + 3 DL experts) — experimental, Equities v7a_short (cross_sectional_rank_21d, IC=0.053, hit=58.7%, 24 features) — experimental best, Weather v1 (bias-corrected GFS), Economics Bayesian v1/v2 — deprecated
 - Production infra: 20 systemd units (15 services + 5 timers), deploy hook, 3 bootstraps
 - Research registry: 193 items across 17 categories (171 implemented, 21 proposed, 1 superseded)
 
@@ -193,7 +194,7 @@ Located in `ocaml/` — runs alongside Python via file-based IPC (`/tmp/sibyl-dx
 
 - **OCaml handles**: Pricing (BS, SVI, SABR, Heston, Rough Heston), Greeks, delta hedge, deep hedger (NN policy), vol arb, market maker (Avellaneda-Stoikov), execution (Almgren-Chriss/TWAP/VWAP)
 - **Python handles**: ML signals, domain logic, model training, deep hedge training (CVaR loss)
-- **Stats**: 85 lib files, 76 test files, 996 tests across 74 suites
+- **Stats**: 84 lib files, 76 test files, ~996 tests across 74 suites
 - **Risk hierarchy**: Kill Switch → VPIN → LiquidityGate → Greeks Risk → Position Limits → DataQualityGate → CVaRGate → MarginGate → Execute
 - **Production readiness**: Graceful shutdown (cancel orders → flatten → checkpoint → halt IPC → log), preflight connectivity checks, margin utilization gate, partial fill handling
 - **Strategies**: delta hedge, deep hedger (Bühler et al. 2019, NN policy + analytical fallback), vol arb (SVI/SABR/Heston/Rough Heston), market maker (Avellaneda-Stoikov), edge harvester (IPC-fed contract edges), arb executor (cross-exchange Kalshi↔Polymarket)

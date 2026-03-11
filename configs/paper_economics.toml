@@ -25,8 +25,8 @@ kelly_fraction_cap = 0.20       # Was 0.10 — half-Kelly on calibrated model
 use_meta_labeling = false
 min_meta_prob = 0.40
 use_lascal_recalibration = true # Online calibration correction (fixes 19.6% ECE)
-prediction_cache_seconds = 300  # 5 min cache — macro data changes slowly
-cooldown_seconds = 120          # Was 300 — faster re-evaluation
+prediction_cache_seconds = 1800 # 30 min cache — macro data changes slowly, saves LLM calls
+cooldown_seconds = 300          # 5 min cooldown — no need to re-evaluate faster for macro
 group_kelly_cap = 0.10
 portfolio_kelly_cap = 0.15
 cross_group_correlation = 0.50  # Moderate correlation between macro indicators
@@ -42,7 +42,7 @@ data_dir = "data/crypto"        # Shares FRED parquet with crypto pipeline
 
 [trader]
 mode = "paper"
-poll_interval_seconds = 15.0    # Was 60 — 4× faster for tighter execution
+poll_interval_seconds = 60.0    # 1 min poll — macro contracts don't need sub-minute reaction
 checkpoint_path = "data/paper_economics_state.json"
 allocation_path = "data/allocation.json"
 empty_cycle_warn_threshold = 20

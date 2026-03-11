@@ -124,7 +124,7 @@ initial_prompt: "Sibyl: prediction market trading system (Kalshi/Polymarket/Alpa
   (bias-corrected GFS+XGBoost, 42 features, 4-season bias, ensemble uncertainty, Open-Meteo
   + NWS + GFS Ensemble), Equities (XGBoost+Claude LLM, Polygon/FMP/SEC EDGAR). Production
   models: NFL v3 (418 features, 61.8% acc, 0.661 AUC), Crypto v11 (31 features from
-  129, 87.45% acc, 0.963 AUC). Python 3.13, src layout, 500 source files, 9925 unit
+  129, 87.45% acc, 0.963 AUC). Python 3.13, src layout, 512 source files, 10171 unit
   tests + 113 integration. Entry: src/sibyl/cli/, Factory: src/sibyl/cli/factory.py."
 
 # override of the corresponding setting in serena_config.yml, see the documentation there.

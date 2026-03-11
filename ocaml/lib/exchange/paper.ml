@@ -48,6 +48,33 @@ let inject_orderbook conn (ob : orderbook) =
   let key = instrument_to_string ob.instrument in
   Hashtbl.set conn.orderbooks ~key ~data:ob
 
+(** Update unrealized PnL for all positions using current orderbook mid prices,
+    then recompute total equity.  Mirrors backtest.ml. *)
+let update_unrealized_pnl conn =
+  let total_unrealized = ref 0 in
+  (* Collect updates first to avoid mutating during iteration *)
+  let updates = ref [] in
+  Hashtbl.iteri conn.positions ~f:(fun ~key ~data:pos ->
+    let mid_cents =
+      match Hashtbl.find conn.orderbooks key with
+      | Some ob ->
+        (match mid_price_cents ob with
+         | Some mid -> mid
+         | None -> pos.avg_price_cents)
+      | None -> pos.avg_price_cents
+    in
+    let pnl = (mid_cents - pos.avg_price_cents) * pos.quantity in
+    let updated = { pos with unrealized_pnl_cents = pnl } in
+    updates := (key, updated) :: !updates;
+    total_unrealized := !total_unrealized + pnl);
+  (* Apply updates after iteration completes *)
+  List.iter !updates ~f:(fun (key, data) ->
+    Hashtbl.set conn.positions ~key ~data);
+  conn.balance <-
+    { conn.balance with
+      total_equity_cents = conn.balance.available_cents + !total_unrealized
+    }
+
 (** Determine fill price from cached orderbook.
     Buy fills at best ask, Sell fills at best bid.
     Falls back to order's own price if no orderbook data. *)
@@ -89,12 +116,36 @@ let place_order conn (ord : order) =
   conn.orders <- filled_order :: conn.orders;
   let key = instrument_to_string ord.instrument in
   let signed_qty = fill_qty * side_sign ord.side in
+  (* Update available balance: subtract cost for buys, add proceeds for sells *)
+  let cost_cents = price * fill_qty in
+  (match ord.side with
+   | Buy ->
+     conn.balance <-
+       { conn.balance with
+         available_cents = conn.balance.available_cents - cost_cents
+       }
+   | Sell ->
+     conn.balance <-
+       { conn.balance with
+         available_cents = conn.balance.available_cents + cost_cents
+       });
   let pos =
     match Hashtbl.find conn.positions key with
     | Some p ->
+      let same_direction =
+        (p.quantity > 0 && signed_qty > 0) || (p.quantity < 0 && signed_qty < 0)
+      in
+      let new_avg =
+        if same_direction then
+          let old_qty = Int.abs p.quantity in
+          let new_total = old_qty + fill_qty in
+          if new_total = 0 then price
+          else (p.avg_price_cents * old_qty + price * fill_qty) / new_total
+        else p.avg_price_cents  (* reducing/closing: keep existing avg *)
+      in
       { p with
         quantity = p.quantity + signed_qty
-      ; avg_price_cents = price
+      ; avg_price_cents = new_avg
       }
     | None ->
       { instrument = ord.instrument
@@ -104,6 +155,8 @@ let place_order conn (ord : order) =
       }
   in
   Hashtbl.set conn.positions ~key ~data:pos;
+  (* Recompute unrealized PnL after position change *)
+  update_unrealized_pnl conn;
   return (Ok filled_order)
 
 let cancel_order conn order_id =

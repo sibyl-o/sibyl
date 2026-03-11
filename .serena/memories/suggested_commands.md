@@ -135,6 +135,20 @@ uv run sibyl train equities                                          # Train equ
 uv run sibyl ingest equities all                                     # Ingest equities data
 uv run sibyl markets scan --domain equities                          # Scan equities universe
 uv run sibyl version
+
+# Paper trading scripts
+uv run python scripts/paper_vrp.py                    # VRP paper trading (full trade lifecycle)
+uv run python scripts/paper_vrp.py --once              # Single VRP evaluation
+uv run python scripts/paper_vrp.py --reset --once      # Fresh start + single eval
+uv run python scripts/paper_economics_live.py          # Economics live paper trading
+uv run python scripts/paper_weather_fx.py              # Weather ForecastEx paper trading
+uv run python scripts/paper_mm_kalshi.py               # Market making paper trader
+
+# Monitoring
+uv run python scripts/market_monitor.py                # Live market dashboard (Rich)
+uv run python scripts/market_monitor.py --interval 30  # Faster refresh
+uv run python scripts/edge_scanner_service.py          # Edge scanning (single-exchange)
+uv run python scripts/edge_scanner_service.py --arb    # Cross-exchange arb scanning
 ```
 
 ## Package Management
@@ -162,7 +176,7 @@ git diff
 ```bash
 # Build + test (must be in ocaml/ dir with opam env)
 cd ocaml && eval $(opam env) && dune build
-dune test                                    # 943 tests across 70 suites
+dune test                                    # ~996 tests across 74 suites
 dune test --force                            # Force re-run (no cache)
 
 # Paper trading

@@ -30,7 +30,7 @@ except ImportError:
     _HAS_HTTPX = False
 
 
-_FMP_SECTOR_URL = "https://financialmodelingprep.com/stable/sector-performance"
+_FMP_SECTOR_URL = "https://financialmodelingprep.com/stable/sector-performance-snapshot"
 _FMP_RISK_PREMIUM_URL = (
     "https://financialmodelingprep.com/stable/market-risk-premium"
 )
@@ -65,9 +65,20 @@ class FMPMacroFetcher:
             return None
 
         try:
+            from datetime import date, timedelta
+
+            # Endpoint requires a date param; use previous trading day
+            today = date.today()
+            query_date = today - timedelta(days=1)
+            # Skip weekends
+            if query_date.weekday() == 6:  # Sunday
+                query_date -= timedelta(days=2)
+            elif query_date.weekday() == 5:  # Saturday
+                query_date -= timedelta(days=1)
+
             resp = httpx.get(
                 _FMP_SECTOR_URL,
-                params={"apikey": api_key},
+                params={"apikey": api_key, "date": query_date.isoformat()},
                 timeout=10.0,
             )
             resp.raise_for_status()
@@ -78,14 +89,27 @@ class FMPMacroFetcher:
             result: dict[str, float] = {}
             for item in data:
                 sector = item.get("sector", "")
-                pct = item.get("changesPercentage")
+                # New API uses averageChange; legacy used changesPercentage
+                pct = item.get("averageChange") or item.get("changesPercentage")
                 if sector and pct is not None:
-                    # FMP returns percentage strings like "1.23%"
                     try:
                         val = float(str(pct).rstrip("%")) / 100.0
                         result[sector] = val
                     except (ValueError, TypeError):
                         continue
+            # Aggregate across exchanges (NASDAQ + NYSE entries per sector)
+            aggregated: dict[str, list[float]] = {}
+            for item in data:
+                sector = item.get("sector", "")
+                pct = item.get("averageChange") or item.get("changesPercentage")
+                if sector and pct is not None:
+                    try:
+                        aggregated.setdefault(sector, []).append(
+                            float(str(pct).rstrip("%")) / 100.0
+                        )
+                    except (ValueError, TypeError):
+                        continue
+            result = {s: float(np.mean(vs)) for s, vs in aggregated.items()}
 
             if result:
                 self._set_cache("sector_perf", result)
@@ -147,14 +171,18 @@ class FMPMacroFetcher:
             return None
 
         # Hawkish template: higher = more hawkish-benefiting
+        # Handles both legacy ("Financials") and new ("Financial Services") names
         hawkish_weights: dict[str, float] = {
             "Energy": 1.0,
             "Financials": 0.8,
+            "Financial Services": 0.8,
             "Industrials": 0.3,
             "Materials": 0.2,
+            "Basic Materials": 0.2,
             "Healthcare": 0.0,
             "Consumer Defensive": -0.1,
             "Consumer Staples": -0.1,
+            "Consumer Cyclical": -0.2,
             "Utilities": -0.5,
             "Real Estate": -0.7,
             "Communication Services": -0.3,

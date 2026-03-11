@@ -31,9 +31,9 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 - **TOML config**: Cascade: `/etc/sibyl/config.toml` → `~/.config/sibyl/` → `./sibyl.toml` → explicit path → `SIBYL_CONFIG` env var
 - **systemd ready**: LiveTrader has sd_notify watchdog, SIGTERM/SIGUSR1 signal handlers
 
-## Stats (as of 2026-03-07)
-- 503 source files (455 Python + 39 R + 4 SQL + 5 Stan) + 34 deploy files
-- 10010 unit tests + 113 integration tests (all passing)
+## Stats (as of 2026-03-11)
+- 512 source files (464 Python + 39 R + 4 SQL + 5 Stan) + 84 OCaml lib + 36 deploy files
+- 10171 unit tests + 113 integration tests (all passing)
 - 7 domains: NFL, Crypto, Economics, MLB, NHL, Weather, Equities
 - Research registry: 193 items (168 implemented, 24 proposed, 1 superseded) across 17 categories
 - Crypto features: 170 (with 12 LLM signals, 4 logit diffusion, 3 eSSVI, 6 cross-domain econ), DirichletStacker: up to 11 experts (ml, bs, options, tabpfn, tft, chronos_lite, patch_tst, mamba, itransformer, kan, bayesian)
@@ -60,7 +60,7 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 - Located in `ocaml/` — runs alongside Python via file-based IPC (`/tmp/sibyl-dx/`)
 - OCaml handles: Black-Scholes pricing, Greeks, delta hedge, vol arb, market maker (A-S), execution (A-C/TWAP/VWAP)
 - Python handles: ML signals, domain logic, model training
-- 74 lib files, 72 test files, 943 tests across 70 suites
+- 84 lib files, 76 test files, ~996 tests across 74 suites
 - DX-Alpaca: Alpaca exchange client (OCC parser, auth, REST, EXCHANGE impl), portfolio multiplier fix, config dispatch, paper-alpaca CLI
 - Phase 20 (DX20) complete: Deep hedging (Bühler et al. 2019, NN inference engine, analytical fallback)
 - Phase 19: Rough Heston (El Euch & Rosenbaum 2019, fractional Riccati, Adams predictor-corrector)
@@ -70,5 +70,10 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 - Phase 15: signal consumer, reconciliation, live command, graceful shutdown, margin gate, partial fills
 - OCaml risk hierarchy: Kill Switch → VPIN → LiquidityGate → Greeks Risk → Position Limits → DataQualityGate → CVaRGate → MarginGate → Execute
 - Strategies: delta hedge, deep hedger (Bühler et al. 2019, NN policy + analytical fallback), vol arb (SVI/SABR/Heston/Rough Heston), market maker (Avellaneda-Stoikov)
-- Exchange: Deribit REST+WS+HMAC, Alpaca REST (OCC options + equity, paper/live), Paper, Backtest (timeline-based)
+- Exchange: Deribit REST+WS+HMAC, Alpaca REST (OCC options + equity, paper/live), Kalshi REST (RSA-PSS auth), Polymarket CLOB REST (HMAC-SHA256 auth), Paper, Backtest (timeline-based)
+- Edge pipeline: Python `edge_scanner_service.py --arb` → contract_edges.json + arb_opportunities.json → OCaml reads + executes
 - Build: `cd ocaml && eval $(opam env) && dune build && dune test`
+
+## Supervisor Module (`src/sibyl/supervisor/`)
+- Autonomous paper trading oversight: Watcher (5-min scan), Retrainer (subprocess train → validate → deploy), Analyst (daily Claude Haiku diagnosis)
+- InterventionTracker for meta-learning from supervisor actions

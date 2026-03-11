@@ -1,10 +1,13 @@
 # Sibyl — VRP Harvest Paper Trading Configuration
 #
 # Sells volatility when VRP (VIX - Realized Vol) is elevated.
-# Uses Alpaca paper mode for options execution.
+# Models synthetic binary contracts: "VRP will be positive at settlement."
+# Contract mid is derived from VIX level (low VIX → higher price).
 #
 # Usage:
 #   uv run python scripts/paper_vrp.py
+#   uv run python scripts/paper_vrp.py --once          # single eval
+#   uv run python scripts/paper_vrp.py --reset --once  # fresh start
 
 [vrp]
 # Capital allocation
@@ -20,14 +23,19 @@ panic_vix = 35.0            # No signals above this
 calm_vix = 20.0             # Full Kelly below this
 
 # Kelly sizing
-base_kelly = 0.15               # Was 0.10
-max_kelly = 0.30                # Was 0.25
+base_kelly = 0.15
+max_kelly = 0.30
 
-# Strike selection
+# Strike selection (retained for future Alpaca options integration)
 delta_low = -0.20           # 20-delta put (further OTM)
 delta_high = -0.15          # 15-delta put (closer to ATM)
 dte_min = 30
 dte_max = 45
+
+# Trade execution
+min_edge_cents = 5          # Minimum net edge to take a trade
+max_positions = 3           # Max simultaneous open positions
+position_dte_days = 30      # Days until position settles
 
 # Exit rules
 profit_take_pct = 0.50      # Close at 50% profit

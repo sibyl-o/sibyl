@@ -799,6 +799,20 @@ let paper_command =
                Option.iter ckpt.kill_switch_state ~f:(fun ks_json ->
                  Sibyl_risk.Kill_switch.restore_state ctx.kill_switch ks_json;
                  Core.printf "  Restored kill switch state\n");
+               Option.iter ckpt.pnl_tracker_state ~f:(fun pt_json ->
+                 Sibyl_trading.Pnl_tracker.restore ctx.pnl_tracker pt_json;
+                 Core.printf "  Restored PnL tracker state\n");
+               Option.iter ckpt.order_tracker_state ~f:(fun ot_json ->
+                 Sibyl_trading.Order_tracker.restore ctx.order_tracker ot_json;
+                 Core.printf "  Restored order tracker state\n");
+               (* Zombie guard: auto-reset kill switch from graceful-shutdown checkpoint *)
+               if Sibyl_risk.Kill_switch.is_killed ctx.kill_switch then begin
+                 Core.printf "  WARNING: checkpoint was killed (%s)\n"
+                   (Option.value (Sibyl_risk.Kill_switch.reason ctx.kill_switch)
+                      ~default:"unknown");
+                 Core.printf "  Resetting kill switch for fresh session.\n";
+                 Sibyl_risk.Kill_switch.reset ctx.kill_switch
+               end;
                (ckpt.cycle_count, ckpt.total_orders)
              | Ok None ->
                Core.printf "  No checkpoint found — starting fresh\n";
@@ -870,7 +884,8 @@ let paper_command =
                | Some Sibyl_exchange.Exchange_error.Auth_failed ->
                  Sibyl_risk.Kill_switch.trip ctx.kill_switch ~reason:e
                | _ -> ());
-             (* Fresh P&L mark-to-market every cycle *)
+             (* Mark-to-market before reading positions *)
+             Sibyl_exchange.Paper.update_unrealized_pnl paper_conn;
              let%bind pos_result = Sibyl_exchange.Paper.get_positions paper_conn in
              let unrealized = match pos_result with
                | Ok positions ->
