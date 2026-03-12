@@ -153,6 +153,45 @@
     "implemented_in_session": null,
     "benchmark": null
   },
+  "target-aware-feature-selection-via-permutation-importance": {
+    "title": "Target-Aware Feature Selection via Permutation Importance",
+    "category": "feature_selection",
+    "status": "proposed",
+    "priority": 2,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "learning/boruta_shap_selector.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": ""
+      },
+      {
+        "file": "learning/consensus_feature_selector.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": ""
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "equities",
+      "crypto",
+      "nfl",
+      "mlb",
+      "nhl"
+    ],
+    "notes_file": "",
+    "proposed_at": "2026-03-12T15:58:21.998193+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
   "target-permutation": {
     "title": "Target Permutation Feature Test",
     "category": "feature_selection",

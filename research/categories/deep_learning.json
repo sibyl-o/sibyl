@@ -712,6 +712,42 @@
     "implemented_in_session": "V1",
     "benchmark": null
   },
+  "tabnet-for-interpretable-financial-prediction": {
+    "title": "TabNet for Interpretable Financial Prediction",
+    "category": "deep_learning",
+    "status": "proposed",
+    "priority": 3,
+    "effort": "medium-high",
+    "ev_impact": "moderate",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "learning/attention_feature_selector.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": ""
+      },
+      {
+        "file": "domains/equities/model.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": ""
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "equities",
+      "crypto"
+    ],
+    "notes_file": "",
+    "proposed_at": "2026-03-12T15:58:21.998178+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
   "temporal-contrastive": {
     "title": "Temporal Contrastive Learning (TS2Vec)",
     "category": "deep_learning",

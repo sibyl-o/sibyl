@@ -34,6 +34,76 @@
     "implemented_in_session": null,
     "benchmark": null
   },
+  "analyst-forecast-dispersion-as-uncertainty-signal": {
+    "title": "Analyst Forecast Dispersion as Uncertainty Signal",
+    "category": "equities",
+    "status": "proposed",
+    "priority": 3,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "domains/equities/feature_extractor.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": ""
+      },
+      {
+        "file": "domains/equities/data/fmp_fetcher.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": ""
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "equities"
+    ],
+    "notes_file": "",
+    "proposed_at": "2026-03-12T15:58:21.998164+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "attention-based-temporal-fusion-for-stock-prediction": {
+    "title": "Attention-Based Temporal Fusion for Stock Prediction",
+    "category": "equities",
+    "status": "proposed",
+    "priority": 3,
+    "effort": "medium-high",
+    "ev_impact": "moderate",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "domains/equities/model.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": ""
+      },
+      {
+        "file": "domains/crypto/tft_model.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": ""
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "equities"
+    ],
+    "notes_file": "",
+    "proposed_at": "2026-03-12T15:58:21.998120+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
   "bayesian-parametric-portfolio-policies": {
     "title": "Bayesian Parametric Portfolio Policies",
     "category": "equities",
@@ -133,6 +203,41 @@
     "implemented_in_session": null,
     "benchmark": null
   },
+  "conditional-autoencoder-for-cross-sectional-asset-pricing": {
+    "title": "Conditional Autoencoder for Cross-Sectional Asset Pricing",
+    "category": "equities",
+    "status": "proposed",
+    "priority": 2,
+    "effort": "medium-high",
+    "ev_impact": "significant",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "domains/equities/feature_extractor.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": ""
+      },
+      {
+        "file": "domains/equities/model.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": ""
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "equities"
+    ],
+    "notes_file": "",
+    "proposed_at": "2026-03-12T15:58:21.998079+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
   "cross-asset-spillover-signals-via-sdf": {
     "title": "Cross-Asset Spillover Signals via SDF",
     "category": "equities",
@@ -163,6 +268,146 @@
     ],
     "notes_file": "",
     "proposed_at": "2026-03-12T15:02:19.387910+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "deep-learning-factor-alpha-generation": {
+    "title": "Deep Learning Factor Alpha Generation",
+    "category": "equities",
+    "status": "proposed",
+    "priority": 2,
+    "effort": "high",
+    "ev_impact": "significant",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "domains/equities/model.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": ""
+      },
+      {
+        "file": "learning/dirichlet_stacker.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": ""
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "equities"
+    ],
+    "notes_file": "",
+    "proposed_at": "2026-03-12T15:58:21.998111+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "earnings-surprise-drift-signal": {
+    "title": "Earnings Surprise Drift Signal",
+    "category": "equities",
+    "status": "proposed",
+    "priority": 2,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "domains/equities/feature_extractor.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": ""
+      },
+      {
+        "file": "domains/equities/data/fmp_fetcher.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": ""
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "equities"
+    ],
+    "notes_file": "",
+    "proposed_at": "2026-03-12T15:58:21.998148+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "factor-timing-via-macro-regime-signals": {
+    "title": "Factor Timing via Macro Regime Signals",
+    "category": "equities",
+    "status": "proposed",
+    "priority": 3,
+    "effort": "medium-high",
+    "ev_impact": "moderate",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "domains/equities/feature_extractor.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": ""
+      },
+      {
+        "file": "domains/shared/macro_data_provider.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": ""
+      },
+      {
+        "file": "trading/cpo.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": ""
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "equities"
+    ],
+    "notes_file": "",
+    "proposed_at": "2026-03-12T15:58:21.998132+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "fundamental-momentum-interaction-features": {
+    "title": "Fundamental-Momentum Interaction Features",
+    "category": "equities",
+    "status": "proposed",
+    "priority": 2,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "domains/equities/feature_extractor.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": ""
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "equities"
+    ],
+    "notes_file": "",
+    "proposed_at": "2026-03-12T15:58:21.998137+00:00",
     "evaluated_at": null,
     "implemented_at": null,
     "implemented_in_session": null,
@@ -238,6 +483,70 @@
     "implemented_in_session": null,
     "benchmark": null
   },
+  "idiosyncratic-volatility-puzzle-signal": {
+    "title": "Idiosyncratic Volatility Puzzle Signal",
+    "category": "equities",
+    "status": "proposed",
+    "priority": 4,
+    "effort": "medium",
+    "ev_impact": "marginal",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "domains/equities/feature_extractor.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": ""
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "equities"
+    ],
+    "notes_file": "",
+    "proposed_at": "2026-03-12T15:58:21.998172+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "implied-volatility-skew-as-return-predictor": {
+    "title": "Implied Volatility Skew as Return Predictor",
+    "category": "equities",
+    "status": "proposed",
+    "priority": 3,
+    "effort": "medium-high",
+    "ev_impact": "moderate",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "domains/equities/options_signal.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": ""
+      },
+      {
+        "file": "domains/equities/feature_extractor.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": ""
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "equities"
+    ],
+    "notes_file": "",
+    "proposed_at": "2026-03-12T15:58:21.998159+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
   "learn-to-rank-for-long-short-portfolio-construction": {
     "title": "Learn-to-Rank for Long-Short Portfolio Construction",
     "category": "equities",
@@ -308,6 +617,47 @@
     "implemented_in_session": null,
     "benchmark": null
   },
+  "macro-factor-feature-engineering-via-fred-api": {
+    "title": "Macro Factor Feature Engineering via FRED API",
+    "category": "equities",
+    "status": "proposed",
+    "priority": 2,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "domains/equities/feature_extractor.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": ""
+      },
+      {
+        "file": "domains/shared/macro_data_provider.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": ""
+      },
+      {
+        "file": "domains/economics/data/fred_fetcher.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": ""
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "equities"
+    ],
+    "notes_file": "",
+    "proposed_at": "2026-03-12T15:58:21.998204+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
   "missing-value-handling-for-ml-portfolios": {
     "title": "Missing Value Handling for ML Portfolios",
     "category": "equities",
@@ -373,6 +723,111 @@
     ],
     "notes_file": "",
     "proposed_at": "2026-03-12T15:15:49.950549+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "regularized-long-short-portfolio-with-transaction-costs": {
+    "title": "Regularized Long-Short Portfolio with Transaction Costs",
+    "category": "equities",
+    "status": "proposed",
+    "priority": 2,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "domains/equities/trainer.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": ""
+      },
+      {
+        "file": "domains/equities/model.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": ""
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "equities"
+    ],
+    "notes_file": "",
+    "proposed_at": "2026-03-12T15:58:21.998127+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "sector-rotation-via-cross-sectional-momentum": {
+    "title": "Sector Rotation via Cross-Sectional Momentum",
+    "category": "equities",
+    "status": "proposed",
+    "priority": 3,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "domains/equities/feature_extractor.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": ""
+      },
+      {
+        "file": "domains/equities/data/polygon_fetcher.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": ""
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "equities"
+    ],
+    "notes_file": "",
+    "proposed_at": "2026-03-12T15:58:21.998143+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "short-interest-and-institutional-ownership-signals": {
+    "title": "Short Interest and Institutional Ownership Signals",
+    "category": "equities",
+    "status": "proposed",
+    "priority": 3,
+    "effort": "medium-high",
+    "ev_impact": "moderate",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "domains/equities/feature_extractor.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": ""
+      },
+      {
+        "file": "domains/equities/data/polygon_fetcher.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": ""
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "equities"
+    ],
+    "notes_file": "",
+    "proposed_at": "2026-03-12T15:58:21.998153+00:00",
     "evaluated_at": null,
     "implemented_at": null,
     "implemented_in_session": null,

@@ -1003,6 +1003,42 @@
     "implemented_in_session": "B4",
     "benchmark": null
   },
+  "multi-market-relative-value-signal": {
+    "title": "Multi-Market Relative Value Signal",
+    "category": "execution",
+    "status": "proposed",
+    "priority": 2,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "execution/latency_arb_detector.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": ""
+      },
+      {
+        "file": "execution/price_discovery.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": ""
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "economics"
+    ],
+    "notes_file": "",
+    "proposed_at": "2026-03-12T15:58:21.998232+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
   "options-divergence-signal": {
     "title": "Options-Implied Divergence Alpha Signal",
     "category": "execution",
@@ -1275,6 +1311,42 @@
     "evaluated_at": null,
     "implemented_at": "2026-02-24T00:00:00+00:00",
     "implemented_in_session": "H8",
+    "benchmark": null
+  },
+  "reinforcement-learning-for-optimal-order-execution-scheduling": {
+    "title": "Reinforcement Learning for Optimal Order Execution Scheduling",
+    "category": "execution",
+    "status": "proposed",
+    "priority": 3,
+    "effort": "medium-high",
+    "ev_impact": "moderate",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "execution/rl_execution_agent.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": ""
+      },
+      {
+        "file": "monitoring/implementation_shortfall.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": ""
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "equities"
+    ],
+    "notes_file": "",
+    "proposed_at": "2026-03-12T15:58:21.998210+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
     "benchmark": null
   },
   "rl-adaptive-execution": {

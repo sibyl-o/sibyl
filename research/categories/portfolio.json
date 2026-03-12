@@ -43,8 +43,7 @@
     "evaluated_at": null,
     "implemented_at": "2026-02-26",
     "implemented_in_session": "L6",
-    "benchmark": null,
-    "module": "src/sibyl/risk/correlation_stress.py"
+    "benchmark": null
   },
   "covariance-denoising": {
     "title": "Covariance Denoising (Marcenko-Pastur RMT)",
@@ -146,54 +145,6 @@
     "evaluated_at": null,
     "implemented_at": "2026-02-26",
     "implemented_in_session": "L6",
-    "benchmark": null,
-    "module": "src/sibyl/trading/rebalancing_engine.py"
-  },
-  "hierarchical-risk-parity": {
-    "title": "Hierarchical Risk Parity (HRP) for Multi-Domain Portfolio",
-    "category": "portfolio",
-    "status": "implemented",
-    "priority": 5,
-    "effort": "low",
-    "ev_impact": "significant",
-    "papers": [
-      {
-        "title": "Building Diversified Portfolios that Outperform Out-of-Sample",
-        "authors": "Lopez de Prado, M.",
-        "year": "2016",
-        "url": "https://doi.org/10.3905/jpm.2016.42.4.059"
-      },
-      {
-        "title": "Hierarchical Risk Parity for Portfolio Allocation",
-        "authors": "Ramirez-Carrillo et al.",
-        "year": "2025",
-        "url": "https://arxiv.org/abs/2509.03712"
-      }
-    ],
-    "code_targets": [
-      {
-        "file": "src/sibyl/trading/hrp_allocator.py",
-        "symbol": "HRPAllocator",
-        "action": "new",
-        "notes": "Hierarchical clustering + recursive bisection. No covariance inversion needed. More robust than Black-Litterman for 6-domain portfolio with noisy correlations. ~300 LOC with scipy.cluster.hierarchy"
-      }
-    ],
-    "depends_on": [],
-    "blocks": [],
-    "new_deps": [],
-    "domains": [
-      "crypto",
-      "nfl",
-      "mlb",
-      "nhl",
-      "economics",
-      "weather"
-    ],
-    "notes_file": "research/papers/hierarchical-risk-parity.md",
-    "proposed_at": "2026-02-27T00:00:00+00:00",
-    "evaluated_at": "2026-02-27T00:00:00+00:00",
-    "implemented_at": "2026-02-27T00:00:00+00:00",
-    "implemented_in_session": "phase2-alpha",
     "benchmark": null
   },
   "entropy-pooling": {
@@ -243,6 +194,89 @@
     "evaluated_at": "2026-02-28T00:00:00+00:00",
     "implemented_at": "2026-02-28T00:00:00+00:00",
     "implemented_in_session": "P4",
+    "benchmark": null
+  },
+  "hierarchical-risk-parity": {
+    "title": "Hierarchical Risk Parity (HRP) for Multi-Domain Portfolio",
+    "category": "portfolio",
+    "status": "implemented",
+    "priority": 5,
+    "effort": "low",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Building Diversified Portfolios that Outperform Out-of-Sample",
+        "authors": "Lopez de Prado, M.",
+        "year": "2016",
+        "url": "https://doi.org/10.3905/jpm.2016.42.4.059"
+      },
+      {
+        "title": "Hierarchical Risk Parity for Portfolio Allocation",
+        "authors": "Ramirez-Carrillo et al.",
+        "year": "2025",
+        "url": "https://arxiv.org/abs/2509.03712"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/trading/hrp_allocator.py",
+        "symbol": "HRPAllocator",
+        "action": "new",
+        "notes": "Hierarchical clustering + recursive bisection. No covariance inversion needed. More robust than Black-Litterman for 6-domain portfolio with noisy correlations. ~300 LOC with scipy.cluster.hierarchy"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "nfl",
+      "mlb",
+      "nhl",
+      "economics",
+      "weather"
+    ],
+    "notes_file": "research/papers/hierarchical-risk-parity.md",
+    "proposed_at": "2026-02-27T00:00:00+00:00",
+    "evaluated_at": "2026-02-27T00:00:00+00:00",
+    "implemented_at": "2026-02-27T00:00:00+00:00",
+    "implemented_in_session": "phase2-alpha",
+    "benchmark": null
+  },
+  "risk-parity-with-regime-dependent-correlation": {
+    "title": "Risk Parity with Regime-Dependent Correlation",
+    "category": "portfolio",
+    "status": "proposed",
+    "priority": 3,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "trading/hrp_allocator.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": ""
+      },
+      {
+        "file": "learning/correlation_regime_detector.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": ""
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "equities"
+    ],
+    "notes_file": "",
+    "proposed_at": "2026-03-12T15:58:21.998215+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
     "benchmark": null
   }
 }
