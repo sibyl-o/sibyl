@@ -56,3 +56,23 @@
 **Files**: `learning/dirichlet_stacker.py`, `learning/neural_stacker.py`, `domains/crypto/model.py`
 **Effort**: ~4 hrs
 **Domains**: crypto, equities
+
+## Backtesting
+
+### 10.7 Leakage-Safe Nested CV with Group-Aware Splitting [Tier 2]
+**Sources**: ArXiv 2603.06671 (ERP-RiskBench: Leakage-Safe Ensemble Learning for Financial Risk)
+**Finding**: Comprehensive study showing that standard ML pipelines for financial risk inflate accuracy when they leak information via: (1) future data in time splits, (2) related entities in same fold (group leakage), (3) feature engineering computed on full dataset before splitting. Nested cross-validation with both time-aware AND group-aware splitting reduces inflated estimates by "a notable margin." The group-aware aspect is critical — in sports, same-team games or same-day markets are correlated and should not appear in both train/test.
+**Action**: Audit and harden training pipelines with group-aware splitting. Current trainers use time-based splits (train on older data, test on newer) but don't enforce group separation. For sports: ensure same-team games on the same day don't appear in both train/test folds. For crypto: ensure contracts on the same underlying event are grouped. For economics: ensure related FOMC/CPI contracts from the same event are kept together. Add `group_col` parameter to CPCVSplitter and domain trainers.
+**Files**: `domains/shared/cpcv_splitter.py`, `domains/mlb/trainer.py`, `domains/nhl/trainer.py`, `domains/crypto/trainer.py`
+**Effort**: ~3 hrs
+**Domains**: crypto, nfl, mlb, nhl, economics
+
+## Feature Engineering
+
+### 10.8 TabPFN as Feature Generator for GBDT Ensembles [Tier 2]
+**Sources**: r/MachineLearning u/hcarlens (219 upvotes, "Analysis of 350+ ML competitions in 2025" — mlcontests.com)
+**Finding**: Competition-winning analysis of 350+ ML competitions shows TabPFN's first appearance as a winning ingredient — but NOT as direct predictor. Winners used TabPFN to generate features that were then fed into GBDT models (XGBoost/LightGBM). This "TabPFN-as-feature-generator" pattern outperformed using TabPFN alone. Also: AutoGluon beat manual XGBoost+LightGBM+TabM ensemble in one competition. XGBoost and LightGBM tied at 14 winning solutions each; CatBoost in 8.
+**Action**: Add TabPFN-generated features to XGBoost input. Current TabPFNExpert produces a direct probability estimate fed to DirichletStacker. Instead: also extract TabPFN's internal predictions/embeddings as features for the main XGBoost model. Specifically: (1) TabPFN predicted probability as a meta-feature, (2) TabPFN's attention weights or uncertainty as additional features, (3) feed these into the primary domain XGBoost model alongside raw features. This "stacking as feature engineering" pattern leverages TabPFN's in-context learning while maintaining XGBoost's tabular dominance.
+**Files**: `learning/tabpfn_expert.py`, `domains/crypto/feature_extractor.py`, `domains/crypto/trainer.py`
+**Effort**: ~3 hrs
+**Domains**: crypto, equities

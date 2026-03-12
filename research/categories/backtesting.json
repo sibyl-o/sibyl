@@ -56,6 +56,55 @@
     "implemented_in_session": null,
     "benchmark": null
   },
+  "leakage-safe-nested-cv-group-split": {
+    "title": "Leakage-Safe Nested CV with Group-Aware Splitting",
+    "category": "backtesting",
+    "status": "proposed",
+    "priority": 3,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "papers": [
+      {
+        "title": "ERP-RiskBench: Leakage-Safe Ensemble Learning for Financial Risk",
+        "arxiv": "2603.06671",
+        "date": "2026-03-03"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "domains/shared/cpcv_splitter.py",
+        "action": "add group_col parameter for group-aware splits"
+      },
+      {
+        "file": "domains/mlb/trainer.py",
+        "action": "use team+date grouping in CV"
+      },
+      {
+        "file": "domains/nhl/trainer.py",
+        "action": "use team+date grouping in CV"
+      },
+      {
+        "file": "domains/crypto/trainer.py",
+        "action": "use event grouping in CV"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "nfl",
+      "mlb",
+      "nhl",
+      "economics"
+    ],
+    "notes_file": "research/scout-digest-batch10.md",
+    "proposed_at": "2026-03-12T16:38:53.639299+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
   "multi-domain-backtest": {
     "title": "Portfolio-Level Multi-Domain Backtesting",
     "category": "backtesting",

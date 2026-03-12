@@ -1040,6 +1040,42 @@
     "implemented_in_session": "Batch3",
     "benchmark": null
   },
+  "tabpfn-feature-generator-gbdt": {
+    "title": "TabPFN as Feature Generator for GBDT Ensembles",
+    "category": "feature_engineering",
+    "status": "proposed",
+    "priority": 3,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "learning/tabpfn_expert.py",
+        "action": "add feature extraction mode (probabilities + uncertainty)"
+      },
+      {
+        "file": "domains/crypto/feature_extractor.py",
+        "action": "integrate TabPFN meta-features"
+      },
+      {
+        "file": "domains/crypto/trainer.py",
+        "action": "wire TabPFN features into XGBoost training"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "equities"
+    ],
+    "notes_file": "research/scout-digest-batch10.md",
+    "proposed_at": "2026-03-12T16:38:53.639299+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
   "variance-ratio-test": {
     "title": "Variance Ratio Test (Lo-MacKinlay 1988)",
     "category": "feature_engineering",
