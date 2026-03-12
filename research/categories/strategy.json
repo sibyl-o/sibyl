@@ -1,46 +1,4 @@
 {
-  "mean-reversion-strategy": {
-    "title": "Probability Mean-Reversion Strategy",
-    "category": "strategy",
-    "status": "implemented",
-    "priority": 2,
-    "effort": "medium",
-    "ev_impact": "moderate",
-    "papers": [
-      {
-        "title": "Bollinger on Bollinger Bands",
-        "authors": "Bollinger, J.",
-        "year": "2002",
-        "url": null
-      }
-    ],
-    "code_targets": [
-      {
-        "file": "src/sibyl/trading/mean_reversion.py",
-        "symbol": "MeanReversionStrategy",
-        "action": "new",
-        "notes": "Bollinger-band Z-score mean-reversion strategy that fades probability overshoots. Uses velocity filter, time decay, cold-start protection."
-      }
-    ],
-    "depends_on": [],
-    "blocks": [],
-    "new_deps": [],
-    "domains": [
-      "crypto",
-      "economics",
-      "mlb",
-      "nfl",
-      "nhl",
-      "weather"
-    ],
-    "notes_file": null,
-    "proposed_at": "2026-02-23T00:00:00+00:00",
-    "evaluated_at": null,
-    "implemented_at": "2026-02-23",
-    "implemented_in_session": "F1",
-    "benchmark": null,
-    "session": "F1 (Probability mean-reversion strategy)"
-  },
   "favorite-longshot-bias": {
     "title": "Favorite-Longshot Bias Exploitation",
     "category": "strategy",
@@ -80,6 +38,120 @@
     "implemented_in_session": null,
     "benchmark": null
   },
+  "kelly-estimation-risk-mitigation-via-options": {
+    "title": "Kelly Estimation Risk Mitigation via Options",
+    "category": "strategy",
+    "status": "proposed",
+    "priority": 3,
+    "effort": "medium-high",
+    "ev_impact": "moderate",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "trading/strategies/directional.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": ""
+      },
+      {
+        "file": "trading/volatility_tracker.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": ""
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "equities",
+      "crypto"
+    ],
+    "notes_file": "",
+    "proposed_at": "2026-03-12T15:15:49.950568+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "kelly-vix-hybrid-sizing": {
+    "title": "Kelly-VIX Hybrid Sizing",
+    "category": "strategy",
+    "status": "proposed",
+    "priority": 3,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "trading/volatility_tracker.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": ""
+      },
+      {
+        "file": "trading/strategies/directional.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": ""
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "equities",
+      "crypto",
+      "nfl"
+    ],
+    "notes_file": "",
+    "proposed_at": "2026-03-12T15:15:49.950576+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "mean-reversion-strategy": {
+    "title": "Probability Mean-Reversion Strategy",
+    "category": "strategy",
+    "status": "implemented",
+    "priority": 2,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "papers": [
+      {
+        "title": "Bollinger on Bollinger Bands",
+        "authors": "Bollinger, J.",
+        "year": "2002",
+        "url": null
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/trading/mean_reversion.py",
+        "symbol": "MeanReversionStrategy",
+        "action": "new",
+        "notes": "Bollinger-band Z-score mean-reversion strategy that fades probability overshoots. Uses velocity filter, time decay, cold-start protection."
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "economics",
+      "mlb",
+      "nfl",
+      "nhl",
+      "weather"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-23T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": "2026-02-23",
+    "implemented_in_session": "F1",
+    "benchmark": null
+  },
   "regime-execution-tactics": {
     "title": "Regime Execution Tactics",
     "category": "strategy",
@@ -116,7 +188,6 @@
     "evaluated_at": null,
     "implemented_at": "2026-02-26",
     "implemented_in_session": "N1",
-    "benchmark": null,
-    "session": "N1"
+    "benchmark": null
   }
 }

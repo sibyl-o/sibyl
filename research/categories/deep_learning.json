@@ -188,6 +188,36 @@
     "implemented_in_session": null,
     "benchmark": null
   },
+  "generative-time-series-imputation": {
+    "title": "Generative Time Series Imputation",
+    "category": "deep_learning",
+    "status": "proposed",
+    "priority": 4,
+    "effort": "high",
+    "ev_impact": "marginal",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "domains/equities/feature_extractor.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": ""
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "equities",
+      "crypto"
+    ],
+    "notes_file": "",
+    "proposed_at": "2026-03-12T15:15:49.950596+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
   "graph-neural-market": {
     "title": "GNN Cross-Asset Dependency Modeling",
     "category": "deep_learning",

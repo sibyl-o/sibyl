@@ -238,6 +238,41 @@
     "implemented_in_session": null,
     "benchmark": null
   },
+  "learn-to-rank-for-long-short-portfolio-construction": {
+    "title": "Learn-to-Rank for Long-Short Portfolio Construction",
+    "category": "equities",
+    "status": "proposed",
+    "priority": 2,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "domains/equities/trainer.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": ""
+      },
+      {
+        "file": "domains/equities/model.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": ""
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "equities"
+    ],
+    "notes_file": "",
+    "proposed_at": "2026-03-12T15:15:49.950558+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
   "llm-zero-shot-stock-movement-prediction": {
     "title": "LLM Zero-Shot Stock Movement Prediction",
     "category": "equities",
@@ -268,6 +303,76 @@
     ],
     "notes_file": "",
     "proposed_at": "2026-03-12T15:09:04.453680+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "missing-value-handling-for-ml-portfolios": {
+    "title": "Missing Value Handling for ML Portfolios",
+    "category": "equities",
+    "status": "proposed",
+    "priority": 2,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "domains/equities/feature_extractor.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": ""
+      },
+      {
+        "file": "domains/equities/trainer.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": ""
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "equities"
+    ],
+    "notes_file": "",
+    "proposed_at": "2026-03-12T15:16:12.395240+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "peer-reviewed-vs-data-mined-predictors": {
+    "title": "Peer-Reviewed vs Data-Mined Predictors",
+    "category": "equities",
+    "status": "proposed",
+    "priority": 3,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "domains/equities/trainer.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": ""
+      },
+      {
+        "file": "learning/feature_selection.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": ""
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "equities"
+    ],
+    "notes_file": "",
+    "proposed_at": "2026-03-12T15:15:49.950549+00:00",
     "evaluated_at": null,
     "implemented_at": null,
     "implemented_in_session": null,
