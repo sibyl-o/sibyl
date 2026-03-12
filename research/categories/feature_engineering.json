@@ -1,4 +1,165 @@
 {
+  "causal-inference": {
+    "title": "Causal Discovery for Feature Engineering (PC/FCI Algorithms)",
+    "category": "feature_engineering",
+    "status": "implemented",
+    "priority": 5,
+    "effort": "high",
+    "ev_impact": "moderate",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "src/sibyl/learning/causal_selector.py",
+        "symbol": "CausalFeatureSelector",
+        "action": "new",
+        "notes": "PC algorithm DAG discovery for causal feature selection"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-25T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": "2026-03-09",
+    "implemented_in_session": "Digest",
+    "benchmark": null
+  },
+  "coinmetrics-network-health": {
+    "title": "Coin Metrics Network Health Features",
+    "category": "feature_engineering",
+    "status": "implemented",
+    "priority": 3,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Cryptoassets: The Innovative Investor's Guide",
+        "authors": "Burniske, C. & Tatar, J.",
+        "year": "2017",
+        "url": ""
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/crypto/data/coinmetrics_fetcher.py",
+        "symbol": "CoinMetricsFetcher",
+        "action": "new",
+        "notes": "Async fetcher for Coin Metrics community API: AdrActCnt, NVTAdj, SplyActPct, CapRealUSD, CapMVRVCur"
+      },
+      {
+        "file": "src/sibyl/domains/crypto/data/schema.py",
+        "symbol": "CoinMetricsPoint",
+        "action": "new",
+        "notes": "Frozen dataclass for Coin Metrics observations"
+      },
+      {
+        "file": "src/sibyl/domains/crypto/data/store.py",
+        "symbol": "CryptoDataStore.save_coinmetrics",
+        "action": "extend",
+        "notes": "Parquet save/load trio for Coin Metrics data"
+      },
+      {
+        "file": "src/sibyl/domains/crypto/features/extractor.py",
+        "symbol": "CryptoFeatureExtractor._network_health_features",
+        "action": "extend",
+        "notes": "5 features: nvt_ratio, mvrv_zscore, active_addresses_change_7d, realized_cap_change_30d, supply_active_pct"
+      },
+      {
+        "file": "src/sibyl/cli/__init__.py",
+        "symbol": "fetch_data",
+        "action": "extend",
+        "notes": "--network-health CLI flag, wired into --all"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-25T00:00:00+00:00",
+    "evaluated_at": "2026-02-25T00:00:00+00:00",
+    "implemented_at": "2026-02-25",
+    "implemented_in_session": "M1",
+    "benchmark": null
+  },
+  "contract-lifecycle-model": {
+    "title": "Contract Lifecycle Model (Prediction Market Phases)",
+    "category": "feature_engineering",
+    "status": "implemented",
+    "priority": 4,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Prediction Markets",
+        "authors": "Wolfers, J. & Zitzewitz, E.",
+        "year": "2004",
+        "url": "https://doi.org/10.1257/0895330041371321"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/crypto/features/contract_lifecycle.py",
+        "symbol": "ContractLifecycleModel",
+        "action": "new",
+        "notes": "4-stage classification (OPENING/DISCOVERY/MATURE/TERMINAL) with 6 features (lifecycle_stage, time_frac, convergence_rate, terminal_proximity, volume_ratio, opening_premium)"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-25T00:00:00+00:00",
+    "evaluated_at": "2026-02-25T00:00:00+00:00",
+    "implemented_at": "2026-02-25",
+    "implemented_in_session": "M1",
+    "benchmark": null
+  },
+  "crypto-seasonality-features": {
+    "title": "Crypto Seasonality Features (Ante 2021)",
+    "category": "feature_engineering",
+    "status": "implemented",
+    "priority": 4,
+    "effort": "low",
+    "ev_impact": "moderate",
+    "papers": [
+      {
+        "title": "Bitcoin transactions, information asymmetry and trading volume",
+        "authors": "Ante, L.",
+        "year": "2021",
+        "url": "https://doi.org/10.1080/14697688.2020.1860854"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/crypto/features/extractor.py",
+        "symbol": "CryptoFeatureExtractor._extract_seasonality_features",
+        "action": "extend",
+        "notes": "6 new features: cosine calendar encoding (hour_cos, dow_cos, month_cos) + return z-scores (hour_return_zscore, dow_return_zscore, month_return_zscore). Total features 107\u2192113."
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-25T00:00:00+00:00",
+    "evaluated_at": "2026-02-25T00:00:00+00:00",
+    "implemented_at": "2026-02-25",
+    "implemented_in_session": "M1",
+    "benchmark": null
+  },
   "crypto-sentiment-pipeline": {
     "title": "Crypto Sentiment Pipeline",
     "category": "feature_engineering",
@@ -38,8 +199,60 @@
     "evaluated_at": null,
     "implemented_at": "2026-02-23",
     "implemented_in_session": "G9",
-    "benchmark": null,
-    "session": "G9 (Crypto sentiment pipeline: CryptoCompare social fetcher + sentiment contra-signal Kelly filter)"
+    "benchmark": null
+  },
+  "cryptoquant-exchange-flows": {
+    "title": "CryptoQuant Exchange Flow Features",
+    "category": "feature_engineering",
+    "status": "implemented",
+    "priority": 3,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/crypto/data/cryptoquant_fetcher.py",
+        "symbol": "CryptoQuantFetcher",
+        "action": "new",
+        "notes": "Async fetcher for CryptoQuant API: exchange_reserve, exchange_inflow, exchange_outflow, exchange_netflow, miner_outflow"
+      },
+      {
+        "file": "src/sibyl/domains/crypto/data/schema.py",
+        "symbol": "ExchangeFlowPoint",
+        "action": "new",
+        "notes": "Frozen dataclass for exchange flow observations"
+      },
+      {
+        "file": "src/sibyl/domains/crypto/data/store.py",
+        "symbol": "CryptoDataStore.save_exchange_flow",
+        "action": "extend",
+        "notes": "Parquet save/load trio for exchange flow data"
+      },
+      {
+        "file": "src/sibyl/domains/crypto/features/extractor.py",
+        "symbol": "CryptoFeatureExtractor._exchange_flow_features",
+        "action": "extend",
+        "notes": "5 features: exchange_reserve_change_pct, exchange_netflow_ratio, exchange_inflow_zscore_7d, miner_outflow_zscore_7d, exchange_whale_ratio"
+      },
+      {
+        "file": "src/sibyl/cli/__init__.py",
+        "symbol": "fetch_data",
+        "action": "extend",
+        "notes": "--exchange-flows CLI flag, wired into --all"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-25T00:00:00+00:00",
+    "evaluated_at": "2026-02-25T00:00:00+00:00",
+    "implemented_at": "2026-02-25",
+    "implemented_in_session": "M1",
+    "benchmark": null
   },
   "cusum-structural-breaks": {
     "title": "CUSUM Structural Break Detection",
@@ -83,6 +296,79 @@
     "implemented_in_session": "H1",
     "benchmark": null
   },
+  "defi-liquidity-features": {
+    "title": "DeFi Liquidity Features (TVL, pool depth, yield signals)",
+    "category": "feature_engineering",
+    "status": "implemented",
+    "priority": 3,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/crypto/data/defi_fetcher.py",
+        "symbol": "DeFiLiquidityFetcher",
+        "action": "new",
+        "notes": "DeFi TVL, liquidity pool depth, and yield curve signals as crypto features"
+      },
+      {
+        "file": "src/sibyl/domains/crypto/features/extractor.py",
+        "symbol": "CryptoFeatureExtractor",
+        "action": "extend",
+        "notes": "DeFi liquidity features integrated into feature extraction pipeline"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-27T00:00:00+00:00",
+    "evaluated_at": "2026-02-27T00:00:00+00:00",
+    "implemented_at": "2026-02-27",
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "dollar-bar-live-inference": {
+    "title": "Dollar Bar Features \u2192 Live Inference (Currently Training-Only)",
+    "category": "feature_engineering",
+    "status": "implemented",
+    "priority": 5,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Advances in Financial Machine Learning (Ch. 2)",
+        "authors": "Lopez de Prado, M.",
+        "year": "2018",
+        "url": "https://doi.org/10.1002/9781119482086"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/crypto/features/extractor.py",
+        "symbol": "CryptoFeatureExtractor",
+        "action": "extend",
+        "notes": "Add dollar_bar_data parameter; compute live dollar_bar_buy_imbalance and dollar_bar_return_autocorr from rolling DollarBarAggregator feed. Currently static per-asset constant at training time"
+      }
+    ],
+    "depends_on": [
+      "volume-dollar-bars"
+    ],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-27T00:00:00+00:00",
+    "evaluated_at": "2026-02-27T00:00:00+00:00",
+    "implemented_at": "2026-02-27T00:00:00+00:00",
+    "implemented_in_session": "phase2-alpha",
+    "benchmark": null
+  },
   "entropy-features": {
     "title": "Entropy Features (Shannon + Lempel-Ziv predictability)",
     "category": "feature_engineering",
@@ -123,8 +409,65 @@
     "evaluated_at": null,
     "implemented_at": null,
     "implemented_in_session": null,
-    "benchmark": null,
-    "session": "E2 (Shannon+Renyi entropy in crypto feature extractor)"
+    "benchmark": null
+  },
+  "feature-store": {
+    "title": "Centralized Feature Store with Versioning",
+    "category": "feature_engineering",
+    "status": "implemented",
+    "priority": 5,
+    "effort": "medium-high",
+    "ev_impact": "moderate",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "src/sibyl/learning/feature_store.py",
+        "symbol": "FeatureStore",
+        "action": "new",
+        "notes": "Parquet-backed with JSON catalog, versioned storage, lineage tracking (model\u2192feature set), cross-domain lookup, atomic writes. Follows ModelRegistry pattern."
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-25T00:00:00+00:00",
+    "evaluated_at": "2026-03-01T00:00:00+00:00",
+    "implemented_at": "2026-03-01",
+    "implemented_in_session": "Phase6",
+    "benchmark": null
+  },
+  "fed-funds-rate-feature": {
+    "title": "Fed Funds Rate Feature (FOMC-aware macro signal)",
+    "category": "feature_engineering",
+    "status": "implemented",
+    "priority": 3,
+    "effort": "low",
+    "ev_impact": "moderate",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/crypto/features/extractor.py",
+        "symbol": "CryptoFeatureExtractor",
+        "action": "extend",
+        "notes": "Fed funds rate as macro feature for crypto models, integrated with FOMC calendar"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-27T00:00:00+00:00",
+    "evaluated_at": "2026-02-27T00:00:00+00:00",
+    "implemented_at": "2026-02-27",
+    "implemented_in_session": null,
+    "benchmark": null
   },
   "fractional-differentiation": {
     "title": "Fractional Differentiation (memory-preserving stationarity)",
@@ -171,96 +514,42 @@
     "evaluated_at": null,
     "implemented_at": null,
     "implemented_in_session": null,
-    "benchmark": null,
-    "session": "E2 (FractionalDifferentiator in crypto/features/frac_diff.py)"
-  },
-  "synthetic-data-augmentation": {
-    "title": "Synthetic Data Augmentation Beyond TailGAN (VAE/Flow)",
-    "category": "feature_engineering",
-    "status": "implemented",
-    "priority": 5,
-    "effort": "medium",
-    "ev_impact": "moderate",
-    "papers": [],
-    "code_targets": [
-      {
-        "file": "src/sibyl/domains/shared/synthetic_augmentation.py",
-        "symbol": "VAEAugmentor",
-        "action": "new",
-        "notes": "β-VAE tail-focused data augmentation with KL divergence + MSE reconstruction loss"
-      }
-    ],
-    "depends_on": [],
-    "blocks": [],
-    "new_deps": [
-      "torch"
-    ],
-    "domains": [
-      "crypto"
-    ],
-    "notes_file": null,
-    "proposed_at": "2026-02-25T00:00:00+00:00",
-    "evaluated_at": null,
-    "implemented_at": "2026-03-11",
-    "implemented_in_session": "Batch3",
     "benchmark": null
   },
-  "causal-inference": {
-    "title": "Causal Discovery for Feature Engineering (PC/FCI Algorithms)",
+  "generative-adversarial-risk-scenarios-for-stress-testing": {
+    "title": "Generative Adversarial Risk Scenarios for Stress Testing",
     "category": "feature_engineering",
-    "status": "implemented",
-    "priority": 5,
-    "effort": "high",
-    "ev_impact": "moderate",
-    "papers": [],
-    "code_targets": [
-      {
-        "file": "src/sibyl/learning/causal_selector.py",
-        "symbol": "CausalFeatureSelector",
-        "action": "new",
-        "notes": "PC algorithm DAG discovery for causal feature selection"
-      }
-    ],
-    "depends_on": [],
-    "blocks": [],
-    "new_deps": [],
-    "domains": [
-      "crypto"
-    ],
-    "notes_file": null,
-    "proposed_at": "2026-02-25T00:00:00+00:00",
-    "evaluated_at": null,
-    "implemented_at": "2026-03-09",
-    "implemented_in_session": "Digest",
-    "benchmark": null
-  },
-  "feature-store": {
-    "title": "Centralized Feature Store with Versioning",
-    "category": "feature_engineering",
-    "status": "implemented",
-    "priority": 5,
+    "status": "proposed",
+    "priority": 3,
     "effort": "medium-high",
     "ev_impact": "moderate",
     "papers": [],
     "code_targets": [
       {
-        "file": "src/sibyl/learning/feature_store.py",
-        "symbol": "FeatureStore",
-        "action": "new",
-        "notes": "Parquet-backed with JSON catalog, versioned storage, lineage tracking (model→feature set), cross-domain lookup, atomic writes. Follows ModelRegistry pattern."
+        "file": "domains/shared/tail_gan.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": ""
+      },
+      {
+        "file": "risk/cvar_gate.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": ""
       }
     ],
     "depends_on": [],
     "blocks": [],
     "new_deps": [],
     "domains": [
+      "equities",
       "crypto"
     ],
-    "notes_file": null,
-    "proposed_at": "2026-02-25T00:00:00+00:00",
-    "evaluated_at": "2026-03-01T00:00:00+00:00",
-    "implemented_at": "2026-03-01",
-    "implemented_in_session": "Phase6",
+    "notes_file": "",
+    "proposed_at": "2026-03-12T16:03:33.491227+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
     "benchmark": null
   },
   "market-microstructure-features": {
@@ -303,6 +592,115 @@
     "evaluated_at": null,
     "implemented_at": "2026-02-27",
     "implemented_in_session": "Pipeline",
+    "benchmark": null
+  },
+  "onchain-mempool-hashrate-features": {
+    "title": "On-Chain Mempool & Hashrate Features",
+    "category": "feature_engineering",
+    "status": "implemented",
+    "priority": 3,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/crypto/features/extractor.py",
+        "symbol": "CryptoFeatureExtractor",
+        "action": "extend",
+        "notes": "Mempool congestion and hashrate change signals as on-chain features"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-27T00:00:00+00:00",
+    "evaluated_at": "2026-02-27T00:00:00+00:00",
+    "implemented_at": "2026-02-27",
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "options-vega-theta-features": {
+    "title": "Options Vega/Theta Features (Greeks-derived signals)",
+    "category": "feature_engineering",
+    "status": "implemented",
+    "priority": 3,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/crypto/features/extractor.py",
+        "symbol": "CryptoFeatureExtractor",
+        "action": "extend",
+        "notes": "Vega and theta Greeks from options chain as directional/volatility features"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-27T00:00:00+00:00",
+    "evaluated_at": "2026-02-27T00:00:00+00:00",
+    "implemented_at": "2026-02-27",
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "rough-volatility": {
+    "title": "Rough Volatility Models (rBergomi, Quintic OU)",
+    "category": "feature_engineering",
+    "status": "implemented",
+    "priority": 4,
+    "effort": "high",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Pricing Under Rough Volatility",
+        "authors": "Bayer, C., Friz, P. & Gatheral, J.",
+        "year": "2016",
+        "url": "https://doi.org/10.1080/14697688.2015.1099717"
+      },
+      {
+        "title": "The Quadratic Rough Heston Model and the Joint S&P 500/VIX Smile Calibration Problem",
+        "authors": "Rosenbaum, M. & Zhang, J.",
+        "year": "2021",
+        "url": "https://arxiv.org/abs/2001.01789"
+      },
+      {
+        "title": "The Quintic Ornstein-Uhlenbeck Volatility Model that Jointly Calibrates SPX & VIX Smiles",
+        "authors": "Jaber, E.A., Illand, C. & Li, S.",
+        "year": "2024",
+        "url": "https://arxiv.org/abs/2212.01159"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "ocaml/lib/pricing/rough_heston.ml",
+        "symbol": "Rough_heston",
+        "action": "new",
+        "notes": "El Euch & Rosenbaum 2019: fractional Riccati via Adams predictor-corrector, H in (0, 0.5), Lewis pricing"
+      }
+    ],
+    "depends_on": [
+      "stoch-vol-calibration",
+      "vol-surface-dynamics"
+    ],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": "research/papers/rough-volatility.md",
+    "proposed_at": "2026-02-27T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": "2026-02-28",
+    "implemented_in_session": "DX19",
     "benchmark": null
   },
   "sample-uniqueness-weights": {
@@ -421,6 +819,230 @@
     "implemented_in_session": "E5",
     "benchmark": null
   },
+  "social-sentiment-wiring": {
+    "title": "Social Sentiment Wiring (Reddit/Twitter/Telegram aggregation)",
+    "category": "feature_engineering",
+    "status": "implemented",
+    "priority": 3,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/crypto/data/sentiment_fetcher.py",
+        "symbol": "CryptoSentimentFetcher",
+        "action": "extend",
+        "notes": "Expanded social sentiment wiring across Reddit, Twitter, Telegram sources"
+      },
+      {
+        "file": "src/sibyl/domains/crypto/features/extractor.py",
+        "symbol": "CryptoFeatureExtractor",
+        "action": "extend",
+        "notes": "Social sentiment aggregation features in extraction pipeline"
+      }
+    ],
+    "depends_on": [
+      "crypto-sentiment-pipeline"
+    ],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-27T00:00:00+00:00",
+    "evaluated_at": "2026-02-27T00:00:00+00:00",
+    "implemented_at": "2026-02-27",
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "stoch-vol-calibration": {
+    "title": "Stochastic Volatility Model Calibration (Heston/SABR/rBergomi)",
+    "category": "feature_engineering",
+    "status": "implemented",
+    "priority": 5,
+    "effort": "high",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "A Closed-Form Solution for Options with Stochastic Volatility with Applications to Bond and Currency Options",
+        "authors": "Heston, S.L.",
+        "year": "1993",
+        "url": "https://doi.org/10.1093/rfs/6.2.327"
+      },
+      {
+        "title": "Managing Smile Risk",
+        "authors": "Hagan, P.S., Kumar, D., Lesniewski, A.S. & Woodward, D.E.",
+        "year": "2002",
+        "url": "https://www.math.columbia.edu/~lrb/sabrAll.pdf"
+      },
+      {
+        "title": "Volatility is Rough",
+        "authors": "Gatheral, J., Jaisson, T. & Rosenbaum, M.",
+        "year": "2018",
+        "url": "https://doi.org/10.1080/14697688.2017.1393551"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "ocaml/lib/pricing/heston.ml",
+        "symbol": "Heston",
+        "action": "new",
+        "notes": "Characteristic function + FFT pricing, Gauss-Laguerre quadrature for option values under stoch vol"
+      },
+      {
+        "file": "ocaml/lib/pricing/sabr.ml",
+        "symbol": "Sabr",
+        "action": "new",
+        "notes": "SABR implied vol formula (Hagan et al.), calibration from ATM vol + skew"
+      },
+      {
+        "file": "ocaml/lib/pricing/vol_surface.ml",
+        "symbol": "VolSurface",
+        "action": "extend",
+        "notes": "Add Heston-based surface as alternative to SVI, compare calibration quality"
+      }
+    ],
+    "depends_on": [
+      "vol-surface-fitting"
+    ],
+    "blocks": [
+      "rough-volatility"
+    ],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": "research/papers/stoch-vol-calibration.md",
+    "proposed_at": "2026-02-27T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": "2026-02-28",
+    "implemented_in_session": "DX18",
+    "benchmark": null
+  },
+  "synthetic-data-augmentation": {
+    "title": "Synthetic Data Augmentation Beyond TailGAN (VAE/Flow)",
+    "category": "feature_engineering",
+    "status": "implemented",
+    "priority": 5,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/shared/synthetic_augmentation.py",
+        "symbol": "VAEAugmentor",
+        "action": "new",
+        "notes": "\u03b2-VAE tail-focused data augmentation with KL divergence + MSE reconstruction loss"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [
+      "torch"
+    ],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-25T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": "2026-03-11",
+    "implemented_in_session": "Batch3",
+    "benchmark": null
+  },
+  "variance-ratio-test": {
+    "title": "Variance Ratio Test (Lo-MacKinlay 1988)",
+    "category": "feature_engineering",
+    "status": "implemented",
+    "priority": 4,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Stock Market Prices Do Not Follow Random Walks: Evidence from a Simple Specification Test",
+        "authors": "Lo, A.W. & MacKinlay, A.C.",
+        "year": "1988",
+        "url": "https://doi.org/10.1093/rfs/1.1.41"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/crypto/features/variance_ratio.py",
+        "symbol": "VarianceRatioTest",
+        "action": "new",
+        "notes": "Lo-MacKinlay VR(k) with heteroskedasticity-robust z* statistic. Multi-scale k=2,5,10,20. Features: vr_k, vr_k_zrobust, vr_is_trending, vr_is_mean_reverting."
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-25T00:00:00+00:00",
+    "evaluated_at": "2026-02-25T00:00:00+00:00",
+    "implemented_at": "2026-02-25",
+    "implemented_in_session": "M1",
+    "benchmark": null
+  },
+  "vol-surface-dynamics": {
+    "title": "Volatility Surface Dynamics (SSVI/eSSVI)",
+    "category": "feature_engineering",
+    "status": "implemented",
+    "priority": 5,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Arbitrage-Free SVI Volatility Surfaces",
+        "authors": "Gatheral, J. & Jacquier, A.",
+        "year": "2014",
+        "url": "https://doi.org/10.1080/14697688.2013.819986"
+      },
+      {
+        "title": "A New Parameterization of the Volatility Surface",
+        "authors": "Hendriks, S. & Martini, C.",
+        "year": "2019",
+        "url": "https://ssrn.com/abstract=3377437"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "ocaml/lib/pricing/ssvi.ml",
+        "symbol": "SSVI",
+        "action": "new",
+        "notes": "Full surface SSVI parameterization: \u03c6(\u03b8) power-law, \u03c1(\u03b8) term structure. Arbitrage-free by construction"
+      },
+      {
+        "file": "ocaml/lib/pricing/vol_surface.ml",
+        "symbol": "VolSurface",
+        "action": "extend",
+        "notes": "Track SVI param evolution over time for surface dynamics prediction"
+      },
+      {
+        "file": "ocaml/lib/trading/vol_arb.ml",
+        "symbol": "VolArb",
+        "action": "extend",
+        "notes": "Use SSVI surface as fair value instead of per-slice SVI for improved vol arb scoring"
+      }
+    ],
+    "depends_on": [
+      "vol-surface-fitting"
+    ],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": "research/papers/vol-surface-dynamics.md",
+    "proposed_at": "2026-02-27T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": "2026-02-28",
+    "implemented_in_session": "V1",
+    "benchmark": null
+  },
   "vol-surface-fitting": {
     "title": "Volatility Surface Fitting (SVI parameterization)",
     "category": "feature_engineering",
@@ -521,601 +1143,6 @@
     "evaluated_at": null,
     "implemented_at": "2026-02-24T00:00:00+00:00",
     "implemented_in_session": "H2 (DollarBarAggregator + VolumeBarAggregator in data/bar_aggregators.py)",
-    "benchmark": null
-  },
-  "coinmetrics-network-health": {
-    "title": "Coin Metrics Network Health Features",
-    "category": "feature_engineering",
-    "status": "implemented",
-    "priority": 3,
-    "effort": "medium",
-    "ev_impact": "significant",
-    "papers": [
-      {
-        "title": "Cryptoassets: The Innovative Investor's Guide",
-        "authors": "Burniske, C. & Tatar, J.",
-        "year": "2017",
-        "url": ""
-      }
-    ],
-    "code_targets": [
-      {
-        "file": "src/sibyl/domains/crypto/data/coinmetrics_fetcher.py",
-        "symbol": "CoinMetricsFetcher",
-        "action": "new",
-        "notes": "Async fetcher for Coin Metrics community API: AdrActCnt, NVTAdj, SplyActPct, CapRealUSD, CapMVRVCur"
-      },
-      {
-        "file": "src/sibyl/domains/crypto/data/schema.py",
-        "symbol": "CoinMetricsPoint",
-        "action": "new",
-        "notes": "Frozen dataclass for Coin Metrics observations"
-      },
-      {
-        "file": "src/sibyl/domains/crypto/data/store.py",
-        "symbol": "CryptoDataStore.save_coinmetrics",
-        "action": "extend",
-        "notes": "Parquet save/load trio for Coin Metrics data"
-      },
-      {
-        "file": "src/sibyl/domains/crypto/features/extractor.py",
-        "symbol": "CryptoFeatureExtractor._network_health_features",
-        "action": "extend",
-        "notes": "5 features: nvt_ratio, mvrv_zscore, active_addresses_change_7d, realized_cap_change_30d, supply_active_pct"
-      },
-      {
-        "file": "src/sibyl/cli/__init__.py",
-        "symbol": "fetch_data",
-        "action": "extend",
-        "notes": "--network-health CLI flag, wired into --all"
-      }
-    ],
-    "depends_on": [],
-    "blocks": [],
-    "new_deps": [],
-    "domains": [
-      "crypto"
-    ],
-    "notes_file": null,
-    "proposed_at": "2026-02-25T00:00:00+00:00",
-    "evaluated_at": "2026-02-25T00:00:00+00:00",
-    "implemented_at": "2026-02-25",
-    "implemented_in_session": "M1",
-    "benchmark": null,
-    "session": "M1 (Phase 1 Data Foundation: CoinMetrics network health fetcher + 5 features)"
-  },
-  "cryptoquant-exchange-flows": {
-    "title": "CryptoQuant Exchange Flow Features",
-    "category": "feature_engineering",
-    "status": "implemented",
-    "priority": 3,
-    "effort": "medium",
-    "ev_impact": "significant",
-    "papers": [],
-    "code_targets": [
-      {
-        "file": "src/sibyl/domains/crypto/data/cryptoquant_fetcher.py",
-        "symbol": "CryptoQuantFetcher",
-        "action": "new",
-        "notes": "Async fetcher for CryptoQuant API: exchange_reserve, exchange_inflow, exchange_outflow, exchange_netflow, miner_outflow"
-      },
-      {
-        "file": "src/sibyl/domains/crypto/data/schema.py",
-        "symbol": "ExchangeFlowPoint",
-        "action": "new",
-        "notes": "Frozen dataclass for exchange flow observations"
-      },
-      {
-        "file": "src/sibyl/domains/crypto/data/store.py",
-        "symbol": "CryptoDataStore.save_exchange_flow",
-        "action": "extend",
-        "notes": "Parquet save/load trio for exchange flow data"
-      },
-      {
-        "file": "src/sibyl/domains/crypto/features/extractor.py",
-        "symbol": "CryptoFeatureExtractor._exchange_flow_features",
-        "action": "extend",
-        "notes": "5 features: exchange_reserve_change_pct, exchange_netflow_ratio, exchange_inflow_zscore_7d, miner_outflow_zscore_7d, exchange_whale_ratio"
-      },
-      {
-        "file": "src/sibyl/cli/__init__.py",
-        "symbol": "fetch_data",
-        "action": "extend",
-        "notes": "--exchange-flows CLI flag, wired into --all"
-      }
-    ],
-    "depends_on": [],
-    "blocks": [],
-    "new_deps": [],
-    "domains": [
-      "crypto"
-    ],
-    "notes_file": null,
-    "proposed_at": "2026-02-25T00:00:00+00:00",
-    "evaluated_at": "2026-02-25T00:00:00+00:00",
-    "implemented_at": "2026-02-25",
-    "implemented_in_session": "M1",
-    "benchmark": null,
-    "session": "M1 (Phase 1 Data Foundation: CryptoQuant exchange flow fetcher + 5 features)"
-  },
-  "contract-lifecycle-model": {
-    "title": "Contract Lifecycle Model (Prediction Market Phases)",
-    "category": "feature_engineering",
-    "status": "implemented",
-    "priority": 4,
-    "effort": "medium",
-    "ev_impact": "significant",
-    "papers": [
-      {
-        "title": "Prediction Markets",
-        "authors": "Wolfers, J. & Zitzewitz, E.",
-        "year": "2004",
-        "url": "https://doi.org/10.1257/0895330041371321"
-      }
-    ],
-    "code_targets": [
-      {
-        "file": "src/sibyl/domains/crypto/features/contract_lifecycle.py",
-        "symbol": "ContractLifecycleModel",
-        "action": "new",
-        "notes": "4-stage classification (OPENING/DISCOVERY/MATURE/TERMINAL) with 6 features (lifecycle_stage, time_frac, convergence_rate, terminal_proximity, volume_ratio, opening_premium)"
-      }
-    ],
-    "depends_on": [],
-    "blocks": [],
-    "new_deps": [],
-    "domains": [
-      "crypto"
-    ],
-    "notes_file": null,
-    "proposed_at": "2026-02-25T00:00:00+00:00",
-    "evaluated_at": "2026-02-25T00:00:00+00:00",
-    "implemented_at": "2026-02-25",
-    "implemented_in_session": "M1",
-    "benchmark": null,
-    "session": "M1 (Phase 4 Prediction Market Modeling: contract lifecycle 4-stage model + 6 features)"
-  },
-  "crypto-seasonality-features": {
-    "title": "Crypto Seasonality Features (Ante 2021)",
-    "category": "feature_engineering",
-    "status": "implemented",
-    "priority": 4,
-    "effort": "low",
-    "ev_impact": "moderate",
-    "papers": [
-      {
-        "title": "Bitcoin transactions, information asymmetry and trading volume",
-        "authors": "Ante, L.",
-        "year": "2021",
-        "url": "https://doi.org/10.1080/14697688.2020.1860854"
-      }
-    ],
-    "code_targets": [
-      {
-        "file": "src/sibyl/domains/crypto/features/extractor.py",
-        "symbol": "CryptoFeatureExtractor._extract_seasonality_features",
-        "action": "extend",
-        "notes": "6 new features: cosine calendar encoding (hour_cos, dow_cos, month_cos) + return z-scores (hour_return_zscore, dow_return_zscore, month_return_zscore). Total features 107\u2192113."
-      }
-    ],
-    "depends_on": [],
-    "blocks": [],
-    "new_deps": [],
-    "domains": [
-      "crypto"
-    ],
-    "notes_file": null,
-    "proposed_at": "2026-02-25T00:00:00+00:00",
-    "evaluated_at": "2026-02-25T00:00:00+00:00",
-    "implemented_at": "2026-02-25",
-    "implemented_in_session": "M1",
-    "benchmark": null,
-    "session": "M1 (Phase 4 Prediction Market Modeling: cosine calendar + seasonal return z-scores, 6 features)"
-  },
-  "fed-funds-rate-feature": {
-    "title": "Fed Funds Rate Feature (FOMC-aware macro signal)",
-    "category": "feature_engineering",
-    "status": "implemented",
-    "priority": 3,
-    "effort": "low",
-    "ev_impact": "moderate",
-    "papers": [],
-    "code_targets": [
-      {
-        "file": "src/sibyl/domains/crypto/features/extractor.py",
-        "symbol": "CryptoFeatureExtractor",
-        "action": "extend",
-        "notes": "Fed funds rate as macro feature for crypto models, integrated with FOMC calendar"
-      }
-    ],
-    "depends_on": [],
-    "blocks": [],
-    "new_deps": [],
-    "domains": [
-      "crypto"
-    ],
-    "notes_file": null,
-    "proposed_at": "2026-02-27T00:00:00+00:00",
-    "evaluated_at": "2026-02-27T00:00:00+00:00",
-    "implemented_at": "2026-02-27",
-    "implemented_in_session": null,
-    "benchmark": null
-  },
-  "options-vega-theta-features": {
-    "title": "Options Vega/Theta Features (Greeks-derived signals)",
-    "category": "feature_engineering",
-    "status": "implemented",
-    "priority": 3,
-    "effort": "medium",
-    "ev_impact": "significant",
-    "papers": [],
-    "code_targets": [
-      {
-        "file": "src/sibyl/domains/crypto/features/extractor.py",
-        "symbol": "CryptoFeatureExtractor",
-        "action": "extend",
-        "notes": "Vega and theta Greeks from options chain as directional/volatility features"
-      }
-    ],
-    "depends_on": [],
-    "blocks": [],
-    "new_deps": [],
-    "domains": [
-      "crypto"
-    ],
-    "notes_file": null,
-    "proposed_at": "2026-02-27T00:00:00+00:00",
-    "evaluated_at": "2026-02-27T00:00:00+00:00",
-    "implemented_at": "2026-02-27",
-    "implemented_in_session": null,
-    "benchmark": null
-  },
-  "defi-liquidity-features": {
-    "title": "DeFi Liquidity Features (TVL, pool depth, yield signals)",
-    "category": "feature_engineering",
-    "status": "implemented",
-    "priority": 3,
-    "effort": "medium",
-    "ev_impact": "moderate",
-    "papers": [],
-    "code_targets": [
-      {
-        "file": "src/sibyl/domains/crypto/data/defi_fetcher.py",
-        "symbol": "DeFiLiquidityFetcher",
-        "action": "new",
-        "notes": "DeFi TVL, liquidity pool depth, and yield curve signals as crypto features"
-      },
-      {
-        "file": "src/sibyl/domains/crypto/features/extractor.py",
-        "symbol": "CryptoFeatureExtractor",
-        "action": "extend",
-        "notes": "DeFi liquidity features integrated into feature extraction pipeline"
-      }
-    ],
-    "depends_on": [],
-    "blocks": [],
-    "new_deps": [],
-    "domains": [
-      "crypto"
-    ],
-    "notes_file": null,
-    "proposed_at": "2026-02-27T00:00:00+00:00",
-    "evaluated_at": "2026-02-27T00:00:00+00:00",
-    "implemented_at": "2026-02-27",
-    "implemented_in_session": null,
-    "benchmark": null
-  },
-  "onchain-mempool-hashrate-features": {
-    "title": "On-Chain Mempool & Hashrate Features",
-    "category": "feature_engineering",
-    "status": "implemented",
-    "priority": 3,
-    "effort": "medium",
-    "ev_impact": "moderate",
-    "papers": [],
-    "code_targets": [
-      {
-        "file": "src/sibyl/domains/crypto/features/extractor.py",
-        "symbol": "CryptoFeatureExtractor",
-        "action": "extend",
-        "notes": "Mempool congestion and hashrate change signals as on-chain features"
-      }
-    ],
-    "depends_on": [],
-    "blocks": [],
-    "new_deps": [],
-    "domains": [
-      "crypto"
-    ],
-    "notes_file": null,
-    "proposed_at": "2026-02-27T00:00:00+00:00",
-    "evaluated_at": "2026-02-27T00:00:00+00:00",
-    "implemented_at": "2026-02-27",
-    "implemented_in_session": null,
-    "benchmark": null
-  },
-  "social-sentiment-wiring": {
-    "title": "Social Sentiment Wiring (Reddit/Twitter/Telegram aggregation)",
-    "category": "feature_engineering",
-    "status": "implemented",
-    "priority": 3,
-    "effort": "medium",
-    "ev_impact": "moderate",
-    "papers": [],
-    "code_targets": [
-      {
-        "file": "src/sibyl/domains/crypto/data/sentiment_fetcher.py",
-        "symbol": "CryptoSentimentFetcher",
-        "action": "extend",
-        "notes": "Expanded social sentiment wiring across Reddit, Twitter, Telegram sources"
-      },
-      {
-        "file": "src/sibyl/domains/crypto/features/extractor.py",
-        "symbol": "CryptoFeatureExtractor",
-        "action": "extend",
-        "notes": "Social sentiment aggregation features in extraction pipeline"
-      }
-    ],
-    "depends_on": [
-      "crypto-sentiment-pipeline"
-    ],
-    "blocks": [],
-    "new_deps": [],
-    "domains": [
-      "crypto"
-    ],
-    "notes_file": null,
-    "proposed_at": "2026-02-27T00:00:00+00:00",
-    "evaluated_at": "2026-02-27T00:00:00+00:00",
-    "implemented_at": "2026-02-27",
-    "implemented_in_session": null,
-    "benchmark": null
-  },
-  "variance-ratio-test": {
-    "title": "Variance Ratio Test (Lo-MacKinlay 1988)",
-    "category": "feature_engineering",
-    "status": "implemented",
-    "priority": 4,
-    "effort": "medium",
-    "ev_impact": "significant",
-    "papers": [
-      {
-        "title": "Stock Market Prices Do Not Follow Random Walks: Evidence from a Simple Specification Test",
-        "authors": "Lo, A.W. & MacKinlay, A.C.",
-        "year": "1988",
-        "url": "https://doi.org/10.1093/rfs/1.1.41"
-      }
-    ],
-    "code_targets": [
-      {
-        "file": "src/sibyl/domains/crypto/features/variance_ratio.py",
-        "symbol": "VarianceRatioTest",
-        "action": "new",
-        "notes": "Lo-MacKinlay VR(k) with heteroskedasticity-robust z* statistic. Multi-scale k=2,5,10,20. Features: vr_k, vr_k_zrobust, vr_is_trending, vr_is_mean_reverting."
-      }
-    ],
-    "depends_on": [],
-    "blocks": [],
-    "new_deps": [],
-    "domains": [
-      "crypto"
-    ],
-    "notes_file": null,
-    "proposed_at": "2026-02-25T00:00:00+00:00",
-    "evaluated_at": "2026-02-25T00:00:00+00:00",
-    "implemented_at": "2026-02-25",
-    "implemented_in_session": "M1",
-    "benchmark": null,
-    "session": "M1 (Phase 4 Prediction Market Modeling: Lo-MacKinlay variance ratio for efficiency testing)"
-  },
-  "stoch-vol-calibration": {
-    "title": "Stochastic Volatility Model Calibration (Heston/SABR/rBergomi)",
-    "category": "feature_engineering",
-    "status": "implemented",
-    "priority": 5,
-    "effort": "high",
-    "ev_impact": "significant",
-    "papers": [
-      {
-        "title": "A Closed-Form Solution for Options with Stochastic Volatility with Applications to Bond and Currency Options",
-        "authors": "Heston, S.L.",
-        "year": "1993",
-        "url": "https://doi.org/10.1093/rfs/6.2.327"
-      },
-      {
-        "title": "Managing Smile Risk",
-        "authors": "Hagan, P.S., Kumar, D., Lesniewski, A.S. & Woodward, D.E.",
-        "year": "2002",
-        "url": "https://www.math.columbia.edu/~lrb/sabrAll.pdf"
-      },
-      {
-        "title": "Volatility is Rough",
-        "authors": "Gatheral, J., Jaisson, T. & Rosenbaum, M.",
-        "year": "2018",
-        "url": "https://doi.org/10.1080/14697688.2017.1393551"
-      }
-    ],
-    "code_targets": [
-      {
-        "file": "ocaml/lib/pricing/heston.ml",
-        "symbol": "Heston",
-        "action": "new",
-        "notes": "Characteristic function + FFT pricing, Gauss-Laguerre quadrature for option values under stoch vol"
-      },
-      {
-        "file": "ocaml/lib/pricing/sabr.ml",
-        "symbol": "Sabr",
-        "action": "new",
-        "notes": "SABR implied vol formula (Hagan et al.), calibration from ATM vol + skew"
-      },
-      {
-        "file": "ocaml/lib/pricing/vol_surface.ml",
-        "symbol": "VolSurface",
-        "action": "extend",
-        "notes": "Add Heston-based surface as alternative to SVI, compare calibration quality"
-      }
-    ],
-    "depends_on": [
-      "vol-surface-fitting"
-    ],
-    "blocks": [
-      "rough-volatility"
-    ],
-    "new_deps": [],
-    "domains": [
-      "crypto"
-    ],
-    "notes_file": "research/papers/stoch-vol-calibration.md",
-    "proposed_at": "2026-02-27T00:00:00+00:00",
-    "evaluated_at": null,
-    "implemented_at": "2026-02-28",
-    "implemented_in_session": "DX18",
-    "benchmark": null,
-    "session": "DX18 (Heston stochastic volatility model in OCaml derivatives engine)"
-  },
-  "vol-surface-dynamics": {
-    "title": "Volatility Surface Dynamics (SSVI/eSSVI)",
-    "category": "feature_engineering",
-    "status": "implemented",
-    "priority": 5,
-    "effort": "medium",
-    "ev_impact": "significant",
-    "papers": [
-      {
-        "title": "Arbitrage-Free SVI Volatility Surfaces",
-        "authors": "Gatheral, J. & Jacquier, A.",
-        "year": "2014",
-        "url": "https://doi.org/10.1080/14697688.2013.819986"
-      },
-      {
-        "title": "A New Parameterization of the Volatility Surface",
-        "authors": "Hendriks, S. & Martini, C.",
-        "year": "2019",
-        "url": "https://ssrn.com/abstract=3377437"
-      }
-    ],
-    "code_targets": [
-      {
-        "file": "ocaml/lib/pricing/ssvi.ml",
-        "symbol": "SSVI",
-        "action": "new",
-        "notes": "Full surface SSVI parameterization: \u03c6(\u03b8) power-law, \u03c1(\u03b8) term structure. Arbitrage-free by construction"
-      },
-      {
-        "file": "ocaml/lib/pricing/vol_surface.ml",
-        "symbol": "VolSurface",
-        "action": "extend",
-        "notes": "Track SVI param evolution over time for surface dynamics prediction"
-      },
-      {
-        "file": "ocaml/lib/trading/vol_arb.ml",
-        "symbol": "VolArb",
-        "action": "extend",
-        "notes": "Use SSVI surface as fair value instead of per-slice SVI for improved vol arb scoring"
-      }
-    ],
-    "depends_on": [
-      "vol-surface-fitting"
-    ],
-    "blocks": [],
-    "new_deps": [],
-    "domains": [
-      "crypto"
-    ],
-    "notes_file": "research/papers/vol-surface-dynamics.md",
-    "proposed_at": "2026-02-27T00:00:00+00:00",
-    "evaluated_at": null,
-    "implemented_at": "2026-02-28",
-    "implemented_in_session": "V1",
-    "benchmark": null
-  },
-  "rough-volatility": {
-    "title": "Rough Volatility Models (rBergomi, Quintic OU)",
-    "category": "feature_engineering",
-    "status": "implemented",
-    "priority": 4,
-    "effort": "high",
-    "ev_impact": "significant",
-    "papers": [
-      {
-        "title": "Pricing Under Rough Volatility",
-        "authors": "Bayer, C., Friz, P. & Gatheral, J.",
-        "year": "2016",
-        "url": "https://doi.org/10.1080/14697688.2015.1099717"
-      },
-      {
-        "title": "The Quadratic Rough Heston Model and the Joint S&P 500/VIX Smile Calibration Problem",
-        "authors": "Rosenbaum, M. & Zhang, J.",
-        "year": "2021",
-        "url": "https://arxiv.org/abs/2001.01789"
-      },
-      {
-        "title": "The Quintic Ornstein-Uhlenbeck Volatility Model that Jointly Calibrates SPX & VIX Smiles",
-        "authors": "Jaber, E.A., Illand, C. & Li, S.",
-        "year": "2024",
-        "url": "https://arxiv.org/abs/2212.01159"
-      }
-    ],
-    "code_targets": [
-      {
-        "file": "ocaml/lib/pricing/rough_heston.ml",
-        "symbol": "Rough_heston",
-        "action": "new",
-        "notes": "El Euch & Rosenbaum 2019: fractional Riccati via Adams predictor-corrector, H in (0, 0.5), Lewis pricing"
-      }
-    ],
-    "depends_on": [
-      "stoch-vol-calibration",
-      "vol-surface-dynamics"
-    ],
-    "blocks": [],
-    "new_deps": [],
-    "domains": [
-      "crypto"
-    ],
-    "notes_file": "research/papers/rough-volatility.md",
-    "proposed_at": "2026-02-27T00:00:00+00:00",
-    "evaluated_at": null,
-    "implemented_at": "2026-02-28",
-    "implemented_in_session": "DX19",
-    "benchmark": null
-  },
-  "dollar-bar-live-inference": {
-    "title": "Dollar Bar Features \u2192 Live Inference (Currently Training-Only)",
-    "category": "feature_engineering",
-    "status": "implemented",
-    "priority": 5,
-    "effort": "medium",
-    "ev_impact": "significant",
-    "papers": [
-      {
-        "title": "Advances in Financial Machine Learning (Ch. 2)",
-        "authors": "Lopez de Prado, M.",
-        "year": "2018",
-        "url": "https://doi.org/10.1002/9781119482086"
-      }
-    ],
-    "code_targets": [
-      {
-        "file": "src/sibyl/domains/crypto/features/extractor.py",
-        "symbol": "CryptoFeatureExtractor",
-        "action": "extend",
-        "notes": "Add dollar_bar_data parameter; compute live dollar_bar_buy_imbalance and dollar_bar_return_autocorr from rolling DollarBarAggregator feed. Currently static per-asset constant at training time"
-      }
-    ],
-    "depends_on": [
-      "volume-dollar-bars"
-    ],
-    "blocks": [],
-    "new_deps": [],
-    "domains": [
-      "crypto"
-    ],
-    "notes_file": null,
-    "proposed_at": "2026-02-27T00:00:00+00:00",
-    "evaluated_at": "2026-02-27T00:00:00+00:00",
-    "implemented_at": "2026-02-27T00:00:00+00:00",
-    "implemented_in_session": "phase2-alpha",
     "benchmark": null
   }
 }

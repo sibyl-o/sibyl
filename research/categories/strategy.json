@@ -147,6 +147,42 @@
     "implemented_in_session": null,
     "benchmark": null
   },
+  "label-horizon-optimization-for-financial-forecasting": {
+    "title": "Label Horizon Optimization for Financial Forecasting",
+    "category": "strategy",
+    "status": "proposed",
+    "priority": 2,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "domains/crypto/trainer.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": ""
+      },
+      {
+        "file": "domains/equities/trainer.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": ""
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "equities"
+    ],
+    "notes_file": "",
+    "proposed_at": "2026-03-12T16:03:33.491177+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
   "mean-reversion-strategy": {
     "title": "Probability Mean-Reversion Strategy",
     "category": "strategy",

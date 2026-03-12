@@ -21,9 +21,9 @@
     "weather": "weather.json"
   },
   "stats": {
-    "total": 249,
+    "total": 262,
     "implemented": 192,
-    "proposed": 56,
+    "proposed": 69,
     "superseded": 1
   }
 }

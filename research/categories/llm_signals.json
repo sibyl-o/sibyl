@@ -1,45 +1,44 @@
 {
-  "news-sentiment-llm": {
-    "title": "Fine-tuned FinBERT/FinGPT for Crypto News Sentiment",
+  "anomaly-explanation": {
+    "title": "LLM Natural Language Explanations for Detected Anomalies",
     "category": "llm_signals",
     "status": "implemented",
     "priority": 5,
-    "effort": "medium",
-    "ev_impact": "significant",
+    "effort": "low",
+    "ev_impact": "moderate",
     "papers": [
       {
-        "title": "FinGPT: Open-Source Financial Large Language Models",
-        "authors": "Yang, H., Liu, X.-Y., Wang, C.D.",
-        "year": "2023",
-        "url": "https://arxiv.org/abs/2306.06031"
+        "title": "Language Models are Few-Shot Learners",
+        "authors": "Brown, T., Mann, B., Ryder, N., et al.",
+        "year": "2020",
+        "url": "https://arxiv.org/abs/2005.14165"
       }
     ],
     "code_targets": [
       {
-        "file": "src/sibyl/domains/crypto/data/news_sentiment.py",
-        "symbol": "NewsSentimentAnalyzer",
+        "file": "src/sibyl/monitoring/anomaly_explainer.py",
+        "symbol": "AnomalyExplainer",
         "action": "new",
-        "notes": "Fine-tuned FinBERT/FinGPT for crypto-specific news sentiment classification (bullish/bearish/neutral), outputs sentiment score feature for CryptoFeatureExtractor"
+        "notes": "Template-based explanations for 6 anomaly types + optional Claude API LLM enhancement"
       }
     ],
     "depends_on": [],
     "blocks": [],
     "new_deps": [
-      "transformers",
-      "torch"
+      "anthropic"
     ],
     "domains": [
       "crypto"
     ],
     "notes_file": null,
     "proposed_at": "2026-02-25T00:00:00+00:00",
-    "evaluated_at": null,
-    "implemented_at": "2026-02-26T23:08:07.769895+00:00",
-    "implemented_in_session": "O1",
+    "evaluated_at": "2026-02-26T00:00:00+00:00",
+    "implemented_at": "2026-02-26T00:00:00+00:00",
+    "implemented_in_session": "N2",
     "benchmark": null
   },
-  "event-extraction": {
-    "title": "Structured Event Extraction from Crypto News",
+  "claude-signal-v2": {
+    "title": "Enhanced Claude-as-Analyst: Structured CoT with Tool Use",
     "category": "llm_signals",
     "status": "implemented",
     "priority": 5,
@@ -47,33 +46,39 @@
     "ev_impact": "significant",
     "papers": [
       {
-        "title": "Event Extraction by Answering (Almost) Natural Questions",
-        "authors": "Du, X., Cardie, C.",
-        "year": "2020",
-        "url": "https://arxiv.org/abs/2004.13625"
+        "title": "Chain-of-Thought Prompting Elicits Reasoning in Large Language Models",
+        "authors": "Wei, J., Wang, X., Schuurmans, D., et al.",
+        "year": "2022",
+        "url": "https://arxiv.org/abs/2201.11903"
       }
     ],
     "code_targets": [
       {
-        "file": "src/sibyl/domains/crypto/data/event_extractor.py",
-        "symbol": "CryptoEventExtractor",
+        "file": "src/sibyl/domains/crypto/llm_signals/news_analyzer.py",
+        "symbol": "ClaudeNewsAnalyzer",
         "action": "new",
-        "notes": "Structured event extraction from crypto news: regulation changes, hacks/exploits, partnerships, exchange listings. Outputs typed event objects for EventCalendar integration"
+        "notes": "Claude haiku-based structured JSON news analysis: sentiment_score, confidence, key_events extraction. Background cache refresh with daily cost guard. Keyword fallback when API unavailable"
+      },
+      {
+        "file": "src/sibyl/domains/crypto/llm_signals/signal_cache.py",
+        "symbol": "LLMSignalCache",
+        "action": "new",
+        "notes": "Thread-safe TTL cache with daemon background refresh thread. LLMSignalSnapshot frozen dataclass with 7 features: news_sentiment, news_confidence, event_count, 4 regime booleans"
       }
     ],
     "depends_on": [],
     "blocks": [],
     "new_deps": [
-      "transformers"
+      "anthropic"
     ],
     "domains": [
       "crypto"
     ],
     "notes_file": null,
     "proposed_at": "2026-02-25T00:00:00+00:00",
-    "evaluated_at": "2026-02-28T00:00:00+00:00",
-    "implemented_at": "2026-02-28T00:00:00+00:00",
-    "implemented_in_session": "P4",
+    "evaluated_at": "2026-02-26T00:00:00+00:00",
+    "implemented_at": "2026-02-26T00:00:00+00:00",
+    "implemented_in_session": "P1",
     "benchmark": null
   },
   "contract-understanding": {
@@ -114,8 +119,46 @@
     "implemented_in_session": "P4",
     "benchmark": null
   },
-  "social-sentiment-llm": {
-    "title": "Reddit/Twitter Crypto Sentiment via LLM Classification",
+  "embedding-similarity": {
+    "title": "Sentence Embeddings for Contract Similarity Clustering",
+    "category": "llm_signals",
+    "status": "implemented",
+    "priority": 5,
+    "effort": "low",
+    "ev_impact": "moderate",
+    "papers": [
+      {
+        "title": "Sentence-BERT: Sentence Embeddings using Siamese BERT-Networks",
+        "authors": "Reimers, N., Gurevych, I.",
+        "year": "2019",
+        "url": "https://arxiv.org/abs/1908.10084"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/crypto/embedding_similarity.py",
+        "symbol": "EmbeddingSimilarity",
+        "action": "new",
+        "notes": "TF-IDF + optional sentence-transformers for contract description similarity. find_best_match + similarity_matrix for cross-exchange matching"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [
+      "sentence-transformers"
+    ],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-25T00:00:00+00:00",
+    "evaluated_at": "2026-02-26T00:00:00+00:00",
+    "implemented_at": "2026-02-26T00:00:00+00:00",
+    "implemented_in_session": "N2",
+    "benchmark": null
+  },
+  "event-extraction": {
+    "title": "Structured Event Extraction from Crypto News",
     "category": "llm_signals",
     "status": "implemented",
     "priority": 5,
@@ -123,18 +166,18 @@
     "ev_impact": "significant",
     "papers": [
       {
-        "title": "Twitter Sentiment Analysis for Cryptocurrency Market Prediction",
-        "authors": "Kraaijeveld, O., De Smedt, J.",
+        "title": "Event Extraction by Answering (Almost) Natural Questions",
+        "authors": "Du, X., Cardie, C.",
         "year": "2020",
-        "url": "https://doi.org/10.1186/s40854-020-00207-x"
+        "url": "https://arxiv.org/abs/2004.13625"
       }
     ],
     "code_targets": [
       {
-        "file": "src/sibyl/domains/crypto/data/social_sentiment.py",
-        "symbol": "SocialSentimentLLM",
+        "file": "src/sibyl/domains/crypto/data/event_extractor.py",
+        "symbol": "CryptoEventExtractor",
         "action": "new",
-        "notes": "LLM-based classification of Reddit/Twitter posts into bullish/bearish/neutral with confidence scores. Aggregates into hourly/daily sentiment features for CryptoFeatureExtractor"
+        "notes": "Structured event extraction from crypto news: regulation changes, hacks/exploits, partnerships, exchange listings. Outputs typed event objects for EventCalendar integration"
       }
     ],
     "depends_on": [],
@@ -191,6 +234,80 @@
     "implemented_in_session": "O1",
     "benchmark": null
   },
+  "market-conditioned-llm-prompting-for-prediction-markets": {
+    "title": "Market-Conditioned LLM Prompting for Prediction Markets",
+    "category": "llm_signals",
+    "status": "proposed",
+    "priority": 3,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "domains/crypto/llm_signals.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": ""
+      },
+      {
+        "file": "domains/equities/model.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": ""
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "equities"
+    ],
+    "notes_file": "",
+    "proposed_at": "2026-03-12T16:03:33.491197+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "multimodal-chart": {
+    "title": "Vision Model Chart Pattern Recognition via VLM",
+    "category": "llm_signals",
+    "status": "implemented",
+    "priority": 5,
+    "effort": "high",
+    "ev_impact": "moderate",
+    "papers": [
+      {
+        "title": "Visual Instruction Tuning",
+        "authors": "Liu, H., Li, C., Wu, Q., Lee, Y.J.",
+        "year": "2023",
+        "url": "https://arxiv.org/abs/2304.08485"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/crypto/chart_vision.py",
+        "symbol": "ChartPatternVLM",
+        "action": "new",
+        "notes": "Vision-language model for candlestick chart pattern recognition. Renders OHLCV to chart images, feeds to Claude vision API for pattern detection (head-and-shoulders, double-top, flags). Outputs pattern type + confidence as features"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [
+      "anthropic"
+    ],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-25T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": "2026-03-12",
+    "implemented_in_session": "Final-11",
+    "benchmark": null
+  },
   "narrative-regime": {
     "title": "LLM-Detected Narrative Regimes (Risk-On/Off, Regulatory Fear)",
     "category": "llm_signals",
@@ -227,27 +344,66 @@
     "implemented_in_session": "P1",
     "benchmark": null
   },
-  "anomaly-explanation": {
-    "title": "LLM Natural Language Explanations for Detected Anomalies",
+  "news-sentiment-llm": {
+    "title": "Fine-tuned FinBERT/FinGPT for Crypto News Sentiment",
     "category": "llm_signals",
     "status": "implemented",
     "priority": 5,
-    "effort": "low",
-    "ev_impact": "moderate",
+    "effort": "medium",
+    "ev_impact": "significant",
     "papers": [
       {
-        "title": "Language Models are Few-Shot Learners",
-        "authors": "Brown, T., Mann, B., Ryder, N., et al.",
-        "year": "2020",
-        "url": "https://arxiv.org/abs/2005.14165"
+        "title": "FinGPT: Open-Source Financial Large Language Models",
+        "authors": "Yang, H., Liu, X.-Y., Wang, C.D.",
+        "year": "2023",
+        "url": "https://arxiv.org/abs/2306.06031"
       }
     ],
     "code_targets": [
       {
-        "file": "src/sibyl/monitoring/anomaly_explainer.py",
-        "symbol": "AnomalyExplainer",
+        "file": "src/sibyl/domains/crypto/data/news_sentiment.py",
+        "symbol": "NewsSentimentAnalyzer",
         "action": "new",
-        "notes": "Template-based explanations for 6 anomaly types + optional Claude API LLM enhancement"
+        "notes": "Fine-tuned FinBERT/FinGPT for crypto-specific news sentiment classification (bullish/bearish/neutral), outputs sentiment score feature for CryptoFeatureExtractor"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [
+      "transformers",
+      "torch"
+    ],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-25T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": "2026-02-26T23:08:07.769895+00:00",
+    "implemented_in_session": "O1",
+    "benchmark": null
+  },
+  "onchain-llm-analysis": {
+    "title": "LLM Interpretation of On-Chain Transaction Patterns",
+    "category": "llm_signals",
+    "status": "implemented",
+    "priority": 5,
+    "effort": "medium-high",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Blockchain Large Language Models",
+        "authors": "Yu, J., Liu, Y., et al.",
+        "year": "2023",
+        "url": "https://arxiv.org/abs/2304.12749"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/crypto/onchain_llm.py",
+        "symbol": "OnChainLLMAnalyzer",
+        "action": "new",
+        "notes": "LLM interpretation of on-chain transaction patterns: whale movements, exchange inflows/outflows, smart money tracking. Summarizes complex transaction graphs into actionable signals (accumulation, distribution, panic selling)"
       }
     ],
     "depends_on": [],
@@ -260,17 +416,15 @@
     ],
     "notes_file": null,
     "proposed_at": "2026-02-25T00:00:00+00:00",
-    "evaluated_at": "2026-02-26T00:00:00+00:00",
-    "implemented_at": "2026-02-26T00:00:00+00:00",
-    "implemented_in_session": "N2",
+    "evaluated_at": null,
+    "implemented_at": "2026-03-12",
+    "implemented_in_session": "Final-11",
     "benchmark": null
   },
   "rag-research-assistant": {
     "title": "RAG over Crypto Whitepapers for Fundamental Analysis",
     "category": "llm_signals",
     "status": "implemented",
-    "implemented_date": "2026-03-12",
-    "implemented_session": "Final-11",
     "priority": 5,
     "effort": "medium-high",
     "ev_impact": "moderate",
@@ -306,8 +460,8 @@
     "implemented_in_session": "Final-11",
     "benchmark": null
   },
-  "claude-signal-v2": {
-    "title": "Enhanced Claude-as-Analyst: Structured CoT with Tool Use",
+  "social-sentiment-llm": {
+    "title": "Reddit/Twitter Crypto Sentiment via LLM Classification",
     "category": "llm_signals",
     "status": "implemented",
     "priority": 5,
@@ -315,157 +469,33 @@
     "ev_impact": "significant",
     "papers": [
       {
-        "title": "Chain-of-Thought Prompting Elicits Reasoning in Large Language Models",
-        "authors": "Wei, J., Wang, X., Schuurmans, D., et al.",
-        "year": "2022",
-        "url": "https://arxiv.org/abs/2201.11903"
+        "title": "Twitter Sentiment Analysis for Cryptocurrency Market Prediction",
+        "authors": "Kraaijeveld, O., De Smedt, J.",
+        "year": "2020",
+        "url": "https://doi.org/10.1186/s40854-020-00207-x"
       }
     ],
     "code_targets": [
       {
-        "file": "src/sibyl/domains/crypto/llm_signals/news_analyzer.py",
-        "symbol": "ClaudeNewsAnalyzer",
+        "file": "src/sibyl/domains/crypto/data/social_sentiment.py",
+        "symbol": "SocialSentimentLLM",
         "action": "new",
-        "notes": "Claude haiku-based structured JSON news analysis: sentiment_score, confidence, key_events extraction. Background cache refresh with daily cost guard. Keyword fallback when API unavailable"
-      },
-      {
-        "file": "src/sibyl/domains/crypto/llm_signals/signal_cache.py",
-        "symbol": "LLMSignalCache",
-        "action": "new",
-        "notes": "Thread-safe TTL cache with daemon background refresh thread. LLMSignalSnapshot frozen dataclass with 7 features: news_sentiment, news_confidence, event_count, 4 regime booleans"
+        "notes": "LLM-based classification of Reddit/Twitter posts into bullish/bearish/neutral with confidence scores. Aggregates into hourly/daily sentiment features for CryptoFeatureExtractor"
       }
     ],
     "depends_on": [],
     "blocks": [],
     "new_deps": [
-      "anthropic"
+      "transformers"
     ],
     "domains": [
       "crypto"
     ],
     "notes_file": null,
     "proposed_at": "2026-02-25T00:00:00+00:00",
-    "evaluated_at": "2026-02-26T00:00:00+00:00",
-    "implemented_at": "2026-02-26T00:00:00+00:00",
-    "implemented_in_session": "P1",
-    "benchmark": null
-  },
-  "embedding-similarity": {
-    "title": "Sentence Embeddings for Contract Similarity Clustering",
-    "category": "llm_signals",
-    "status": "implemented",
-    "priority": 5,
-    "effort": "low",
-    "ev_impact": "moderate",
-    "papers": [
-      {
-        "title": "Sentence-BERT: Sentence Embeddings using Siamese BERT-Networks",
-        "authors": "Reimers, N., Gurevych, I.",
-        "year": "2019",
-        "url": "https://arxiv.org/abs/1908.10084"
-      }
-    ],
-    "code_targets": [
-      {
-        "file": "src/sibyl/domains/crypto/embedding_similarity.py",
-        "symbol": "EmbeddingSimilarity",
-        "action": "new",
-        "notes": "TF-IDF + optional sentence-transformers for contract description similarity. find_best_match + similarity_matrix for cross-exchange matching"
-      }
-    ],
-    "depends_on": [],
-    "blocks": [],
-    "new_deps": [
-      "sentence-transformers"
-    ],
-    "domains": [
-      "crypto"
-    ],
-    "notes_file": null,
-    "proposed_at": "2026-02-25T00:00:00+00:00",
-    "evaluated_at": "2026-02-26T00:00:00+00:00",
-    "implemented_at": "2026-02-26T00:00:00+00:00",
-    "implemented_in_session": "N2",
-    "benchmark": null
-  },
-  "multimodal-chart": {
-    "title": "Vision Model Chart Pattern Recognition via VLM",
-    "category": "llm_signals",
-    "status": "implemented",
-    "implemented_date": "2026-03-12",
-    "implemented_session": "Final-11",
-    "priority": 5,
-    "effort": "high",
-    "ev_impact": "moderate",
-    "papers": [
-      {
-        "title": "Visual Instruction Tuning",
-        "authors": "Liu, H., Li, C., Wu, Q., Lee, Y.J.",
-        "year": "2023",
-        "url": "https://arxiv.org/abs/2304.08485"
-      }
-    ],
-    "code_targets": [
-      {
-        "file": "src/sibyl/domains/crypto/chart_vision.py",
-        "symbol": "ChartPatternVLM",
-        "action": "new",
-        "notes": "Vision-language model for candlestick chart pattern recognition. Renders OHLCV to chart images, feeds to Claude vision API for pattern detection (head-and-shoulders, double-top, flags). Outputs pattern type + confidence as features"
-      }
-    ],
-    "depends_on": [],
-    "blocks": [],
-    "new_deps": [
-      "anthropic"
-    ],
-    "domains": [
-      "crypto"
-    ],
-    "notes_file": null,
-    "proposed_at": "2026-02-25T00:00:00+00:00",
-    "evaluated_at": null,
-    "implemented_at": "2026-03-12",
-    "implemented_in_session": "Final-11",
-    "benchmark": null
-  },
-  "onchain-llm-analysis": {
-    "title": "LLM Interpretation of On-Chain Transaction Patterns",
-    "category": "llm_signals",
-    "status": "implemented",
-    "implemented_date": "2026-03-12",
-    "implemented_session": "Final-11",
-    "priority": 5,
-    "effort": "medium-high",
-    "ev_impact": "significant",
-    "papers": [
-      {
-        "title": "Blockchain Large Language Models",
-        "authors": "Yu, J., Liu, Y., et al.",
-        "year": "2023",
-        "url": "https://arxiv.org/abs/2304.12749"
-      }
-    ],
-    "code_targets": [
-      {
-        "file": "src/sibyl/domains/crypto/onchain_llm.py",
-        "symbol": "OnChainLLMAnalyzer",
-        "action": "new",
-        "notes": "LLM interpretation of on-chain transaction patterns: whale movements, exchange inflows/outflows, smart money tracking. Summarizes complex transaction graphs into actionable signals (accumulation, distribution, panic selling)"
-      }
-    ],
-    "depends_on": [],
-    "blocks": [],
-    "new_deps": [
-      "anthropic"
-    ],
-    "domains": [
-      "crypto"
-    ],
-    "notes_file": null,
-    "proposed_at": "2026-02-25T00:00:00+00:00",
-    "evaluated_at": null,
-    "implemented_at": "2026-03-12",
-    "implemented_in_session": "Final-11",
+    "evaluated_at": "2026-02-28T00:00:00+00:00",
+    "implemented_at": "2026-02-28T00:00:00+00:00",
+    "implemented_in_session": "P4",
     "benchmark": null
   }
 }

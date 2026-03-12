@@ -833,6 +833,41 @@
     "implemented_in_session": null,
     "benchmark": null
   },
+  "sparse-graphical-portfolio-via-dependence-screening": {
+    "title": "Sparse Graphical Portfolio via Dependence Screening",
+    "category": "equities",
+    "status": "proposed",
+    "priority": 3,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "trading/hrp_allocator.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": ""
+      },
+      {
+        "file": "trading/marchenko_pastur.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": ""
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "equities"
+    ],
+    "notes_file": "",
+    "proposed_at": "2026-03-12T16:03:33.491112+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
   "walk-forward-analysis-oos-protocol": {
     "title": "Walk-Forward Analysis OOS Protocol",
     "category": "equities",
@@ -864,6 +899,41 @@
     ],
     "notes_file": "",
     "proposed_at": "2026-03-12T15:02:19.387965+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "xgboost-overreaction-detection-via-sentiment": {
+    "title": "XGBoost Overreaction Detection via Sentiment",
+    "category": "equities",
+    "status": "proposed",
+    "priority": 3,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "domains/equities/feature_extractor.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": ""
+      },
+      {
+        "file": "domains/equities/data/fmp_fetcher.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": ""
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "equities"
+    ],
+    "notes_file": "",
+    "proposed_at": "2026-03-12T16:03:33.491104+00:00",
     "evaluated_at": null,
     "implemented_at": null,
     "implemented_in_session": null,
