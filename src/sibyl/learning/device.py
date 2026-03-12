@@ -68,6 +68,7 @@ class DeviceManager:
         4. CPU fallback
         """
         if torch is None:
+            self._device_info = {"backend": "cpu", "name": "cpu", "vram_mb": 0}
             return "cpu"  # No torch — return string for compatibility
 
         if self._cached_device is not None:

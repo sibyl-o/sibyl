@@ -385,7 +385,7 @@ class MeanReversionStrategy(TradingStrategy):
         bar_range = hi - lo
         if bar_range <= 0:
             return 0.5
-        return (cl - lo) / bar_range
+        return float((cl - lo) / bar_range)
 
     # ------------------------------------------------------------------
     # Time decay

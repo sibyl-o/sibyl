@@ -2,9 +2,6 @@
 
 from __future__ import annotations
 
-import time
-from unittest.mock import MagicMock, patch
-
 import numpy as np
 import pandas as pd
 import pytest
@@ -14,6 +11,14 @@ from sibyl.domains.crypto.chart_vision import (
     ChartPatternVLM,
     ChartVisionConfig,
 )
+
+try:
+    import matplotlib  # noqa: F401
+    _has_matplotlib = True
+except ImportError:
+    _has_matplotlib = False
+
+_needs_mpl = pytest.mark.skipif(not _has_matplotlib, reason="matplotlib not installed")
 
 
 # =========================================================================
@@ -95,6 +100,7 @@ class TestPatternMap:
 # =========================================================================
 
 
+@_needs_mpl
 class TestRenderChart:
     def test_returns_png_bytes(self) -> None:
         """Renders a chart and returns non-empty PNG bytes."""
@@ -120,6 +126,7 @@ class TestRenderChart:
 # =========================================================================
 
 
+@_needs_mpl
 class TestExtractFeaturesCache:
     def test_cache_hit(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Second call with same data returns cached features."""
@@ -148,7 +155,7 @@ class TestExtractFeaturesCache:
         assert f1["chart_pattern_encoded"] == 3.0
 
         # Second call — same data, should use cache
-        f2 = vlm.extract_features(df)
+        vlm.extract_features(df)
         assert call_count == 1  # Not called again
 
     def test_extract_features_keys(self, monkeypatch: pytest.MonkeyPatch) -> None:

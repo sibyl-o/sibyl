@@ -301,8 +301,8 @@ class ResearchScout:
             if title_el is None or not title_el.text:
                 continue
             title = " ".join(title_el.text.split())
-            has_summary = summary_el is not None and summary_el.text
-            summary = " ".join(summary_el.text.split()) if has_summary else ""
+            summary_text = summary_el.text if summary_el is not None else None
+            summary = " ".join(summary_text.split()) if summary_text else ""
             url = id_el.text.strip() if id_el is not None and id_el.text else ""
 
             # Extract arxiv_id from URL like "http://arxiv.org/abs/1805.01104v7"
