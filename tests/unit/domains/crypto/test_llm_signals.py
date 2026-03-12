@@ -287,7 +287,9 @@ class TestClaudeNewsAnalyzer:
 
         mock_response = MagicMock()
         mock_response.content = [MagicMock()]
-        mock_response.content[0].text = (
+        mock_response.content[
+            0
+        ].text = (
             '{"sentiment_score": 0.7, "confidence": 0.9, "key_events": ["ETF approval expected"]}'
         )
 
