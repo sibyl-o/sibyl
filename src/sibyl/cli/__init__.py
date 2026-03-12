@@ -4928,6 +4928,205 @@ def rollback(
 
 
 @app.command()
+def architect(
+    action: str = typer.Argument(
+        "start",
+        help="Action: start (run daemon), status (show state), reason (manual query)",
+    ),
+    once: bool = typer.Option(False, "--once", help="Single tick, print advice, exit"),
+    dry_run: bool = typer.Option(True, "--dry-run/--live", help="Dry run (no real actions)"),
+    config_path: str = typer.Option(
+        "configs/architect.toml",
+        "--config",
+        help="TOML config file",
+    ),
+    query: str = typer.Option("", "--query", "-q", help="Query for 'reason' action"),
+) -> None:
+    """Architect daemon — autonomous supervisory intelligence.
+
+    \b
+    Actions:
+      start   Run the daemon (continuous or --once for single tick)
+      status  Show current architect state from knowledge graph
+      reason  Manual LLM reasoning query (requires --query)
+
+    \b
+    Examples:
+      sibyl architect start --once --dry-run     # Single tick, no actions
+      sibyl architect start                      # Continuous daemon
+      sibyl architect start --live               # Continuous with real actions
+      sibyl architect status                     # Show current state
+      sibyl architect reason -q "explain crypto drawdown"
+    """
+    import asyncio
+
+    import tomli
+
+    from sibyl.architect.config import ArchitectConfig
+    from sibyl.architect.daemon import ArchitectDaemon
+
+    # Load config
+    cfg = ArchitectConfig()
+    config_file = Path(config_path)
+    if config_file.exists():
+        with config_file.open("rb") as f:
+            toml_data = tomli.load(f)
+        arch_section = toml_data.get("architect", {})
+        if arch_section:
+            cfg = ArchitectConfig.from_dict(dict(arch_section))
+
+    if action == "start":
+        daemon = ArchitectDaemon(config=cfg, once=once, dry_run=dry_run)
+
+        # Wire existing supervisor watcher
+        from sibyl.supervisor.config import SupervisorConfig
+        from sibyl.supervisor.watcher import SupervisorWatcher
+
+        watcher = SupervisorWatcher(config=SupervisorConfig(), data_dir=cfg.data_dir)
+        daemon.wire_watcher(watcher)
+
+        # Wire cross-domain correlator
+        from sibyl.architect.cross_domain import CrossDomainCorrelator
+
+        daemon.wire_cross_domain(
+            CrossDomainCorrelator(
+                pnl_correlation_threshold=cfg.cross_domain.pnl_correlation_threshold,
+                regime_alignment_window_days=cfg.cross_domain.regime_alignment_window_days,
+            )
+        )
+
+        # Wire decision engine
+        from sibyl.architect.decision_engine import DecisionEngine
+
+        daemon.wire_decision_engine(DecisionEngine())
+
+        # Wire reasoning engine
+        from sibyl.architect.reasoning import ReasoningEngine
+
+        budget = None
+        try:
+            from sibyl.llm_budget import LLMBudgetTracker
+
+            budget = LLMBudgetTracker()
+        except Exception:
+            pass
+        daemon.wire_reasoning(ReasoningEngine(config=cfg.llm, budget=budget))
+
+        # Wire feedback loop
+        from sibyl.architect.feedback import FeedbackLoop
+
+        daemon.wire_feedback(
+            FeedbackLoop(
+                confounder_window_days=cfg.feedback.confounder_window_days,
+                causal_confidence_threshold=cfg.feedback.causal_confidence_threshold,
+            )
+        )
+
+        # Wire actions
+        from sibyl.architect.actions import ActionCatalog
+
+        daemon.wire_actions(
+            ActionCatalog(guardrails=cfg.guardrails, dry_run=dry_run)
+        )
+
+        async def _run() -> None:
+            await daemon.start()
+            try:
+                await daemon.run()
+            finally:
+                await daemon.stop()
+
+        console.print(
+            f"[bold]Architect daemon[/] "
+            f"({'single tick' if once else 'continuous'}, "
+            f"{'dry run' if dry_run else '[red]LIVE[/]'})"
+        )
+        asyncio.run(_run())
+
+    elif action == "status":
+        from sibyl.architect.knowledge_graph import KnowledgeGraph
+
+        kg = KnowledgeGraph(db_path=cfg.db_path)
+        table = Table(title="Architect Status")
+        table.add_column("Metric", style="bold")
+        table.add_column("Value", justify="right")
+        table.add_row("Snapshots stored", str(kg.snapshot_count()))
+        table.add_row("Decisions logged", str(kg.decision_count()))
+
+        # Recent decisions
+        decisions = kg.recent_decisions(limit=5)
+        table.add_row("Recent decisions", str(len(decisions)))
+        console.print(table)
+
+        if decisions:
+            dt = Table(title="Recent Decisions")
+            dt.add_column("Time")
+            dt.add_column("Category")
+            dt.add_column("Domain")
+            dt.add_column("Action")
+            dt.add_column("LLM")
+            for d in decisions:
+                dt.add_row(
+                    d["ts"][:19],
+                    d["category"],
+                    d.get("domain") or "-",
+                    d.get("action_taken") or "-",
+                    "yes" if d.get("llm_used") else "no",
+                )
+            console.print(dt)
+
+        # Cross-domain correlations
+        corrs = kg.cross_correlations()
+        if corrs:
+            ct = Table(title="Cross-Domain Correlations")
+            ct.add_column("Domain A")
+            ct.add_column("Domain B")
+            ct.add_column("PnL Corr", justify="right")
+            for c in corrs:
+                ct.add_row(
+                    c["domain_a"],
+                    c["domain_b"],
+                    f"{c['pnl_correlation']:.3f}",
+                )
+            console.print(ct)
+
+        kg.close()
+
+    elif action == "reason":
+        if not query:
+            console.print("[red]--query required for 'reason' action[/]")
+            raise typer.Exit(1)
+
+        from sibyl.architect.knowledge_graph import KnowledgeGraph
+        from sibyl.architect.reasoning import ReasoningEngine
+        from sibyl.architect.state_collector import StateCollector
+
+        collector = StateCollector(data_dir=cfg.data_dir)
+        snapshot = collector.collect()
+        kg = KnowledgeGraph(db_path=cfg.db_path)
+
+        budget = None
+        try:
+            from sibyl.llm_budget import LLMBudgetTracker
+
+            budget = LLMBudgetTracker()
+        except Exception:
+            pass
+
+        engine = ReasoningEngine(config=cfg.llm, budget=budget)
+        result = engine.reason_manual(query, snapshot, kg)
+
+        console.print(f"\n[bold]Reasoning result:[/]")
+        console.print(json.dumps(result, indent=2, default=str))
+        kg.close()
+
+    else:
+        console.print(f"[red]Unknown action: {action}[/]")
+        console.print("Valid actions: start, status, reason")
+        raise typer.Exit(1)
+
+
+@app.command()
 def version() -> None:
     """Show version information."""
     from sibyl import __version__

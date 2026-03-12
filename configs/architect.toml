@@ -1,0 +1,40 @@
+# Sibyl Architect — autonomous supervisory daemon configuration
+#
+# Usage:
+#   sibyl architect start --config configs/architect.toml
+#   sibyl architect start --once    # single tick, print advice, exit
+
+[architect]
+enabled = true
+tick_interval_base_s = 300       # 5 min default
+tick_interval_crisis_s = 60      # 1 min during crisis
+tick_interval_calm_s = 1800      # 30 min when no positions
+tick_interval_night_s = 3600     # 1 hr when markets closed
+db_path = "data/architect.duckdb"
+log_path = "data/architect_log.jsonl"
+data_dir = "data"
+dry_run = true                   # Default safe — no actions until explicitly enabled
+
+[architect.llm]
+daily_budget_usd = 2.00          # Architect's daily LLM allocation
+tier1_model = "claude-haiku-4-5-20251001"     # Routine checks
+tier2_model = "claude-haiku-4-5-20251001"     # Extended analysis
+tier3_model = "claude-sonnet-4-5-20250929"    # Complex reasoning
+max_reasoning_steps = 5
+reserve_pct = 0.20               # Keep 20% budget for emergencies
+
+[architect.cross_domain]
+pnl_correlation_threshold = 0.5
+regime_alignment_window_days = 14
+feature_drift_coherence = true
+
+[architect.feedback]
+confounder_window_days = 7
+causal_confidence_threshold = 0.5
+min_interventions_for_track_record = 10
+
+[architect.guardrails]
+max_retrains_per_day = 3
+max_param_adjustments_per_day = 10
+emergency_drawdown_pct = 0.15    # Kill switch threshold
+require_confirmation_for = []    # Empty = full autonomy
