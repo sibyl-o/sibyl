@@ -493,7 +493,11 @@ class TestCheckDuplicates:
         }]
         flagged = check_duplicates(new_items, registry_dir=registry_dir)
         assert len(flagged) == 1
-        assert any("specific code targets" in r for r in flagged[0][1])
+        reason = flagged[0][1][0]
+        assert "code_target overlap" in reason
+        # Enriched output includes file details and frequencies
+        assert "freq=" in reason
+        assert "specificity=" in reason
 
     def test_title_jaccard_similarity(self, registry_dir: Path):
         new_items = [{
@@ -503,7 +507,10 @@ class TestCheckDuplicates:
         }]
         flagged = check_duplicates(new_items, registry_dir=registry_dir)
         assert len(flagged) == 1
-        assert any("Jaccard" in r for r in flagged[0][1])
+        reason = flagged[0][1][0]
+        assert "Jaccard" in reason
+        # Enriched output includes the existing item's title for comparison
+        assert "Venn-ABERS Calibration" in reason
 
     def test_no_false_positives(self, registry_dir: Path):
         new_items = [{
@@ -659,7 +666,11 @@ class TestCheckDuplicatesSpecificity:
         # Should be flagged — these files appear in only 1 existing item
         # specificity = 1/1 + 1/1 = 2.0 ≥ 1.0
         assert len(flagged) == 1
-        assert any("specific code targets" in r for r in flagged[0][1])
+        reason = flagged[0][1][0]
+        assert "code_target overlap" in reason
+        # Enriched output includes per-file frequencies
+        assert "svi_surface.py (freq=1)" in reason
+        assert "options_implied.py (freq=1)" in reason
 
     def test_mixed_hub_and_specific_below_threshold(self, sports_registry: Path):
         """One hub file + one specific file, but total score < 1.0 → not flagged."""
@@ -675,6 +686,26 @@ class TestCheckDuplicatesSpecificity:
         # so it won't trigger — layer 2 checks per-item overlap, not global
         flagged = check_duplicates(new_items, registry_dir=sports_registry)
         assert len(flagged) == 0
+
+    def test_enriched_reason_contains_all_details(self, sports_registry: Path):
+        """Flagged items include file names, frequencies, and score for review."""
+        new_items = [{
+            "item_id": "svi-overlap",
+            "title": "Unrelated Title",
+            "code_targets": [
+                {"file": "domains/crypto/svi_surface.py"},
+                {"file": "domains/crypto/options_implied.py"},
+            ],
+        }]
+        flagged = check_duplicates(new_items, registry_dir=sports_registry)
+        assert len(flagged) == 1
+        reason = flagged[0][1][0]
+        # Should contain: overlap partner, specificity score, threshold, file details
+        assert "specific-item" in reason  # the existing item_id it matched
+        assert "specificity=" in reason
+        assert "threshold=1.0" in reason
+        assert "2 files:" in reason
+        assert "freq=" in reason
 
 
 # ---------------------------------------------------------------------------

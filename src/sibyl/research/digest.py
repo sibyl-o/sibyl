@@ -440,6 +440,7 @@ def check_duplicates(
     existing_ids = {e.item_id for e in existing}
     existing_files: dict[str, set[str]] = {}
     existing_titles: dict[str, set[str]] = {}
+    existing_raw_titles: dict[str, str] = {}
 
     # Build file frequency map — how many items target each file
     file_freq: dict[str, int] = {}
@@ -447,6 +448,7 @@ def check_duplicates(
         files = {t.get("file", "") for t in e.code_targets if t.get("file")}
         existing_files[e.item_id] = files
         existing_titles[e.item_id] = _title_words(e.title)
+        existing_raw_titles[e.item_id] = e.title
         for f in files:
             file_freq[f] = file_freq.get(f, 0) + 1
 
@@ -469,9 +471,14 @@ def check_duplicates(
             if len(overlap) >= 2:
                 score = _file_specificity_score(overlap, file_freq)
                 if score >= 1.0:
+                    file_details = ", ".join(
+                        f"{f} (freq={file_freq.get(f, 1)})"
+                        for f in sorted(overlap)
+                    )
                     reasons.append(
-                        f"shares {len(overlap)} specific code targets "
-                        f"with '{eid}' (specificity={score:.2f})"
+                        f"code_target overlap with '{eid}' — "
+                        f"specificity={score:.2f} (threshold=1.0), "
+                        f"{len(overlap)} files: {file_details}"
                     )
                     break
 
@@ -479,7 +486,11 @@ def check_duplicates(
         for eid, ewords in existing_titles.items():
             sim = _jaccard(new_title_words, ewords)
             if sim > 0.4:
-                reasons.append(f"title similar to '{eid}' (Jaccard={sim:.2f})")
+                existing_title = existing_raw_titles.get(eid, eid)
+                reasons.append(
+                    f"title similar to '{eid}' (Jaccard={sim:.2f}) "
+                    f"— existing: \"{existing_title}\""
+                )
                 break
 
         if reasons:
