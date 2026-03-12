@@ -79,6 +79,43 @@
     "implemented_in_session": null,
     "benchmark": null
   },
+  "expected-value-and-volume-vs-selectivity": {
+    "title": "Expected Value and Volume vs Selectivity",
+    "category": "sports",
+    "status": "proposed",
+    "priority": 3,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "trading/strategy_selector.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": ""
+      },
+      {
+        "file": "trading/strategies/directional.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": ""
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "nfl",
+      "mlb",
+      "nhl"
+    ],
+    "notes_file": "",
+    "proposed_at": "2026-03-12T15:09:04.453738+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
   "fangraphs-sabermetric-feature-integration": {
     "title": "FanGraphs Sabermetric Feature Integration",
     "category": "sports",
@@ -152,6 +189,43 @@
     ],
     "notes_file": "",
     "proposed_at": "2026-03-12T15:02:19.387988+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "market-efficiency-testing-framework": {
+    "title": "Market Efficiency Testing Framework",
+    "category": "sports",
+    "status": "proposed",
+    "priority": 2,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "monitoring/pnl_tracker.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": ""
+      },
+      {
+        "file": "monitoring/calibration_audit.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": ""
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "nfl",
+      "mlb",
+      "nhl"
+    ],
+    "notes_file": "",
+    "proposed_at": "2026-03-12T15:09:04.453733+00:00",
     "evaluated_at": null,
     "implemented_at": null,
     "implemented_in_session": null,

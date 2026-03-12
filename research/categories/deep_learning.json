@@ -283,6 +283,42 @@
     "implemented_in_session": null,
     "benchmark": null
   },
+  "kan-mlp-hybrid-for-large-scale-tabular": {
+    "title": "KAN-MLP Hybrid for Large-Scale Tabular",
+    "category": "deep_learning",
+    "status": "proposed",
+    "priority": 3,
+    "effort": "medium-high",
+    "ev_impact": "moderate",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "domains/crypto/kan_model.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": ""
+      },
+      {
+        "file": "learning/stacking.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": ""
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "equities"
+    ],
+    "notes_file": "",
+    "proposed_at": "2026-03-12T15:09:04.453743+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
   "kan-predictor": {
     "title": "Kolmogorov-Arnold Network Predictor",
     "category": "deep_learning",

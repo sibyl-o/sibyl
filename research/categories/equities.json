@@ -168,6 +168,111 @@
     "implemented_in_session": null,
     "benchmark": null
   },
+  "gu-kelly-xiu-94-firm-characteristics": {
+    "title": "Gu-Kelly-Xiu 94 Firm Characteristics",
+    "category": "equities",
+    "status": "proposed",
+    "priority": 2,
+    "effort": "high",
+    "ev_impact": "significant",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "domains/equities/feature_extractor.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": ""
+      },
+      {
+        "file": "domains/equities/trainer.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": ""
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "equities"
+    ],
+    "notes_file": "",
+    "proposed_at": "2026-03-12T15:09:04.453663+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "ibs-mean-reversion-signal": {
+    "title": "IBS Mean Reversion Signal",
+    "category": "equities",
+    "status": "proposed",
+    "priority": 2,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "domains/equities/feature_extractor.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": ""
+      },
+      {
+        "file": "trading/strategies/mean_reversion.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": ""
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "equities"
+    ],
+    "notes_file": "",
+    "proposed_at": "2026-03-12T15:09:04.453718+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "llm-zero-shot-stock-movement-prediction": {
+    "title": "LLM Zero-Shot Stock Movement Prediction",
+    "category": "equities",
+    "status": "proposed",
+    "priority": 3,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "domains/equities/model.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": ""
+      },
+      {
+        "file": "domains/equities/llm_analyst.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": ""
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "equities"
+    ],
+    "notes_file": "",
+    "proposed_at": "2026-03-12T15:09:04.453680+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
   "walk-forward-analysis-oos-protocol": {
     "title": "Walk-Forward Analysis OOS Protocol",
     "category": "equities",
