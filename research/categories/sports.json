@@ -1,4 +1,47 @@
 {
+  "bayesian-matchup-win-probability": {
+    "title": "Bayesian Matchup Win Probability",
+    "category": "sports",
+    "status": "proposed",
+    "priority": 2,
+    "effort": "medium-high",
+    "ev_impact": "significant",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "domains/nfl/feature_extractor.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": ""
+      },
+      {
+        "file": "domains/mlb/feature_extractor.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": ""
+      },
+      {
+        "file": "domains/nhl/feature_extractor.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": ""
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "nfl",
+      "mlb",
+      "nhl"
+    ],
+    "notes_file": "",
+    "proposed_at": "2026-03-12T15:21:52.977721+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
   "boltzmann-energy-informed-kelly-criterion": {
     "title": "Boltzmann Energy-Informed Kelly Criterion",
     "category": "sports",
@@ -74,6 +117,55 @@
     ],
     "notes_file": "",
     "proposed_at": "2026-03-12T15:02:19.388054+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "dynamic-team-ranking-with-point-process-models": {
+    "title": "Dynamic Team Ranking with Point Process Models",
+    "category": "sports",
+    "status": "proposed",
+    "priority": 3,
+    "effort": "medium-high",
+    "ev_impact": "moderate",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "domains/shared/glicko2.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": ""
+      },
+      {
+        "file": "domains/nfl/feature_extractor.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": ""
+      },
+      {
+        "file": "domains/mlb/feature_extractor.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": ""
+      },
+      {
+        "file": "domains/nhl/feature_extractor.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": ""
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "nfl",
+      "mlb",
+      "nhl"
+    ],
+    "notes_file": "",
+    "proposed_at": "2026-03-12T15:21:52.977702+00:00",
     "evaluated_at": null,
     "implemented_at": null,
     "implemented_in_session": null,
@@ -237,6 +329,76 @@
     "implemented_in_session": null,
     "benchmark": null
   },
+  "hockey-expected-goals-momentum-model": {
+    "title": "Hockey Expected Goals Momentum Model",
+    "category": "sports",
+    "status": "proposed",
+    "priority": 2,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "domains/nhl/feature_extractor.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": ""
+      },
+      {
+        "file": "domains/nhl/model.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": ""
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "nhl"
+    ],
+    "notes_file": "",
+    "proposed_at": "2026-03-12T15:21:52.977680+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "llm-pitch-sequence-prediction": {
+    "title": "LLM Pitch Sequence Prediction",
+    "category": "sports",
+    "status": "proposed",
+    "priority": 3,
+    "effort": "high",
+    "ev_impact": "moderate",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "domains/mlb/model.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": ""
+      },
+      {
+        "file": "domains/mlb/feature_extractor.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": ""
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "mlb"
+    ],
+    "notes_file": "",
+    "proposed_at": "2026-03-12T15:21:52.977716+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
   "market-efficiency-testing-framework": {
     "title": "Market Efficiency Testing Framework",
     "category": "sports",
@@ -312,6 +474,184 @@
     ],
     "notes_file": "",
     "proposed_at": "2026-03-12T15:16:12.395301+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "nfl-win-probability-calibration-benchmark": {
+    "title": "NFL Win Probability Calibration Benchmark",
+    "category": "sports",
+    "status": "proposed",
+    "priority": 2,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "domains/nfl/model.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": ""
+      },
+      {
+        "file": "learning/calibration.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": ""
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "nfl"
+    ],
+    "notes_file": "",
+    "proposed_at": "2026-03-12T15:21:52.977730+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "park-factor-personnel-adjustment": {
+    "title": "Park Factor Personnel Adjustment",
+    "category": "sports",
+    "status": "proposed",
+    "priority": 3,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "domains/mlb/feature_extractor.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": ""
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "mlb"
+    ],
+    "notes_file": "",
+    "proposed_at": "2026-03-12T15:21:52.977725+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "pitch-type-prediction-from-biomechanics": {
+    "title": "Pitch Type Prediction from Biomechanics",
+    "category": "sports",
+    "status": "proposed",
+    "priority": 2,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "domains/mlb/feature_extractor.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": ""
+      },
+      {
+        "file": "domains/mlb/data/statcast_fetcher.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": ""
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "mlb"
+    ],
+    "notes_file": "",
+    "proposed_at": "2026-03-12T15:21:52.977710+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "quantitative-sports-model-building-methodology": {
+    "title": "Quantitative Sports Model Building Methodology",
+    "category": "sports",
+    "status": "proposed",
+    "priority": 2,
+    "effort": "medium-high",
+    "ev_impact": "significant",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "domains/nhl/model.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": ""
+      },
+      {
+        "file": "domains/mlb/model.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": ""
+      },
+      {
+        "file": "learning/calibration.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": ""
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "nfl",
+      "mlb",
+      "nhl"
+    ],
+    "notes_file": "",
+    "proposed_at": "2026-03-12T15:21:52.977747+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "sos-adjusted-ordinal-regression-for-sports-prediction": {
+    "title": "SOS-Adjusted Ordinal Regression for Sports Prediction",
+    "category": "sports",
+    "status": "proposed",
+    "priority": 3,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "domains/nfl/feature_extractor.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": ""
+      },
+      {
+        "file": "domains/nhl/feature_extractor.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": ""
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "nfl",
+      "nhl"
+    ],
+    "notes_file": "",
+    "proposed_at": "2026-03-12T15:21:52.977736+00:00",
     "evaluated_at": null,
     "implemented_at": null,
     "implemented_in_session": null,
