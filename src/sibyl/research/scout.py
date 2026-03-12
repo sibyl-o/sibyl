@@ -31,16 +31,17 @@ class SourceConfig:
     """Configuration for a single research source."""
 
     name: str
-    type: str  # "arxiv" | "reddit" | "web" | "github"
-    access_method: str  # "arxiv_mcp" | "webfetch_api" | "reddit_mcp" | "webfetch" | "github_mcp" | ...
+    type: str  # "arxiv" | "reddit" | "web" | "github" | "hackernews"
+    access_method: str  # "arxiv_mcp" | "webfetch_api" | "reddit_mcp" | "webfetch" | "github_mcp" | "hn_api" | ...
     domain_focus: list[str] = field(default_factory=list)
     check_interval_days: int = 30
     # Type-specific fields
-    query: str = ""  # arxiv
+    query: str = ""  # arxiv; hackernews (search keywords for filtering)
     subreddit: str = ""  # reddit
     url: str = ""  # web
     owner: str = ""  # github (repo owner)
     repo: str = ""  # github (repo name)
+    hn_feed: str = "topstories"  # hackernews: topstories | newstories | beststories | showstories
     max_results: int = 10
     min_score: int = 0
     sort: str = "top"
@@ -69,6 +70,7 @@ ACCESS_FALLBACKS: dict[str, list[str]] = {
     "webfetch_api": [],
     "reddit_mcp": [],
     "github_mcp": ["webfetch"],
+    "hn_api": [],
     "webfetch": ["tavily_advanced", "firecrawl", "brave_cache"],
     "tavily_advanced": ["firecrawl", "brave_cache"],
     "firecrawl": ["brave_cache"],
@@ -120,6 +122,7 @@ class ResearchScout:
                 url=src.get("url", ""),
                 owner=src.get("owner", ""),
                 repo=src.get("repo", ""),
+                hn_feed=src.get("hn_feed", "topstories"),
                 max_results=src.get("max_results", 10),
                 min_score=src.get("min_score", 0),
                 sort=src.get("sort", "top"),
@@ -175,6 +178,7 @@ class ResearchScout:
             "reddit": self.scan_reddit,
             "web": self.scan_web,
             "github": self.scan_github,
+            "hackernews": self.scan_hackernews,
         }
         handler = handlers.get(source.type)
         if handler is None:
@@ -261,6 +265,42 @@ class ResearchScout:
             access_method=source.access_method,
             urls=[repo_url],
             titles=[f"GitHub: {source.owner}/{source.repo} releases"],
+            domain_focus=source.domain_focus,
+            fetched_at=datetime.now(UTC).isoformat(),
+        )
+
+    def scan_hackernews(self, source: SourceConfig) -> ScoutResult:
+        """Return Hacker News API URLs for the caller to fetch.
+
+        The HN Firebase API (https://github.com/HackerNews/API) provides:
+        - ``/v0/{feed}.json`` → list of story IDs
+        - ``/v0/item/{id}.json`` → story details (title, url, score)
+
+        The caller fetches the feed URL, takes the first ``max_results``
+        IDs, fetches each item, and optionally filters by ``query``
+        keywords and ``min_score``.
+        """
+        feed = source.hn_feed or "topstories"
+        valid_feeds = {"topstories", "newstories", "beststories", "showstories"}
+        if feed not in valid_feeds:
+            return ScoutResult(
+                source=source.name,
+                access_method=source.access_method,
+                domain_focus=source.domain_focus,
+                fetched_at=datetime.now(UTC).isoformat(),
+                error=f"Invalid HN feed '{feed}', must be one of {valid_feeds}",
+            )
+        feed_url = f"https://hacker-news.firebaseio.com/v0/{feed}.json"
+        title_parts = [f"HN {feed}"]
+        if source.query:
+            title_parts.append(f"filter: {source.query}")
+        if source.min_score:
+            title_parts.append(f"min score {source.min_score}")
+        return ScoutResult(
+            source=source.name,
+            access_method=source.access_method,
+            urls=[feed_url],
+            titles=[", ".join(title_parts)],
             domain_focus=source.domain_focus,
             fetched_at=datetime.now(UTC).isoformat(),
         )

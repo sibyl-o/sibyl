@@ -62,6 +62,17 @@ _SAMPLE_TOML = textwrap.dedent("""\
     repo = "xgboost"
     check_interval_days = 30
     domain_focus = ["infrastructure"]
+
+    [[sources]]
+    name = "hn-show"
+    type = "hackernews"
+    access_method = "hn_api"
+    hn_feed = "showstories"
+    query = "MCP OR OCaml"
+    max_results = 30
+    min_score = 20
+    check_interval_days = 7
+    domain_focus = ["infrastructure"]
 """)
 
 
@@ -94,11 +105,11 @@ def scout(scout_dir: Path) -> ResearchScout:
 
 class TestLoadConfig:
     def test_loads_all_sources(self, scout: ResearchScout):
-        assert len(scout.sources) == 4
+        assert len(scout.sources) == 5
 
     def test_source_types(self, scout: ResearchScout):
         types = {s.type for s in scout.sources}
-        assert types == {"arxiv", "reddit", "web", "github"}
+        assert types == {"arxiv", "reddit", "web", "github", "hackernews"}
 
     def test_arxiv_source_fields(self, scout: ResearchScout):
         arxiv = next(s for s in scout.sources if s.name == "arxiv-qfin-pm")
@@ -120,6 +131,16 @@ class TestLoadConfig:
         web = next(s for s in scout.sources if s.name == "aqr-research")
         assert web.url == "https://www.aqr.com/Insights/Research"
 
+    def test_hackernews_source_fields(self, scout: ResearchScout):
+        hn = next(s for s in scout.sources if s.name == "hn-show")
+        assert hn.type == "hackernews"
+        assert hn.access_method == "hn_api"
+        assert hn.hn_feed == "showstories"
+        assert "MCP" in hn.query
+        assert hn.max_results == 30
+        assert hn.min_score == 20
+        assert hn.check_interval_days == 7
+
     def test_missing_config_loads_empty(self, tmp_path: Path):
         s = ResearchScout(config_path=tmp_path / "nonexistent.toml")
         assert s.sources == []
@@ -133,7 +154,7 @@ class TestSourcesDue:
     def test_all_due_on_first_run(self, scout: ResearchScout):
         """All sources are due when state file doesn't exist."""
         due = scout.sources_due()
-        assert len(due) == 4
+        assert len(due) == 5
 
     def test_fresh_source_not_due(self, scout: ResearchScout):
         """Source checked recently should not be due."""
@@ -141,7 +162,7 @@ class TestSourcesDue:
         due = scout.sources_due()
         due_names = {s.name for s in due}
         assert "arxiv-qfin-pm" not in due_names
-        assert len(due) == 3  # reddit, web, and github are still due
+        assert len(due) == 4  # reddit, web, github, and hackernews are still due
 
     def test_stale_source_is_due(self, scout: ResearchScout):
         """Source checked beyond its interval should be due."""
@@ -201,6 +222,43 @@ class TestScanGithub:
         assert "owner" in result.error
 
 
+class TestScanHackernews:
+    def test_hackernews_result(self, scout: ResearchScout):
+        hn = next(s for s in scout.sources if s.name == "hn-show")
+        result = scout.scan_hackernews(hn)
+        assert "hacker-news.firebaseio.com" in result.urls[0]
+        assert "showstories" in result.urls[0]
+        assert result.access_method == "hn_api"
+        assert result.error is None
+        assert result.domain_focus == ["infrastructure"]
+
+    def test_hackernews_title_includes_filter(self, scout: ResearchScout):
+        hn = next(s for s in scout.sources if s.name == "hn-show")
+        result = scout.scan_hackernews(hn)
+        assert "filter:" in result.titles[0]
+        assert "min score" in result.titles[0]
+
+    def test_hackernews_invalid_feed(self, scout: ResearchScout):
+        bad = SourceConfig(
+            name="bad-hn", type="hackernews", access_method="hn_api",
+            hn_feed="invalidfeed",
+        )
+        result = scout.scan_hackernews(bad)
+        assert result.error is not None
+        assert "invalidfeed" in result.error
+
+    def test_hackernews_no_filter_no_score(self):
+        """HN source with no query and no min_score should have simple title."""
+        src = SourceConfig(
+            name="hn-plain", type="hackernews", access_method="hn_api",
+            hn_feed="topstories",
+        )
+        scout = ResearchScout.__new__(ResearchScout)
+        result = scout.scan_hackernews(src)
+        assert result.titles == ["HN topstories"]
+        assert "filter:" not in result.titles[0]
+
+
 class TestScanSource:
     def test_unknown_type(self, scout: ResearchScout):
         bad = SourceConfig(name="bad", type="unknown", access_method="none")
@@ -236,7 +294,7 @@ class TestStatePersistence:
     def test_sweep_updates_state(self, scout: ResearchScout):
         """Running a sweep should record timestamps for scanned sources."""
         results = scout.run_sweep()
-        assert len(results) == 4
+        assert len(results) == 5
         for src in scout.sources:
             assert src.name in scout._state
 
@@ -377,7 +435,7 @@ class TestAccessFallbacks:
     def test_all_methods_have_entry(self):
         """Every access_method in the TOML should have a fallback chain."""
         methods = {"webfetch_api", "reddit_mcp", "webfetch", "tavily_advanced",
-                   "firecrawl", "github_mcp"}
+                   "firecrawl", "github_mcp", "hn_api"}
         for m in methods:
             assert m in ACCESS_FALLBACKS
 

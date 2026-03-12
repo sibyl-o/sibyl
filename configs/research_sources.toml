@@ -311,3 +311,43 @@ timeframe = "week"
 min_score = 50
 check_interval_days = 7
 domain_focus = ["equities", "crypto", "infrastructure"]
+
+# ---------------------------------------------------------------------------
+# Hacker News (Firebase API — free, no auth, no rate limit)
+# Feed URL: https://hacker-news.firebaseio.com/v0/{feed}.json
+# Item URL: https://hacker-news.firebaseio.com/v0/item/{id}.json
+# The 'query' field filters story titles by keywords after fetching.
+# ---------------------------------------------------------------------------
+
+[[sources]]
+name = "hn-show"
+type = "hackernews"
+access_method = "hn_api"
+hn_feed = "showstories"
+query = "MCP OR OCaml OR PostgreSQL OR Parquet OR XGBoost OR prediction OR trading"
+max_results = 30
+min_score = 20
+check_interval_days = 7
+domain_focus = ["infrastructure"]
+
+[[sources]]
+name = "hn-top-ml"
+type = "hackernews"
+access_method = "hn_api"
+hn_feed = "topstories"
+query = "machine learning OR LLM OR Claude OR GPT OR time series OR tabular"
+max_results = 30
+min_score = 100
+check_interval_days = 7
+domain_focus = ["infrastructure", "deep_learning"]
+
+[[sources]]
+name = "hn-top-data"
+type = "hackernews"
+access_method = "hn_api"
+hn_feed = "topstories"
+query = "PostgreSQL OR DuckDB OR Arrow OR Parquet OR database OR SQL"
+max_results = 20
+min_score = 50
+check_interval_days = 14
+domain_focus = ["infrastructure"]
