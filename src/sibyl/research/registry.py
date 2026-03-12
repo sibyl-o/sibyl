@@ -164,6 +164,7 @@ class ResearchRegistry:
             entries = [e for e in entries if domain in e.domains]
         if priority is not None:
             entries = [e for e in entries if e.priority == priority]
+
         def _sort_key(e: ResearchEntry) -> tuple[int, str]:
             if isinstance(e.priority, (int, float)):
                 return (int(e.priority), e.item_id)

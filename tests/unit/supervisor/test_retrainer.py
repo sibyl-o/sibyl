@@ -224,10 +224,14 @@ class TestRemoteTraining:
         cmd = retrainer._build_ssh_cmd("echo hello")
         assert cmd == [
             "ssh",
-            "-o", "BatchMode=yes",
-            "-o", "ConnectTimeout=10",
-            "-i", "/home/dro/.ssh/id_ed25519",
-            "-p", "2222",
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "ConnectTimeout=10",
+            "-i",
+            "/home/dro/.ssh/id_ed25519",
+            "-p",
+            "2222",
             "dro@192.168.1.100",
             "echo hello",
         ]
@@ -284,7 +288,9 @@ class TestRemoteTraining:
 
         local_result = subprocess.CompletedProcess(
             args=["uv", "run", "sibyl", "train", "crypto"],
-            returncode=0, stdout="local ok", stderr="",
+            returncode=0,
+            stdout="local ok",
+            stderr="",
         )
 
         call_count = {"n": 0}
@@ -309,7 +315,10 @@ class TestRemoteTraining:
         output_dir.mkdir(parents=True)
 
         local_result = subprocess.CompletedProcess(
-            args=[], returncode=0, stdout="local ok", stderr="",
+            args=[],
+            returncode=0,
+            stdout="local ok",
+            stderr="",
         )
 
         with (
@@ -435,7 +444,8 @@ class TestRemoteTraining:
         with (
             patch("sibyl.models.registry.ModelRegistry", return_value=mock_reg),
             patch.object(
-                SupervisorRetrainer, "_run_remote_training",
+                SupervisorRetrainer,
+                "_run_remote_training",
                 return_value=mock_remote_result,
             ) as mock_remote,
         ):
@@ -481,11 +491,13 @@ class TestRemoteTraining:
         with (
             patch("sibyl.models.registry.ModelRegistry", return_value=mock_reg),
             patch.object(
-                SupervisorRetrainer, "_run_local_training",
+                SupervisorRetrainer,
+                "_run_local_training",
                 return_value=mock_local_result,
             ) as mock_local,
             patch.object(
-                SupervisorRetrainer, "_run_remote_training",
+                SupervisorRetrainer,
+                "_run_remote_training",
             ) as mock_remote,
         ):
             retrainer = SupervisorRetrainer(config=config)

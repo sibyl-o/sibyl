@@ -55,6 +55,4 @@ class SupervisorConfig:
     analyst_max_tokens: int = 800
     analyst_daily_budget_usd: float = 0.01
     # Remote GPU training
-    remote_training: RemoteTrainingConfig = field(
-        default_factory=RemoteTrainingConfig
-    )
+    remote_training: RemoteTrainingConfig = field(default_factory=RemoteTrainingConfig)

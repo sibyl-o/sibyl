@@ -309,8 +309,10 @@ class SupervisorRetrainer:
         rt = self._config.remote_training
         parts = [
             "ssh",
-            "-o", "BatchMode=yes",
-            "-o", "ConnectTimeout=10",
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "ConnectTimeout=10",
         ]
         if rt.key_path:
             parts.extend(["-i", rt.key_path])
@@ -399,7 +401,9 @@ class SupervisorRetrainer:
             return False
 
     def _run_remote_training(
-        self, domain: str, output_dir: Path,
+        self,
+        domain: str,
+        output_dir: Path,
     ) -> subprocess.CompletedProcess[str]:
         """Full remote training dispatch: check → sync → train → fetch.
 
@@ -411,7 +415,8 @@ class SupervisorRetrainer:
         # 1. Check connectivity
         if not self._check_remote_available():
             logger.warning(
-                "Remote %s unreachable — falling back to local training", rt.host,
+                "Remote %s unreachable — falling back to local training",
+                rt.host,
             )
             return self._run_local_training(cmd)
 
@@ -428,7 +433,8 @@ class SupervisorRetrainer:
         )
         if domain == "crypto":
             remote_train_cmd = remote_train_cmd.replace(
-                f"train {domain}", f"train {domain} --consensus",
+                f"train {domain}",
+                f"train {domain} --consensus",
             )
 
         ssh_cmd = self._build_ssh_cmd(remote_train_cmd)
@@ -444,7 +450,9 @@ class SupervisorRetrainer:
         if result.returncode != 0:
             logger.error(
                 "Remote training for %s failed (rc=%d): %s",
-                domain, result.returncode, result.stderr[-500:],
+                domain,
+                result.returncode,
+                result.stderr[-500:],
             )
             return result
 
@@ -452,8 +460,10 @@ class SupervisorRetrainer:
         if not self._fetch_artifacts(domain, output_dir):
             # Return a synthetic failure so the caller treats it as train_failed
             return subprocess.CompletedProcess(
-                args=ssh_cmd, returncode=1,
-                stdout="", stderr="Artifact fetch from remote failed",
+                args=ssh_cmd,
+                returncode=1,
+                stdout="",
+                stderr="Artifact fetch from remote failed",
             )
 
         logger.info("Remote training for %s completed successfully", domain)
