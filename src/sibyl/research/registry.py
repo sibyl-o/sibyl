@@ -17,7 +17,7 @@ VALID_CATEGORIES = frozenset(
      "risk", "feature_selection", "feature_engineering", "backtesting",
      "monitoring", "portfolio", "strategy",
      "deep_learning", "microstructure", "llm_signals", "weather",
-     "equities", "sports"}
+     "equities", "sports", "infrastructure"}
 )
 VALID_EFFORTS = frozenset({"low", "medium", "medium-high", "high"})
 VALID_EV_IMPACTS = frozenset({"marginal", "moderate", "significant"})

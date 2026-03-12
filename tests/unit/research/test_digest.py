@@ -211,6 +211,15 @@ class TestInferCategory:
             )
             assert infer_category(item) == "sports", f"Failed for section: {section}"
 
+    def test_section_infrastructure(self):
+        for section in ("Infrastructure", "Tooling", "OCaml", "MCP Servers",
+                        "Architecture", "Data Engineering", "Languages"):
+            item = DigestItem(
+                number="1.1", title="X", tier=1, sources="", finding="",
+                action="", files=[], effort="", section=section,
+            )
+            assert infer_category(item) == "infrastructure", f"Failed for: {section}"
+
     def test_file_path_equities(self):
         item = DigestItem(
             number="1.1", title="X", tier=1, sources="", finding="",

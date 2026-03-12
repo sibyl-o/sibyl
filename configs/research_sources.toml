@@ -131,3 +131,183 @@ access_method = "tavily_advanced"
 url = "https://hudsonthames.org/blog/"
 check_interval_days = 60
 domain_focus = ["crypto", "equities"]
+
+# ---------------------------------------------------------------------------
+# Infrastructure / Tooling / Language sources
+# ---------------------------------------------------------------------------
+
+# --- OCaml ecosystem (Jane Street, opam, compiler) ---
+
+[[sources]]
+name = "janestreet-blog"
+type = "web"
+access_method = "webfetch"
+url = "https://blog.janestreet.com/"
+check_interval_days = 30
+domain_focus = ["infrastructure"]
+
+[[sources]]
+name = "ocaml-changelog"
+type = "web"
+access_method = "webfetch"
+url = "https://ocaml.org/changelog"
+check_interval_days = 60
+domain_focus = ["infrastructure"]
+
+[[sources]]
+name = "discuss-ocaml"
+type = "web"
+access_method = "webfetch"
+url = "https://discuss.ocaml.org/latest"
+check_interval_days = 30
+domain_focus = ["infrastructure"]
+
+# --- GitHub releases for key dependencies ---
+
+[[sources]]
+name = "gh-xgboost"
+type = "github"
+access_method = "github_mcp"
+owner = "dmlc"
+repo = "xgboost"
+check_interval_days = 30
+domain_focus = ["infrastructure"]
+
+[[sources]]
+name = "gh-duckdb"
+type = "github"
+access_method = "github_mcp"
+owner = "duckdb"
+repo = "duckdb"
+check_interval_days = 30
+domain_focus = ["infrastructure"]
+
+[[sources]]
+name = "gh-pyarrow"
+type = "github"
+access_method = "github_mcp"
+owner = "apache"
+repo = "arrow"
+check_interval_days = 60
+domain_focus = ["infrastructure"]
+
+[[sources]]
+name = "gh-pytorch"
+type = "github"
+access_method = "github_mcp"
+owner = "pytorch"
+repo = "pytorch"
+check_interval_days = 30
+domain_focus = ["infrastructure"]
+
+[[sources]]
+name = "gh-awesome-mcp"
+type = "github"
+access_method = "github_mcp"
+owner = "punkpeye"
+repo = "awesome-mcp-servers"
+check_interval_days = 14
+domain_focus = ["infrastructure"]
+
+[[sources]]
+name = "gh-mcp-servers"
+type = "github"
+access_method = "github_mcp"
+owner = "modelcontextprotocol"
+repo = "servers"
+check_interval_days = 14
+domain_focus = ["infrastructure"]
+
+# --- Stan / Bayesian ---
+
+[[sources]]
+name = "stan-discourse"
+type = "web"
+access_method = "webfetch"
+url = "https://discourse.mc-stan.org/latest"
+check_interval_days = 30
+domain_focus = ["infrastructure"]
+
+[[sources]]
+name = "stan-case-studies"
+type = "web"
+access_method = "webfetch"
+url = "https://mc-stan.org/users/documentation/case-studies.html"
+check_interval_days = 90
+domain_focus = ["infrastructure"]
+
+# --- PostgreSQL / Data architecture ---
+
+[[sources]]
+name = "planetpostgresql"
+type = "web"
+access_method = "webfetch"
+url = "https://planet.postgresql.org/"
+check_interval_days = 30
+domain_focus = ["infrastructure"]
+
+[[sources]]
+name = "duckdb-blog"
+type = "web"
+access_method = "webfetch"
+url = "https://duckdb.org/news/"
+check_interval_days = 30
+domain_focus = ["infrastructure"]
+
+# --- AI / Agent tooling ---
+
+[[sources]]
+name = "anthropic-blog"
+type = "web"
+access_method = "webfetch"
+url = "https://www.anthropic.com/research"
+check_interval_days = 14
+domain_focus = ["infrastructure"]
+
+[[sources]]
+name = "r-claudeai"
+type = "reddit"
+access_method = "reddit_mcp"
+subreddit = "ClaudeAI"
+sort = "top"
+timeframe = "week"
+min_score = 50
+check_interval_days = 14
+domain_focus = ["infrastructure"]
+
+[[sources]]
+name = "r-locallama"
+type = "reddit"
+access_method = "reddit_mcp"
+subreddit = "LocalLLaMA"
+sort = "top"
+timeframe = "week"
+min_score = 100
+check_interval_days = 14
+domain_focus = ["infrastructure"]
+
+# --- R / Sports data packages ---
+
+[[sources]]
+name = "r-rstats"
+type = "reddit"
+access_method = "reddit_mcp"
+subreddit = "rstats"
+sort = "top"
+timeframe = "month"
+min_score = 30
+check_interval_days = 30
+domain_focus = ["infrastructure"]
+
+# --- Python ML / algotrading tooling ---
+
+[[sources]]
+name = "r-algotrading"
+type = "reddit"
+access_method = "reddit_mcp"
+subreddit = "algotrading"
+sort = "top"
+timeframe = "week"
+min_score = 50
+check_interval_days = 7
+domain_focus = ["equities", "crypto", "infrastructure"]

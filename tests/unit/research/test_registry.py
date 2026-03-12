@@ -459,12 +459,13 @@ class TestNewCategories:
         registry.register(entry)
         assert registry.get("sp-test").category == "sports"
 
-    def test_valid_categories_has_19(self):
-        """19 total categories after equities + sports addition."""
-        assert len(VALID_CATEGORIES) == 19
+    def test_valid_categories_has_20(self):
+        """20 total categories after equities + sports + infrastructure."""
+        assert len(VALID_CATEGORIES) == 20
         assert "deep_learning" in VALID_CATEGORIES
         assert "microstructure" in VALID_CATEGORIES
         assert "llm_signals" in VALID_CATEGORIES
+        assert "infrastructure" in VALID_CATEGORIES
         assert "weather" in VALID_CATEGORIES
         assert "equities" in VALID_CATEGORIES
         assert "sports" in VALID_CATEGORIES

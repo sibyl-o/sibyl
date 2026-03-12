@@ -53,6 +53,15 @@ _SAMPLE_TOML = textwrap.dedent("""\
     url = "https://www.aqr.com/Insights/Research"
     check_interval_days = 30
     domain_focus = ["equities"]
+
+    [[sources]]
+    name = "gh-xgboost"
+    type = "github"
+    access_method = "github_mcp"
+    owner = "dmlc"
+    repo = "xgboost"
+    check_interval_days = 30
+    domain_focus = ["infrastructure"]
 """)
 
 
@@ -85,11 +94,11 @@ def scout(scout_dir: Path) -> ResearchScout:
 
 class TestLoadConfig:
     def test_loads_all_sources(self, scout: ResearchScout):
-        assert len(scout.sources) == 3
+        assert len(scout.sources) == 4
 
     def test_source_types(self, scout: ResearchScout):
         types = {s.type for s in scout.sources}
-        assert types == {"arxiv", "reddit", "web"}
+        assert types == {"arxiv", "reddit", "web", "github"}
 
     def test_arxiv_source_fields(self, scout: ResearchScout):
         arxiv = next(s for s in scout.sources if s.name == "arxiv-qfin-pm")
@@ -124,7 +133,7 @@ class TestSourcesDue:
     def test_all_due_on_first_run(self, scout: ResearchScout):
         """All sources are due when state file doesn't exist."""
         due = scout.sources_due()
-        assert len(due) == 3
+        assert len(due) == 4
 
     def test_fresh_source_not_due(self, scout: ResearchScout):
         """Source checked recently should not be due."""
@@ -132,7 +141,7 @@ class TestSourcesDue:
         due = scout.sources_due()
         due_names = {s.name for s in due}
         assert "arxiv-qfin-pm" not in due_names
-        assert len(due) == 2  # reddit and web are still due
+        assert len(due) == 3  # reddit, web, and github are still due
 
     def test_stale_source_is_due(self, scout: ResearchScout):
         """Source checked beyond its interval should be due."""
@@ -176,6 +185,22 @@ class TestScanWeb:
         assert result.error is None
 
 
+class TestScanGithub:
+    def test_github_result(self, scout: ResearchScout):
+        gh = next(s for s in scout.sources if s.name == "gh-xgboost")
+        result = scout.scan_github(gh)
+        assert "github.com/dmlc/xgboost" in result.urls[0]
+        assert result.access_method == "github_mcp"
+        assert result.error is None
+        assert result.domain_focus == ["infrastructure"]
+
+    def test_github_missing_owner_repo(self, scout: ResearchScout):
+        bad = SourceConfig(name="bad-gh", type="github", access_method="github_mcp")
+        result = scout.scan_github(bad)
+        assert result.error is not None
+        assert "owner" in result.error
+
+
 class TestScanSource:
     def test_unknown_type(self, scout: ResearchScout):
         bad = SourceConfig(name="bad", type="unknown", access_method="none")
@@ -211,7 +236,7 @@ class TestStatePersistence:
     def test_sweep_updates_state(self, scout: ResearchScout):
         """Running a sweep should record timestamps for scanned sources."""
         results = scout.run_sweep()
-        assert len(results) == 3
+        assert len(results) == 4
         for src in scout.sources:
             assert src.name in scout._state
 
@@ -351,7 +376,8 @@ class TestBuildArxivUrls:
 class TestAccessFallbacks:
     def test_all_methods_have_entry(self):
         """Every access_method in the TOML should have a fallback chain."""
-        methods = {"webfetch_api", "reddit_mcp", "webfetch", "tavily_advanced", "firecrawl"}
+        methods = {"webfetch_api", "reddit_mcp", "webfetch", "tavily_advanced",
+                   "firecrawl", "github_mcp"}
         for m in methods:
             assert m in ACCESS_FALLBACKS
 

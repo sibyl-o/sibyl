@@ -31,14 +31,16 @@ class SourceConfig:
     """Configuration for a single research source."""
 
     name: str
-    type: str  # "arxiv" | "reddit" | "web"
-    access_method: str  # "arxiv_mcp" | "webfetch_api" | "reddit_mcp" | "webfetch" | ...
+    type: str  # "arxiv" | "reddit" | "web" | "github"
+    access_method: str  # "arxiv_mcp" | "webfetch_api" | "reddit_mcp" | "webfetch" | "github_mcp" | ...
     domain_focus: list[str] = field(default_factory=list)
     check_interval_days: int = 30
     # Type-specific fields
     query: str = ""  # arxiv
     subreddit: str = ""  # reddit
     url: str = ""  # web
+    owner: str = ""  # github (repo owner)
+    repo: str = ""  # github (repo name)
     max_results: int = 10
     min_score: int = 0
     sort: str = "top"
@@ -66,6 +68,7 @@ ACCESS_FALLBACKS: dict[str, list[str]] = {
     "arxiv_mcp": ["webfetch_api"],
     "webfetch_api": [],
     "reddit_mcp": [],
+    "github_mcp": ["webfetch"],
     "webfetch": ["tavily_advanced", "firecrawl", "brave_cache"],
     "tavily_advanced": ["firecrawl", "brave_cache"],
     "firecrawl": ["brave_cache"],
@@ -115,6 +118,8 @@ class ResearchScout:
                 query=src.get("query", ""),
                 subreddit=src.get("subreddit", ""),
                 url=src.get("url", ""),
+                owner=src.get("owner", ""),
+                repo=src.get("repo", ""),
                 max_results=src.get("max_results", 10),
                 min_score=src.get("min_score", 0),
                 sort=src.get("sort", "top"),
@@ -169,6 +174,7 @@ class ResearchScout:
             "arxiv": self.scan_arxiv,
             "reddit": self.scan_reddit,
             "web": self.scan_web,
+            "github": self.scan_github,
         }
         handler = handlers.get(source.type)
         if handler is None:
@@ -231,6 +237,30 @@ class ResearchScout:
             access_method=source.access_method,
             urls=[source.url] if source.url else [],
             titles=[f"Web: {source.name}"],
+            domain_focus=source.domain_focus,
+            fetched_at=datetime.now(UTC).isoformat(),
+        )
+
+    def scan_github(self, source: SourceConfig) -> ScoutResult:
+        """Return GitHub repo releases URL for the caller to fetch via MCP.
+
+        The caller uses the GitHub MCP ``list_releases`` or
+        ``get_latest_release`` tool with owner/repo from the result.
+        """
+        if not source.owner or not source.repo:
+            return ScoutResult(
+                source=source.name,
+                access_method=source.access_method,
+                domain_focus=source.domain_focus,
+                fetched_at=datetime.now(UTC).isoformat(),
+                error="GitHub source requires 'owner' and 'repo' fields",
+            )
+        repo_url = f"https://github.com/{source.owner}/{source.repo}"
+        return ScoutResult(
+            source=source.name,
+            access_method=source.access_method,
+            urls=[repo_url],
+            titles=[f"GitHub: {source.owner}/{source.repo} releases"],
             domain_focus=source.domain_focus,
             fetched_at=datetime.now(UTC).isoformat(),
         )
