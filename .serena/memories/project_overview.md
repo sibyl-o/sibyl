@@ -34,8 +34,8 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 - **systemd ready**: LiveTrader has sd_notify watchdog, SIGTERM/SIGUSR1 signal handlers
 
 ## Stats (as of 2026-03-11)
-- 512 source files (464 Python + 39 R + 4 SQL + 5 Stan) + 84 OCaml lib + 36 deploy files
-- 10201 unit tests + 113 integration tests (all passing)
+- 564 source files (516 Python + 39 R + 4 SQL + 5 Stan) + 87 OCaml lib + 39 deploy files
+- 11001 unit tests + 205 integration tests (all passing)
 - 7 domains: NFL, Crypto, Economics, MLB, NHL, Weather, Equities
 - Research registry: 193 items (171 implemented, 21 proposed, 1 superseded) across 17 categories
 - Crypto features: 170 (with 12 LLM signals, 4 logit diffusion, 3 eSSVI, 6 cross-domain econ), DirichletStacker: up to 11 experts (ml, bs, options, tabpfn, tft, chronos_lite, patch_tst, mamba, itransformer, kan, bayesian)
@@ -62,7 +62,7 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 - Located in `ocaml/` — runs alongside Python via file-based IPC (`/tmp/sibyl-dx/`)
 - OCaml handles: Black-Scholes pricing, Greeks, delta hedge, vol arb, market maker (A-S), execution (A-C/TWAP/VWAP)
 - Python handles: ML signals, domain logic, model training
-- 84 lib files, 76 test files, ~996 tests across 74 suites
+- 87 lib files, 80 test files, ~1085 tests across 78 suites
 - DX-Alpaca: Alpaca exchange client (OCC parser, auth, REST, EXCHANGE impl), portfolio multiplier fix, config dispatch, paper-alpaca CLI
 - Phase 20 (DX20) complete: Deep hedging (Bühler et al. 2019, NN inference engine, analytical fallback)
 - Phase 19: Rough Heston (El Euch & Rosenbaum 2019, fractional Riccati, Adams predictor-corrector)

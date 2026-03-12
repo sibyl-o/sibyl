@@ -25,8 +25,14 @@ if TYPE_CHECKING:
 
 
 def _bootstrap_env() -> None:
-    """Load .env into os.environ early so all commands can read credentials."""
+    """Load .env into os.environ early so all commands can read credentials.
+
+    In test mode (SIBYL_TEST_MODE=1), only DB_* keys are injected to
+    prevent contamination (e.g. ANTHROPIC_API_KEY leaking into tests
+    that assert heuristic fallback when LLM is unavailable).
+    """
     env_file = Path(__file__).resolve().parents[3] / ".env"
+    test_mode = os.environ.get("SIBYL_TEST_MODE") == "1"
     if env_file.is_file():
         for line in env_file.read_text().splitlines():
             line = line.strip()
@@ -34,6 +40,8 @@ def _bootstrap_env() -> None:
                 k, _, v = line.partition("=")
                 k, v = k.strip(), v.strip()
                 if k not in os.environ:
+                    if test_mode and not k.startswith("DB_"):
+                        continue
                     os.environ[k] = v
 
 

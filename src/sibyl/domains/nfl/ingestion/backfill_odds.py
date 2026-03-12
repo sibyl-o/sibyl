@@ -40,7 +40,11 @@ import httpx
 
 # Bootstrap .env early (before sibyl imports that might read os.environ)
 def _find_and_load_env() -> None:
-    """Walk up from this file to find .env in the project root."""
+    """Walk up from this file to find .env in the project root.
+
+    In test mode (SIBYL_TEST_MODE=1), only DB_* keys are injected.
+    """
+    test_mode = os.environ.get("SIBYL_TEST_MODE") == "1"
     p = Path(__file__).resolve().parent
     for _ in range(10):
         env = p / ".env"
@@ -49,8 +53,11 @@ def _find_and_load_env() -> None:
                 line = line.strip()
                 if line and not line.startswith("#") and "=" in line:
                     k, _, v = line.partition("=")
-                    if k.strip() not in os.environ:
-                        os.environ[k.strip()] = v.strip()
+                    k_s = k.strip()
+                    if k_s not in os.environ:
+                        if test_mode and not k_s.startswith("DB_"):
+                            continue
+                        os.environ[k_s] = v.strip()
             return
         p = p.parent
 

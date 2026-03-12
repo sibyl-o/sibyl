@@ -26,9 +26,14 @@ def _load_dotenv() -> dict[str, str]:
 
     Also populates os.environ for keys not already set, so that
     non-DB modules (KalshiAuth, OddsIngest, etc.) can read them.
+
+    In test mode (SIBYL_TEST_MODE=1), only DB_* keys are injected
+    into os.environ to prevent contamination of tests that rely on
+    specific env vars being absent (e.g. ANTHROPIC_API_KEY).
     """
     env_file = Path(__file__).resolve().parents[4] / ".env"
     vals: dict[str, str] = {}
+    test_mode = os.environ.get("SIBYL_TEST_MODE") == "1"
     if env_file.is_file():
         for line in env_file.read_text().splitlines():
             line = line.strip()
@@ -37,6 +42,8 @@ def _load_dotenv() -> dict[str, str]:
                 k, v = k.strip(), v.strip()
                 vals[k] = v
                 if k not in os.environ:
+                    if test_mode and not k.startswith("DB_"):
+                        continue
                     os.environ[k] = v
     return vals
 

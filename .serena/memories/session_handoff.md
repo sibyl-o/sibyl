@@ -26,6 +26,6 @@
 
 ## Branch State
 - On `main`, latest commit e6fc010
-- Python: 512 source files (464 Py + 39 R + 4 SQL + 5 Stan) + 84 OCaml lib + 36 deploy
-- 10201 unit + 113 integration tests (all passing)
-- OCaml: 84 lib + 76 test files, ~996 tests across 74 suites
+- Python: 564 source files (516 Py + 39 R + 4 SQL + 5 Stan) + 87 OCaml lib + 39 deploy
+- 11001 unit + 205 integration tests (all passing)
+- OCaml: 87 lib + 80 test files, ~1085 tests across 78 suites
