@@ -88,6 +88,36 @@
     "implemented_in_session": "P1",
     "benchmark": null
   },
+  "prediction-market-lob-replay-benchmark": {
+    "title": "Prediction Market LOB Replay Benchmark (PredictionMarketBench)",
+    "category": "backtesting",
+    "status": "proposed",
+    "priority": 3,
+    "effort": "large",
+    "ev_impact": "medium",
+    "papers": [
+      "ArXiv 2602.00133 (PredictionMarketBench, event-driven LOB replay)"
+    ],
+    "code_targets": [
+      "backtesting/multi_domain_backtester.py",
+      "execution/fill_probability.py",
+      "execution/queue_position.py"
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "nfl",
+      "crypto",
+      "economics"
+    ],
+    "notes_file": "",
+    "proposed_at": "",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
   "tail-gan": {
     "title": "Tail-GAN Stress Scenarios",
     "category": "backtesting",

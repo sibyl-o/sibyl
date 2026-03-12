@@ -150,6 +150,36 @@
     "implemented_in_session": "U1",
     "benchmark": null
   },
+  "live-line-range-bet-quality-metric": {
+    "title": "Live Line Range as Post-Bet Quality Metric",
+    "category": "monitoring",
+    "status": "proposed",
+    "priority": 4,
+    "effort": "small",
+    "ev_impact": "low",
+    "papers": [
+      "r/algobetting u/manekiiiii (min/max live line tracking, bet quality decomposition)"
+    ],
+    "code_targets": [
+      "monitoring/paper_monitor.py",
+      "supervisor/analyst.py"
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "nfl",
+      "mlb",
+      "nhl",
+      "economics"
+    ],
+    "notes_file": "",
+    "proposed_at": "",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
   "live-pnl-attribution": {
     "title": "Live P&L Attribution",
     "category": "monitoring",

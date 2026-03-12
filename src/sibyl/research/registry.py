@@ -164,7 +164,7 @@ class ResearchRegistry:
             entries = [e for e in entries if domain in e.domains]
         if priority is not None:
             entries = [e for e in entries if e.priority == priority]
-        return sorted(entries, key=lambda e: (e.priority, e.item_id))
+        return sorted(entries, key=lambda e: (int(e.priority) if isinstance(e.priority, (int, float)) else int(str(e.priority).replace('P', '')), e.item_id))
 
     def update_status(self, item_id: str, status: str, **kwargs: Any) -> None:
         """Update an item's status and optionally other fields."""

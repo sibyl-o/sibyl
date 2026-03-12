@@ -558,6 +558,34 @@
     "implemented_in_session": null,
     "benchmark": null
   },
+  "mlb-factor-model-uncorrelated-strategies": {
+    "title": "MLB as Factor Model: Uncorrelated Strategy Portfolio",
+    "category": "sports",
+    "status": "proposed",
+    "priority": 3,
+    "effort": "medium",
+    "ev_impact": "medium",
+    "papers": [
+      "r/algobetting (7-year MLB backtest, 4 uncorrelated strategies, 10.5% avg ROI)"
+    ],
+    "code_targets": [
+      "domains/mlb/model.py",
+      "domains/mlb/plugin.py",
+      "trading/directional.py"
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "mlb"
+    ],
+    "notes_file": "",
+    "proposed_at": "",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
   "mlb-strikeout-pitcher-hitter-matchup-distribution": {
     "title": "MLB K Props: Pitcher\u00d7Hitter Matchup Distribution Model",
     "category": "sports",

@@ -234,6 +234,36 @@
     "implemented_in_session": "O1",
     "benchmark": null
   },
+  "llm-semantic-market-clustering": {
+    "title": "LLM Semantic Market Clustering for Relationship Discovery",
+    "category": "llm_signals",
+    "status": "proposed",
+    "priority": 3,
+    "effort": "medium",
+    "ev_impact": "medium",
+    "papers": [
+      "ArXiv 2512.02436 (Semantic Trading: Agentic AI for prediction market clustering, 60-70% acc, ~20% return)"
+    ],
+    "code_targets": [
+      "domains/shared/cross_domain_signal_provider.py",
+      "domains/crypto/llm_signals.py",
+      "cli/scanner.py"
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "economics",
+      "nfl"
+    ],
+    "notes_file": "",
+    "proposed_at": "",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
   "market-conditioned-llm-prompting-for-prediction-markets": {
     "title": "Market-Conditioned LLM Prompting for Prediction Markets",
     "category": "llm_signals",

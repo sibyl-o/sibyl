@@ -682,6 +682,36 @@
     "implemented_in_session": null,
     "benchmark": null
   },
+  "pinnacle-odds-movement-prediction": {
+    "title": "Sharp Odds Movement Prediction (Pinnacle line dynamics)",
+    "category": "feature_engineering",
+    "status": "proposed",
+    "priority": 3,
+    "effort": "medium",
+    "ev_impact": "medium",
+    "papers": [
+      "r/algobetting (ML on 48k Pinnacle odds movements, sharp flow detection)"
+    ],
+    "code_targets": [
+      "domains/nfl/feature_extractor.py",
+      "domains/mlb/feature_extractor.py",
+      "domains/nhl/feature_extractor.py"
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "nfl",
+      "mlb",
+      "nhl"
+    ],
+    "notes_file": "",
+    "proposed_at": "",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
   "put-call-skew-shift-hedging-signal": {
     "title": "Put/Call Skew Shift as Institutional Hedging Demand Signal",
     "category": "feature_engineering",

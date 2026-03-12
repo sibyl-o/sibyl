@@ -48,6 +48,37 @@
     "implemented_in_session": null,
     "benchmark": null
   },
+  "consensus-filtered-multi-model-ensemble": {
+    "title": "Consensus-Filtered Multi-Model Ensemble (K-of-N agreement gate)",
+    "category": "ensemble",
+    "status": "proposed",
+    "priority": 2,
+    "effort": "medium",
+    "ev_impact": "high",
+    "papers": [
+      "r/algobetting (50-model NFL O/U ensemble, +40u on 290 picks with top-3 agreement)"
+    ],
+    "code_targets": [
+      "learning/dirichlet_stacker.py",
+      "trading/directional.py",
+      "learning/neural_stacker.py"
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "nfl",
+      "mlb",
+      "nhl"
+    ],
+    "notes_file": "",
+    "proposed_at": "",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
   "deep-ensemble": {
     "title": "Deep Ensemble (seed variance uncertainty)",
     "category": "ensemble",

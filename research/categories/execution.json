@@ -612,6 +612,35 @@
     "implemented_in_session": "N1",
     "benchmark": null
   },
+  "friction-aware-regime-kelly-sizing": {
+    "title": "Friction-Aware Regime Kelly Sizing (cost-adjusted + ATR exits)",
+    "category": "execution",
+    "status": "proposed",
+    "priority": 3,
+    "effort": "medium",
+    "ev_impact": "medium",
+    "papers": [
+      "ArXiv 2511.08571 (Forecast-to-Fill, walk-forward gold 2015-2025, friction-adjusted Kelly)"
+    ],
+    "code_targets": [
+      "trading/directional.py",
+      "trading/hybrid.py",
+      "execution/cost_model.py"
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "equities"
+    ],
+    "notes_file": "",
+    "proposed_at": "",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
   "hawkes-market-maker": {
     "title": "Hawkes Process Market Making (Self-Exciting Order Arrivals)",
     "category": "execution",

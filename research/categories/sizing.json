@@ -218,6 +218,37 @@
     "implemented_in_session": "B4",
     "benchmark": null
   },
+  "edge-threshold-by-odds-range": {
+    "title": "Edge Threshold Optimization by Odds Range (11K-match empirical)",
+    "category": "sizing",
+    "status": "proposed",
+    "priority": 2,
+    "effort": "small",
+    "ev_impact": "high",
+    "papers": [
+      "r/algobetting u/Acidic92 (Soft Book vs SBOBET, 11K matches, 830K runners)"
+    ],
+    "code_targets": [
+      "trading/directional.py",
+      "trading/hybrid.py",
+      "config/schema.py"
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "nfl",
+      "mlb",
+      "nhl",
+      "economics"
+    ],
+    "notes_file": "",
+    "proposed_at": "",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
   "regime-kelly-fraction": {
     "title": "Regime-Gated Kelly Fraction (HMM-conditional sizing)",
     "category": "sizing",
@@ -264,8 +295,7 @@
     "evaluated_at": null,
     "implemented_at": null,
     "implemented_in_session": null,
-    "benchmark": null,
-    "session": "E1 (regime_kelly_caps in DirectionalStrategy+HybridStrategy)"
+    "benchmark": null
   },
   "wasserstein-kelly": {
     "title": "Distributionally Robust Kelly (Wasserstein)",

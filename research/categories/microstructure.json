@@ -35,6 +35,36 @@
     "implemented_in_session": "L1",
     "benchmark": null
   },
+  "cross-platform-semantic-matching-fragmentation": {
+    "title": "Cross-Platform Semantic Matching and Persistent Price Fragmentation",
+    "category": "microstructure",
+    "status": "proposed",
+    "priority": 2,
+    "effort": "medium",
+    "ev_impact": "high",
+    "papers": [
+      "ArXiv 2601.01706 (Semantic Non-Fungibility, cross-platform prediction market dataset)"
+    ],
+    "code_targets": [
+      "domains/crypto/embedding_similarity.py",
+      "exchanges/polymarket/scanner.py",
+      "execution/smart_order_router.py"
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "economics",
+      "nfl"
+    ],
+    "notes_file": "",
+    "proposed_at": "",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
   "flash-crash-detector": {
     "title": "Flash Crash Detection from Microstructure Signatures",
     "category": "microstructure",
