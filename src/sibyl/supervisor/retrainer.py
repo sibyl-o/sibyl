@@ -25,7 +25,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from sibyl.supervisor.config import RemoteTrainingConfig, SupervisorConfig
+from sibyl.supervisor.config import SupervisorConfig
 from sibyl.supervisor.state import Intervention, SupervisorState
 from sibyl.supervisor.validation import validate_candidate
 
