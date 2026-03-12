@@ -33,6 +33,8 @@ except ImportError:
     torch = None  # type: ignore[assignment]
     nn = None  # type: ignore[assignment]
 
+from sibyl.learning.device import get_device
+
 _BaseModule = nn.Module if nn is not None else object
 
 
@@ -41,15 +43,6 @@ def _check_torch() -> None:
         raise ImportError(
             "WaveNetCryptoModel requires PyTorch. Install with: pip install 'sibyl[deep]'"
         )
-
-
-def _get_device() -> str:
-    """Probe for CUDA/ROCm GPU, fall back to CPU."""
-    if torch is None:
-        return "cpu"
-    if torch.cuda.is_available():
-        return "cuda"
-    return "cpu"
 
 
 @dataclass
@@ -276,7 +269,7 @@ class WaveNetCryptoModel:
         self.input_dim = input_dim
 
         self._net = _WaveNetNetwork(input_dim, self.config)
-        self._device = _get_device()
+        self._device = get_device()
         self._fitted = False
 
     @property

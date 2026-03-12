@@ -231,5 +231,9 @@ class TestMisc:
 
     @skip_no_torch
     def test_get_device(self):
-        device = DeepHedgeTrainer._get_device()
+        from sibyl.learning.device import DeviceManager, get_device
+
+        DeviceManager.reset()
+        device = get_device()
         assert isinstance(device, torch.device)
+        DeviceManager.reset()

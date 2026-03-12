@@ -1,0 +1,112 @@
+syntax = "proto3";
+
+package sibyl.serving;
+
+service SibylModelServing {
+  rpc Predict(PredictRequest) returns (PredictResponse);
+  rpc BatchPredict(BatchPredictRequest) returns (BatchPredictResponse);
+  rpc EnsemblePredict(EnsemblePredictRequest) returns (EnsemblePredictResponse);
+  rpc ListModels(ListModelsRequest) returns (ListModelsResponse);
+  rpc LoadModel(LoadModelRequest) returns (LoadModelResponse);
+  rpc UnloadModel(UnloadModelRequest) returns (UnloadModelResponse);
+  rpc HealthCheck(HealthCheckRequest) returns (HealthCheckResponse);
+}
+
+message ModelId {
+  string domain = 1;
+  string model_name = 2;
+  string version = 3;
+}
+
+message FeatureVector {
+  repeated float values = 1;
+  repeated string names = 2;
+}
+
+message FeatureSequence {
+  int32 lookback = 1;
+  int32 n_features = 2;
+  repeated float values = 3;  // flattened (lookback * n_features)
+}
+
+message PredictRequest {
+  ModelId model_id = 1;
+  oneof input {
+    FeatureVector features = 2;
+    FeatureSequence sequence = 3;
+  }
+  string contract_id = 4;
+}
+
+message PredictResponse {
+  float probability = 1;
+  string model_type = 2;
+  map<string, float> metadata = 3;
+}
+
+message BatchPredictRequest {
+  repeated PredictRequest requests = 1;
+}
+
+message BatchPredictResponse {
+  repeated PredictResponse responses = 1;
+}
+
+message EnsemblePredictRequest {
+  repeated ExpertInput experts = 1;
+  string contract_id = 2;
+}
+
+message ExpertInput {
+  ModelId model_id = 1;
+  oneof input {
+    FeatureVector features = 2;
+    FeatureSequence sequence = 3;
+  }
+}
+
+message EnsemblePredictResponse {
+  map<string, float> expert_probs = 1;  // e.g. {"crypto/tft": 0.73, "crypto/mamba": 0.68}
+}
+
+message ListModelsRequest {}
+
+message ListModelsResponse {
+  repeated ModelInfo models = 1;
+}
+
+message ModelInfo {
+  ModelId model_id = 1;
+  string status = 2;  // "loaded", "unloaded"
+  string device = 3;  // "cuda:0", "cpu"
+  int64 load_time_ms = 4;
+}
+
+message LoadModelRequest {
+  ModelId model_id = 1;
+  string device = 2;  // empty = auto
+}
+
+message LoadModelResponse {
+  bool success = 1;
+  string message = 2;
+}
+
+message UnloadModelRequest {
+  ModelId model_id = 1;
+}
+
+message UnloadModelResponse {
+  bool success = 1;
+  string message = 2;
+}
+
+message HealthCheckRequest {}
+
+message HealthCheckResponse {
+  bool healthy = 1;
+  int32 models_loaded = 2;
+  string device = 3;
+  float gpu_memory_used_mb = 4;
+  float gpu_memory_total_mb = 5;
+}

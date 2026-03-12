@@ -76,7 +76,9 @@
   "tft-v2": {
     "title": "TFT v2: Multi-Horizon + Variable Selection Upgrade",
     "category": "deep_learning",
-    "status": "proposed",
+    "status": "implemented",
+    "implemented_date": "2026-03-12",
+    "implemented_session": "Final-11",
     "priority": 5,
     "effort": "medium",
     "ev_impact": "moderate",
@@ -109,8 +111,8 @@
     "notes_file": null,
     "proposed_at": "2026-02-25T00:00:00+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-03-12",
+    "implemented_in_session": "Final-11",
     "benchmark": null
   },
   "neural-regime-detector": {
@@ -196,7 +198,9 @@
   "temporal-contrastive": {
     "title": "Temporal Contrastive Learning (TS2Vec)",
     "category": "deep_learning",
-    "status": "proposed",
+    "status": "implemented",
+    "implemented_date": "2026-03-12",
+    "implemented_session": "Final-11",
     "priority": 5,
     "effort": "high",
     "ev_impact": "moderate",
@@ -229,8 +233,8 @@
     "notes_file": null,
     "proposed_at": "2026-02-25T00:00:00+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-03-12",
+    "implemented_in_session": "Final-11",
     "benchmark": null
   },
   "foundation-model-finetune": {
@@ -328,7 +332,9 @@
   "diffusion-forecasting": {
     "title": "Denoising Diffusion Probabilistic Forecasting (TimeGrad)",
     "category": "deep_learning",
-    "status": "proposed",
+    "status": "implemented",
+    "implemented_date": "2026-03-12",
+    "implemented_session": "Final-11",
     "priority": 5,
     "effort": "high",
     "ev_impact": "moderate",
@@ -361,8 +367,8 @@
     "notes_file": null,
     "proposed_at": "2026-02-25T00:00:00+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-03-12",
+    "implemented_in_session": "Final-11",
     "benchmark": null
   },
   "kan-predictor": {
@@ -442,7 +448,9 @@
   "graph-neural-market": {
     "title": "GNN Cross-Asset Dependency Modeling",
     "category": "deep_learning",
-    "status": "proposed",
+    "status": "implemented",
+    "implemented_date": "2026-03-12",
+    "implemented_session": "Final-11",
     "priority": 5,
     "effort": "high",
     "ev_impact": "significant",
@@ -481,8 +489,8 @@
     "notes_file": null,
     "proposed_at": "2026-02-25T00:00:00+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-03-12",
+    "implemented_in_session": "Final-11",
     "benchmark": null
   },
   "neural-calibration": {

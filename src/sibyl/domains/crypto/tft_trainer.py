@@ -3,6 +3,9 @@
 Constructs sliding-window sequences from the same parquet data XGBoost uses,
 handles padding, masking, and temporal train/val splits.
 
+V2 additions: GRN variable selection, multi-horizon heads, quantile regression
+(Lim et al. 2021).  All V2 features are opt-in.
+
 Requires: ``torch>=2.0`` (optional dep, ``pip install 'sibyl[deep]'``).
 """
 
@@ -14,6 +17,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 import pandas as pd
 
+from sibyl.learning.device import get_device
 from sibyl.log_config import log_timing
 
 if TYPE_CHECKING:
@@ -30,6 +34,28 @@ except ImportError:
     nn = None  # type: ignore[assignment]
     DataLoader = None  # type: ignore[assignment,misc]
     TensorDataset = None  # type: ignore[assignment,misc]
+
+
+def _quantile_loss(
+    pred_quantiles: "torch.Tensor",
+    target: "torch.Tensor",
+    quantiles: tuple[float, ...] = (0.1, 0.5, 0.9),
+) -> "torch.Tensor":
+    """Pinball loss for quantile regression.
+
+    Args:
+        pred_quantiles: (B, Q) predicted quantile values.
+        target: (B,) ground-truth values.
+        quantiles: quantile levels corresponding to each column of pred_quantiles.
+
+    Returns:
+        Scalar mean pinball loss.
+    """
+    losses = []
+    for i, q in enumerate(quantiles):
+        errors = target - pred_quantiles[:, i]
+        losses.append(torch.max(q * errors, (q - 1) * errors).mean())
+    return sum(losses) / len(losses)  # type: ignore[return-value]
 
 
 class TFTTrainer:
@@ -52,18 +78,6 @@ class TFTTrainer:
         model.save("models/crypto_v8/tft")
     """
 
-    @staticmethod
-    def _get_device() -> torch.device:
-        if torch is not None and torch.cuda.is_available():
-            try:
-                # Probe with a small matmul to verify GPU runtime works
-                t = torch.randn(2, 2, device="cuda")
-                _ = t @ t
-                return torch.device("cuda")
-            except Exception:
-                logger.info("GPU detected but probe failed, falling back to CPU")
-        return torch.device("cpu")
-
     def train(
         self,
         df: pd.DataFrame,
@@ -80,6 +94,12 @@ class TFTTrainer:
         n_layers: int = 2,
         dropout: float = 0.1,
         random_state: int = 42,
+        *,
+        use_variable_selection: bool = False,
+        multi_horizon: bool = False,
+        use_quantiles: bool = False,
+        horizon_loss_weight: float = 0.3,
+        quantile_loss_weight: float = 0.2,
     ) -> TFTCryptoModel:
         """Train TFT model on sequential crypto data.
 
@@ -99,6 +119,11 @@ class TFTTrainer:
             n_layers: Number of LSTM layers.
             dropout: Dropout rate.
             random_state: Random seed.
+            use_variable_selection: Enable GRN variable selection (V2).
+            multi_horizon: Enable multi-horizon heads -- 1d/3d/7d (V2).
+            use_quantiles: Enable quantile regression -- 0.1/0.5/0.9 (V2).
+            horizon_loss_weight: Weight for auxiliary horizon losses.
+            quantile_loss_weight: Weight for quantile regression loss.
 
         Returns:
             Trained TFTCryptoModel.
@@ -129,7 +154,7 @@ class TFTTrainer:
         n_val = max(1, int(len(X_seq) * val_frac))
         n_train = len(X_seq) - n_val
 
-        device = self._get_device()
+        device = get_device()
 
         X_train = torch.nan_to_num(
             torch.from_numpy(X_seq[:n_train].astype(np.float32)), nan=0.0,
@@ -142,6 +167,7 @@ class TFTTrainer:
 
         # Create model
         input_dim = len(feature_cols)
+        has_v2 = use_variable_selection or multi_horizon or use_quantiles
         model = TFTCryptoModel(
             input_dim=input_dim,
             lookback=lookback,
@@ -149,6 +175,9 @@ class TFTTrainer:
             n_heads=n_heads,
             n_layers=n_layers,
             dropout=dropout,
+            use_variable_selection=use_variable_selection,
+            multi_horizon=multi_horizon,
+            use_quantiles=use_quantiles,
         )
 
         # Verify GPU works with this model (LSTM+MIOpen can fail on ROCm)
@@ -187,8 +216,27 @@ class TFTTrainer:
                 n_batches = 0
                 for xb, yb in train_loader:
                     optimizer.zero_grad()
-                    pred = model._net(xb).squeeze(-1)
+                    out = model._net(xb)
+
+                    # V2: dict output in training mode
+                    if isinstance(out, dict):
+                        pred = out["probability"].squeeze(-1)
+                    else:
+                        pred = out.squeeze(-1)
+
                     loss = criterion(pred, yb)
+
+                    # Auxiliary losses (V2)
+                    if isinstance(out, dict):
+                        if multi_horizon:
+                            for key in ("horizon_1d", "horizon_3d", "horizon_7d"):
+                                if key in out:
+                                    h_loss = criterion(out[key].squeeze(-1), yb)
+                                    loss = loss + horizon_loss_weight * h_loss
+                        if use_quantiles and "quantiles" in out:
+                            q_loss = _quantile_loss(out["quantiles"], yb)
+                            loss = loss + quantile_loss_weight * q_loss
+
                     loss.backward()
                     optimizer.step()
                     train_loss += loss.item()

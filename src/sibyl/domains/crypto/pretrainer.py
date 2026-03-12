@@ -32,19 +32,12 @@ import pandas as pd
 
 logger = logging.getLogger(__name__)
 
+from sibyl.learning.device import get_device
+
 try:
     import torch
 except ImportError:
     torch = None  # type: ignore[assignment]
-
-
-def _get_device() -> str:
-    """Probe for CUDA/ROCm GPU, fall back to CPU."""
-    if torch is None:
-        return "cpu"
-    if torch.cuda.is_available():
-        return "cuda"
-    return "cpu"
 
 
 class MaskedAutoencoderPretrainer:
@@ -133,7 +126,7 @@ class MaskedAutoencoderPretrainer:
         """
         from sibyl.learning.masked_autoencoder import MaskedAutoencoderNetwork
 
-        device = _get_device()
+        device = get_device()
         logger.info("MAE pretraining on device=%s", device)
 
         # Build sequences from all data

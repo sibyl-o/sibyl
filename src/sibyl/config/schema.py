@@ -553,6 +553,27 @@ class AllocationConfig:
 
 
 @dataclass
+class ServingConfig:
+    """gRPC model serving configuration."""
+
+    enabled: bool = False
+    server_address: str = "localhost:50051"
+    timeout_seconds: float = 5.0
+    retry_count: int = 2
+    remote_experts: list[str] = field(default_factory=list)
+
+
+@dataclass
+class DeviceManagerConfig:
+    """GPU device selection configuration."""
+
+    force_device: str = ""
+    prefer_gpu: bool = True
+    probe_matmul: bool = True
+    memory_budget_mb: int = 0
+
+
+@dataclass
 class TraderConfig:
     """Live trader runtime configuration (maps to [trader] in TOML)."""
 
@@ -604,5 +625,7 @@ class SibylConfig:
     execution_ml: ExecutionMLConfig = field(default_factory=ExecutionMLConfig)
     allocation: AllocationConfig = field(default_factory=AllocationConfig)
     llm_budget: LLMBudgetConfig = field(default_factory=LLMBudgetConfig)
+    serving: ServingConfig = field(default_factory=ServingConfig)
+    device: DeviceManagerConfig = field(default_factory=DeviceManagerConfig)
     supervisor: dict = field(default_factory=dict)  # Loaded via configs/supervisor.toml
     paper_mode: bool = True  # Default to paper trading (safe)

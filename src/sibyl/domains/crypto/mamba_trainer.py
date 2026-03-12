@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 import pandas as pd
 
+from sibyl.learning.device import get_device
 from sibyl.log_config import log_timing
 
 if TYPE_CHECKING:
@@ -50,17 +51,6 @@ class MambaTrainer:
         )
         model.save("models/crypto_v12/mamba")
     """
-
-    @staticmethod
-    def _get_device() -> torch.device:
-        if torch is not None and torch.cuda.is_available():
-            try:
-                t = torch.randn(2, 2, device="cuda")
-                _ = t @ t
-                return torch.device("cuda")
-            except Exception:
-                pass
-        return torch.device("cpu")
 
     def train(
         self,
@@ -127,7 +117,7 @@ class MambaTrainer:
         n_val = max(1, int(len(X_seq) * val_frac))
         n_train = len(X_seq) - n_val
 
-        device = self._get_device()
+        device = get_device()
 
         X_train = torch.nan_to_num(
             torch.from_numpy(X_seq[:n_train].astype(np.float32)), nan=0.0,

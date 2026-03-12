@@ -26,6 +26,8 @@ except ImportError:
     torch = None  # type: ignore[assignment]
     nn = None  # type: ignore[assignment]
 
+from sibyl.learning.device import get_device
+
 _BaseModule = nn.Module if nn is not None else object
 
 
@@ -66,17 +68,6 @@ class DeepHedgeTrainer:
         )
         # Weights exported to result["weights_path"]
     """
-
-    @staticmethod
-    def _get_device() -> torch.device:
-        if torch is not None and torch.cuda.is_available():
-            try:
-                t = torch.randn(2, 2, device="cuda")
-                _ = t @ t
-                return torch.device("cuda")
-            except Exception:
-                logger.info("GPU detected but probe failed, falling back to CPU")
-        return torch.device("cpu")
 
     def simulate_heston_paths(
         self,
@@ -298,7 +289,7 @@ class DeepHedgeTrainer:
         if torch is None:
             raise ImportError("torch required for deep hedge training")
 
-        device = self._get_device()
+        device = get_device()
         dt = tte / n_steps
         input_dim = 8 * window_size
 

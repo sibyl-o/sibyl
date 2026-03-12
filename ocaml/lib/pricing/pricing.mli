@@ -13,3 +13,7 @@ module Black_scholes = Black_scholes
 (** {1 Vol surface} *)
 
 module Vol_surface = Vol_surface
+
+(** {1 Exotic option pricing} *)
+
+module Exotic = Exotic

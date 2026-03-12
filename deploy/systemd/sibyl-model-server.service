@@ -1,0 +1,21 @@
+[Unit]
+Description=Sibyl Model Serving (gRPC)
+After=network.target
+Documentation=file:///home/dro/rice/sibyl/src/sibyl/serving/server.py
+
+[Service]
+Type=simple
+User=dro
+WorkingDirectory=/home/dro/rice/sibyl
+ExecStart=/home/dro/rice/sibyl/.venv/bin/python -m sibyl.serving.server --model-dir models/ --port 50051
+Restart=on-failure
+RestartSec=10
+SupplementaryGroups=video render
+Environment=SIBYL_DEVICE=cuda
+DeviceAllow=/dev/dri/* rw
+DeviceAllow=/dev/kfd rw
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

@@ -1200,7 +1200,9 @@
   "exotic-option-framework": {
     "title": "Exotic Option Framework (Contract Combinators DSL)",
     "category": "execution",
-    "status": "proposed",
+    "status": "implemented",
+    "implemented_date": "2026-03-12",
+    "implemented_session": "Final-11",
     "priority": 4,
     "effort": "high",
     "ev_impact": "moderate",
@@ -1249,8 +1251,8 @@
     "notes_file": "research/papers/exotic-option-framework.md",
     "proposed_at": "2026-02-27T00:00:00+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-03-12",
+    "implemented_in_session": "Final-11",
     "benchmark": null
   },
   "hawkes-market-maker": {

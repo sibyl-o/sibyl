@@ -268,7 +268,9 @@
   "rag-research-assistant": {
     "title": "RAG over Crypto Whitepapers for Fundamental Analysis",
     "category": "llm_signals",
-    "status": "proposed",
+    "status": "implemented",
+    "implemented_date": "2026-03-12",
+    "implemented_session": "Final-11",
     "priority": 5,
     "effort": "medium-high",
     "ev_impact": "moderate",
@@ -300,8 +302,8 @@
     "notes_file": null,
     "proposed_at": "2026-02-25T00:00:00+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-03-12",
+    "implemented_in_session": "Final-11",
     "benchmark": null
   },
   "claude-signal-v2": {
@@ -389,7 +391,9 @@
   "multimodal-chart": {
     "title": "Vision Model Chart Pattern Recognition via VLM",
     "category": "llm_signals",
-    "status": "proposed",
+    "status": "implemented",
+    "implemented_date": "2026-03-12",
+    "implemented_session": "Final-11",
     "priority": 5,
     "effort": "high",
     "ev_impact": "moderate",
@@ -420,14 +424,16 @@
     "notes_file": null,
     "proposed_at": "2026-02-25T00:00:00+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-03-12",
+    "implemented_in_session": "Final-11",
     "benchmark": null
   },
   "onchain-llm-analysis": {
     "title": "LLM Interpretation of On-Chain Transaction Patterns",
     "category": "llm_signals",
-    "status": "proposed",
+    "status": "implemented",
+    "implemented_date": "2026-03-12",
+    "implemented_session": "Final-11",
     "priority": 5,
     "effort": "medium-high",
     "ev_impact": "significant",
@@ -458,8 +464,8 @@
     "notes_file": null,
     "proposed_at": "2026-02-25T00:00:00+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-03-12",
+    "implemented_in_session": "Final-11",
     "benchmark": null
   }
 }

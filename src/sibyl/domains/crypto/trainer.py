@@ -117,6 +117,10 @@ class CryptoModelTrainer:
         use_mamba: bool = False,
         use_kan: bool = False,
         use_wavenet: bool = False,
+        use_diffusion: bool = False,
+        use_transformer_xl: bool = False,
+        use_fincast: bool = False,
+        use_gnn: bool = False,
         use_neural_stacker: bool = False,
         use_pretrain: bool = False,
         nan_filter: bool = False,
@@ -1338,11 +1342,123 @@ class CryptoModelTrainer:
                         exc_info=True,
                     )
 
+        # Optional: Train Diffusion expert (requires torch)
+        if use_diffusion:
+            with log_timing(logger, "dl_expert_diffusion"):
+                try:
+                    from sibyl.domains.crypto.diffusion_trainer import DiffusionTrainer
+
+                    diffusion_trainer = DiffusionTrainer()
+                    diffusion_model = diffusion_trainer.train(
+                        df=samples,
+                        feature_cols=pruned_features,
+                        label_col="label",
+                        lookback=30,
+                        n_epochs=50,
+                        patience=5,
+                    )
+                    diffusion_dir = str(self._output_dir / "diffusion")
+                    diffusion_model.save(diffusion_dir)
+                    logger.info("Diffusion expert saved to %s", diffusion_dir)
+                except ImportError:
+                    logger.warning(
+                        "Diffusion requires torch. Install: pip install 'sibyl[deep]'"
+                    )
+                except Exception:
+                    logger.warning(
+                        "Diffusion training failed, continuing without",
+                        exc_info=True,
+                    )
+
+        # Optional: Train Transformer-XL expert (requires torch)
+        if use_transformer_xl:
+            with log_timing(logger, "dl_expert_transformer_xl"):
+                try:
+                    from sibyl.learning.transformer_trainer import TransformerXLTrainer
+
+                    txl_trainer = TransformerXLTrainer()
+                    txl_model = txl_trainer.train(
+                        df=samples,
+                        feature_cols=pruned_features,
+                        label_col="label",
+                        lookback=30,
+                        n_epochs=50,
+                        patience=5,
+                    )
+                    txl_dir = str(self._output_dir / "transformer_xl")
+                    txl_model.save(txl_dir)
+                    logger.info("Transformer-XL expert saved to %s", txl_dir)
+                except ImportError:
+                    logger.warning(
+                        "Transformer-XL requires torch. Install: pip install 'sibyl[deep]'"
+                    )
+                except Exception:
+                    logger.warning(
+                        "Transformer-XL training failed, continuing without",
+                        exc_info=True,
+                    )
+
+        # Optional: Train FinCast expert (requires torch + transformers)
+        if use_fincast:
+            with log_timing(logger, "dl_expert_fincast"):
+                try:
+                    from sibyl.domains.crypto.fincast_expert import FinCastExpert
+
+                    fincast = FinCastExpert()
+                    fincast.fit(
+                        X=samples[pruned_features].values.astype(np.float32),
+                        y=samples["label"].values.astype(np.float32),
+                        lookback=30,
+                        n_epochs=50,
+                        patience=5,
+                    )
+                    fincast_dir = str(self._output_dir / "fincast")
+                    fincast.save(fincast_dir)
+                    logger.info("FinCast expert saved to %s", fincast_dir)
+                except ImportError:
+                    logger.warning(
+                        "FinCast requires torch. Install: pip install 'sibyl[deep]'"
+                    )
+                except Exception:
+                    logger.warning(
+                        "FinCast training failed, continuing without",
+                        exc_info=True,
+                    )
+
+        # Optional: Train GNN expert (requires torch)
+        if use_gnn:
+            with log_timing(logger, "dl_expert_gnn"):
+                try:
+                    from sibyl.domains.crypto.gnn_trainer import GNNTrainer
+
+                    gnn_trainer = GNNTrainer()
+                    gnn_model = gnn_trainer.train(
+                        df=samples,
+                        feature_cols=pruned_features,
+                        label_col="label",
+                        lookback=30,
+                        n_epochs=50,
+                        patience=5,
+                    )
+                    gnn_dir = str(self._output_dir / "gnn")
+                    gnn_model.save(gnn_dir)
+                    logger.info("GNN expert saved to %s", gnn_dir)
+                except ImportError:
+                    logger.warning(
+                        "GNN requires torch. Install: pip install 'sibyl[deep]'"
+                    )
+                except Exception:
+                    logger.warning(
+                        "GNN training failed, continuing without",
+                        exc_info=True,
+                    )
+
         # Phase 6: Retrain DirichletStacker with all available DL experts
         any_dl_trained = (
             use_tft or use_chronos or use_itransformer
             or use_patch_tst or use_mamba or use_kan
-            or use_wavenet
+            or use_wavenet or use_diffusion or use_transformer_xl
+            or use_fincast or use_gnn
         )
         if any_dl_trained and dirichlet_stacker is not None:
             with log_timing(logger, "stacker_retrain_dl"):
@@ -1359,6 +1475,10 @@ class CryptoModelTrainer:
                     use_mamba=use_mamba,
                     use_kan=use_kan,
                     use_wavenet=use_wavenet,
+                    use_diffusion=use_diffusion,
+                    use_transformer_xl=use_transformer_xl,
+                    use_fincast=use_fincast,
+                    use_gnn=use_gnn,
                 )
             if retrained_stacker is not None:
                 dirichlet_stacker = retrained_stacker
@@ -1380,6 +1500,10 @@ class CryptoModelTrainer:
                     use_mamba=use_mamba,
                     use_kan=use_kan,
                     use_wavenet=use_wavenet,
+                    use_diffusion=use_diffusion,
+                    use_transformer_xl=use_transformer_xl,
+                    use_fincast=use_fincast,
+                    use_gnn=use_gnn,
                 )
 
         # Log artifacts to MLflow
@@ -2230,6 +2354,10 @@ class CryptoModelTrainer:
         use_mamba: bool = False,
         use_kan: bool = False,
         use_wavenet: bool = False,
+        use_diffusion: bool = False,
+        use_transformer_xl: bool = False,
+        use_fincast: bool = False,
+        use_gnn: bool = False,
     ) -> Any | None:
         """Retrain DirichletStacker with all available DL expert predictions.
 
@@ -2302,6 +2430,42 @@ class CryptoModelTrainer:
                 from sibyl.domains.crypto.wavenet_model import WaveNetCryptoModel
                 _feature_experts.append(
                     (True, "wavenet", "wavenet", WaveNetCryptoModel, 30),
+                )
+            except ImportError:
+                pass
+
+        if use_diffusion:
+            try:
+                from sibyl.domains.crypto.diffusion_model import DiffusionForecaster
+                _feature_experts.append(
+                    (True, "diffusion", "diffusion", DiffusionForecaster, 30),
+                )
+            except ImportError:
+                pass
+
+        if use_transformer_xl:
+            try:
+                from sibyl.learning.transformer_expert import TransformerXLExpert
+                _feature_experts.append(
+                    (True, "transformer_xl", "transformer_xl", TransformerXLExpert, 30),
+                )
+            except ImportError:
+                pass
+
+        if use_fincast:
+            try:
+                from sibyl.domains.crypto.fincast_expert import FinCastExpert
+                _feature_experts.append(
+                    (True, "fincast", "fincast", FinCastExpert, 30),
+                )
+            except ImportError:
+                pass
+
+        if use_gnn:
+            try:
+                from sibyl.domains.crypto.gnn_model import GNNCryptoModel
+                _feature_experts.append(
+                    (True, "gnn", "gnn", GNNCryptoModel, 30),
                 )
             except ImportError:
                 pass
@@ -2484,6 +2648,10 @@ class CryptoModelTrainer:
         use_mamba: bool = False,
         use_kan: bool = False,
         use_wavenet: bool = False,
+        use_diffusion: bool = False,
+        use_transformer_xl: bool = False,
+        use_fincast: bool = False,
+        use_gnn: bool = False,
     ) -> Any | None:
         """Train NeuralStacker as alternative to DirichletStacker.
 
@@ -2516,6 +2684,10 @@ class CryptoModelTrainer:
             ("mamba", use_mamba, "mamba_expert.pt"),
             ("kan", use_kan, "kan_expert.pt"),
             ("wavenet", use_wavenet, "wavenet_expert.pt"),
+            ("diffusion", use_diffusion, "diffusion_expert.pt"),
+            ("transformer_xl", use_transformer_xl, "transformer_xl_expert.pt"),
+            ("fincast", use_fincast, "fincast_expert.pt"),
+            ("gnn", use_gnn, "gnn_expert.pt"),
         ]
         for name, enabled, filename in dl_configs:
             if not enabled or name not in expert_names:

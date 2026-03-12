@@ -189,7 +189,9 @@
   "multi-task-domain-learning": {
     "title": "Multi-Task Domain Learning",
     "category": "ensemble",
-    "status": "proposed",
+    "status": "implemented",
+    "implemented_date": "2026-03-12",
+    "implemented_session": "Final-11",
     "priority": 5,
     "effort": "high",
     "ev_impact": "moderate",
@@ -235,8 +237,8 @@
     "notes_file": null,
     "proposed_at": "2026-02-24T00:00:00+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-03-12",
+    "implemented_in_session": "Final-11",
     "benchmark": null
   },
   "signal-ensemble": {
@@ -444,7 +446,9 @@
   "transformer-xl-expert": {
     "title": "Transformer-XL Ensemble Expert",
     "category": "ensemble",
-    "status": "proposed",
+    "status": "implemented",
+    "implemented_date": "2026-03-12",
+    "implemented_session": "Final-11",
     "priority": 5,
     "effort": "high",
     "ev_impact": "moderate",
@@ -481,8 +485,8 @@
     "notes_file": null,
     "proposed_at": "2026-02-24T00:00:00+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-03-12",
+    "implemented_in_session": "Final-11",
     "benchmark": null
   },
   "finsrag-rag-time-series": {
@@ -524,7 +528,9 @@
   "fincast-foundation-model": {
     "title": "FinCast Financial Foundation Model (1B-param MoE)",
     "category": "ensemble",
-    "status": "proposed",
+    "status": "implemented",
+    "implemented_date": "2026-03-12",
+    "implemented_session": "Final-11",
     "priority": 4,
     "effort": "medium",
     "ev_impact": "significant",
@@ -555,8 +561,8 @@
     "notes_file": null,
     "proposed_at": "2026-02-27T00:00:00+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-03-12",
+    "implemented_in_session": "Final-11",
     "benchmark": null
   }
 }

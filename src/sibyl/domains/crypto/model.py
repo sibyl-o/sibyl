@@ -91,6 +91,11 @@ class CryptoPredictionModel(PredictionModel):
         self._mamba_expert: Any = None
         self._itransformer_expert: Any = None
         self._kan_expert: Any = None
+        self._wavenet_expert: Any = None
+        self._diffusion_expert: Any = None
+        self._transformer_xl_expert: Any = None
+        self._fincast_expert: Any = None
+        self._gnn_expert: Any = None
         self._bayesian_expert: Any = None
         self._correlation_regime: Any = None
         self._hmm_detector: Any = None
@@ -463,6 +468,138 @@ class CryptoPredictionModel(PredictionModel):
                 else:
                     self._kan_expert = None
 
+                # Load WaveNet expert if available (optional dependency)
+                wavenet_dir = Path(self._model_dir) / "wavenet"
+                wavenet_config_path = wavenet_dir / "config.json"
+                if wavenet_config_path.exists():
+                    try:
+                        from sibyl.domains.crypto.wavenet_model import (
+                            WaveNetCryptoModel,
+                        )
+
+                        self._wavenet_expert = WaveNetCryptoModel.load(
+                            str(wavenet_dir),
+                        )
+                        logger.info("WaveNet expert loaded from %s", wavenet_dir)
+                    except ImportError:
+                        logger.debug(
+                            "torch not installed, skipping WaveNet expert",
+                        )
+                        self._wavenet_expert = None
+                    except Exception:
+                        logger.debug(
+                            "WaveNet expert load failed", exc_info=True,
+                        )
+                        self._wavenet_expert = None
+                else:
+                    self._wavenet_expert = None
+
+                # Load Diffusion expert if available (optional dependency)
+                diffusion_dir = Path(self._model_dir) / "diffusion"
+                diffusion_config_path = diffusion_dir / "config.json"
+                if diffusion_config_path.exists():
+                    try:
+                        from sibyl.domains.crypto.diffusion_model import (
+                            DiffusionForecaster,
+                        )
+
+                        self._diffusion_expert = DiffusionForecaster.load(
+                            str(diffusion_dir),
+                        )
+                        logger.info("Diffusion expert loaded from %s", diffusion_dir)
+                    except ImportError:
+                        logger.debug(
+                            "torch not installed, skipping Diffusion expert",
+                        )
+                        self._diffusion_expert = None
+                    except Exception:
+                        logger.debug(
+                            "Diffusion expert load failed", exc_info=True,
+                        )
+                        self._diffusion_expert = None
+                else:
+                    self._diffusion_expert = None
+
+                # Load Transformer-XL expert if available (optional dependency)
+                txl_dir = Path(self._model_dir) / "transformer_xl"
+                txl_config_path = txl_dir / "config.json"
+                if txl_config_path.exists():
+                    try:
+                        from sibyl.learning.transformer_expert import (
+                            TransformerXLExpert,
+                        )
+
+                        self._transformer_xl_expert = TransformerXLExpert.load(
+                            str(txl_dir),
+                        )
+                        logger.info(
+                            "Transformer-XL expert loaded from %s", txl_dir,
+                        )
+                    except ImportError:
+                        logger.debug(
+                            "torch not installed, skipping Transformer-XL expert",
+                        )
+                        self._transformer_xl_expert = None
+                    except Exception:
+                        logger.debug(
+                            "Transformer-XL expert load failed", exc_info=True,
+                        )
+                        self._transformer_xl_expert = None
+                else:
+                    self._transformer_xl_expert = None
+
+                # Load FinCast expert if available (optional dependency)
+                fincast_dir = Path(self._model_dir) / "fincast"
+                fincast_config_path = fincast_dir / "config.json"
+                if fincast_config_path.exists():
+                    try:
+                        from sibyl.domains.crypto.fincast_expert import (
+                            FinCastExpert,
+                        )
+
+                        self._fincast_expert = FinCastExpert.load(
+                            str(fincast_dir),
+                        )
+                        logger.info("FinCast expert loaded from %s", fincast_dir)
+                    except ImportError:
+                        logger.debug(
+                            "torch not installed, skipping FinCast expert",
+                        )
+                        self._fincast_expert = None
+                    except Exception:
+                        logger.debug(
+                            "FinCast expert load failed", exc_info=True,
+                        )
+                        self._fincast_expert = None
+                else:
+                    self._fincast_expert = None
+
+                # Load GNN expert if available (optional dependency)
+                gnn_dir = Path(self._model_dir) / "gnn"
+                gnn_config_path = gnn_dir / "config.json"
+                if gnn_config_path.exists():
+                    try:
+                        from sibyl.domains.crypto.gnn_model import (
+                            GNNCryptoModel,
+                        )
+
+                        self._gnn_expert = GNNCryptoModel.load(
+                            str(gnn_dir),
+                        )
+                        logger.info("GNN expert loaded from %s", gnn_dir)
+                    except ImportError:
+                        logger.debug(
+                            "torch not installed, skipping GNN expert",
+                        )
+                        self._gnn_expert = None
+                    except Exception:
+                        logger.debug(
+                            "GNN expert load failed", exc_info=True,
+                        )
+                        self._gnn_expert = None
+                else:
+                    self._gnn_expert = None
+
                 # Load CorrelationRegimeDetector if saved
                 corr_regime_path = Path(self._model_dir) / "correlation_regime.json"
                 if corr_regime_path.exists():
@@ -562,6 +699,11 @@ class CryptoPredictionModel(PredictionModel):
         self._mamba_expert = None
         self._itransformer_expert = None
         self._kan_expert = None
+        self._wavenet_expert = None
+        self._diffusion_expert = None
+        self._transformer_xl_expert = None
+        self._fincast_expert = None
+        self._gnn_expert = None
         self._bayesian_expert = None
         self._chronos_expert = None
         self._correlation_regime = None
@@ -770,6 +912,99 @@ class CryptoPredictionModel(PredictionModel):
                             "KAN prediction failed", exc_info=True,
                         )
 
+                # WaveNet expert prediction (optional, needs feature sequence)
+                wavenet_prob: float | None = None
+                if (
+                    self._wavenet_expert is not None
+                    and self._wavenet_expert.is_fitted
+                ):
+                    try:
+                        feature_seq = self._build_feature_sequence(
+                            self._wavenet_expert.config.lookback, _seq_ctx,
+                        )
+                        wavenet_prob = self._wavenet_expert.predict_single(
+                            feature_seq,
+                        )
+                        result["wavenet_prob"] = wavenet_prob
+                    except Exception:
+                        logger.debug(
+                            "WaveNet prediction failed", exc_info=True,
+                        )
+
+                # Diffusion expert prediction (optional, needs feature sequence)
+                diffusion_prob: float | None = None
+                if (
+                    self._diffusion_expert is not None
+                    and self._diffusion_expert.is_fitted
+                ):
+                    try:
+                        feature_seq = self._build_feature_sequence(
+                            self._diffusion_expert.config.lookback, _seq_ctx,
+                        )
+                        diffusion_prob = self._diffusion_expert.predict_single(
+                            feature_seq,
+                        )
+                        result["diffusion_prob"] = diffusion_prob
+                    except Exception:
+                        logger.debug(
+                            "Diffusion prediction failed", exc_info=True,
+                        )
+
+                # Transformer-XL expert prediction (optional, needs feature sequence)
+                transformer_xl_prob: float | None = None
+                if (
+                    self._transformer_xl_expert is not None
+                    and self._transformer_xl_expert.is_fitted
+                ):
+                    try:
+                        feature_seq = self._build_feature_sequence(
+                            self._transformer_xl_expert.config.lookback, _seq_ctx,
+                        )
+                        transformer_xl_prob = (
+                            self._transformer_xl_expert.predict_single(feature_seq)
+                        )
+                        result["transformer_xl_prob"] = transformer_xl_prob
+                    except Exception:
+                        logger.debug(
+                            "Transformer-XL prediction failed", exc_info=True,
+                        )
+
+                # FinCast expert prediction (optional, needs feature sequence)
+                fincast_prob: float | None = None
+                if (
+                    self._fincast_expert is not None
+                    and self._fincast_expert.is_fitted
+                ):
+                    try:
+                        feature_seq = self._build_feature_sequence(
+                            self._fincast_expert.config.lookback, _seq_ctx,
+                        )
+                        fincast_prob = self._fincast_expert.predict_single(
+                            feature_seq,
+                        )
+                        result["fincast_prob"] = fincast_prob
+                    except Exception:
+                        logger.debug(
+                            "FinCast prediction failed", exc_info=True,
+                        )
+
+                # GNN expert prediction (optional, needs feature sequence)
+                gnn_prob: float | None = None
+                if (
+                    self._gnn_expert is not None
+                    and self._gnn_expert.is_fitted
+                ):
+                    try:
+                        feature_seq = self._build_feature_sequence(
+                            self._gnn_expert.config.lookback, _seq_ctx,
+                        )
+                        gnn_prob = self._gnn_expert.predict_single(feature_seq)
+                        result["gnn_prob"] = gnn_prob
+                    except Exception:
+                        logger.debug(
+                            "GNN prediction failed", exc_info=True,
+                        )
+
                 # ChronosLite expert prediction (optional, needs OHLCV sequence)
                 chronos_prob: float | None = None
                 if (
@@ -869,6 +1104,16 @@ class CryptoPredictionModel(PredictionModel):
                         expert_probs["mamba"] = mamba_prob
                     if itransformer_prob is not None:
                         expert_probs["itransformer"] = itransformer_prob
+                    if wavenet_prob is not None:
+                        expert_probs["wavenet"] = wavenet_prob
+                    if diffusion_prob is not None:
+                        expert_probs["diffusion"] = diffusion_prob
+                    if transformer_xl_prob is not None:
+                        expert_probs["transformer_xl"] = transformer_xl_prob
+                    if fincast_prob is not None:
+                        expert_probs["fincast"] = fincast_prob
+                    if gnn_prob is not None:
+                        expert_probs["gnn"] = gnn_prob
                     if bayesian_prob is not None:
                         expert_probs["bayesian"] = bayesian_prob
 

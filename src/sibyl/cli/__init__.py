@@ -1110,6 +1110,22 @@ def train(
         False, "--kan",
         help="Train KAN ensemble expert (crypto, requires torch)",
     ),
+    use_diffusion: bool = typer.Option(
+        False, "--diffusion",
+        help="Train Diffusion (TimeGrad) ensemble expert (crypto, requires torch)",
+    ),
+    use_transformer_xl: bool = typer.Option(
+        False, "--transformer-xl",
+        help="Train Transformer-XL ensemble expert (crypto, requires torch)",
+    ),
+    use_fincast: bool = typer.Option(
+        False, "--fincast",
+        help="Train FinCast foundation model expert (crypto, requires torch)",
+    ),
+    use_gnn: bool = typer.Option(
+        False, "--gnn",
+        help="Train GNN cross-asset expert (crypto, requires torch)",
+    ),
     use_neural_stacker: bool = typer.Option(
         False, "--neural-stacker",
         help="Use MLP neural stacker instead of Dirichlet (crypto)",
@@ -1166,6 +1182,10 @@ def train(
             use_patch_tst=use_patch_tst,
             use_mamba=use_mamba,
             use_kan=use_kan,
+            use_diffusion=use_diffusion,
+            use_transformer_xl=use_transformer_xl,
+            use_fincast=use_fincast,
+            use_gnn=use_gnn,
             use_neural_stacker=use_neural_stacker,
             use_pretrain=use_pretrain,
             target_mode=target_mode,
@@ -1325,6 +1345,10 @@ def _train_crypto(
     use_patch_tst: bool = False,
     use_mamba: bool = False,
     use_kan: bool = False,
+    use_diffusion: bool = False,
+    use_transformer_xl: bool = False,
+    use_fincast: bool = False,
+    use_gnn: bool = False,
     use_neural_stacker: bool = False,
     use_pretrain: bool = False,
     target_mode: str = "outcome",
@@ -1380,6 +1404,14 @@ def _train_crypto(
         console.print("  Mamba:      [cyan]enabled[/]")
     if use_kan:
         console.print("  KAN:        [cyan]enabled[/]")
+    if use_diffusion:
+        console.print("  Diffusion:  [cyan]enabled[/]")
+    if use_transformer_xl:
+        console.print("  TXL:        [cyan]enabled[/]")
+    if use_fincast:
+        console.print("  FinCast:    [cyan]enabled[/]")
+    if use_gnn:
+        console.print("  GNN:        [cyan]enabled[/]")
     if use_neural_stacker:
         console.print("  NeuStacker: [cyan]enabled[/]")
     if use_pretrain:
@@ -1436,6 +1468,10 @@ def _train_crypto(
                 use_patch_tst=use_patch_tst,
                 use_mamba=use_mamba,
                 use_kan=use_kan,
+                use_diffusion=use_diffusion,
+                use_transformer_xl=use_transformer_xl,
+                use_fincast=use_fincast,
+                use_gnn=use_gnn,
                 use_neural_stacker=use_neural_stacker,
                 use_pretrain=use_pretrain,
                 target_mode=target_mode,

@@ -27,6 +27,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from sibyl.learning.device import get_device
 from sibyl.log_config import log_timing
 
 logger = logging.getLogger(__name__)
@@ -319,17 +320,6 @@ class ChronosLiteTrainer:
     """
 
     @staticmethod
-    def _get_device() -> torch.device:
-        if torch is not None and torch.cuda.is_available():
-            try:
-                t = torch.randn(2, 2, device="cuda")
-                _ = t @ t
-                return torch.device("cuda")
-            except Exception:
-                pass
-        return torch.device("cpu")
-
-    @staticmethod
     def _build_ohlcv_returns(ohlcv_df: pd.DataFrame) -> np.ndarray:
         """Convert OHLCV DataFrame to (n-1, 5) return matrix.
 
@@ -486,7 +476,7 @@ class ChronosLiteTrainer:
         n_val = max(1, int(len(X_seq) * val_frac))
         n_train = len(X_seq) - n_val
 
-        device = self._get_device()
+        device = get_device()
 
         X_train = torch.from_numpy(X_seq[:n_train])
         y_train = torch.from_numpy(y_seq[:n_train])
