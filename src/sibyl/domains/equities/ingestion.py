@@ -36,6 +36,20 @@ _EDGAR_DELAY = 0.15  # 10 req/sec
 _ALPACA_DELAY = 0.3  # 200 req/min
 _FRED_DELAY = 0.5  # 120 req/min
 
+# FMP endpoints that return HTTP errors on the current tier (Starter/Premium).
+# These are gated to avoid ~2200 wasted HTTP calls per ingestion cycle.
+# Remove entries here once a higher-tier FMP plan is purchased.
+_FMP_GATED_ENDPOINTS: frozenset[str] = frozenset({
+    "estimates",       # /analyst-estimates → 400
+    "financial_growth",  # /financial-growth → 402
+    "financial_scores",  # /score → 404
+    "institutional",   # /institutional-holder → 402
+    "short_interest",  # /shares-float → 402
+})
+
+# Maximum age (in seconds) for cached data before re-fetching.
+_CACHE_MAX_AGE = 24 * 3600  # 24 hours
+
 # Valid source names for the ``ingest`` method.
 VALID_SOURCES = frozenset({
     # Tier 1
@@ -73,6 +87,8 @@ class EquityIngestion:
         polygon_rate_delay: float = _POLYGON_DELAY,
         edgar_rate_delay: float = _EDGAR_DELAY,
         fmp_rate_delay: float = _FMP_DELAY,
+        alpaca_rate_delay: float = _ALPACA_DELAY,
+        cache_max_age: int = _CACHE_MAX_AGE,
     ) -> None:
         self._store = store or EquityDataStore(data_dir=data_dir)
         self._universe = universe or EquityUniverse()
@@ -80,6 +96,8 @@ class EquityIngestion:
         self._polygon_delay = polygon_rate_delay
         self._edgar_delay = edgar_rate_delay
         self._fmp_delay = fmp_rate_delay
+        self._alpaca_delay = alpaca_rate_delay
+        self._cache_max_age = cache_max_age
 
         # Lazy-initialised fetchers (created on first use).
         self._price_fetcher = None
@@ -176,6 +194,39 @@ class EquityIngestion:
             self._peer_fetcher = FmpPeerFetcher()
         return self._peer_fetcher
 
+    # ── Cache freshness check ─────────────────────────────────
+
+    def _is_fresh(self, ticker: str, data_type: str) -> bool:
+        """Check if stored data for *ticker* is younger than cache_max_age.
+
+        Returns True (skip re-fetch) when the parquet file exists and its
+        mtime is within ``self._cache_max_age`` seconds of now.
+        """
+        import time
+
+        try:
+            if not self._store.has_data(ticker, data_type):
+                return False
+        except ValueError:
+            return False
+
+        # Resolve the parquet file path via the store's path helpers.
+        path_map = {
+            "prices": "_price_path",
+            "fundamentals": "_fundamental_path",
+            "earnings": "_earnings_path",
+        }
+        helper_name = path_map.get(data_type)
+        if helper_name is None:
+            return False
+
+        path = getattr(self._store, helper_name)(ticker)
+        if not path.exists():
+            return False
+
+        age = time.time() - path.stat().st_mtime
+        return age < self._cache_max_age
+
     # ── Public API ────────────────────────────────────────────
 
     async def ingest(
@@ -270,13 +321,21 @@ class EquityIngestion:
     async def _ingest_prices(
         self, tickers: list[str], lookback_days: int,
     ) -> dict[str, int]:
-        """Fetch daily OHLCV from Polygon and save to parquet."""
+        """Fetch daily OHLCV from Alpaca IEX feed and save to parquet.
+
+        Uses Alpaca IEX (free, no rate limit, 6+ year history) instead of
+        Polygon (5 calls/min, 2 year max).  Falls back to Polygon if
+        Alpaca credentials are unavailable.
+        """
         fetcher = self._get_price_fetcher()
         end = date.today()
         start = end - timedelta(days=lookback_days)
         total = 0
 
         for i, ticker in enumerate(tickers):
+            if self._is_fresh(ticker, "prices"):
+                logger.debug("prices cache fresh for %s, skipping", ticker)
+                continue
             try:
                 df = await fetcher.fetch_daily(ticker, start, end)
                 if not df.empty:
@@ -284,18 +343,26 @@ class EquityIngestion:
                 logger.info("prices [%d/%d] %s: %d rows", i + 1, len(tickers), ticker, len(df))
             except Exception:
                 logger.warning("prices failed for %s", ticker, exc_info=True)
-            await asyncio.sleep(self._polygon_delay)
+            await asyncio.sleep(self._alpaca_delay)
 
         return {"prices": total}
 
     async def _ingest_fundamentals(
         self, tickers: list[str],
     ) -> dict[str, int]:
-        """Fetch ratios + key metrics + profile from FMP, merge into fundamentals."""
+        """Fetch ratios + key metrics + profile from FMP, merge into fundamentals.
+
+        Skips tickers whose parquet cache is fresh (< cache_max_age).
+        Skips ``/financial-growth`` if gated (returns 402 on current FMP tier).
+        """
         fetcher = self._get_fundamental_fetcher()
         total = 0
+        skipped = 0
 
         for i, ticker in enumerate(tickers):
+            if self._is_fresh(ticker, "fundamentals"):
+                skipped += 1
+                continue
             try:
                 ratios = await fetcher.fetch_ratios(ticker, period="quarter", limit=20)
                 await asyncio.sleep(self._fmp_delay)
@@ -306,8 +373,11 @@ class EquityIngestion:
                 profile = await fetcher.fetch_profile(ticker)
                 await asyncio.sleep(self._fmp_delay)
 
-                growth = await fetcher.fetch_financial_growth(ticker, period="quarter", limit=20)
-                await asyncio.sleep(self._fmp_delay)
+                # /financial-growth returns 402 on Starter/Premium tier.
+                growth = None
+                if "financial_growth" not in _FMP_GATED_ENDPOINTS:
+                    growth = await fetcher.fetch_financial_growth(ticker, period="quarter", limit=20)
+                    await asyncio.sleep(self._fmp_delay)
 
                 rows = self._merge_fundamentals(ratios, key_metrics, profile, growth)
                 if rows:
@@ -321,6 +391,8 @@ class EquityIngestion:
             except Exception:
                 logger.warning("fundamentals failed for %s", ticker, exc_info=True)
 
+        if skipped:
+            logger.info("fundamentals: skipped %d/%d tickers (cache fresh)", skipped, len(tickers))
         return {"fundamentals": total}
 
     async def _ingest_filings(
@@ -439,7 +511,14 @@ class EquityIngestion:
     async def _ingest_institutional(
         self, tickers: list[str],
     ) -> dict[str, int]:
-        """Fetch 13-F institutional holdings from FMP."""
+        """Fetch 13-F institutional holdings from FMP.
+
+        Gated: ``/institutional-holder`` returns 402 on Starter/Premium tier.
+        """
+        if "institutional" in _FMP_GATED_ENDPOINTS:
+            logger.info("institutional: skipped (FMP endpoint gated on current tier)")
+            return {"institutional": 0}
+
         fetcher = self._get_institutional_fetcher()
         total = 0
 
@@ -462,7 +541,14 @@ class EquityIngestion:
     async def _ingest_short_interest(
         self, tickers: list[str],
     ) -> dict[str, int]:
-        """Fetch historical short interest from FMP."""
+        """Fetch historical short interest from FMP.
+
+        Gated: ``/shares-float`` returns 402 on Starter/Premium tier.
+        """
+        if "short_interest" in _FMP_GATED_ENDPOINTS:
+            logger.info("short_interest: skipped (FMP endpoint gated on current tier)")
+            return {"short_interest": 0}
+
         fetcher = self._get_short_interest_fetcher()
         total = 0
 
@@ -485,7 +571,14 @@ class EquityIngestion:
     async def _ingest_estimates(
         self, tickers: list[str],
     ) -> dict[str, int]:
-        """Fetch analyst earnings estimates from FMP."""
+        """Fetch analyst earnings estimates from FMP.
+
+        Gated: ``/analyst-estimates`` returns 400 on Starter/Premium tier.
+        """
+        if "estimates" in _FMP_GATED_ENDPOINTS:
+            logger.info("estimates: skipped (FMP endpoint gated on current tier)")
+            return {"estimates": 0}
+
         fetcher = self._get_fundamental_fetcher()
         total = 0
 
@@ -654,7 +747,14 @@ class EquityIngestion:
     async def _ingest_financial_scores(
         self, tickers: list[str],
     ) -> dict[str, int]:
-        """Fetch financial scores (Altman Z, Piotroski F) from FMP."""
+        """Fetch financial scores (Altman Z, Piotroski F) from FMP.
+
+        Gated: ``/score`` returns 404 on Starter/Premium tier.
+        """
+        if "financial_scores" in _FMP_GATED_ENDPOINTS:
+            logger.info("financial_scores: skipped (FMP endpoint gated on current tier)")
+            return {"financial_scores": 0}
+
         fetcher = self._get_fundamental_fetcher()
         total = 0
 

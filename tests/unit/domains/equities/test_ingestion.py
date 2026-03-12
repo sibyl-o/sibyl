@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import time
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pandas as pd
 import pytest
 
-from sibyl.domains.equities.ingestion import VALID_SOURCES, EquityIngestion
+from sibyl.domains.equities.ingestion import (
+    VALID_SOURCES,
+    EquityIngestion,
+    _FMP_GATED_ENDPOINTS,
+)
 
 
 @pytest.fixture
@@ -27,6 +32,7 @@ def ingestion(store, universe):
     return EquityIngestion(
         store=store, universe=universe,
         polygon_rate_delay=0, edgar_rate_delay=0, fmp_rate_delay=0,
+        alpaca_rate_delay=0, cache_max_age=0,
     )
 
 
@@ -101,13 +107,36 @@ class TestFundamentalsIngestion:
             {"date": "2025-12-31", "evToEBITDA": 18.5},
         ])
         mock_fetcher.fetch_profile = AsyncMock(return_value={"pe": 25.0})
-        mock_fetcher.fetch_financial_growth = AsyncMock(return_value=[
-            {"date": "2025-12-31", "revenueGrowth": 0.08, "epsgrowth": 0.12},
-        ])
+        # financial_growth is gated by default, so should NOT be called
+        mock_fetcher.fetch_financial_growth = AsyncMock(return_value=[])
         ingestion._fundamental_fetcher = mock_fetcher
 
         counts = await ingestion._ingest_fundamentals(["AAPL"])
         assert counts["fundamentals"] > 0
+        # Growth endpoint is gated, should not be called
+        assert "financial_growth" in _FMP_GATED_ENDPOINTS
+        mock_fetcher.fetch_financial_growth.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_fundamentals_cache_skips_fresh(self, ingestion, store):
+        """Tickers with fresh cache should be skipped entirely."""
+        # Save some fundamentals first to create a fresh file
+        df = pd.DataFrame({
+            "date": pd.to_datetime(["2025-12-31"], utc=True),
+            "pe": [25.0],
+        })
+        store.save_fundamentals("AAPL", df)
+
+        # Set long cache max age so the file is considered fresh
+        ingestion._cache_max_age = 86400
+
+        mock_fetcher = AsyncMock()
+        ingestion._fundamental_fetcher = mock_fetcher
+
+        counts = await ingestion._ingest_fundamentals(["AAPL"])
+        assert counts["fundamentals"] == 0
+        # Fetcher should NOT have been called
+        mock_fetcher.fetch_ratios.assert_not_awaited()
 
 
 # ------------------------------------------------------------------ #
@@ -332,3 +361,86 @@ class TestClose:
         ingestion._price_fetcher = mock
         await ingestion.close()
         mock.close.assert_awaited_once()
+
+
+# ------------------------------------------------------------------ #
+#  FMP gated endpoints                                                 #
+# ------------------------------------------------------------------ #
+
+
+class TestFmpGatedEndpoints:
+    """Verify that broken FMP endpoints are skipped without making HTTP calls."""
+
+    def test_gated_endpoints_set(self):
+        assert "estimates" in _FMP_GATED_ENDPOINTS
+        assert "financial_growth" in _FMP_GATED_ENDPOINTS
+        assert "financial_scores" in _FMP_GATED_ENDPOINTS
+        assert "institutional" in _FMP_GATED_ENDPOINTS
+        assert "short_interest" in _FMP_GATED_ENDPOINTS
+
+    @pytest.mark.asyncio
+    async def test_estimates_gated(self, ingestion):
+        counts = await ingestion._ingest_estimates(["AAPL", "MSFT"])
+        assert counts["estimates"] == 0
+
+    @pytest.mark.asyncio
+    async def test_institutional_gated(self, ingestion):
+        counts = await ingestion._ingest_institutional(["AAPL", "MSFT"])
+        assert counts["institutional"] == 0
+
+    @pytest.mark.asyncio
+    async def test_short_interest_gated(self, ingestion):
+        counts = await ingestion._ingest_short_interest(["AAPL", "MSFT"])
+        assert counts["short_interest"] == 0
+
+    @pytest.mark.asyncio
+    async def test_financial_scores_gated(self, ingestion):
+        counts = await ingestion._ingest_financial_scores(["AAPL", "MSFT"])
+        assert counts["financial_scores"] == 0
+
+
+# ------------------------------------------------------------------ #
+#  Cache freshness                                                     #
+# ------------------------------------------------------------------ #
+
+
+class TestCacheFreshness:
+    def test_is_fresh_no_data(self, ingestion):
+        assert ingestion._is_fresh("ZZZZ", "prices") is False
+
+    def test_is_fresh_with_data(self, ingestion, store):
+        df = pd.DataFrame({
+            "date": pd.to_datetime(["2025-12-31"], utc=True),
+            "open": [150.0], "high": [155.0], "low": [148.0],
+            "close": [153.0], "volume": [1e6], "vwap": [152.0],
+        })
+        store.save_prices("AAPL", df)
+
+        # With cache_max_age=0, file should NOT be fresh
+        ingestion._cache_max_age = 0
+        assert ingestion._is_fresh("AAPL", "prices") is False
+
+        # With long cache age, file should be fresh
+        ingestion._cache_max_age = 86400
+        assert ingestion._is_fresh("AAPL", "prices") is True
+
+    def test_is_fresh_unknown_type(self, ingestion):
+        assert ingestion._is_fresh("AAPL", "unknown_type") is False
+
+    @pytest.mark.asyncio
+    async def test_prices_cache_skips_fresh(self, ingestion, store):
+        """Tickers with fresh price cache should be skipped."""
+        df = pd.DataFrame({
+            "date": pd.to_datetime(["2025-12-31"], utc=True),
+            "open": [150.0], "high": [155.0], "low": [148.0],
+            "close": [153.0], "volume": [1e6], "vwap": [152.0],
+        })
+        store.save_prices("AAPL", df)
+        ingestion._cache_max_age = 86400
+
+        mock_fetcher = AsyncMock()
+        ingestion._price_fetcher = mock_fetcher
+
+        counts = await ingestion._ingest_prices(["AAPL"], lookback_days=30)
+        assert counts["prices"] == 0
+        mock_fetcher.fetch_daily.assert_not_awaited()

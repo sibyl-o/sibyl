@@ -74,6 +74,8 @@ def scout(scout_dir: Path) -> ResearchScout:
     # Override output/state paths to use tmp_path
     s._scout_cfg["output_file"] = str(scout_dir / "research" / "scout-pending.md")
     s._scout_cfg["state_file"] = str(scout_dir / "research" / "scout-state.json")
+    # Reset state since __init__ loaded from the default (real) path
+    s._state = {}
     return s
 
 

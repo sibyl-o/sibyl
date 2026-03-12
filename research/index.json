@@ -5,6 +5,7 @@
     "deep_learning": "deep_learning.json",
     "drift": "drift.json",
     "ensemble": "ensemble.json",
+    "equities": "equities.json",
     "execution": "execution.json",
     "feature_engineering": "feature_engineering.json",
     "feature_selection": "feature_selection.json",
@@ -15,13 +16,14 @@
     "regime": "regime.json",
     "risk": "risk.json",
     "sizing": "sizing.json",
+    "sports": "sports.json",
     "strategy": "strategy.json",
     "weather": "weather.json"
   },
   "stats": {
-    "total": 193,
+    "total": 198,
     "implemented": 192,
-    "proposed": 0,
+    "proposed": 5,
     "superseded": 1
   }
 }
