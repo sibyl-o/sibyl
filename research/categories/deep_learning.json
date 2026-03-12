@@ -137,6 +137,48 @@
     "implemented_in_session": "Final-11",
     "benchmark": null
   },
+  "discrete-tokenization-calibrated-transformer": {
+    "title": "Discrete Tokenization for Calibrated Tabular Transformers",
+    "category": "deep_learning",
+    "status": "proposed",
+    "priority": 3,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "papers": [
+      {
+        "title": "Discrete Tokenization Unlocks Transformers for Calibrated Tabular Forecasting",
+        "arxiv": "2603.07448",
+        "date": "2026-03-08"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "learning/transformer_expert.py",
+        "action": "add discrete tokenization input mode"
+      },
+      {
+        "file": "learning/transformer_trainer.py",
+        "action": "calibration-aware checkpoint selection"
+      },
+      {
+        "file": "domains/crypto/trainer.py",
+        "action": "integrate discrete tokenization option"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "equities"
+    ],
+    "notes_file": "research/scout-digest-batch10.md",
+    "proposed_at": "2026-03-12T16:35:23.815830+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
   "foundation-model-finetune": {
     "title": "Foundation Model Fine-Tuning (TimesFM/Chronos)",
     "category": "deep_learning",

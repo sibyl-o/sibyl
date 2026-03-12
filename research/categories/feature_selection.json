@@ -79,6 +79,40 @@
     "implemented_in_session": "C5",
     "benchmark": null
   },
+  "causal-discovery-temporal-tiers": {
+    "title": "Causal Discovery with Temporal Tiered Knowledge (causalDisco)",
+    "category": "feature_selection",
+    "status": "proposed",
+    "priority": 3,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "learning/causal_feature_selector.py",
+        "action": "add temporal tier constraints to PC algorithm"
+      },
+      {
+        "file": "domains/crypto/feature_extractor.py",
+        "action": "add tier metadata to features"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "nfl",
+      "mlb",
+      "nhl"
+    ],
+    "notes_file": "research/scout-digest-batch10.md",
+    "proposed_at": "2026-03-12T16:35:23.815830+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
   "online-feature-selection": {
     "title": "Online Streaming Feature Selection with Drift Awareness",
     "category": "feature_selection",

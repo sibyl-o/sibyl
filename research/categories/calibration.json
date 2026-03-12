@@ -107,6 +107,48 @@
     "implemented_in_session": "B4",
     "benchmark": null
   },
+  "causal-discovery-features": {
+    "title": "Causal Discovery for Feature Engineering (PC Algorithm)",
+    "category": "calibration",
+    "status": "implemented",
+    "priority": 4,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "CausalStock: Deep End-to-end Causal Discovery for News-driven Multi-stock Movement Prediction",
+        "authors": "Li et al.",
+        "year": "2024",
+        "url": "https://arxiv.org/abs/2411.06391"
+      },
+      {
+        "title": "Causal Discovery in Financial Markets: A Framework for Nonstationary Time-Series Data",
+        "authors": "arXiv:2312.17375",
+        "year": "2024",
+        "url": "https://arxiv.org/abs/2312.17375"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/learning/causal_selector.py",
+        "symbol": "CausalFeatureSelector",
+        "action": "new",
+        "notes": "PC algorithm (Spirtes, Glymour & Scheines 2000) from scratch using partial correlation + Fisher z-tests. Identifies causal vs spurious features via DAG structure. Complements BorutaSHAPSelector."
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-27T00:00:00+00:00",
+    "evaluated_at": "2026-03-01T00:00:00+00:00",
+    "implemented_at": "2026-03-01",
+    "implemented_in_session": "Phase6",
+    "benchmark": null
+  },
   "conformal-prediction": {
     "title": "Conformal Prediction Sets (MAPIE/SC-CP)",
     "category": "calibration",
@@ -263,36 +305,50 @@
     "evaluated_at": null,
     "implemented_at": "2026-02-23",
     "implemented_in_session": "G7",
-    "benchmark": null,
-    "session": "G7 (LaSCal label-shift recalibration: Bayesian prior adjustment for distribution shift)"
+    "benchmark": null
   },
-  "uncertainty-decomposition": {
-    "title": "Epistemic vs Aleatoric Uncertainty Decomposition",
+  "loboost-leaf-conformal-xgboost": {
+    "title": "LoBoost: Leaf-Native Conformal Prediction for XGBoost",
     "category": "calibration",
-    "status": "implemented",
-    "priority": 5,
+    "status": "proposed",
+    "priority": 2,
     "effort": "medium",
     "ev_impact": "significant",
-    "papers": [],
+    "papers": [
+      {
+        "title": "LoBoost: Fast Model-Native Local Conformal Prediction for Gradient-Boosted Trees",
+        "arxiv": "2602.22432",
+        "date": "2026-02-25"
+      }
+    ],
     "code_targets": [
       {
-        "file": "src/sibyl/learning/uncertainty_decomposition.py",
-        "symbol": "UncertaintyDecomposer",
-        "action": "new",
-        "notes": "Law of total variance: ensemble disagreement (epistemic) vs predictive variance (aleatoric), kelly_scale output"
+        "file": "learning/conformal.py",
+        "action": "add LoBoostConformal using leaf-group quantiles"
+      },
+      {
+        "file": "domains/crypto/model.py",
+        "action": "integrate LoBoost as conformal option"
+      },
+      {
+        "file": "domains/nfl/model.py",
+        "action": "integrate LoBoost as conformal option"
       }
     ],
     "depends_on": [],
     "blocks": [],
     "new_deps": [],
     "domains": [
-      "crypto"
+      "crypto",
+      "nfl",
+      "mlb",
+      "nhl"
     ],
-    "notes_file": null,
-    "proposed_at": "2026-02-25T00:00:00+00:00",
+    "notes_file": "research/scout-digest-batch10.md",
+    "proposed_at": "2026-03-12T16:35:23.815830+00:00",
     "evaluated_at": null,
-    "implemented_at": "2026-02-25",
-    "implemented_in_session": "L3",
+    "implemented_at": null,
+    "implemented_in_session": null,
     "benchmark": null
   },
   "per-model-tracker": {
@@ -394,8 +450,79 @@
     "evaluated_at": null,
     "implemented_at": null,
     "implemented_in_session": null,
-    "benchmark": null,
-    "session": "E4 (RegimeConformalPredictor in learning/conformal_prediction.py)"
+    "benchmark": null
+  },
+  "shift-aware-bayesian-xgboost-fusion": {
+    "title": "Shift-Aware Bayesian-XGBoost Fusion with Post-Hoc Calibration",
+    "category": "calibration",
+    "status": "proposed",
+    "priority": 3,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "papers": [
+      {
+        "title": "Calibrated Credit Intelligence: Shift-Robust and Fair Risk Scoring",
+        "arxiv": "2603.06733",
+        "date": "2026-03-06"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "learning/dirichlet_stacker.py",
+        "action": "add shift-aware expert reweighting"
+      },
+      {
+        "file": "learning/calibration_drift_detector.py",
+        "action": "integrate drift signal into stacker"
+      },
+      {
+        "file": "domains/crypto/model.py",
+        "action": "wire drift-conditional stacking"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "equities",
+      "economics"
+    ],
+    "notes_file": "research/scout-digest-batch10.md",
+    "proposed_at": "2026-03-12T16:35:23.815830+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "uncertainty-decomposition": {
+    "title": "Epistemic vs Aleatoric Uncertainty Decomposition",
+    "category": "calibration",
+    "status": "implemented",
+    "priority": 5,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "src/sibyl/learning/uncertainty_decomposition.py",
+        "symbol": "UncertaintyDecomposer",
+        "action": "new",
+        "notes": "Law of total variance: ensemble disagreement (epistemic) vs predictive variance (aleatoric), kelly_scale output"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": null,
+    "proposed_at": "2026-02-25T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": "2026-02-25",
+    "implemented_in_session": "L3",
+    "benchmark": null
   },
   "venn-abers": {
     "title": "Venn-ABERS Calibration",
@@ -454,48 +581,6 @@
     "evaluated_at": null,
     "implemented_at": "2026-02-20",
     "implemented_in_session": "B3",
-    "benchmark": null
-  },
-  "causal-discovery-features": {
-    "title": "Causal Discovery for Feature Engineering (PC Algorithm)",
-    "category": "calibration",
-    "status": "implemented",
-    "priority": 4,
-    "effort": "medium",
-    "ev_impact": "significant",
-    "papers": [
-      {
-        "title": "CausalStock: Deep End-to-end Causal Discovery for News-driven Multi-stock Movement Prediction",
-        "authors": "Li et al.",
-        "year": "2024",
-        "url": "https://arxiv.org/abs/2411.06391"
-      },
-      {
-        "title": "Causal Discovery in Financial Markets: A Framework for Nonstationary Time-Series Data",
-        "authors": "arXiv:2312.17375",
-        "year": "2024",
-        "url": "https://arxiv.org/abs/2312.17375"
-      }
-    ],
-    "code_targets": [
-      {
-        "file": "src/sibyl/learning/causal_selector.py",
-        "symbol": "CausalFeatureSelector",
-        "action": "new",
-        "notes": "PC algorithm (Spirtes, Glymour & Scheines 2000) from scratch using partial correlation + Fisher z-tests. Identifies causal vs spurious features via DAG structure. Complements BorutaSHAPSelector."
-      }
-    ],
-    "depends_on": [],
-    "blocks": [],
-    "new_deps": [],
-    "domains": [
-      "crypto"
-    ],
-    "notes_file": null,
-    "proposed_at": "2026-02-27T00:00:00+00:00",
-    "evaluated_at": "2026-03-01T00:00:00+00:00",
-    "implemented_at": "2026-03-01",
-    "implemented_in_session": "Phase6",
     "benchmark": null
   }
 }
