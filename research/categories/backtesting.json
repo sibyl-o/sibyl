@@ -59,7 +59,7 @@
   "leakage-safe-nested-cv-group-split": {
     "title": "Leakage-Safe Nested CV with Group-Aware Splitting",
     "category": "backtesting",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 3,
     "effort": "medium",
     "ev_impact": "moderate",
@@ -72,20 +72,16 @@
     ],
     "code_targets": [
       {
-        "file": "domains/shared/cpcv_splitter.py",
-        "action": "add group_col parameter for group-aware splits"
+        "file": "src/sibyl/domains/shared/cpcv.py",
+        "symbol": "CPCVSplitter._split_grouped",
+        "action": "new",
+        "notes": "Group-aware fold assignment with whole-group purge/embargo"
       },
       {
-        "file": "domains/mlb/trainer.py",
-        "action": "use team+date grouping in CV"
-      },
-      {
-        "file": "domains/nhl/trainer.py",
-        "action": "use team+date grouping in CV"
-      },
-      {
-        "file": "domains/crypto/trainer.py",
-        "action": "use event grouping in CV"
+        "file": "src/sibyl/domains/shared/cpcv.py",
+        "symbol": "CPCVSplitter._apply_group_purge_embargo",
+        "action": "new",
+        "notes": "If any sample in a group is in exclusion zone, remove entire group"
       }
     ],
     "depends_on": [],
@@ -100,9 +96,9 @@
     ],
     "notes_file": "research/scout-digest-batch10.md",
     "proposed_at": "2026-03-12T16:38:53.639299+00:00",
-    "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "evaluated_at": "2026-03-12T00:00:00+00:00",
+    "implemented_at": "2026-03-12T00:00:00+00:00",
+    "implemented_in_session": "Wave1",
     "benchmark": null
   },
   "multi-domain-backtest": {

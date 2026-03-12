@@ -8,6 +8,12 @@ import numpy as np
 import pytest
 
 from sibyl.learning.correlation_regime import (
+    CHARACTER_CALM,
+    CHARACTER_CRISIS,
+    CHARACTER_TRENDING,
+    CHARACTER_VOLATILE,
+    CharacterRegimeConfig,
+    CharacterRegimeDetector,
     REGIME_HIGH_CORR,
     REGIME_LOW_CORR,
     REGIME_NORMAL_CORR,
@@ -453,3 +459,124 @@ class TestVixCorQuadrant:
         assert QUADRANT_HERDING == 1
         assert QUADRANT_IDIO_STRESS == 2
         assert QUADRANT_PANIC == 3
+
+
+# ============================================================
+# Character Regime Detector (2D VIX × Correlation)
+# ============================================================
+
+
+class TestCharacterRegimeDetector:
+    """Tests for VIX × Correlation character classification."""
+
+    def _make_detector(self, **kwargs) -> CharacterRegimeDetector:
+        cfg = CharacterRegimeConfig(**kwargs)
+        return CharacterRegimeDetector(config=cfg)
+
+    def test_calm_low_vix_low_cor(self):
+        """Low VIX + low correlation → calm."""
+        det = self._make_detector()
+        # Seed with VIX history for percentile calculation
+        for v in range(10, 40):
+            det.update_vix(float(v))
+        # VIX=12 (below P33), corr=low
+        result = det.classify(vix=12.0, corr_regime=REGIME_LOW_CORR)
+        assert result == CHARACTER_CALM
+
+    def test_trending_low_vix_high_cor(self):
+        """Low VIX + high correlation → trending."""
+        det = self._make_detector()
+        for v in range(10, 40):
+            det.update_vix(float(v))
+        result = det.classify(vix=12.0, corr_regime=REGIME_HIGH_CORR)
+        assert result == CHARACTER_TRENDING
+
+    def test_volatile_high_vix_low_cor(self):
+        """High VIX + low correlation → volatile."""
+        det = self._make_detector()
+        for v in range(10, 40):
+            det.update_vix(float(v))
+        result = det.classify(vix=38.0, corr_regime=REGIME_LOW_CORR)
+        assert result == CHARACTER_VOLATILE
+
+    def test_crisis_high_vix_high_cor(self):
+        """High VIX + high correlation → crisis."""
+        det = self._make_detector()
+        for v in range(10, 40):
+            det.update_vix(float(v))
+        result = det.classify(vix=38.0, corr_regime=REGIME_HIGH_CORR)
+        assert result == CHARACTER_CRISIS
+
+    def test_normal_vix_low_cor_is_calm(self):
+        """Normal VIX + low correlation → calm."""
+        det = self._make_detector()
+        for v in range(10, 40):
+            det.update_vix(float(v))
+        # VIX=22 is around median
+        result = det.classify(vix=22.0, corr_regime=REGIME_LOW_CORR)
+        assert result == CHARACTER_CALM
+
+    def test_normal_vix_high_cor_is_trending(self):
+        """Normal VIX + high correlation → trending."""
+        det = self._make_detector()
+        for v in range(10, 40):
+            det.update_vix(float(v))
+        result = det.classify(vix=22.0, corr_regime=REGIME_HIGH_CORR)
+        assert result == CHARACTER_TRENDING
+
+    def test_vix_none_defaults(self):
+        """VIX=None → calm for low cor, trending for high cor."""
+        det = self._make_detector()
+        assert det.classify(vix=None, corr_regime=REGIME_LOW_CORR) == CHARACTER_CALM
+        assert det.classify(vix=None, corr_regime=REGIME_NORMAL_CORR) == CHARACTER_CALM
+        assert det.classify(vix=None, corr_regime=REGIME_HIGH_CORR) == CHARACTER_TRENDING
+
+    def test_insufficient_history_uses_fixed_thresholds(self):
+        """With < 10 VIX observations, uses fixed thresholds."""
+        det = self._make_detector()
+        det.update_vix(20.0)  # Only 1 observation
+        # VIX=10 < 15 → low, cor=low → calm
+        assert det.classify(vix=10.0, corr_regime=REGIME_LOW_CORR) == CHARACTER_CALM
+        # VIX=30 > 25 → high, cor=high → crisis
+        assert det.classify(vix=30.0, corr_regime=REGIME_HIGH_CORR) == CHARACTER_CRISIS
+
+    def test_multipliers(self):
+        """get_multipliers returns correct (edge_mult, kelly_scale)."""
+        det = self._make_detector(
+            crisis_edge_mult=2.0,
+            crisis_kelly_scale=0.2,
+        )
+        edge, kelly = det.get_multipliers(CHARACTER_CRISIS)
+        assert edge == 2.0
+        assert kelly == 0.2
+        # Unknown character returns (1.0, 1.0)
+        edge, kelly = det.get_multipliers("unknown")
+        assert edge == 1.0
+        assert kelly == 1.0
+
+    def test_character_constants(self):
+        """Character string constants are correct."""
+        assert CHARACTER_CALM == "calm"
+        assert CHARACTER_TRENDING == "trending"
+        assert CHARACTER_VOLATILE == "volatile"
+        assert CHARACTER_CRISIS == "crisis"
+
+    @pytest.mark.parametrize(
+        "vix,corr,expected",
+        [
+            (12.0, REGIME_LOW_CORR, CHARACTER_CALM),
+            (12.0, REGIME_NORMAL_CORR, CHARACTER_CALM),
+            (12.0, REGIME_HIGH_CORR, CHARACTER_TRENDING),
+            (22.0, REGIME_HIGH_CORR, CHARACTER_TRENDING),
+            (38.0, REGIME_LOW_CORR, CHARACTER_VOLATILE),
+            (38.0, REGIME_NORMAL_CORR, CHARACTER_VOLATILE),
+            (38.0, REGIME_HIGH_CORR, CHARACTER_CRISIS),
+        ],
+    )
+    def test_all_character_combinations(self, vix, corr, expected):
+        """Parametrized test across VIX×COR combinations."""
+        det = self._make_detector()
+        for v in range(10, 40):
+            det.update_vix(float(v))
+        result = det.classify(vix=vix, corr_regime=corr)
+        assert result == expected

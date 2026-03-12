@@ -51,7 +51,7 @@
   "consensus-filtered-multi-model-ensemble": {
     "title": "Consensus-Filtered Multi-Model Ensemble (K-of-N agreement gate)",
     "category": "ensemble",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 2,
     "effort": "medium",
     "ev_impact": "high",
@@ -75,9 +75,9 @@
     "notes_file": "",
     "proposed_at": "",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
-    "benchmark": null
+    "implemented_at": "2026-03-12",
+    "implemented_in_session": "Wave1",
+    "benchmark": "DirichletStacker + NeuralStacker consensus_filter(), ConsensusFilterConfig in schema"
   },
   "deep-ensemble": {
     "title": "Deep Ensemble (seed variance uncertainty)",

@@ -63,6 +63,62 @@ class DirichletStacker:
             return {name: 1.0 / n for name in self._expert_names}
         return {name: self._alphas[name] / total for name in self._expert_names}
 
+    # -- Consensus filter -----------------------------------------------------
+
+    def consensus_filter(
+        self,
+        expert_probs: dict[str, float],
+        min_agreement: float = 0.6,
+    ) -> tuple[dict[str, float], float, bool]:
+        """Pre-filter expert predictions by directional agreement.
+
+        Requires that a minimum fraction of contributing experts agree on the
+        direction (probability > 0.5 vs < 0.5) before combining.
+
+        Parameters
+        ----------
+        expert_probs:
+            ``{expert_name: probability}`` — same format as ``combine()``.
+        min_agreement:
+            Minimum fraction of experts that must agree on direction.
+            0.0 = disabled (no filtering), 1.0 = unanimous required.
+
+        Returns
+        -------
+        filtered_probs:
+            Same as input if agreement met, empty dict if rejected.
+        agreement_ratio:
+            Fraction of experts agreeing on the majority direction.
+        rejected:
+            True if agreement was below threshold.
+        """
+        if min_agreement <= 0.0:
+            return expert_probs, 1.0, False
+
+        contributing = {
+            name: p for name, p in expert_probs.items() if name in self._expert_names
+        }
+        if len(contributing) <= 1:
+            return expert_probs, 1.0, False
+
+        n_yes = sum(1 for p in contributing.values() if p > 0.5)
+        n_no = len(contributing) - n_yes
+        majority = max(n_yes, n_no)
+        agreement_ratio = majority / len(contributing)
+
+        rejected = agreement_ratio < min_agreement
+        if rejected:
+            logger.debug(
+                "Consensus rejected: %d/%d agree (%.1f%% < %.1f%% threshold)",
+                majority,
+                len(contributing),
+                agreement_ratio * 100,
+                min_agreement * 100,
+            )
+            return {}, agreement_ratio, True
+
+        return expert_probs, agreement_ratio, False
+
     # -- Combine --------------------------------------------------------------
 
     def combine(

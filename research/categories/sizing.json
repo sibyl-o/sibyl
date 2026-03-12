@@ -221,7 +221,7 @@
   "edge-threshold-by-odds-range": {
     "title": "Edge Threshold Optimization by Odds Range (11K-match empirical)",
     "category": "sizing",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 2,
     "effort": "small",
     "ev_impact": "high",
@@ -245,9 +245,9 @@
     "notes_file": "",
     "proposed_at": "",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
-    "benchmark": null
+    "implemented_at": "2026-03-12",
+    "implemented_in_session": "Wave1",
+    "benchmark": "7-bucket system (was 5), domain overrides, ported to HybridStrategy"
   },
   "regime-kelly-fraction": {
     "title": "Regime-Gated Kelly Fraction (HMM-conditional sizing)",

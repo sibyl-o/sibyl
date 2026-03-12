@@ -120,18 +120,25 @@ class DirectionalConfig(StrategyConfig):
     favorite_threshold_cents: int = 85  # Above this: bonus
     favorite_edge_multiplier: float = 0.6  # Multiply min_edge_cents by this for favorites
 
-    # 5-bucket price regime edge multipliers (Burgi et al. 2025, Fed Reserve).
+    # 7-bucket price regime edge multipliers (Burgi et al. 2025 + 11K-match
+    # empirical data from r/algobetting Acidic92 soft-book vs SBOBET study).
     # When non-empty, takes priority over longshot/favorite 2-threshold system.
     # Keys are "lo-hi" cent ranges, values are multipliers on min_edge_cents.
     price_bucket_edges: dict[str, float] = field(
         default_factory=lambda: {
-            "0-10": 3.0,  # Severe longshots: >60% losses documented
-            "10-25": 1.6,  # Low-prob
-            "25-75": 1.0,  # Mid-range: standard
-            "75-90": 0.6,  # Favorites: underpriced per Burgi
-            "90-100": 1.2,  # Near-certainties: low liquidity, high cost
+            "0-5": 4.0,  # Extreme longshots: ~65% loss rate, severe overpricing
+            "5-15": 2.2,  # Longshots: significant FLB, ~45% losses
+            "15-30": 1.4,  # Low-mid: moderate overpricing
+            "30-70": 1.0,  # Mid-range: standard (best-calibrated zone)
+            "70-85": 0.6,  # Favorites: structurally underpriced per Burgi
+            "85-95": 0.8,  # Strong favorites: slightly underpriced, thinner books
+            "95-100": 1.5,  # Near-certainties: low liquidity, wide spreads, high cost
         }
     )
+
+    # Per-domain bucket overrides: domain name -> bucket dict.
+    # When a contract's domain matches, uses that domain's buckets instead of default.
+    domain_price_bucket_overrides: dict[str, dict[str, float]] = field(default_factory=dict)
 
     # YES/NO asymmetry correction (Becker 2025)
     # YES at low prices is structurally disadvantaged; NO at high prices has structural edge.
@@ -620,8 +627,15 @@ class DirectionalStrategy(TradingStrategy):
         else:
             return []  # Zero edge
 
-        # Compute price-dependent min edge for this side
-        min_edge = self._compute_effective_min_edge(market_price_cents, candidate_side)
+        # Compute price-dependent min edge for this side (with domain override)
+        contract_domain = (prediction.full_output or {}).get("domain")
+        if contract_domain is None and self._registry is not None:
+            meta = self._registry.parse_contract(contract_id)
+            if meta is not None:
+                contract_domain = meta.domain
+        min_edge = self._compute_effective_min_edge(
+            market_price_cents, candidate_side, domain=contract_domain
+        )
 
         # Regime execution tactics: scale min_edge by HMM regime multiplier
         if self._regime_tactics is not None:
@@ -1408,21 +1422,33 @@ class DirectionalStrategy(TradingStrategy):
         self,
         market_price_cents: int,
         side: Side | None = None,
+        domain: str | None = None,
     ) -> int:
         """Compute price-dependent min edge threshold.
 
-        Applies favorite-longshot bias correction (Burgi, Deng & Whelan 2025)
-        and YES/NO asymmetry correction (Becker 2025).
+        Applies favorite-longshot bias correction (Burgi, Deng & Whelan 2025,
+        recalibrated with 11K-match empirical data) and YES/NO asymmetry
+        correction (Becker 2025).
+
+        When ``domain`` is provided and a matching entry exists in
+        ``domain_price_bucket_overrides``, those buckets are used instead
+        of the default ``price_bucket_edges``.
 
         Returns adjusted min_edge_cents (always >= 1).
         """
         base = self._config.min_edge_cents
         multiplier = 1.0
 
-        # Phase 4A: Favorite-longshot bias
-        # 5-bucket system takes priority when configured
-        if self._config.price_bucket_edges:
-            for bucket, mult in self._config.price_bucket_edges.items():
+        # Resolve bucket table: domain override > default buckets
+        buckets = self._config.price_bucket_edges
+        if domain and self._config.domain_price_bucket_overrides:
+            domain_buckets = self._config.domain_price_bucket_overrides.get(domain)
+            if domain_buckets:
+                buckets = domain_buckets
+
+        # 7-bucket system takes priority when configured
+        if buckets:
+            for bucket, mult in buckets.items():
                 lo_s, hi_s = bucket.split("-")
                 lo, hi = int(lo_s), int(hi_s)
                 if lo <= market_price_cents < hi or (hi == 100 and market_price_cents == 100):
@@ -1434,7 +1460,7 @@ class DirectionalStrategy(TradingStrategy):
         elif market_price_cents >= self._config.favorite_threshold_cents:
             multiplier = self._config.favorite_edge_multiplier
 
-        # Phase 4B: YES/NO asymmetry (applied on top of longshot/favorite)
+        # YES/NO asymmetry (applied on top of bucket multiplier)
         if side == Side.YES and market_price_cents <= self._config.yes_lowprice_threshold_cents:
             multiplier = max(multiplier, self._config.yes_lowprice_edge_multiplier)
         elif side == Side.NO and market_price_cents >= self._config.no_highprice_threshold_cents:

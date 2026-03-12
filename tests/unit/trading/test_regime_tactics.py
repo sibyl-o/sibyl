@@ -308,3 +308,81 @@ class TestRegimeConstants:
         assert tactics.adjust_min_edge(8, 2.0) == 6
         # 0.0 -> int(0) -> bull
         assert tactics.adjust_min_edge(8, 0.0) == 10
+
+
+# ============================================================
+# Character-Based Adjustments
+# ============================================================
+
+
+class TestCharacterAdjustments:
+    """Tests for adjust_for_character on RegimeExecutionTactics."""
+
+    def test_calm_no_change(self):
+        """Calm character → no adjustment."""
+        tactics = RegimeExecutionTactics()
+        edge, kelly = tactics.adjust_for_character(10, 0.25, "calm")
+        assert edge == 10
+        assert abs(kelly - 0.25) < 1e-10
+
+    def test_trending_reduces_slightly(self):
+        """Trending → edge × 0.9, kelly × 0.9."""
+        tactics = RegimeExecutionTactics()
+        edge, kelly = tactics.adjust_for_character(10, 0.25, "trending")
+        assert edge == 9  # round(10 * 0.9)
+        assert abs(kelly - 0.225) < 1e-10
+
+    def test_volatile_widens_edge_reduces_kelly(self):
+        """Volatile → edge × 1.3, kelly × 0.6."""
+        tactics = RegimeExecutionTactics()
+        edge, kelly = tactics.adjust_for_character(10, 0.25, "volatile")
+        assert edge == 13
+        assert abs(kelly - 0.15) < 1e-10
+
+    def test_crisis_maximum_protection(self):
+        """Crisis → edge × 1.5, kelly × 0.3."""
+        tactics = RegimeExecutionTactics()
+        edge, kelly = tactics.adjust_for_character(10, 0.25, "crisis")
+        assert edge == 15
+        assert abs(kelly - 0.075) < 1e-10
+
+    def test_none_character_passthrough(self):
+        """None character → no adjustment."""
+        tactics = RegimeExecutionTactics()
+        edge, kelly = tactics.adjust_for_character(10, 0.25, None)
+        assert edge == 10
+        assert abs(kelly - 0.25) < 1e-10
+
+    def test_custom_multipliers(self):
+        """Custom character multiplier dict overrides defaults."""
+        tactics = RegimeExecutionTactics()
+        custom = {"calm": (2.0, 0.5), "crisis": (3.0, 0.1)}
+        edge, kelly = tactics.adjust_for_character(10, 0.25, "calm", custom)
+        assert edge == 20
+        assert abs(kelly - 0.125) < 1e-10
+
+    def test_adjust_from_state_with_character(self):
+        """adjust_from_state picks up character field from RegimeState."""
+        from sibyl.learning.regime_state import RegimeState
+
+        tactics = RegimeExecutionTactics()
+        state = RegimeState(
+            hmm_regime=1,  # neutral → no HMM scaling
+            character="volatile",
+        )
+        edge, kelly = tactics.adjust_from_state(10, 0.25, state)
+        # HMM neutral: edge=10, kelly=0.25
+        # Character volatile: edge*1.3=13, kelly*0.6=0.15
+        assert edge == 13
+        assert abs(kelly - 0.15) < 1e-10
+
+    def test_adjust_from_state_character_none(self):
+        """adjust_from_state with no character → no character adjustment."""
+        from sibyl.learning.regime_state import RegimeState
+
+        tactics = RegimeExecutionTactics()
+        state = RegimeState(hmm_regime=1)  # neutral, no character
+        edge, kelly = tactics.adjust_from_state(10, 0.25, state)
+        # Only HMM neutral: edge=10, kelly=0.25
+        assert edge == 10
+        assert abs(kelly - 0.25) < 1e-10

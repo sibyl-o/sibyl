@@ -1,4 +1,4 @@
-"""Tests for SplitConformalPredictor and AdaptiveConformalPredictor."""
+"""Tests for conformal predictors (Split, Adaptive, LoBoost)."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ import pytest
 from sibyl.learning.conformal_prediction import (
     AdaptiveConformalPredictor,
     ConformalInterval,
+    LoBoostConformalPredictor,
     SplitConformalPredictor,
 )
 
@@ -374,3 +375,176 @@ class TestACPPersistence:
         assert data["type"] == "adaptive_conformal"
         assert "alpha_current" in data
         assert "gamma" in data
+
+
+# ============================================================
+# LoBoost Leaf-Conditioned Conformal
+# ============================================================
+
+
+@pytest.fixture
+def xgb_model():
+    """Train a small XGBoost model for LoBoost tests."""
+    xgb = pytest.importorskip("xgboost")
+    rng = np.random.default_rng(42)
+    n = 500
+    X = rng.standard_normal((n, 5))
+    y = (X[:, 0] + X[:, 1] > 0).astype(float)
+    # Add noise
+    flip = rng.random(n) < 0.1
+    y[flip] = 1 - y[flip]
+
+    dtrain = xgb.DMatrix(X, label=y)
+    params = {
+        "objective": "binary:logistic",
+        "max_depth": 3,
+        "eta": 0.3,
+        "nthread": 1,
+    }
+    booster = xgb.train(params, dtrain, num_boost_round=20)
+    return booster, X, y
+
+
+class TestLoBoostConformalPredictor:
+    """Tests for leaf-conditioned conformal prediction."""
+
+    def test_fit_and_predict(self, xgb_model):
+        """Basic fit + predict_interval roundtrip."""
+        booster, X, y = xgb_model
+        lcp = LoBoostConformalPredictor(alpha=0.1, resolution=5, min_samples=10)
+        lcp.fit(booster, X, y)
+
+        assert lcp.fitted
+        assert lcp.n_groups > 0
+
+        interval = lcp.predict_interval(booster, X[0])
+        assert isinstance(interval, ConformalInterval)
+        assert 0.0 <= interval.lower <= interval.upper <= 1.0
+        assert interval.alpha == 0.1
+
+    def test_intervals_narrower_than_global(self, xgb_model):
+        """At least some leaf-group intervals should be narrower than global."""
+        booster, X, y = xgb_model
+        # Split conformal (global)
+        xgb = pytest.importorskip("xgboost")
+        dmat = xgb.DMatrix(X)
+        preds = booster.predict(dmat)
+        scp = SplitConformalPredictor(alpha=0.1)
+        scp.fit(preds.tolist(), y.astype(int).tolist())
+
+        # LoBoost (leaf-conditioned)
+        lcp = LoBoostConformalPredictor(alpha=0.1, resolution=5, min_samples=10)
+        lcp.fit(booster, X, y)
+
+        # Check widths on a sample
+        n_narrower = 0
+        for i in range(min(50, len(X))):
+            global_iv = scp.predict_interval(float(preds[i]))
+            local_iv = lcp.predict_interval(booster, X[i])
+            if local_iv.width < global_iv.width:
+                n_narrower += 1
+
+        # At least some should be narrower (LoBoost is locally adaptive)
+        assert n_narrower > 0
+
+    def test_low_resolution(self, xgb_model):
+        """Resolution=1 still works (groups by single tree)."""
+        booster, X, y = xgb_model
+        lcp = LoBoostConformalPredictor(alpha=0.1, resolution=1, min_samples=10)
+        lcp.fit(booster, X, y)
+        assert lcp.fitted
+        interval = lcp.predict_interval(booster, X[0])
+        assert interval.width > 0
+
+    def test_high_resolution_fallback(self, xgb_model):
+        """Very high resolution → most groups have < min_samples → fallback."""
+        booster, X, y = xgb_model
+        lcp = LoBoostConformalPredictor(alpha=0.1, resolution=20, min_samples=50)
+        lcp.fit(booster, X, y)
+        # With 500 samples and 20-tree resolution, most groups are tiny
+        # The predictor should still work via global fallback
+        interval = lcp.predict_interval(booster, X[0])
+        assert 0.0 <= interval.lower <= interval.upper <= 1.0
+
+    def test_save_load_roundtrip(self, xgb_model, tmp_path):
+        """Save/load preserves quantile lookup table."""
+        booster, X, y = xgb_model
+        lcp = LoBoostConformalPredictor(alpha=0.1, resolution=3, min_samples=10)
+        lcp.fit(booster, X, y)
+
+        path = tmp_path / "loboost.json"
+        lcp.save(path)
+
+        loaded = LoBoostConformalPredictor.load(path)
+        assert loaded.fitted
+        assert loaded.alpha == 0.1
+        assert loaded.resolution == 3
+        assert loaded.n_groups == lcp.n_groups
+        assert abs(loaded.global_quantile - lcp.global_quantile) < 1e-10
+
+        # Check JSON format
+        data = json.loads(path.read_text())
+        assert data["type"] == "loboost_conformal"
+        assert "group_quantiles" in data
+
+    def test_save_unfitted_raises(self, tmp_path):
+        """Cannot save unfitted predictor."""
+        lcp = LoBoostConformalPredictor()
+        with pytest.raises(RuntimeError, match="must call fit"):
+            lcp.save(tmp_path / "loboost.json")
+
+    def test_predict_unfitted_raises(self, xgb_model):
+        """Cannot predict before fitting."""
+        booster, X, _ = xgb_model
+        lcp = LoBoostConformalPredictor()
+        with pytest.raises(RuntimeError, match="must call fit"):
+            lcp.predict_interval(booster, X[0])
+
+    def test_invalid_alpha(self):
+        """Alpha out of range raises ValueError."""
+        with pytest.raises(ValueError, match="alpha"):
+            LoBoostConformalPredictor(alpha=0.0)
+        with pytest.raises(ValueError, match="alpha"):
+            LoBoostConformalPredictor(alpha=1.0)
+
+    def test_invalid_resolution(self):
+        """Resolution < 1 raises ValueError."""
+        with pytest.raises(ValueError, match="resolution"):
+            LoBoostConformalPredictor(resolution=0)
+
+    def test_sklearn_api_wrapper(self, xgb_model):
+        """Works with XGBClassifier (sklearn API) via get_booster()."""
+        xgb = pytest.importorskip("xgboost")
+        booster, X, y = xgb_model
+
+        # Create a classifier that wraps the booster
+        clf = xgb.XGBClassifier(max_depth=3, n_estimators=20, use_label_encoder=False)
+        clf.fit(X, y.astype(int))
+
+        lcp = LoBoostConformalPredictor(alpha=0.1, resolution=3, min_samples=10)
+        lcp.fit(clf, X, y)
+        assert lcp.fitted
+
+        interval = lcp.predict_interval(clf, X[0])
+        assert 0.0 <= interval.lower <= interval.upper <= 1.0
+
+    @pytest.mark.parametrize("alpha", [0.05, 0.1, 0.2, 0.5])
+    def test_coverage_property(self, xgb_model, alpha):
+        """Empirical coverage should be close to (1 - alpha) on cal set."""
+        booster, X, y = xgb_model
+        # Use first 400 for cal, last 100 for test
+        X_cal, X_test = X[:400], X[400:]
+        y_cal, y_test = y[:400], y[400:]
+
+        lcp = LoBoostConformalPredictor(alpha=alpha, resolution=3, min_samples=10)
+        lcp.fit(booster, X_cal, y_cal)
+
+        covered = 0
+        for i in range(len(X_test)):
+            iv = lcp.predict_interval(booster, X_test[i])
+            if iv.lower <= y_test[i] <= iv.upper:
+                covered += 1
+
+        coverage = covered / len(X_test)
+        # Allow generous tolerance (small test set)
+        assert coverage >= (1 - alpha) - 0.15

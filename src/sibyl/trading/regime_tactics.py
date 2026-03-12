@@ -165,6 +165,39 @@ class RegimeExecutionTactics:
             self.adjust_kelly_cap(base_kelly_cap, hmm_regime),
         )
 
+    def adjust_for_character(
+        self,
+        base_min_edge_cents: int,
+        base_kelly_cap: float,
+        character: str | None,
+        character_multipliers: dict[str, tuple[float, float]] | None = None,
+    ) -> tuple[int, float]:
+        """Adjust execution parameters based on VIX×COR character state.
+
+        When ``character_multipliers`` is provided, looks up the character
+        string (calm/trending/volatile/crisis) and applies the (edge_mult,
+        kelly_scale) tuple.  When not provided, uses default multipliers
+        from :class:`CharacterRegimeDetector`.
+
+        Returns:
+            (adjusted_min_edge_cents, adjusted_kelly_cap)
+        """
+        if character is None:
+            return base_min_edge_cents, base_kelly_cap
+
+        defaults: dict[str, tuple[float, float]] = {
+            "calm": (1.0, 1.0),
+            "trending": (0.9, 0.9),
+            "volatile": (1.3, 0.6),
+            "crisis": (1.5, 0.3),
+        }
+        lookup = character_multipliers or defaults
+        edge_mult, kelly_scale = lookup.get(character, (1.0, 1.0))
+
+        adj_edge = max(1, round(base_min_edge_cents * edge_mult))
+        adj_kelly = max(0.01, base_kelly_cap * kelly_scale)
+        return adj_edge, adj_kelly
+
     def adjust_from_state(
         self,
         base_min_edge_cents: int,
@@ -178,6 +211,10 @@ class RegimeExecutionTactics:
           - macro_regime == 3 (crisis) → Kelly × 0.5
           - credit_regime == 2 (risk_off) → Kelly × 0.7
           - vix_cor_quadrant == 3 (panic) → Kelly × 0.3
+
+        Finally, if the state carries a ``character`` field (from the 2D
+        VIX × correlation character classifier), applies character-based
+        edge + Kelly multipliers on top.
 
         These reductions compound, so a crisis + risk-off + panic
         scenario applies 0.5 × 0.7 × 0.3 = 0.105 multiplier.
@@ -211,5 +248,12 @@ class RegimeExecutionTactics:
         # Overlay VIX × COR panic
         if state.vix_cor_quadrant == 3:
             kelly *= 0.3
+
+        # Overlay character-based adjustment if present
+        character = getattr(state, "character", None)
+        if character is not None:
+            min_edge, kelly = self.adjust_for_character(
+                min_edge, kelly, character
+            )
 
         return min_edge, max(0.01, kelly)

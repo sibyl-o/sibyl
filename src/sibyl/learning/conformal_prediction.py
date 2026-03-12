@@ -1,17 +1,20 @@
-"""Split Conformal Prediction with finite-sample coverage guarantees.
+"""Conformal prediction with finite-sample coverage guarantees.
 
-Provides two predictors:
+Provides four predictors:
 1. **SplitConformalPredictor** — standard split conformal with fixed alpha.
 2. **AdaptiveConformalPredictor** — online alpha adjustment via ACI
    (Gibbs & Candès 2021) for non-exchangeable data streams.
+3. **RegimeConformalPredictor** — regime-routed ensemble (bear/neutral/bull).
+4. **LoBoostConformalPredictor** — leaf-conditioned conformal using XGBoost
+   tree structure for locally-valid prediction intervals.
 
-Both coexist with Venn-ABERS — the strategy can use the narrower of the
-two intervals, or combine them (e.g., intersect for tighter sizing).
+All coexist with Venn-ABERS — the strategy can use the narrower of the
+intervals, or combine them (e.g., intersect for tighter sizing).
 
 Nonconformity scores: |p - y| for binary classification.
 Quantile: ceil((n+1)(1-alpha)) / n (finite-sample valid).
 
-Pure numpy.  No external dependencies beyond stdlib.
+Pure numpy.  No external dependencies beyond stdlib + xgboost (optional).
 
 Usage:
     scp = SplitConformalPredictor(alpha=0.1)
@@ -24,6 +27,11 @@ Usage:
     for score, label in stream:
         interval = acp.predict_interval(score)
         acp.update(score, label)  # online alpha adjustment
+
+    lcp = LoBoostConformalPredictor(alpha=0.1, resolution=5, min_samples=30)
+    lcp.fit(booster, X_cal, y_cal)
+    interval = lcp.predict_interval(booster, x_new)
+    # interval uses leaf-group-specific quantile (tighter where model is confident)
 """
 
 from __future__ import annotations
@@ -592,5 +600,253 @@ class RegimeConformalPredictor:
             r_pred._fitted = True
             pred._regime_predictors[regime_id] = r_pred
 
+        pred._fitted = True
+        return pred
+
+
+# -- LoBoost Leaf-Conditioned Conformal -----------------------------------------
+
+
+class LoBoostConformalPredictor:
+    """Leaf-conditioned conformal prediction using XGBoost tree structure.
+
+    Groups calibration samples by their leaf assignments across the first
+    ``resolution`` trees, then computes per-group nonconformity quantiles.
+    At prediction time, the new point's leaf assignment determines which
+    local quantile to use, producing **locally-valid** intervals that are
+    tighter where the model is confident and wider where it's uncertain.
+
+    Fallback hierarchy: leaf-group → global quantile (when group has fewer
+    than ``min_samples`` calibration points).
+
+    Parameters
+    ----------
+    alpha:
+        Miscoverage level (e.g. 0.1 for 90% coverage).
+    resolution:
+        Number of leading trees to use for leaf grouping.
+        More trees = finer groups = tighter intervals but fewer samples/group.
+    min_samples:
+        Minimum calibration samples in a leaf group. Below this, fall back
+        to global quantile.
+    """
+
+    def __init__(
+        self,
+        alpha: float = 0.1,
+        resolution: int = 5,
+        min_samples: int = 30,
+    ) -> None:
+        if not 0.0 < alpha < 1.0:
+            raise ValueError("alpha must be in (0, 1)")
+        if resolution < 1:
+            raise ValueError("resolution must be >= 1")
+        if min_samples < 1:
+            raise ValueError("min_samples must be >= 1")
+
+        self._alpha = alpha
+        self._resolution = resolution
+        self._min_samples = min_samples
+
+        # Per-group quantiles: leaf_key -> quantile
+        self._group_quantiles: dict[str, float] = {}
+        # Global fallback quantile
+        self._global_quantile: float = 0.0
+        self._fitted = False
+
+    @property
+    def alpha(self) -> float:
+        return self._alpha
+
+    @property
+    def resolution(self) -> int:
+        return self._resolution
+
+    @property
+    def fitted(self) -> bool:
+        return self._fitted
+
+    @property
+    def n_groups(self) -> int:
+        """Number of leaf groups with enough samples."""
+        return len(self._group_quantiles)
+
+    @property
+    def global_quantile(self) -> float:
+        return self._global_quantile
+
+    @staticmethod
+    def _leaf_key(leaf_indices: np.ndarray, resolution: int) -> str:
+        """Convert leaf index array to a hashable group key.
+
+        Uses the first ``resolution`` tree leaf indices as the key.
+        """
+        prefix = leaf_indices[:resolution]
+        return ",".join(str(int(x)) for x in prefix)
+
+    def fit(self, booster: Any, X_cal: Any, y_cal: Any) -> None:
+        """Fit on calibration data using XGBoost leaf assignments.
+
+        Parameters
+        ----------
+        booster:
+            XGBoost Booster or model with ``predict(data, pred_leaf=True)``.
+            Can also be an xgboost.XGBClassifier/XGBRegressor (uses
+            ``.get_booster()`` internally).
+        X_cal:
+            Calibration features (array-like or DMatrix).
+        y_cal:
+            Calibration labels (binary 0/1).
+        """
+        try:
+            import xgboost as xgb
+        except ImportError:
+            raise ImportError("LoBoostConformalPredictor requires xgboost")
+
+        # Extract raw booster if wrapped in sklearn API
+        raw_booster = booster
+        if hasattr(booster, "get_booster"):
+            raw_booster = booster.get_booster()
+
+        # Get leaf indices: (n_samples, n_trees)
+        if isinstance(X_cal, xgb.DMatrix):
+            dmat = X_cal
+        else:
+            dmat = xgb.DMatrix(np.asarray(X_cal))
+
+        leaf_indices = raw_booster.predict(dmat, pred_leaf=True)
+        if leaf_indices.ndim == 1:
+            # Single tree — expand to 2D
+            leaf_indices = leaf_indices.reshape(-1, 1)
+
+        n_trees = leaf_indices.shape[1]
+        effective_resolution = min(self._resolution, n_trees)
+
+        # Get prediction probabilities for nonconformity scores
+        preds = raw_booster.predict(dmat)
+        y_arr = np.asarray(y_cal, dtype=np.float64)
+
+        # Nonconformity scores: |p - y|
+        residuals = np.abs(preds - y_arr)
+
+        # Group by leaf prefix
+        groups: dict[str, list[float]] = {}
+        for i in range(len(y_arr)):
+            key = self._leaf_key(leaf_indices[i], effective_resolution)
+            if key not in groups:
+                groups[key] = []
+            groups[key].append(float(residuals[i]))
+
+        # Compute per-group quantiles
+        self._group_quantiles = {}
+        for key, group_residuals in groups.items():
+            if len(group_residuals) >= self._min_samples:
+                arr = np.array(group_residuals)
+                n = len(arr)
+                q_level = math.ceil((n + 1) * (1 - self._alpha)) / n
+                q_level = min(q_level, 1.0)
+                self._group_quantiles[key] = float(np.quantile(arr, q_level))
+
+        # Global quantile (all samples)
+        n_total = len(residuals)
+        g_level = math.ceil((n_total + 1) * (1 - self._alpha)) / n_total
+        g_level = min(g_level, 1.0)
+        self._global_quantile = float(np.quantile(residuals, g_level))
+
+        self._fitted = True
+        logger.info(
+            "LoBoost fitted: n=%d, resolution=%d (eff=%d), groups=%d/%d, "
+            "global_q=%.4f, alpha=%.3f",
+            n_total,
+            self._resolution,
+            effective_resolution,
+            len(self._group_quantiles),
+            len(groups),
+            self._global_quantile,
+            self._alpha,
+        )
+
+    def predict_interval(self, booster: Any, x: Any) -> ConformalInterval:
+        """Produce a leaf-conditioned prediction interval.
+
+        Parameters
+        ----------
+        booster:
+            Same booster used in fit().
+        x:
+            Single sample features (1D array or 2D with shape (1, n_features)).
+
+        Returns
+        -------
+        ConformalInterval with leaf-group-specific or global quantile.
+        """
+        if not self._fitted:
+            raise RuntimeError("must call fit() before predict_interval()")
+
+        try:
+            import xgboost as xgb
+        except ImportError:
+            raise ImportError("LoBoostConformalPredictor requires xgboost")
+
+        raw_booster = booster
+        if hasattr(booster, "get_booster"):
+            raw_booster = booster.get_booster()
+
+        x_arr = np.asarray(x)
+        if x_arr.ndim == 1:
+            x_arr = x_arr.reshape(1, -1)
+
+        dmat = xgb.DMatrix(x_arr)
+        leaf_indices = raw_booster.predict(dmat, pred_leaf=True)
+        if leaf_indices.ndim == 1:
+            leaf_indices = leaf_indices.reshape(1, -1)
+
+        n_trees = leaf_indices.shape[1]
+        effective_resolution = min(self._resolution, n_trees)
+        key = self._leaf_key(leaf_indices[0], effective_resolution)
+
+        # Look up leaf-group quantile, fall back to global
+        q = self._group_quantiles.get(key, self._global_quantile)
+
+        # Get point prediction
+        score = float(raw_booster.predict(dmat)[0])
+
+        lower = max(0.0, score - q)
+        upper = min(1.0, score + q)
+
+        return ConformalInterval(
+            lower=lower,
+            upper=upper,
+            alpha=self._alpha,
+            quantile=q,
+        )
+
+    # -- Persistence ----------------------------------------------------------
+
+    def save(self, path: Path) -> None:
+        """Save leaf-group quantile lookup table to JSON."""
+        if not self._fitted:
+            raise RuntimeError("must call fit() before save()")
+        data = {
+            "type": "loboost_conformal",
+            "alpha": self._alpha,
+            "resolution": self._resolution,
+            "min_samples": self._min_samples,
+            "global_quantile": self._global_quantile,
+            "group_quantiles": self._group_quantiles,
+        }
+        path.write_text(json.dumps(data, indent=2))
+
+    @classmethod
+    def load(cls, path: Path) -> LoBoostConformalPredictor:
+        """Load from JSON file."""
+        data = json.loads(path.read_text())
+        pred = cls(
+            alpha=data["alpha"],
+            resolution=data.get("resolution", 5),
+            min_samples=data.get("min_samples", 30),
+        )
+        pred._global_quantile = data["global_quantile"]
+        pred._group_quantiles = data.get("group_quantiles", {})
         pred._fitted = True
         return pred

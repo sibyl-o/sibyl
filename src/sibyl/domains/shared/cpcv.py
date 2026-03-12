@@ -84,6 +84,7 @@ class CPCVSplitter:
         n_test_groups: int = 2,
         purge_window: int = 0,
         embargo_pct: float = 0.01,
+        group_col: str | None = None,
     ) -> None:
         if n_groups < 3:
             raise ValueError("n_groups must be >= 3")
@@ -98,6 +99,7 @@ class CPCVSplitter:
         self._n_test_groups = n_test_groups
         self._purge_window = purge_window
         self._embargo_pct = embargo_pct
+        self._group_col = group_col
 
     @property
     def n_groups(self) -> int:
@@ -106,6 +108,11 @@ class CPCVSplitter:
     @property
     def n_test_groups(self) -> int:
         return self._n_test_groups
+
+    @property
+    def group_col(self) -> str | None:
+        """Column name used for group-aware splitting (informational)."""
+        return self._group_col
 
     @property
     def n_splits(self) -> int:
@@ -118,6 +125,7 @@ class CPCVSplitter:
         self,
         timestamps: np.ndarray,
         labels: np.ndarray | None = None,
+        groups: np.ndarray | None = None,
     ) -> list[CPCVSplit]:
         """Generate all combinatorial purged splits.
 
@@ -125,10 +133,17 @@ class CPCVSplitter:
             timestamps: 1D array of sample timestamps (used for ordering).
                 Must be sortable (numeric or datetime).
             labels: Ignored (accepted for API compatibility with sklearn).
+            groups: Optional 1D array of group labels (e.g., game_id).
+                When provided, all samples sharing a group value are kept
+                together in the same fold.  Groups are ordered by their
+                earliest timestamp.
 
         Returns:
             List of CPCVSplit objects.
         """
+        if groups is not None:
+            return self._split_grouped(timestamps, groups)
+
         n_samples = len(timestamps)
         if n_samples < self._n_groups:
             raise ValueError(f"Need at least {self._n_groups} samples, got {n_samples}")
@@ -180,6 +195,113 @@ class CPCVSplitter:
         )
         return splits
 
+    def _split_grouped(
+        self,
+        timestamps: np.ndarray,
+        groups: np.ndarray,
+    ) -> list[CPCVSplit]:
+        """Generate combinatorial purged splits with group-aware fold assignment.
+
+        All samples sharing a group value (e.g., same game_id or event_slug)
+        are kept together in the same fold.  Groups are ordered by their
+        earliest timestamp, then assigned to CPCV blocks.
+
+        Purge/embargo is group-aware: if *any* sample from a training group
+        falls within the exclusion zone, the *entire* group is removed from
+        training.  This prevents partial-event leakage.
+        """
+        n_samples = len(timestamps)
+        if len(groups) != n_samples:
+            raise ValueError(
+                f"groups length ({len(groups)}) must match "
+                f"timestamps length ({n_samples})"
+            )
+
+        # Discover unique groups, their sample indices, and earliest timestamp
+        group_indices_map: dict[Any, list[int]] = {}
+        group_first_ts: dict[Any, Any] = {}
+
+        for i in range(n_samples):
+            key = groups[i]
+            # Use native Python type for hashable dict keys
+            if hasattr(key, "item"):
+                key = key.item()
+            if key not in group_indices_map:
+                group_indices_map[key] = []
+                group_first_ts[key] = timestamps[i]
+            group_indices_map[key].append(i)
+            if timestamps[i] < group_first_ts[key]:
+                group_first_ts[key] = timestamps[i]
+
+        sorted_group_keys = sorted(
+            group_indices_map.keys(), key=lambda g: group_first_ts[g]
+        )
+        n_unique = len(sorted_group_keys)
+        if n_unique < self._n_groups:
+            raise ValueError(
+                f"Need at least {self._n_groups} unique groups, "
+                f"got {n_unique}"
+            )
+
+        # Assign groups to CPCV blocks (roughly equal-count temporal blocks)
+        group_blocks: list[list[Any]] = [
+            list(chunk)
+            for chunk in np.array_split(sorted_group_keys, self._n_groups)
+        ]
+
+        # Build per-block index arrays
+        block_indices: list[np.ndarray] = []
+        for block in group_blocks:
+            idx_list: list[int] = []
+            for g in block:
+                idx_list.extend(group_indices_map[g])
+            block_indices.append(np.sort(np.array(idx_list, dtype=np.intp)))
+
+        embargo_size = max(1, int(n_samples * self._embargo_pct))
+
+        splits: list[CPCVSplit] = []
+        for test_block_ids in combinations(range(self._n_groups), self._n_test_groups):
+            train_block_ids = tuple(
+                b for b in range(self._n_groups) if b not in test_block_ids
+            )
+
+            test_idx = np.concatenate(
+                [block_indices[b] for b in test_block_ids]
+            )
+            train_idx = np.concatenate(
+                [block_indices[b] for b in train_block_ids]
+            )
+
+            # Group-aware purge & embargo
+            if self._purge_window > 0 or self._embargo_pct > 0:
+                train_idx = self._apply_group_purge_embargo(
+                    train_idx, test_idx, embargo_size, groups
+                )
+
+            if len(train_idx) == 0 or len(test_idx) == 0:
+                continue
+
+            splits.append(
+                CPCVSplit(
+                    train_indices=np.sort(train_idx),
+                    test_indices=np.sort(test_idx),
+                    train_groups=train_block_ids,
+                    test_groups=test_block_ids,
+                )
+            )
+
+        logger.info(
+            "CPCV (grouped): %d splits from C(%d, %d), "
+            "%d unique groups, purge=%d, embargo=%.2f%%",
+            len(splits),
+            self._n_groups,
+            self._n_test_groups,
+            n_unique,
+            self._purge_window,
+            self._embargo_pct * 100,
+        )
+        return splits
+
     def evaluate(
         self,
         timestamps: np.ndarray,
@@ -187,6 +309,7 @@ class CPCVSplitter:
         y: np.ndarray,
         model_factory: Callable[[], Any],
         scorer: Callable[[Any, np.ndarray, np.ndarray], float] | None = None,
+        groups: np.ndarray | None = None,
     ) -> CPCVResult:
         """Run CPCV evaluation and compute PBO.
 
@@ -197,6 +320,7 @@ class CPCVSplitter:
             model_factory: Callable returning a fresh model with fit/predict.
             scorer: Callable(model, X, y) → float score (higher is better).
                 Default uses accuracy.
+            groups: Optional 1D array of group labels for group-aware splitting.
 
         Returns:
             CPCVResult with PBO and per-split scores.
@@ -204,7 +328,7 @@ class CPCVSplitter:
         if scorer is None:
             scorer = self._default_scorer
 
-        splits = self.split(timestamps)
+        splits = self.split(timestamps, groups=groups)
 
         is_scores: list[float] = []
         oos_scores: list[float] = []
@@ -380,6 +504,68 @@ class CPCVSplitter:
                         exclude.add(boundary + i)
 
         mask = np.array([int(idx) not in exclude for idx in train_idx])
+        return np.asarray(train_idx[mask])
+
+    def _apply_group_purge_embargo(
+        self,
+        train_idx: np.ndarray,
+        test_idx: np.ndarray,
+        embargo_size: int,
+        groups: np.ndarray,
+    ) -> np.ndarray:
+        """Remove training samples near test boundaries with whole-group removal.
+
+        If *any* sample in a training group falls within the purge or embargo
+        zone, the *entire* group is excluded from training.  This prevents
+        partial-event leakage (e.g., some lines from a game leaking into
+        training while others are in test).
+        """
+        test_set = set(int(x) for x in test_idx)
+        test_max = int(test_idx.max())
+
+        exclude_zone: set[int] = set()
+
+        # Purge window: samples within purge_window of any test sample
+        if self._purge_window > 0:
+            for t in test_idx:
+                for offset in range(-self._purge_window, self._purge_window + 1):
+                    idx = int(t) + offset
+                    if idx not in test_set:
+                        exclude_zone.add(idx)
+
+        # Embargo after test period end
+        if embargo_size > 0:
+            for i in range(1, embargo_size + 1):
+                exclude_zone.add(test_max + i)
+
+            # Interior boundaries (non-contiguous test groups)
+            if self._embargo_pct > 0:
+                test_sorted = np.sort(test_idx)
+                gaps = np.diff(test_sorted)
+                for gi, gap in enumerate(gaps):
+                    if gap > 1:
+                        boundary = int(test_sorted[gi])
+                        for i in range(1, embargo_size + 1):
+                            exclude_zone.add(boundary + i)
+
+        # Group-aware: if ANY sample in a group is in the exclusion zone,
+        # remove the ENTIRE group from training
+        groups_to_exclude: set[Any] = set()
+        for idx in train_idx:
+            if int(idx) in exclude_zone:
+                key = groups[idx]
+                if hasattr(key, "item"):
+                    key = key.item()
+                groups_to_exclude.add(key)
+
+        if not groups_to_exclude:
+            return train_idx
+
+        mask = np.array([
+            (groups[idx].item() if hasattr(groups[idx], "item") else groups[idx])
+            not in groups_to_exclude
+            for idx in train_idx
+        ])
         return np.asarray(train_idx[mask])
 
     @staticmethod

@@ -88,6 +88,37 @@ class RiskConfig:
 
 
 @dataclass
+class CharacterRegimeConfig:
+    """VIX × Correlation character regime classification."""
+
+    enabled: bool = False
+    vix_low_percentile: float = 33.0
+    vix_high_percentile: float = 67.0
+    vix_window: int = 252
+    calm_edge_mult: float = 1.0
+    calm_kelly_scale: float = 1.0
+    trending_edge_mult: float = 0.9
+    trending_kelly_scale: float = 0.9
+    volatile_edge_mult: float = 1.3
+    volatile_kelly_scale: float = 0.6
+    crisis_edge_mult: float = 1.5
+    crisis_kelly_scale: float = 0.3
+
+
+@dataclass
+class ConsensusFilterConfig:
+    """Expert consensus gating configuration (model-expert layer).
+
+    Applied pre-combine in DirichletStacker/NeuralStacker: requires K-of-N
+    experts to agree on direction before combining predictions.
+    """
+
+    enabled: bool = False
+    min_expert_agreement: float = 0.6  # Fraction of experts that must agree (0.6 = 60%)
+    consensus_rejection_action: str = "skip"  # "skip" = skip trade, "scale" = scale Kelly down
+
+
+@dataclass
 class DirectionalStrategyConfig:
     """Directional strategy parameters."""
 
@@ -128,16 +159,23 @@ class DirectionalStrategyConfig:
     favorite_threshold_cents: int = 85
     favorite_edge_multiplier: float = 0.6
 
-    # 5-bucket price regime edge multipliers (Burgi et al. 2025)
+    # 7-bucket price regime edge multipliers (Burgi et al. 2025 + 11K-match empirical)
     price_bucket_edges: dict[str, float] = field(
         default_factory=lambda: {
-            "0-10": 3.0,
-            "10-25": 1.6,
-            "25-75": 1.0,
-            "75-90": 0.6,
-            "90-100": 1.2,
+            "0-5": 4.0,
+            "5-15": 2.2,
+            "15-30": 1.4,
+            "30-70": 1.0,
+            "70-85": 0.6,
+            "85-95": 0.8,
+            "95-100": 1.5,
         }
     )
+
+    # Per-domain bucket overrides: domain name -> bucket dict.
+    # When a contract's domain matches, uses that domain's buckets instead of default.
+    # Example: {"crypto": {"0-10": 3.5, "10-30": 1.5, "30-70": 1.0, "70-90": 0.7, "90-100": 1.3}}
+    domain_price_bucket_overrides: dict[str, dict[str, float]] = field(default_factory=dict)
 
     # YES/NO asymmetry correction
     yes_lowprice_threshold_cents: int = 10
@@ -629,5 +667,6 @@ class SibylConfig:
     llm_budget: LLMBudgetConfig = field(default_factory=LLMBudgetConfig)
     serving: ServingConfig = field(default_factory=ServingConfig)
     device: DeviceManagerConfig = field(default_factory=DeviceManagerConfig)
+    consensus_filter: ConsensusFilterConfig = field(default_factory=ConsensusFilterConfig)
     supervisor: dict = field(default_factory=dict)  # Loaded via configs/supervisor.toml
     paper_mode: bool = True  # Default to paper trading (safe)

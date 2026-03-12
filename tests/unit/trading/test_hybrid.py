@@ -505,3 +505,82 @@ class TestHybridUpdateBankroll:
         strat = HybridStrategy(config=config)
         strat.update_bankroll(0)
         assert strat._live_bankroll_cents == 100_000
+
+
+# ============================================================
+# Price-Bucket Edge Refinement for Hybrid (7-bucket system)
+# ============================================================
+
+
+class TestHybridPriceBucketEdge:
+    """Tests for price-dependent min edge threshold in HybridStrategy."""
+
+    def _make_strategy(self, buckets=None, **overrides):
+        defaults = dict(directional_edge_cents=5)
+        if buckets is not None:
+            defaults["price_bucket_edges"] = buckets
+        defaults.update(overrides)
+        config = HybridConfig(**defaults)
+        return HybridStrategy(config=config)
+
+    def test_extreme_longshot_bucket(self):
+        """Prices 0-5¢ get 4.0x → base 5 * 4.0 = 20."""
+        strat = self._make_strategy()
+        assert strat._compute_effective_min_edge(3) == 20
+
+    def test_mid_range_bucket(self):
+        """Prices 30-70¢ get 1.0x → base 5 unchanged."""
+        strat = self._make_strategy()
+        assert strat._compute_effective_min_edge(50) == 5
+
+    def test_favorite_bucket(self):
+        """Prices 70-85¢ get 0.6x → base 5 * 0.6 = 3."""
+        strat = self._make_strategy()
+        assert strat._compute_effective_min_edge(75) == 3
+
+    def test_near_certainty_bucket(self):
+        """Prices 95-100¢ get 1.5x → base 5 * 1.5 = 8."""
+        strat = self._make_strategy()
+        assert strat._compute_effective_min_edge(97) == 8
+
+    def test_empty_buckets_uses_base(self):
+        """Empty buckets → raw directional_edge_cents."""
+        strat = self._make_strategy(buckets={})
+        assert strat._compute_effective_min_edge(50) == 5
+        assert strat._compute_effective_min_edge(3) == 5
+
+    @pytest.mark.parametrize(
+        "price,expected_mult",
+        [
+            (2, 4.0),
+            (7, 2.2),
+            (20, 1.4),
+            (50, 1.0),
+            (75, 0.6),
+            (90, 0.8),
+            (98, 1.5),
+        ],
+    )
+    def test_all_buckets(self, price, expected_mult):
+        """Parametrized test across all 7 buckets."""
+        strat = self._make_strategy()
+        expected = max(1, round(5 * expected_mult))
+        assert strat._compute_effective_min_edge(price) == expected
+
+    def test_domain_override(self):
+        """Per-domain bucket overrides replace default buckets."""
+        crypto_buckets = {"0-50": 2.0, "50-100": 0.5}
+        strat = self._make_strategy(
+            domain_price_bucket_overrides={"crypto": crypto_buckets},
+        )
+        # Default: 50¢ → 30-70 → 1.0x → 5
+        assert strat._compute_effective_min_edge(50) == 5
+        # Crypto: 50¢ → 50-100 → 0.5x → 3 (rounded from 2.5)
+        assert strat._compute_effective_min_edge(50, domain="crypto") == 2
+        # Unknown domain: fallback to default
+        assert strat._compute_effective_min_edge(50, domain="nfl") == 5
+
+    def test_boundary_at_100(self):
+        """Price of exactly 100¢ falls into 95-100 bucket."""
+        strat = self._make_strategy()
+        assert strat._compute_effective_min_edge(100) == 8

@@ -80,6 +80,23 @@ class HybridConfig(StrategyConfig):
     # 2000 avoids zeroing out typical 5-10¢ prediction market edges.
     default_n_effective: float = 2000.0
 
+    # 7-bucket price regime edge multipliers (mirrors DirectionalConfig).
+    # When non-empty, adjusts directional_edge_cents by price bucket.
+    price_bucket_edges: dict[str, float] = field(
+        default_factory=lambda: {
+            "0-5": 4.0,
+            "5-15": 2.2,
+            "15-30": 1.4,
+            "30-70": 1.0,
+            "70-85": 0.6,
+            "85-95": 0.8,
+            "95-100": 1.5,
+        }
+    )
+
+    # Per-domain bucket overrides (mirrors DirectionalConfig).
+    domain_price_bucket_overrides: dict[str, dict[str, float]] = field(default_factory=dict)
+
     # HMM regime-dependent Kelly caps (mirrors DirectionalConfig).
     # Maps regime index (0=bull, 1=neutral, 2=bear) to max Kelly fraction.
     # None = disabled (uses static kelly_fraction_cap).
@@ -210,8 +227,18 @@ class HybridStrategy(TradingStrategy):
         # Compute edge
         edge_cents = round(fair_value_cents) - market_price_cents
 
-        # Route based on edge magnitude
-        if abs(edge_cents) >= self._config.directional_edge_cents:
+        # Compute price-dependent min edge (bucket-adjusted)
+        contract_domain = (prediction.full_output or {}).get("domain")
+        if contract_domain is None and self._registry is not None:
+            meta = self._registry.parse_contract(contract_id)
+            if meta is not None:
+                contract_domain = meta.domain
+        min_edge = self._compute_effective_min_edge(
+            market_price_cents, domain=contract_domain
+        )
+
+        # Route based on edge magnitude vs bucket-adjusted threshold
+        if abs(edge_cents) >= min_edge:
             signals = self._directional_signal(
                 contract_id,
                 fair_value_cents,
@@ -427,6 +454,39 @@ class HybridStrategy(TradingStrategy):
     # ------------------------------------------------------------------
     # Helpers
     # ------------------------------------------------------------------
+
+    def _compute_effective_min_edge(
+        self,
+        market_price_cents: int,
+        domain: str | None = None,
+    ) -> int:
+        """Compute price-dependent min edge threshold for mode switching.
+
+        Mirrors DirectionalStrategy._compute_effective_min_edge but uses
+        ``directional_edge_cents`` as the base instead of ``min_edge_cents``.
+        Supports domain-specific bucket overrides.
+
+        Returns adjusted threshold (always >= 1).
+        """
+        base = self._config.directional_edge_cents
+        multiplier = 1.0
+
+        # Resolve bucket table: domain override > default buckets
+        buckets = self._config.price_bucket_edges
+        if domain and self._config.domain_price_bucket_overrides:
+            domain_buckets = self._config.domain_price_bucket_overrides.get(domain)
+            if domain_buckets:
+                buckets = domain_buckets
+
+        if buckets:
+            for bucket, mult in buckets.items():
+                lo_s, hi_s = bucket.split("-")
+                lo, hi = int(lo_s), int(hi_s)
+                if lo <= market_price_cents < hi or (hi == 100 and market_price_cents == 100):
+                    multiplier = mult
+                    break
+
+        return max(1, round(base * multiplier))
 
     def _get_market_price(self, market_data: MarketData, orderbook: OrderBook | None) -> int | None:
         if orderbook is not None and orderbook.mid_price_cents is not None:

@@ -347,3 +347,272 @@ class TestCPCVResult:
             oos_scores=[0.7, 0.65, 0.85, 0.55, 0.7],
         )
         assert len(r.is_scores) == 5
+
+
+# ── Group-Aware Splitting ────────────────────────────────────────────
+
+
+class TestGroupAwareSplit:
+    """Tests for group-aware CPCV splitting (groups parameter).
+
+    Core invariant: all samples sharing a group value (e.g., same game_id)
+    must be in the same fold — never split across train/test.
+    """
+
+    @pytest.fixture
+    def grouped_data(self):
+        """60 samples, 12 games (5 samples each), sequential timestamps."""
+        n_games = 12
+        samples_per_game = 5
+        n = n_games * samples_per_game
+        timestamps = np.arange(n, dtype=np.float64)
+        groups = np.array(
+            [f"game_{g:02d}" for g in range(n_games) for _ in range(samples_per_game)]
+        )
+        return timestamps, groups
+
+    def test_groups_stay_together(self, grouped_data):
+        """All samples from the same group must be in the same fold."""
+        timestamps, groups = grouped_data
+        s = CPCVSplitter(n_groups=4, n_test_groups=1, purge_window=0, embargo_pct=0.0)
+        splits = s.split(timestamps, groups=groups)
+        assert len(splits) == 4  # C(4, 1)
+
+        for sp in splits:
+            train_set = set(sp.train_indices)
+            test_set = set(sp.test_indices)
+            # For each unique group, all its indices must be entirely in
+            # train or entirely in test
+            for g in np.unique(groups):
+                g_indices = set(np.where(groups == g)[0])
+                in_train = g_indices & train_set
+                in_test = g_indices & test_set
+                assert in_train == g_indices or in_test == g_indices, (
+                    f"Group {g} split across train ({len(in_train)}) "
+                    f"and test ({len(in_test)})"
+                )
+
+    def test_group_temporal_ordering(self):
+        """Groups should be assigned to blocks by earliest timestamp."""
+        # 4 groups with deliberately shuffled earliest timestamps
+        # group C (ts=0), group A (ts=5), group B (ts=10), group D (ts=15)
+        timestamps = np.array([0.0, 1.0, 5.0, 6.0, 10.0, 11.0, 15.0, 16.0])
+        groups = np.array(["C", "C", "A", "A", "B", "B", "D", "D"])
+
+        s = CPCVSplitter(n_groups=4, n_test_groups=1, purge_window=0, embargo_pct=0.0)
+        splits = s.split(timestamps, groups=groups)
+
+        # With 4 groups and 4 unique groups, each block has exactly 1 group
+        # Block 0: C (earliest=0), Block 1: A (earliest=5),
+        # Block 2: B (earliest=10), Block 3: D (earliest=15)
+        # When test_groups=(0,), test should contain C's indices [0, 1]
+        first_split = [sp for sp in splits if sp.test_groups == (0,)][0]
+        assert set(first_split.test_indices) == {0, 1}  # group C
+
+    def test_no_group_leaks_across_folds(self, grouped_data):
+        """No group should have members in both train and test."""
+        timestamps, groups = grouped_data
+        s = CPCVSplitter(n_groups=4, n_test_groups=2, purge_window=0, embargo_pct=0.0)
+        splits = s.split(timestamps, groups=groups)
+
+        for sp in splits:
+            train_groups_set = set(groups[sp.train_indices])
+            test_groups_set = set(groups[sp.test_indices])
+            overlap = train_groups_set & test_groups_set
+            assert not overlap, f"Groups {overlap} appear in both train and test"
+
+    def test_groups_wrong_length(self):
+        """groups array must match timestamps length."""
+        ts = np.arange(10, dtype=np.float64)
+        groups = np.array(["a", "b", "c"])
+        s = CPCVSplitter(n_groups=3, n_test_groups=1)
+        with pytest.raises(ValueError, match="groups length"):
+            s.split(ts, groups=groups)
+
+    def test_too_few_unique_groups(self):
+        """Need at least n_groups unique group values."""
+        ts = np.arange(10, dtype=np.float64)
+        groups = np.array(["a"] * 5 + ["b"] * 5)  # only 2 unique
+        s = CPCVSplitter(n_groups=4, n_test_groups=1)
+        with pytest.raises(ValueError, match="at least 4 unique groups"):
+            s.split(ts, groups=groups)
+
+    def test_groups_none_backwards_compatible(self, timestamps):
+        """groups=None should produce identical splits to the old behavior."""
+        s = CPCVSplitter(n_groups=5, n_test_groups=2, purge_window=0, embargo_pct=0.0)
+        splits_no_groups = s.split(timestamps, groups=None)
+        splits_old = s.split(timestamps)
+        assert len(splits_no_groups) == len(splits_old)
+        for a, b in zip(splits_no_groups, splits_old):
+            np.testing.assert_array_equal(a.train_indices, b.train_indices)
+            np.testing.assert_array_equal(a.test_indices, b.test_indices)
+
+    def test_unequal_group_sizes(self):
+        """Groups can have different numbers of samples."""
+        # Group A: 10 samples, Group B: 2, Group C: 3, Group D: 5
+        timestamps = np.arange(20, dtype=np.float64)
+        groups = np.array(
+            ["A"] * 10 + ["B"] * 2 + ["C"] * 3 + ["D"] * 5
+        )
+        s = CPCVSplitter(n_groups=4, n_test_groups=1, purge_window=0, embargo_pct=0.0)
+        splits = s.split(timestamps, groups=groups)
+        assert len(splits) == 4
+
+        # Verify integrity
+        for sp in splits:
+            train_g = set(groups[sp.train_indices])
+            test_g = set(groups[sp.test_indices])
+            assert not (train_g & test_g)
+
+    def test_string_group_labels(self):
+        """Group labels can be strings (e.g., game_id, event_slug)."""
+        timestamps = np.arange(15, dtype=np.float64)
+        groups = np.array(
+            ["game_001"] * 5 + ["game_002"] * 5 + ["game_003"] * 5
+        )
+        s = CPCVSplitter(n_groups=3, n_test_groups=1, purge_window=0, embargo_pct=0.0)
+        splits = s.split(timestamps, groups=groups)
+        assert len(splits) == 3
+
+    def test_integer_group_labels(self):
+        """Group labels can be integers."""
+        timestamps = np.arange(15, dtype=np.float64)
+        groups = np.array([100] * 5 + [200] * 5 + [300] * 5)
+        s = CPCVSplitter(n_groups=3, n_test_groups=1, purge_window=0, embargo_pct=0.0)
+        splits = s.split(timestamps, groups=groups)
+        assert len(splits) == 3
+
+    def test_group_col_stored(self):
+        """group_col constructor param should be accessible."""
+        s = CPCVSplitter(group_col="game_id")
+        assert s.group_col == "game_id"
+
+    def test_group_col_none_default(self):
+        s = CPCVSplitter()
+        assert s.group_col is None
+
+    def test_split_disjoint_with_groups(self, grouped_data):
+        """Train and test indices must not overlap (group-aware path)."""
+        timestamps, groups = grouped_data
+        s = CPCVSplitter(n_groups=4, n_test_groups=2, purge_window=0, embargo_pct=0.0)
+        splits = s.split(timestamps, groups=groups)
+        for sp in splits:
+            assert set(sp.train_indices).isdisjoint(set(sp.test_indices))
+
+    def test_split_sorted_indices_with_groups(self, grouped_data):
+        """Returned indices should be sorted (group-aware path)."""
+        timestamps, groups = grouped_data
+        s = CPCVSplitter(n_groups=4, n_test_groups=2, purge_window=0, embargo_pct=0.0)
+        splits = s.split(timestamps, groups=groups)
+        for sp in splits:
+            assert np.all(np.diff(sp.train_indices) >= 0)
+            assert np.all(np.diff(sp.test_indices) >= 0)
+
+
+# ── Group-Aware Purge & Embargo ──────────────────────────────────────
+
+
+class TestGroupPurgeEmbargo:
+    """Tests for whole-group purge/embargo behavior."""
+
+    def test_embargo_removes_entire_group(self):
+        """If any sample in a group is in the embargo zone, the whole group goes."""
+        # 4 groups of 5 samples each = 20 samples
+        # Groups: A(0-4), B(5-9), C(10-14), D(15-19)
+        timestamps = np.arange(20, dtype=np.float64)
+        groups = np.array(["A"] * 5 + ["B"] * 5 + ["C"] * 5 + ["D"] * 5)
+
+        # Large embargo (10%) on 20 samples = 2 samples
+        s = CPCVSplitter(
+            n_groups=4, n_test_groups=1, purge_window=0, embargo_pct=0.10
+        )
+        splits = s.split(timestamps, groups=groups)
+
+        # When test is block 0 (group A, indices 0-4), embargo zone includes
+        # indices 5-6 (2 samples). Group B has indices 5-9, and index 5 is
+        # in the embargo zone, so ALL of group B should be excluded.
+        a_test_split = [sp for sp in splits if sp.test_groups == (0,)][0]
+        train_groups_in_split = set(groups[a_test_split.train_indices])
+        assert "B" not in train_groups_in_split, (
+            "Group B should be entirely excluded by embargo"
+        )
+        # Groups C and D should still be present
+        assert "C" in train_groups_in_split
+        assert "D" in train_groups_in_split
+
+    def test_purge_removes_entire_group(self):
+        """purge_window triggers whole-group exclusion."""
+        timestamps = np.arange(20, dtype=np.float64)
+        groups = np.array(["A"] * 5 + ["B"] * 5 + ["C"] * 5 + ["D"] * 5)
+
+        # purge_window=3 around test boundary
+        s = CPCVSplitter(
+            n_groups=4, n_test_groups=1, purge_window=3, embargo_pct=0.0
+        )
+        splits = s.split(timestamps, groups=groups)
+
+        # When test is block 0 (group A, indices 0-4), purge removes
+        # training samples within 3 of any test sample. Test samples are
+        # 0-4, so purge zone includes 5,6,7 (within 3 of index 4).
+        # Group B (5-9) has samples 5,6,7 in the purge zone → excluded.
+        a_test_split = [sp for sp in splits if sp.test_groups == (0,)][0]
+        train_groups_in_split = set(groups[a_test_split.train_indices])
+        assert "B" not in train_groups_in_split
+
+    def test_embargo_with_groups_stricter_than_without(self):
+        """Group-aware embargo should remove at least as many samples."""
+        timestamps = np.arange(20, dtype=np.float64)
+        groups = np.array(["A"] * 5 + ["B"] * 5 + ["C"] * 5 + ["D"] * 5)
+
+        s_no_groups = CPCVSplitter(
+            n_groups=4, n_test_groups=1, purge_window=0, embargo_pct=0.10
+        )
+        s_groups = CPCVSplitter(
+            n_groups=4, n_test_groups=1, purge_window=0, embargo_pct=0.10
+        )
+
+        splits_no = s_no_groups.split(timestamps)
+        splits_yes = s_groups.split(timestamps, groups=groups)
+
+        # Group-aware should have fewer or equal training samples
+        for sn, sy in zip(splits_no, splits_yes):
+            assert len(sy.train_indices) <= len(sn.train_indices)
+
+    def test_no_embargo_no_purge_no_exclusion(self):
+        """With purge=0 and embargo=0, no groups should be excluded."""
+        timestamps = np.arange(20, dtype=np.float64)
+        groups = np.array(["A"] * 5 + ["B"] * 5 + ["C"] * 5 + ["D"] * 5)
+
+        s = CPCVSplitter(
+            n_groups=4, n_test_groups=1, purge_window=0, embargo_pct=0.0
+        )
+        splits = s.split(timestamps, groups=groups)
+
+        for sp in splits:
+            # All non-test samples should be in train
+            total = len(sp.train_indices) + len(sp.test_indices)
+            assert total == 20
+
+
+# ── Group-Aware Evaluate ─────────────────────────────────────────────
+
+
+class TestGroupAwareEvaluate:
+    """Tests for evaluate() with groups parameter."""
+
+    def test_evaluate_with_groups(self):
+        """evaluate() should accept groups and pass through to split()."""
+        rng = np.random.RandomState(42)
+        n = 30
+        timestamps = np.arange(n, dtype=np.float64)
+        X = rng.randn(n, 5)
+        y = (rng.rand(n) > 0.5).astype(int)
+        groups = np.array([f"g{i // 5}" for i in range(n)])  # 6 groups of 5
+
+        s = CPCVSplitter(
+            n_groups=3, n_test_groups=1, purge_window=0, embargo_pct=0.0
+        )
+        result = s.evaluate(timestamps, X, y, _SimpleModel, groups=groups)
+        assert isinstance(result, CPCVResult)
+        assert result.n_splits == 3
+        assert 0.0 <= result.pbo <= 1.0

@@ -3325,12 +3325,12 @@ class TestUpdateBankroll:
 
 
 # ============================================================
-# Price-Bucket Edge Refinement (5-bucket system)
+# Price-Bucket Edge Refinement (7-bucket system, 11K-match empirical)
 # ============================================================
 
 
 class TestPriceBucketEdge:
-    """Tests for the 5-bucket price regime edge multipliers."""
+    """Tests for the 7-bucket price regime edge multipliers (Burgi + empirical)."""
 
     def _make_strategy(self, buckets=None, **overrides):
         """Create a DirectionalStrategy with configurable price buckets."""
@@ -3339,44 +3339,92 @@ class TestPriceBucketEdge:
             price_bucket_edges=buckets
             if buckets is not None
             else {
-                "0-10": 3.0,
-                "10-25": 1.6,
-                "25-75": 1.0,
-                "75-90": 0.6,
-                "90-100": 1.2,
+                "0-5": 4.0,
+                "5-15": 2.2,
+                "15-30": 1.4,
+                "30-70": 1.0,
+                "70-85": 0.6,
+                "85-95": 0.8,
+                "95-100": 1.5,
             },
             **overrides,
         )
         return DirectionalStrategy(config=config)
 
-    def test_severe_longshot_bucket(self):
-        """Prices 0-10¢ get 3.0x multiplier."""
+    def test_extreme_longshot_bucket(self):
+        """Prices 0-5¢ get 4.0x multiplier (~65% loss rate)."""
         strat = self._make_strategy()
-        # 5 cents * 3.0 = 15
-        assert strat._compute_effective_min_edge(5) == 15
+        # 5 * 4.0 = 20
+        assert strat._compute_effective_min_edge(3) == 20
 
-    def test_low_prob_bucket(self):
-        """Prices 10-25¢ get 1.6x multiplier."""
+    def test_longshot_bucket(self):
+        """Prices 5-15¢ get 2.2x multiplier."""
         strat = self._make_strategy()
-        # 5 cents * 1.6 = 8
-        assert strat._compute_effective_min_edge(15) == 8
+        # 5 * 2.2 = 11
+        assert strat._compute_effective_min_edge(8) == 11
+
+    def test_low_mid_bucket(self):
+        """Prices 15-30¢ get 1.4x multiplier."""
+        strat = self._make_strategy()
+        # 5 * 1.4 = 7
+        assert strat._compute_effective_min_edge(20) == 7
 
     def test_mid_range_bucket(self):
-        """Prices 25-75¢ get 1.0x (no adjustment)."""
+        """Prices 30-70¢ get 1.0x (no adjustment)."""
         strat = self._make_strategy()
         assert strat._compute_effective_min_edge(50) == 5
 
     def test_favorite_bucket(self):
-        """Prices 75-90¢ get 0.6x multiplier."""
+        """Prices 70-85¢ get 0.6x multiplier."""
         strat = self._make_strategy()
-        # 5 cents * 0.6 = 3
+        # 5 * 0.6 = 3
         assert strat._compute_effective_min_edge(80) == 3
 
-    def test_near_certainty_bucket(self):
-        """Prices 90-100¢ get 1.2x multiplier."""
+    def test_strong_favorite_bucket(self):
+        """Prices 85-95¢ get 0.8x multiplier."""
         strat = self._make_strategy()
-        # 5 cents * 1.2 = 6
-        assert strat._compute_effective_min_edge(95) == 6
+        # 5 * 0.8 = 4
+        assert strat._compute_effective_min_edge(90) == 4
+
+    def test_near_certainty_bucket(self):
+        """Prices 95-100¢ get 1.5x multiplier."""
+        strat = self._make_strategy()
+        # 5 * 1.5 = 8 (rounded from 7.5)
+        assert strat._compute_effective_min_edge(97) == 8
+
+    def test_boundary_at_100(self):
+        """Price of exactly 100¢ falls into the 95-100 bucket."""
+        strat = self._make_strategy()
+        assert strat._compute_effective_min_edge(100) == 8
+
+    def test_boundary_at_0(self):
+        """Price of 0¢ falls into the 0-5 bucket."""
+        strat = self._make_strategy()
+        assert strat._compute_effective_min_edge(0) == 20
+
+    @pytest.mark.parametrize(
+        "price,expected_mult",
+        [
+            (2, 4.0),   # 0-5
+            (5, 2.2),   # 5-15 (boundary)
+            (14, 2.2),  # 5-15
+            (15, 1.4),  # 15-30 (boundary)
+            (29, 1.4),  # 15-30
+            (30, 1.0),  # 30-70 (boundary)
+            (69, 1.0),  # 30-70
+            (70, 0.6),  # 70-85 (boundary)
+            (84, 0.6),  # 70-85
+            (85, 0.8),  # 85-95 (boundary)
+            (94, 0.8),  # 85-95
+            (95, 1.5),  # 95-100 (boundary)
+            (99, 1.5),  # 95-100
+        ],
+    )
+    def test_all_bucket_boundaries(self, price, expected_mult):
+        """Parametrized test across all 7 bucket boundaries."""
+        strat = self._make_strategy()
+        expected = max(1, round(5 * expected_mult))
+        assert strat._compute_effective_min_edge(price) == expected
 
     def test_legacy_fallback_when_buckets_empty(self):
         """Empty price_bucket_edges falls back to 2-threshold system."""
@@ -3391,6 +3439,40 @@ class TestPriceBucketEdge:
         assert strat._compute_effective_min_edge(10) == 10
         # Favorite fallback: 5 * 0.6 = 3
         assert strat._compute_effective_min_edge(90) == 3
+
+    def test_domain_override_takes_priority(self):
+        """Per-domain bucket overrides replace default buckets."""
+        crypto_buckets = {
+            "0-10": 3.5,
+            "10-30": 1.5,
+            "30-70": 1.0,
+            "70-90": 0.7,
+            "90-100": 1.3,
+        }
+        strat = self._make_strategy(
+            domain_price_bucket_overrides={"crypto": crypto_buckets},
+        )
+        # Without domain: uses default 0-5 bucket → 4.0x → 20
+        assert strat._compute_effective_min_edge(3) == 20
+        # With crypto domain: uses override 0-10 bucket → 3.5x → 18 (rounded from 17.5)
+        assert strat._compute_effective_min_edge(3, domain="crypto") == 18
+        # With unknown domain: falls back to default
+        assert strat._compute_effective_min_edge(3, domain="politics") == 20
+
+    def test_domain_override_mid_range(self):
+        """Domain overrides correctly apply in mid-range buckets."""
+        nfl_buckets = {
+            "0-20": 2.0,
+            "20-80": 1.0,
+            "80-100": 0.5,
+        }
+        strat = self._make_strategy(
+            domain_price_bucket_overrides={"nfl": nfl_buckets},
+        )
+        # NFL domain: 50¢ → 20-80 bucket → 1.0x → 5
+        assert strat._compute_effective_min_edge(50, domain="nfl") == 5
+        # NFL domain: 85¢ → 80-100 bucket → 0.5x → 3 (rounded from 2.5)
+        assert strat._compute_effective_min_edge(85, domain="nfl") == 2
 
 
 # ==============================================================

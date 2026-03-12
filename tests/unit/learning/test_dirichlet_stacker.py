@@ -281,3 +281,110 @@ class TestEdgeCases:
         assert abs(w["only"] - 1.0) < 1e-10
         result = s.combine({"only": 0.75}, "C1")
         assert abs(result - 0.75) < 1e-10
+
+
+# ============================================================
+# Consensus Filter Tests
+# ============================================================
+
+
+class TestConsensusFilter:
+    """Tests for the DirichletStacker consensus gate."""
+
+    def test_2_expert_full_agreement(self):
+        """Both experts agree on YES → agreement = 1.0, not rejected."""
+        s = DirichletStacker(expert_names=["ml", "bs"])
+        probs = {"ml": 0.7, "bs": 0.8}
+        filtered, ratio, rejected = s.consensus_filter(probs, min_agreement=0.6)
+        assert ratio == 1.0
+        assert not rejected
+        assert filtered == probs
+
+    def test_2_expert_disagreement(self):
+        """Experts disagree on direction → agreement = 0.5, rejected at 0.6."""
+        s = DirichletStacker(expert_names=["ml", "bs"])
+        probs = {"ml": 0.7, "bs": 0.3}  # ml=YES, bs=NO
+        filtered, ratio, rejected = s.consensus_filter(probs, min_agreement=0.6)
+        assert ratio == 0.5
+        assert rejected
+        assert filtered == {}
+
+    def test_5_expert_scenarios(self):
+        """5 experts with varying agreement levels."""
+        experts = ["ml", "bs", "tft", "chronos", "mamba"]
+        s = DirichletStacker(expert_names=experts)
+
+        # 4/5 agree YES → 0.8 agreement
+        probs = {"ml": 0.7, "bs": 0.6, "tft": 0.8, "chronos": 0.3, "mamba": 0.9}
+        _, ratio, rejected = s.consensus_filter(probs, min_agreement=0.6)
+        assert ratio == 0.8
+        assert not rejected
+
+        # 3/5 agree → 0.6, exactly at threshold
+        probs = {"ml": 0.7, "bs": 0.3, "tft": 0.8, "chronos": 0.3, "mamba": 0.9}
+        _, ratio, rejected = s.consensus_filter(probs, min_agreement=0.6)
+        assert ratio == 0.6
+        assert not rejected
+
+        # 2/5 agree YES (3 say NO) → 0.6, passes since majority is 3/5
+        probs = {"ml": 0.7, "bs": 0.3, "tft": 0.4, "chronos": 0.3, "mamba": 0.9}
+        _, ratio, rejected = s.consensus_filter(probs, min_agreement=0.6)
+        assert ratio == 0.6
+        assert not rejected
+
+    def test_12_expert_high_threshold(self):
+        """12-expert scenario (full Dirichlet stack) with high threshold."""
+        experts = [
+            "ml", "bs", "options", "tabpfn", "tft", "chronos_lite",
+            "patch_tst", "mamba", "itransformer", "kan", "wavenet", "bayesian",
+        ]
+        s = DirichletStacker(expert_names=experts)
+
+        # 10/12 agree YES → 0.833
+        probs = {e: 0.7 for e in experts[:10]}
+        probs.update({e: 0.3 for e in experts[10:]})
+        _, ratio, rejected = s.consensus_filter(probs, min_agreement=0.8)
+        assert abs(ratio - 10 / 12) < 1e-10
+        assert ratio > 0.8
+        assert not rejected
+
+        # 9/12 agree → 0.75 < 0.8 → rejected
+        probs = {e: 0.7 for e in experts[:9]}
+        probs.update({e: 0.3 for e in experts[9:]})
+        _, ratio, rejected = s.consensus_filter(probs, min_agreement=0.8)
+        assert abs(ratio - 9 / 12) < 1e-10
+        assert rejected
+
+    def test_disabled_when_threshold_zero(self):
+        """min_agreement=0.0 disables filtering entirely."""
+        s = DirichletStacker(expert_names=["ml", "bs"])
+        probs = {"ml": 0.7, "bs": 0.3}
+        filtered, ratio, rejected = s.consensus_filter(probs, min_agreement=0.0)
+        assert not rejected
+        assert ratio == 1.0
+        assert filtered == probs
+
+    def test_single_expert_always_passes(self):
+        """Single contributing expert always passes consensus."""
+        s = DirichletStacker(expert_names=["ml", "bs"])
+        probs = {"ml": 0.7}
+        filtered, ratio, rejected = s.consensus_filter(probs, min_agreement=0.9)
+        assert not rejected
+        assert ratio == 1.0
+
+    def test_unknown_experts_ignored(self):
+        """Experts not in the stacker's list are ignored."""
+        s = DirichletStacker(expert_names=["ml", "bs"])
+        probs = {"ml": 0.7, "bs": 0.3, "unknown": 0.9}
+        _, ratio, rejected = s.consensus_filter(probs, min_agreement=0.6)
+        # Only ml and bs count → 1/2 agree = 0.5 < 0.6
+        assert ratio == 0.5
+        assert rejected
+
+    def test_all_exactly_at_half(self):
+        """Experts at exactly 0.5 count as NO direction (p > 0.5 = YES)."""
+        s = DirichletStacker(expert_names=["a", "b", "c"])
+        probs = {"a": 0.5, "b": 0.5, "c": 0.7}
+        _, ratio, _ = s.consensus_filter(probs, min_agreement=0.5)
+        # a,b = NO, c = YES → majority=NO(2/3) = 0.667
+        assert abs(ratio - 2 / 3) < 1e-10

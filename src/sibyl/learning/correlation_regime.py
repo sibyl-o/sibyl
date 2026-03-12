@@ -342,3 +342,144 @@ def classify_vix_cor_quadrant(
         return QUADRANT_HERDING
     else:
         return QUADRANT_CALM
+
+
+# ---------------------------------------------------------------------------
+# 2D Character Classification: VIX level × Correlation state → Character
+# ---------------------------------------------------------------------------
+CHARACTER_CALM = "calm"  # Low VIX + Low COR → standard sizing
+CHARACTER_TRENDING = "trending"  # Low VIX + High COR → allow mean reversion
+CHARACTER_VOLATILE = "volatile"  # High VIX + Low COR → widen stops, reduce size
+CHARACTER_CRISIS = "crisis"  # High VIX + High COR → minimum sizing, widen edge
+
+
+@dataclass(frozen=True)
+class CharacterRegimeConfig:
+    """Configuration for VIX × Correlation character regime classification.
+
+    VIX levels are defined by percentile thresholds on a rolling window
+    of VIX observations.  Correlation states come from the existing
+    :class:`CorrelationRegimeDetector` (0=low, 1=normal, 2=high).
+
+    The 4 character states map to trading behaviour:
+    - **calm**: low vol, low corr → standard sizing
+    - **trending**: low vol, high corr → allow mean reversion, moderate sizing
+    - **volatile**: high vol, low corr → widen stops, reduce sizing
+    - **crisis**: high vol, high corr → minimum sizing, widen edge thresholds
+    """
+
+    # VIX percentile thresholds (rolling window)
+    vix_low_percentile: float = 33.0  # Below P33 → low VIX
+    vix_high_percentile: float = 67.0  # Above P67 → high VIX
+    vix_window: int = 252  # ~1 year of daily VIX for percentile calculation
+
+    # Execution multipliers per character
+    calm_edge_mult: float = 1.0
+    calm_kelly_scale: float = 1.0
+    trending_edge_mult: float = 0.9  # Slightly lower threshold (more opportunity)
+    trending_kelly_scale: float = 0.9
+    volatile_edge_mult: float = 1.3  # Require more edge
+    volatile_kelly_scale: float = 0.6  # Reduce sizing
+    crisis_edge_mult: float = 1.5  # Maximum edge requirement
+    crisis_kelly_scale: float = 0.3  # Minimum sizing
+
+
+class CharacterRegimeDetector:
+    """2D VIX × Correlation character regime classifier.
+
+    Combines a rolling VIX percentile bucket (low/normal/high) with the
+    correlation regime state (low/normal/high) to classify into 4 named
+    character states.
+
+    The mapping:
+        VIX low + COR low/normal  → calm
+        VIX low/normal + COR high → trending
+        VIX high + COR low/normal → volatile
+        VIX high + COR high       → crisis
+
+    VIX "normal" maps to calm for COR low/normal, and trending for COR high.
+    """
+
+    def __init__(self, config: CharacterRegimeConfig | None = None) -> None:
+        self._config = config or CharacterRegimeConfig()
+        self._vix_history: deque[float] = deque(maxlen=self._config.vix_window)
+
+    @property
+    def config(self) -> CharacterRegimeConfig:
+        return self._config
+
+    @property
+    def vix_history(self) -> list[float]:
+        return list(self._vix_history)
+
+    def update_vix(self, vix: float) -> None:
+        """Append a VIX observation to the rolling window."""
+        self._vix_history.append(float(vix))
+
+    def _vix_bucket(self, vix: float) -> str:
+        """Classify VIX into low/normal/high using percentile thresholds."""
+        if len(self._vix_history) < 10:
+            # Insufficient history for percentiles — use fixed thresholds
+            if vix < 15.0:
+                return "low"
+            elif vix > 25.0:
+                return "high"
+            return "normal"
+
+        arr = np.array(self._vix_history)
+        p_low = float(np.percentile(arr, self._config.vix_low_percentile))
+        p_high = float(np.percentile(arr, self._config.vix_high_percentile))
+
+        if vix < p_low:
+            return "low"
+        elif vix > p_high:
+            return "high"
+        return "normal"
+
+    def classify(
+        self,
+        vix: float | None,
+        corr_regime: int,
+    ) -> str:
+        """Classify into a character state.
+
+        Parameters
+        ----------
+        vix:
+            Current VIX level, or None if unavailable. When None, the
+            character defaults to calm for low/normal COR and trending
+            for high COR.
+        corr_regime:
+            Correlation regime from CorrelationRegimeDetector
+            (0=low, 1=normal, 2=high).
+
+        Returns
+        -------
+        Character string: "calm", "trending", "volatile", or "crisis".
+        """
+        high_cor = corr_regime == REGIME_HIGH_CORR
+
+        if vix is None:
+            return CHARACTER_TRENDING if high_cor else CHARACTER_CALM
+
+        vix_level = self._vix_bucket(vix)
+
+        if vix_level == "high" and high_cor:
+            return CHARACTER_CRISIS
+        elif vix_level == "high":
+            return CHARACTER_VOLATILE
+        elif high_cor:
+            return CHARACTER_TRENDING
+        else:
+            return CHARACTER_CALM
+
+    def get_multipliers(self, character: str) -> tuple[float, float]:
+        """Return (edge_multiplier, kelly_scale) for a character state."""
+        cfg = self._config
+        mapping = {
+            CHARACTER_CALM: (cfg.calm_edge_mult, cfg.calm_kelly_scale),
+            CHARACTER_TRENDING: (cfg.trending_edge_mult, cfg.trending_kelly_scale),
+            CHARACTER_VOLATILE: (cfg.volatile_edge_mult, cfg.volatile_kelly_scale),
+            CHARACTER_CRISIS: (cfg.crisis_edge_mult, cfg.crisis_kelly_scale),
+        }
+        return mapping.get(character, (1.0, 1.0))

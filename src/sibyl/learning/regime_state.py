@@ -72,3 +72,6 @@ class RegimeState:
     # Crypto HMM 4H (Item 2.8)
     crypto_hmm_regime: int | None = None  # 0=bull, 1=neutral, 2=bear
     crypto_hmm_confirmed: bool | None = None
+
+    # VIX × Correlation character (2D regime classification)
+    character: str | None = None  # "calm", "trending", "volatile", "crisis"

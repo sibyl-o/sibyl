@@ -227,3 +227,55 @@ class TestCalibration:
         p_low = s.combine({"ml": 0.2, "bs": 0.2})
         p_high = s.combine({"ml": 0.8, "bs": 0.8})
         assert p_high > p_low
+
+
+# ============================================================
+# Consensus Filter Tests (NeuralStacker)
+# ============================================================
+
+
+class TestNeuralStackerConsensusFilter:
+    """Tests for the NeuralStacker consensus gate."""
+
+    def test_agreement_passes(self):
+        """Both experts agree → passes filter."""
+        s = NeuralStacker(expert_names=["ml", "bs"])
+        probs = {"ml": 0.7, "bs": 0.8}
+        filtered, ratio, rejected = s.consensus_filter(probs, min_agreement=0.6)
+        assert ratio == 1.0
+        assert not rejected
+        assert filtered == probs
+
+    def test_disagreement_rejected(self):
+        """Experts disagree → rejected."""
+        s = NeuralStacker(expert_names=["ml", "bs"])
+        probs = {"ml": 0.7, "bs": 0.3}
+        filtered, ratio, rejected = s.consensus_filter(probs, min_agreement=0.6)
+        assert ratio == 0.5
+        assert rejected
+        assert filtered == {}
+
+    def test_5_expert_partial_agreement(self):
+        """5 experts, 4/5 agree → passes at 0.7 threshold."""
+        experts = ["ml", "bs", "tft", "chronos", "mamba"]
+        s = NeuralStacker(expert_names=experts)
+        probs = {"ml": 0.7, "bs": 0.6, "tft": 0.8, "chronos": 0.3, "mamba": 0.9}
+        _, ratio, rejected = s.consensus_filter(probs, min_agreement=0.7)
+        assert ratio == 0.8
+        assert not rejected
+
+    def test_disabled_at_zero(self):
+        """min_agreement=0 disables filter."""
+        s = NeuralStacker(expert_names=["ml", "bs"])
+        probs = {"ml": 0.7, "bs": 0.3}
+        filtered, ratio, rejected = s.consensus_filter(probs, min_agreement=0.0)
+        assert not rejected
+        assert filtered == probs
+
+    def test_single_expert_passes(self):
+        """Single expert always passes."""
+        s = NeuralStacker(expert_names=["ml", "bs"])
+        probs = {"ml": 0.7}
+        _, ratio, rejected = s.consensus_filter(probs, min_agreement=0.9)
+        assert not rejected
+        assert ratio == 1.0

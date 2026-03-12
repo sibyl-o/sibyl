@@ -229,6 +229,45 @@ class NeuralStacker:
             best_loss,
         )
 
+    def consensus_filter(
+        self,
+        expert_probs: dict[str, float],
+        min_agreement: float = 0.6,
+    ) -> tuple[dict[str, float], float, bool]:
+        """Pre-filter expert predictions by directional agreement.
+
+        Same interface as DirichletStacker.consensus_filter — requires a
+        minimum fraction of experts to agree on direction (p > 0.5 vs p < 0.5).
+
+        Returns (filtered_probs, agreement_ratio, rejected).
+        """
+        if min_agreement <= 0.0:
+            return expert_probs, 1.0, False
+
+        contributing = {
+            name: p for name, p in expert_probs.items() if name in self._expert_names
+        }
+        if len(contributing) <= 1:
+            return expert_probs, 1.0, False
+
+        n_yes = sum(1 for p in contributing.values() if p > 0.5)
+        n_no = len(contributing) - n_yes
+        majority = max(n_yes, n_no)
+        agreement_ratio = majority / len(contributing)
+
+        rejected = agreement_ratio < min_agreement
+        if rejected:
+            logger.debug(
+                "Neural consensus rejected: %d/%d agree (%.1f%% < %.1f%%)",
+                majority,
+                len(contributing),
+                agreement_ratio * 100,
+                min_agreement * 100,
+            )
+            return {}, agreement_ratio, True
+
+        return expert_probs, agreement_ratio, False
+
     def combine(
         self,
         expert_probs: dict[str, float],
