@@ -389,6 +389,27 @@ def _title_words(title: str) -> set[str]:
     return {w for w in words if w not in stop}
 
 
+def _file_specificity_score(
+    overlap: set[str],
+    file_freq: dict[str, int],
+) -> float:
+    """Score file overlap weighted by inverse frequency (specificity).
+
+    Files targeted by many registry items are "hub files" (e.g.
+    ``feature_extractor.py``) and contribute less to the overlap signal.
+    Files targeted by few items indicate genuinely related work.
+
+    Score = sum(1 / freq(file)) for each overlapping file.
+
+    Examples:
+        Two files each appearing in 1 item  → score = 2.0  (strong overlap)
+        Two files each appearing in 10 items → score = 0.2  (hub overlap)
+    """
+    if not overlap:
+        return 0.0
+    return sum(1.0 / max(file_freq.get(f, 1), 1) for f in overlap)
+
+
 def check_duplicates(
     new_items: list[dict[str, Any]],
     registry_dir: str | Path = "research",
@@ -399,7 +420,9 @@ def check_duplicates(
     Returns list of (item, [reasons]) for flagged items.
     Three detection layers:
     1. item_id exact match
-    2. code_target file overlap (2+ shared target files)
+    2. code_target file overlap weighted by specificity — hub files like
+       ``feature_extractor.py`` (targeted by many items) contribute less
+       than specific files.  Threshold = 1.0 (one "unique file" equivalent).
     3. Title word Jaccard similarity > 0.4
 
     When *domain_filter* is set, only compare against existing items that
@@ -417,10 +440,15 @@ def check_duplicates(
     existing_ids = {e.item_id for e in existing}
     existing_files: dict[str, set[str]] = {}
     existing_titles: dict[str, set[str]] = {}
+
+    # Build file frequency map — how many items target each file
+    file_freq: dict[str, int] = {}
     for e in existing:
         files = {t.get("file", "") for t in e.code_targets if t.get("file")}
         existing_files[e.item_id] = files
         existing_titles[e.item_id] = _title_words(e.title)
+        for f in files:
+            file_freq[f] = file_freq.get(f, 0) + 1
 
     flagged: list[tuple[dict[str, Any], list[str]]] = []
     for item in new_items:
@@ -435,12 +463,17 @@ def check_duplicates(
         if item_id in existing_ids:
             reasons.append(f"item_id '{item_id}' already exists")
 
-        # Layer 2: code_target file overlap
+        # Layer 2: specificity-weighted code_target overlap
         for eid, efiles in existing_files.items():
             overlap = new_files & efiles
             if len(overlap) >= 2:
-                reasons.append(f"shares {len(overlap)} code targets with '{eid}'")
-                break
+                score = _file_specificity_score(overlap, file_freq)
+                if score >= 1.0:
+                    reasons.append(
+                        f"shares {len(overlap)} specific code targets "
+                        f"with '{eid}' (specificity={score:.2f})"
+                    )
+                    break
 
         # Layer 3: title Jaccard similarity
         for eid, ewords in existing_titles.items():

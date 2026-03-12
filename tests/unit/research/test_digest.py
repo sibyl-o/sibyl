@@ -10,6 +10,7 @@ import pytest
 
 from sibyl.research.digest import (
     DigestItem,
+    _file_specificity_score,
     _infer_domains,
     check_duplicates,
     digest_to_registry_entry,
@@ -481,6 +482,7 @@ class TestCheckDuplicates:
         assert "already exists" in flagged[0][1][0]
 
     def test_code_target_overlap(self, registry_dir: Path):
+        """Specific files (low frequency) still flagged as duplicates."""
         new_items = [{
             "item_id": "new-calibrator",
             "title": "New Calibrator Module",
@@ -491,7 +493,7 @@ class TestCheckDuplicates:
         }]
         flagged = check_duplicates(new_items, registry_dir=registry_dir)
         assert len(flagged) == 1
-        assert any("code targets" in r for r in flagged[0][1])
+        assert any("specific code targets" in r for r in flagged[0][1])
 
     def test_title_jaccard_similarity(self, registry_dir: Path):
         new_items = [{
@@ -528,6 +530,151 @@ class TestCheckDuplicates:
             new_items, registry_dir=registry_dir, domain_filter="equities",
         )
         assert len(flagged_filtered) == 0
+
+
+class TestFileSpecificityScore:
+    """Tests for the IDF-weighted file overlap scoring."""
+
+    def test_empty_overlap(self):
+        assert _file_specificity_score(set(), {}) == 0.0
+
+    def test_unique_files_high_score(self):
+        """Files appearing in only 1 item contribute 1.0 each."""
+        overlap = {"a.py", "b.py"}
+        freq = {"a.py": 1, "b.py": 1}
+        assert _file_specificity_score(overlap, freq) == 2.0
+
+    def test_hub_files_low_score(self):
+        """Files appearing in many items contribute little."""
+        overlap = {"feature_extractor.py", "model.py"}
+        freq = {"feature_extractor.py": 10, "model.py": 8}
+        score = _file_specificity_score(overlap, freq)
+        assert score < 0.3  # 1/10 + 1/8 = 0.225
+
+    def test_mixed_specificity(self):
+        """Mix of hub and specific files."""
+        overlap = {"feature_extractor.py", "svi_surface.py"}
+        freq = {"feature_extractor.py": 10, "svi_surface.py": 2}
+        score = _file_specificity_score(overlap, freq)
+        assert 0.5 < score < 0.7  # 1/10 + 1/2 = 0.6
+
+    def test_unknown_file_gets_freq_1(self):
+        """Files not in frequency map are treated as unique (freq=1)."""
+        overlap = {"new_file.py"}
+        freq = {}
+        assert _file_specificity_score(overlap, freq) == 1.0
+
+
+class TestCheckDuplicatesSpecificity:
+    """Tests that hub-file overlap doesn't cause false positives."""
+
+    @pytest.fixture()
+    def sports_registry(self, tmp_path: Path) -> Path:
+        """Registry with multiple sports items sharing hub files."""
+        reg_dir = tmp_path / "research"
+        reg_dir.mkdir()
+        cats_dir = reg_dir / "categories"
+        cats_dir.mkdir()
+
+        # 5 items all targeting the same hub files — simulates real sports registry
+        sports_data = {}
+        hub_files = [
+            "domains/nfl/feature_extractor.py",
+            "domains/mlb/feature_extractor.py",
+            "domains/nhl/feature_extractor.py",
+        ]
+        for i in range(5):
+            sports_data[f"sports-item-{i}"] = {
+                "title": f"Sports Research Item {i}",
+                "category": "sports",
+                "status": "proposed",
+                "priority": 2,
+                "effort": "medium",
+                "ev_impact": "moderate",
+                "papers": [],
+                "code_targets": [{"file": f} for f in hub_files],
+                "depends_on": [],
+                "blocks": [],
+                "new_deps": [],
+                "domains": ["nfl", "mlb", "nhl"],
+                "notes_file": "",
+                "proposed_at": "2026-03-12",
+            }
+
+        # Also add one item with specific (non-hub) files
+        sports_data["specific-item"] = {
+            "title": "Specific SVI Surface Research",
+            "category": "calibration",
+            "status": "implemented",
+            "priority": 2,
+            "effort": "medium",
+            "ev_impact": "moderate",
+            "papers": [],
+            "code_targets": [
+                {"file": "domains/crypto/svi_surface.py"},
+                {"file": "domains/crypto/options_implied.py"},
+            ],
+            "depends_on": [],
+            "blocks": [],
+            "new_deps": [],
+            "domains": ["crypto"],
+            "notes_file": "",
+            "proposed_at": "2026-03-12",
+        }
+
+        (cats_dir / "sports.json").write_text(
+            json.dumps(sports_data, indent=2) + "\n"
+        )
+        index = {"categories": {"sports": "sports.json"}}
+        (reg_dir / "index.json").write_text(json.dumps(index, indent=2) + "\n")
+        return reg_dir
+
+    def test_hub_file_overlap_not_flagged(self, sports_registry: Path):
+        """New sports item sharing hub files with 5 existing items → NOT flagged."""
+        new_items = [{
+            "item_id": "new-sports-research",
+            "title": "Novel Network Hierarchy Approach",
+            "code_targets": [
+                {"file": "domains/nfl/feature_extractor.py"},
+                {"file": "domains/mlb/feature_extractor.py"},
+                {"file": "domains/nhl/feature_extractor.py"},
+            ],
+        }]
+        flagged = check_duplicates(new_items, registry_dir=sports_registry)
+        # Should NOT be flagged — these are hub files (freq=5 each)
+        # specificity = 1/5 + 1/5 + 1/5 = 0.6 < 1.0
+        assert len(flagged) == 0
+
+    def test_specific_file_overlap_still_flagged(self, sports_registry: Path):
+        """New item sharing specific (low-frequency) files → still flagged."""
+        new_items = [{
+            "item_id": "another-svi-thing",
+            "title": "Different SVI Research Direction",
+            "code_targets": [
+                {"file": "domains/crypto/svi_surface.py"},
+                {"file": "domains/crypto/options_implied.py"},
+            ],
+        }]
+        flagged = check_duplicates(new_items, registry_dir=sports_registry)
+        # Should be flagged — these files appear in only 1 existing item
+        # specificity = 1/1 + 1/1 = 2.0 ≥ 1.0
+        assert len(flagged) == 1
+        assert any("specific code targets" in r for r in flagged[0][1])
+
+    def test_mixed_hub_and_specific_below_threshold(self, sports_registry: Path):
+        """One hub file + one specific file, but total score < 1.0 → not flagged."""
+        new_items = [{
+            "item_id": "mixed-overlap",
+            "title": "Completely Different Topic",
+            "code_targets": [
+                {"file": "domains/nfl/feature_extractor.py"},  # hub (freq=5)
+                {"file": "domains/crypto/svi_surface.py"},     # specific (freq=1)
+            ],
+        }]
+        # This new item doesn't share 2 files with any SINGLE existing item,
+        # so it won't trigger — layer 2 checks per-item overlap, not global
+        flagged = check_duplicates(new_items, registry_dir=sports_registry)
+        assert len(flagged) == 0
 
 
 # ---------------------------------------------------------------------------
