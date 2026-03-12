@@ -4666,7 +4666,7 @@ app.add_typer(supervisor_app, name="supervisor")
 
 def _load_supervisor_config() -> Any:
     """Load supervisor config from configs/supervisor.toml."""
-    from sibyl.supervisor.config import SupervisorConfig
+    from sibyl.supervisor.config import RemoteTrainingConfig, SupervisorConfig
 
     toml_path = Path("configs/supervisor.toml")
     if not toml_path.exists():
@@ -4680,11 +4680,15 @@ def _load_supervisor_config() -> Any:
     data = tomli.loads(toml_path.read_text())
     section = data.get("supervisor", {})
 
-    # Handle nested domain_cooldown_hours
+    # Handle nested sub-dicts
     cooldown = section.pop("domain_cooldown_hours", None)
+    remote_raw = section.pop("remote_training", None)
+
     cfg = SupervisorConfig(**{k: v for k, v in section.items() if hasattr(SupervisorConfig, k)})
     if cooldown:
         cfg.domain_cooldown_hours = cooldown
+    if remote_raw:
+        cfg.remote_training = RemoteTrainingConfig(**remote_raw)
     return cfg
 
 

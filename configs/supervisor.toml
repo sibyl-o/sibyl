@@ -39,3 +39,15 @@ retrain_nice = 10
 analyst_model = "claude-haiku-4-5-20251001"
 analyst_max_tokens = 800
 analyst_daily_budget_usd = 0.01
+
+# Remote GPU training dispatch (SSH to remote worker)
+# Domains requiring PostgreSQL (nfl, mlb, nhl) always train locally.
+[supervisor.remote_training]
+enabled = false
+host = ""           # LAN IP or hostname of remote GPU machine
+port = 22
+user = "dro"
+# key_path = ""     # Default: ~/.ssh/id_ed25519
+remote_project_dir = "~/sibyl"
+sync_data = true
+train_timeout = 7200

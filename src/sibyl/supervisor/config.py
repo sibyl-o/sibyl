@@ -6,6 +6,22 @@ from dataclasses import dataclass, field
 
 
 @dataclass
+class RemoteTrainingConfig:
+    """Remote GPU worker for SSH-based training dispatch."""
+
+    enabled: bool = False
+    host: str = ""
+    port: int = 22
+    user: str = ""
+    key_path: str = ""  # SSH private key (empty = default)
+    remote_project_dir: str = "~/sibyl"
+    remote_python: str = "uv run"
+    sync_data: bool = True
+    sync_timeout: int = 300  # seconds
+    train_timeout: int = 7200  # seconds
+
+
+@dataclass
 class SupervisorConfig:
     """Supervisor thresholds and paths.
 
@@ -38,3 +54,7 @@ class SupervisorConfig:
     analyst_model: str = "claude-haiku-4-5-20251001"
     analyst_max_tokens: int = 800
     analyst_daily_budget_usd: float = 0.01
+    # Remote GPU training
+    remote_training: RemoteTrainingConfig = field(
+        default_factory=RemoteTrainingConfig
+    )

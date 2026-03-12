@@ -25,11 +25,22 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from sibyl.supervisor.config import SupervisorConfig
+from sibyl.supervisor.config import RemoteTrainingConfig, SupervisorConfig
 from sibyl.supervisor.state import Intervention, SupervisorState
 from sibyl.supervisor.validation import validate_candidate
 
 logger = logging.getLogger(__name__)
+
+# Domains requiring local PostgreSQL — cannot train remotely
+_DB_DOMAINS: frozenset[str] = frozenset({"nfl", "mlb", "nhl"})
+
+# Domain → data directories to rsync before remote training
+_DOMAIN_DATA_DIRS: dict[str, list[str]] = {
+    "crypto": ["data/crypto"],
+    "economics": ["data/economics"],
+    "equities": ["data/equities"],
+    "weather": [],  # fetches live data
+}
 
 # Domain-specific train commands
 _TRAIN_COMMANDS: dict[str, list[str]] = {
@@ -152,18 +163,23 @@ class SupervisorRetrainer:
         }
         state.save(self._config.state_path)
 
-        logger.info("Starting retrain for %s: %s", domain, " ".join(cmd))
+        rt = self._config.remote_training
+        use_remote = rt.enabled and domain not in _DB_DOMAINS
+
+        if use_remote:
+            logger.info("Starting remote retrain for %s on %s", domain, rt.host)
+        else:
+            if rt.enabled and domain in _DB_DOMAINS:
+                logger.info("Domain %s requires PostgreSQL — training locally", domain)
+            logger.info("Starting retrain for %s: %s", domain, " ".join(cmd))
 
         try:
-            result = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                timeout=3600,  # 1 hour max
-                preexec_fn=lambda: os.nice(self._config.retrain_nice),
-            )
+            if use_remote:
+                result = self._run_remote_training(domain, output_dir)
+            else:
+                result = self._run_local_training(cmd)
         except subprocess.TimeoutExpired:
-            logger.error("Retrain for %s timed out after 1 hour", domain)
+            logger.error("Retrain for %s timed out", domain)
             state.active_retraining = None
             state.save(self._config.state_path)
             return {"status": "timeout", "domain": domain}
@@ -275,6 +291,173 @@ class SupervisorRetrainer:
             "domain": domain,
             "candidate_metrics": candidate_metrics,
         }
+
+    # ── Local / remote training helpers ────────────────────────────────
+
+    def _run_local_training(self, cmd: list[str]) -> subprocess.CompletedProcess[str]:
+        """Run training as a local subprocess."""
+        return subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=3600,
+            preexec_fn=lambda: os.nice(self._config.retrain_nice),
+        )
+
+    def _build_ssh_cmd(self, remote_cmd: str) -> list[str]:
+        """Assemble an SSH command list from RemoteTrainingConfig."""
+        rt = self._config.remote_training
+        parts = [
+            "ssh",
+            "-o", "BatchMode=yes",
+            "-o", "ConnectTimeout=10",
+        ]
+        if rt.key_path:
+            parts.extend(["-i", rt.key_path])
+        if rt.port != 22:
+            parts.extend(["-p", str(rt.port)])
+        parts.append(f"{rt.user}@{rt.host}")
+        parts.append(remote_cmd)
+        return parts
+
+    def _check_remote_available(self) -> bool:
+        """Check SSH connectivity to the remote host."""
+        try:
+            result = subprocess.run(
+                self._build_ssh_cmd("echo ok"),
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            return result.returncode == 0
+        except (subprocess.TimeoutExpired, OSError):
+            return False
+
+    def _sync_training_data(self, domain: str) -> bool:
+        """Rsync training data directories to the remote host."""
+        rt = self._config.remote_training
+        dirs = _DOMAIN_DATA_DIRS.get(domain, [])
+        if not dirs:
+            return True
+
+        for data_dir in dirs:
+            if not Path(data_dir).exists():
+                logger.warning("Data dir %s does not exist, skipping sync", data_dir)
+                continue
+            # Ensure trailing slash so rsync copies contents into the same path
+            src = data_dir.rstrip("/") + "/"
+            dest = f"{rt.user}@{rt.host}:{rt.remote_project_dir}/{data_dir}/"
+            rsync_cmd = ["rsync", "-az", "--delete"]
+            if rt.key_path:
+                rsync_cmd.extend(["-e", f"ssh -i {rt.key_path} -p {rt.port}"])
+            elif rt.port != 22:
+                rsync_cmd.extend(["-e", f"ssh -p {rt.port}"])
+            rsync_cmd.extend([src, dest])
+
+            try:
+                result = subprocess.run(
+                    rsync_cmd,
+                    capture_output=True,
+                    text=True,
+                    timeout=rt.sync_timeout,
+                )
+                if result.returncode != 0:
+                    logger.error("rsync %s failed: %s", data_dir, result.stderr[-300:])
+                    return False
+            except (subprocess.TimeoutExpired, OSError) as e:
+                logger.error("rsync %s error: %s", data_dir, e)
+                return False
+
+        return True
+
+    def _fetch_artifacts(self, domain: str, local_output_dir: Path) -> bool:
+        """Rsync trained model artifacts from remote back to local."""
+        rt = self._config.remote_training
+        remote_staged = f"{rt.user}@{rt.host}:{rt.remote_project_dir}/models/{domain}_staged/"
+        local_target = str(local_output_dir) + "/"
+
+        rsync_cmd = ["rsync", "-az"]
+        if rt.key_path:
+            rsync_cmd.extend(["-e", f"ssh -i {rt.key_path} -p {rt.port}"])
+        elif rt.port != 22:
+            rsync_cmd.extend(["-e", f"ssh -p {rt.port}"])
+        rsync_cmd.extend([remote_staged, local_target])
+
+        try:
+            result = subprocess.run(
+                rsync_cmd,
+                capture_output=True,
+                text=True,
+                timeout=rt.sync_timeout,
+            )
+            if result.returncode != 0:
+                logger.error("Artifact fetch failed: %s", result.stderr[-300:])
+                return False
+            return True
+        except (subprocess.TimeoutExpired, OSError) as e:
+            logger.error("Artifact fetch error: %s", e)
+            return False
+
+    def _run_remote_training(
+        self, domain: str, output_dir: Path,
+    ) -> subprocess.CompletedProcess[str]:
+        """Full remote training dispatch: check → sync → train → fetch.
+
+        Falls back to local training if the remote is unreachable or sync fails.
+        """
+        rt = self._config.remote_training
+        cmd = _get_train_command(domain, str(output_dir))
+
+        # 1. Check connectivity
+        if not self._check_remote_available():
+            logger.warning(
+                "Remote %s unreachable — falling back to local training", rt.host,
+            )
+            return self._run_local_training(cmd)
+
+        # 2. Sync data
+        if rt.sync_data and not self._sync_training_data(domain):
+            logger.warning("Data sync to %s failed — falling back to local", rt.host)
+            return self._run_local_training(cmd)
+
+        # 3. Run training via SSH
+        remote_output = f"{rt.remote_project_dir}/models/{domain}_staged"
+        remote_train_cmd = (
+            f"cd {rt.remote_project_dir} && "
+            f"{rt.remote_python} sibyl train {domain} --output {remote_output}"
+        )
+        if domain == "crypto":
+            remote_train_cmd = remote_train_cmd.replace(
+                f"train {domain}", f"train {domain} --consensus",
+            )
+
+        ssh_cmd = self._build_ssh_cmd(remote_train_cmd)
+        logger.info("Remote training: %s", " ".join(ssh_cmd))
+
+        result = subprocess.run(
+            ssh_cmd,
+            capture_output=True,
+            text=True,
+            timeout=rt.train_timeout,
+        )
+
+        if result.returncode != 0:
+            logger.error(
+                "Remote training for %s failed (rc=%d): %s",
+                domain, result.returncode, result.stderr[-500:],
+            )
+            return result
+
+        # 4. Fetch artifacts back
+        if not self._fetch_artifacts(domain, output_dir):
+            # Return a synthetic failure so the caller treats it as train_failed
+            return subprocess.CompletedProcess(
+                args=ssh_cmd, returncode=1,
+                stdout="", stderr="Artifact fetch from remote failed",
+            )
+
+        logger.info("Remote training for %s completed successfully", domain)
+        return result
 
     def _deploy_model(
         self,
