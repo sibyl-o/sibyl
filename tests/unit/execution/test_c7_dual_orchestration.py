@@ -774,7 +774,10 @@ class TestResearchRegistry:
                 "status": e.status,
                 "category": e.category,
                 "implemented_in_session": e.implemented_in_session,
-                "code_targets": [{"file": t.get("file", "")} for t in (e.code_targets or [])],
+                "code_targets": [
+                    {"file": t.get("file", "")} if isinstance(t, dict) else {"file": str(t)}
+                    for t in (e.code_targets or [])
+                ],
                 "domains": e.domains or [],
             }
             for eid, e in reg._entries.items()
