@@ -29,6 +29,62 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+# ---------------------------------------------------------------------------
+# Regime-adaptive covariance (risk-parity-with-regime-dependent-correlation)
+# ---------------------------------------------------------------------------
+
+
+class RegimeAdaptiveCovariance:
+    """Shrink off-diagonal correlation toward zero in stressed regimes.
+
+    Uses the ``character`` field from :class:`RegimeState` (set by
+    CharacterRegimeDetector) to select a shrinkage intensity.  In calm
+    markets the covariance passes through untouched; in crisis, off-diag
+    correlations are pulled heavily toward zero, making HRP treat assets
+    as more independent and reducing concentration risk.
+
+    Reference:
+        Ledoit & Wolf (2004) — "A well-conditioned estimator for large-
+        dimensional covariance matrices." Similar shrinkage toward identity.
+    """
+
+    SHRINKAGE: dict[str, float] = {
+        "calm": 0.0,
+        "trending": 0.1,
+        "volatile": 0.3,
+        "crisis": 0.5,
+    }
+
+    def adjust(self, cov: np.ndarray, character: str | None) -> np.ndarray:
+        """Apply regime-dependent correlation shrinkage.
+
+        Args:
+            cov: Covariance matrix (N x N).
+            character: Regime character label or None.
+
+        Returns:
+            Adjusted covariance matrix. Identity pass-through if character
+            is None or ``"calm"``.
+        """
+        shrink = self.SHRINKAGE.get(character or "", 0.0)
+        if shrink == 0.0:
+            return cov
+
+        # Decompose: cov = D @ corr @ D  (D = diag of vols)
+        vols = np.sqrt(np.diag(cov))
+        vols_safe = np.where(vols > 0, vols, 1e-10)
+        D = np.diag(vols_safe)
+        D_inv = np.diag(1.0 / vols_safe)
+
+        corr = D_inv @ cov @ D_inv
+        np.fill_diagonal(corr, 1.0)
+
+        # Shrink off-diag toward zero (identity target)
+        corr_shrunk = (1.0 - shrink) * corr + shrink * np.eye(len(corr))
+
+        return D @ corr_shrunk @ D
+
+
 @dataclass
 class OrchestratorConfig:
     """Configuration for portfolio orchestration."""
@@ -175,7 +231,7 @@ class PortfolioOrchestrator:
                 f"Need >= {self._config.min_history_days} days of history, got {len(returns)}"
             )
 
-        # 1. Compute HRP weights
+        # 1. Compute HRP weights (with optional regime-adaptive covariance)
         from sibyl.trading.hrp_allocator import HRPAllocator, HRPConfig
 
         hrp_config = HRPConfig(
@@ -185,7 +241,10 @@ class PortfolioOrchestrator:
             min_history_days=self._config.min_history_days,
         )
         hrp = HRPAllocator(hrp_config)
-        hrp_result = hrp.allocate(returns)
+
+        # Regime-adaptive covariance shrinkage
+        regime_cov = self._compute_regime_covariance(returns)
+        hrp_result = hrp.allocate(returns, cov_override=regime_cov)
         weights = dict(hrp_result.weights)
 
         # 2. Optional: apply entropy pooling views
@@ -247,6 +306,26 @@ class PortfolioOrchestrator:
             regime_state=regime_state,
             updated_at=now,
         )
+
+    def _compute_regime_covariance(self, returns: pd.DataFrame) -> np.ndarray | None:
+        """Compute regime-adjusted covariance if character info is available.
+
+        Returns None (no override) when RegimeState or character is not
+        available, making the integration fully backward-compatible.
+        """
+        regime_state = self._build_regime_state(returns)
+        character = regime_state.character if regime_state else None
+        if character is None or character == "calm":
+            return None
+
+        cov = returns.cov().values
+        adjusted = RegimeAdaptiveCovariance().adjust(cov, character)
+        logger.info(
+            "Regime covariance shrinkage: character=%s, shrink=%.1f%%",
+            character,
+            RegimeAdaptiveCovariance.SHRINKAGE.get(character, 0.0) * 100,
+        )
+        return adjusted
 
     def _compute_vol_leverage(self, returns: pd.DataFrame) -> float:
         """Compute volatility-targeting leverage from portfolio returns (Item 1.7).

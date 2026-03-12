@@ -126,6 +126,7 @@ class CryptoModelTrainer:
         nan_filter: bool = False,
         target_mode: str = "outcome",
         use_consensus: bool = False,
+        use_permutation: bool = False,
     ) -> dict[str, Any]:
         """Train a model on historical crypto data.
 
@@ -145,6 +146,8 @@ class CryptoModelTrainer:
                 is not installed.
             use_target_permutation: Use target permutation test to prune features
                 with p >= 0.05 (noise). Runs before threshold pruning.
+            use_permutation: Use target-aware permutation importance on the
+                validation set (Brier metric). Complements Boruta/Consensus.
             denoise: Apply Savitzky-Golay denoising to training features before
                 model fitting (training data only, not validation).
             compute_pbo: Run CPCV post-hoc to compute Probability of Backtest
@@ -656,6 +659,42 @@ class CryptoModelTrainer:
                 except Exception:
                     logger.warning("Consensus selection failed, skipping", exc_info=True)
 
+        # Permutation importance selection (target-aware, validation-set based)
+        if use_permutation:
+            with log_timing(logger, "permutation_selection"):
+                try:
+                    from sibyl.learning.permutation_importance_selector import (
+                        PermutationImportanceSelector,
+                    )
+
+                    perm_metric = "brier" if not use_regressor else "brier"
+                    perm_selector = PermutationImportanceSelector(
+                        metric=perm_metric, n_repeats=5, threshold=0.0
+                    )
+                    perm_X = pd.DataFrame(X_val_cal_prune, columns=feature_cols)
+                    perm_y = val_cal_prune_df["label"].values
+                    perm_selected = perm_selector.select(model, perm_X, perm_y)
+                    if len(perm_selected) >= 5:
+                        pruned_features = [
+                            f for f in pruned_features if f in perm_selected
+                        ]
+                        min_feature_importance = 0
+                        logger.info(
+                            "Permutation importance kept %d/%d features",
+                            len(pruned_features),
+                            len(feature_cols),
+                        )
+                    else:
+                        logger.warning(
+                            "Permutation selected only %d features, falling back",
+                            len(perm_selected),
+                        )
+                except Exception:
+                    logger.warning(
+                        "Permutation importance selection failed, skipping",
+                        exc_info=True,
+                    )
+
         if min_feature_importance > 0:
             pruned_features = [
                 f for f in feature_cols if importance.get(f, 0) >= min_feature_importance
@@ -1110,6 +1149,7 @@ class CryptoModelTrainer:
             "use_regressor": use_regressor,
             "nan_filter": nan_filter,
             "use_consensus": use_consensus,
+            "use_permutation": use_permutation,
         }
         config_path = self._output_dir / "model_config.json"
         config_path.write_text(json.dumps(model_config, indent=2))

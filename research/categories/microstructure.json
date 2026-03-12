@@ -38,7 +38,7 @@
   "cross-platform-semantic-matching-fragmentation": {
     "title": "Cross-Platform Semantic Matching and Persistent Price Fragmentation",
     "category": "microstructure",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 2,
     "effort": "medium",
     "ev_impact": "high",

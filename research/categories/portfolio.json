@@ -246,7 +246,7 @@
   "risk-parity-with-regime-dependent-correlation": {
     "title": "Risk Parity with Regime-Dependent Correlation",
     "category": "portfolio",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 3,
     "effort": "medium",
     "ev_impact": "moderate",

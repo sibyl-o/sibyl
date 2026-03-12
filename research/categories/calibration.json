@@ -455,7 +455,7 @@
   "shift-aware-bayesian-xgboost-fusion": {
     "title": "Shift-Aware Bayesian-XGBoost Fusion with Post-Hoc Calibration",
     "category": "calibration",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 3,
     "effort": "medium",
     "ev_impact": "moderate",

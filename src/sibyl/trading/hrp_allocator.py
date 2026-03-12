@@ -74,12 +74,18 @@ class HRPAllocator:
     def __init__(self, config: HRPConfig | None = None) -> None:
         self._config = config or HRPConfig()
 
-    def allocate(self, returns: pd.DataFrame) -> HRPResult:
+    def allocate(
+        self,
+        returns: pd.DataFrame,
+        cov_override: np.ndarray | None = None,
+    ) -> HRPResult:
         """Allocate weights across domains using HRP.
 
         Args:
             returns: DataFrame with domain names as columns, daily returns as rows.
                      Must have at least min_history_days rows.
+            cov_override: Optional pre-computed covariance matrix (e.g.
+                regime-adjusted). Must match the order of available domains.
 
         Returns:
             HRPResult with weights, dendrogram order, and cluster variances.
@@ -99,8 +105,11 @@ class HRPAllocator:
 
         ret = returns[available]
 
-        # 7.3: Ledoit-Wolf shrinkage
-        if self._config.use_ledoit_wolf:
+        # Use pre-computed covariance if provided (e.g. regime-adjusted)
+        if cov_override is not None:
+            cov = pd.DataFrame(cov_override, index=available, columns=available)
+        elif self._config.use_ledoit_wolf:
+            # 7.3: Ledoit-Wolf shrinkage
             cov_arr = self._ledoit_wolf_shrinkage(ret.values)
             cov = pd.DataFrame(cov_arr, index=available, columns=available)
         else:

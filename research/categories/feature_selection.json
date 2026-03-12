@@ -190,7 +190,7 @@
   "target-aware-feature-selection-via-permutation-importance": {
     "title": "Target-Aware Feature Selection via Permutation Importance",
     "category": "feature_selection",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 2,
     "effort": "medium",
     "ev_impact": "significant",

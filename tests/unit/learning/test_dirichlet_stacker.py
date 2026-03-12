@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from sibyl.learning.dirichlet_stacker import DirichletStacker
+from sibyl.learning.dirichlet_stacker import DirichletStacker, ShiftAwareDirichletStacker
 from sibyl.learning.settlement_bus import SettlementEvent
 
 
@@ -388,3 +388,106 @@ class TestConsensusFilter:
         _, ratio, _ = s.consensus_filter(probs, min_agreement=0.5)
         # a,b = NO, c = YES → majority=NO(2/3) = 0.667
         assert abs(ratio - 2 / 3) < 1e-10
+
+
+# ============================================================
+# ShiftAwareDirichletStacker Tests
+# ============================================================
+
+
+class TestShiftAwareInit:
+    def test_inherits_dirichlet(self):
+        s = ShiftAwareDirichletStacker(expert_names=["ml", "bs", "bayesian"])
+        assert isinstance(s, DirichletStacker)
+        assert s._expert_names == ["ml", "bs", "bayesian"]
+
+    def test_default_params(self):
+        s = ShiftAwareDirichletStacker()
+        assert s._bayesian_idx is None
+        assert s._drift_boost == 2.0
+        assert s._drift_dampen == 0.5
+
+
+class TestShiftAwareCombine:
+    def test_normal_mode_delegates_to_super(self):
+        """No drift → same result as base DirichletStacker."""
+        experts = ["ml", "bs", "bayesian"]
+        base = DirichletStacker(expert_names=experts)
+        shift = ShiftAwareDirichletStacker(expert_names=experts, bayesian_idx=2)
+        probs = {"ml": 0.8, "bs": 0.6, "bayesian": 0.7}
+        base_result = base.combine(probs, "C1")
+        shift_result = shift.combine(probs, "C1", is_drifting=False)
+        assert abs(base_result - shift_result) < 1e-10
+
+    def test_drift_boosts_bayesian(self):
+        """Drift mode increases Bayesian expert's influence."""
+        experts = ["ml", "bs", "bayesian"]
+        s = ShiftAwareDirichletStacker(expert_names=experts, bayesian_idx=2)
+        probs = {"ml": 0.3, "bs": 0.3, "bayesian": 0.9}
+        normal = s.combine(probs, "C1", is_drifting=False)
+        # Reset cache for a clean second combine
+        s._cache.clear()
+        drift = s.combine(probs, "C2", is_drifting=True)
+        # With bayesian at 0.9 and ml/bs at 0.3, boosting bayesian
+        # should pull the combined probability higher
+        assert drift > normal
+
+    def test_no_bayesian_idx_noop_during_drift(self):
+        """Without bayesian_idx, drift mode is a no-op."""
+        s = ShiftAwareDirichletStacker(expert_names=["ml", "bs"])
+        probs = {"ml": 0.8, "bs": 0.6}
+        normal = s.combine(probs, "C1", is_drifting=False)
+        s._cache.clear()
+        drift = s.combine(probs, "C2", is_drifting=True)
+        assert abs(normal - drift) < 1e-10
+
+    def test_custom_boost_dampen(self):
+        """Custom drift_boost/drift_dampen are respected."""
+        experts = ["ml", "bayesian"]
+        s = ShiftAwareDirichletStacker(
+            expert_names=experts,
+            bayesian_idx=1,
+            drift_boost=5.0,
+            drift_dampen=0.1,
+        )
+        probs = {"ml": 0.3, "bayesian": 0.9}
+        drift = s.combine(probs, "C1", is_drifting=True)
+        # With extreme boost (5x bayesian, 0.1x ml), result ≈ bayesian prob
+        assert drift > 0.8
+
+    def test_caches_during_drift(self):
+        """Drift mode still caches predictions for settlement."""
+        experts = ["ml", "bs", "bayesian"]
+        s = ShiftAwareDirichletStacker(expert_names=experts, bayesian_idx=2)
+        probs = {"ml": 0.8, "bs": 0.6, "bayesian": 0.7}
+        s.combine(probs, "C1", is_drifting=True)
+        assert "C1" in s._cache
+
+    def test_drift_settlement_still_works(self):
+        """Settlement updates work correctly after drift-mode combine."""
+        experts = ["ml", "bs", "bayesian"]
+        s = ShiftAwareDirichletStacker(expert_names=experts, bayesian_idx=2)
+        probs = {"ml": 0.9, "bs": 0.5, "bayesian": 0.8}
+        s.combine(probs, "C1", is_drifting=True)
+        initial_ml = s._alphas["ml"]
+        s.on_settlement(_make_event("C1", outcome=True))
+        # Settlement should update alphas normally
+        assert s._alphas["ml"] > initial_ml
+
+    def test_clamps_output(self):
+        """Drift mode output is clamped to [0.01, 0.99]."""
+        experts = ["ml", "bayesian"]
+        s = ShiftAwareDirichletStacker(
+            expert_names=experts,
+            bayesian_idx=1,
+            drift_boost=100.0,
+            drift_dampen=0.001,
+        )
+        result = s.combine({"ml": 0.001, "bayesian": 0.999}, "C1", is_drifting=True)
+        assert 0.01 <= result <= 0.99
+
+    def test_empty_probs_returns_half(self):
+        """Empty expert_probs returns 0.5 even during drift."""
+        s = ShiftAwareDirichletStacker(expert_names=["ml", "bs"], bayesian_idx=1)
+        result = s.combine({}, "C1", is_drifting=True)
+        assert result == 0.5

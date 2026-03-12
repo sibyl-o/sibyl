@@ -1035,7 +1035,7 @@
   "multi-market-relative-value-signal": {
     "title": "Multi-Market Relative Value Signal",
     "category": "execution",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 2,
     "effort": "medium",
     "ev_impact": "significant",

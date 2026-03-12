@@ -276,3 +276,113 @@ class DirichletStacker:
     @property
     def fitted(self) -> bool:
         return self._fitted
+
+
+class ShiftAwareDirichletStacker(DirichletStacker):
+    """Reweight experts when calibration drift is detected.
+
+    When ``CalibrationDriftDetector.is_drifting`` fires, boosts the Bayesian
+    expert's alpha and dampens ML experts, on the premise that structural
+    Bayesian priors degrade more gracefully under distribution shift than
+    data-fit models.
+
+    In normal (non-drifting) mode, behaves identically to the base stacker.
+
+    Parameters
+    ----------
+    bayesian_idx:
+        Index (in ``expert_names``) of the Bayesian expert to boost.
+        If None, drift reweighting is disabled (identity pass-through).
+    drift_boost:
+        Multiplicative factor applied to the Bayesian expert's alpha
+        during drift.
+    drift_dampen:
+        Multiplicative factor applied to all other experts' alphas
+        during drift.
+    """
+
+    def __init__(
+        self,
+        expert_names: list[str] | None = None,
+        prior_alpha: float = 1.0,
+        eta: float = 1.0,
+        cache_size: int = 10_000,
+        bayesian_idx: int | None = None,
+        drift_boost: float = 2.0,
+        drift_dampen: float = 0.5,
+    ) -> None:
+        super().__init__(
+            expert_names=expert_names,
+            prior_alpha=prior_alpha,
+            eta=eta,
+            cache_size=cache_size,
+        )
+        self._bayesian_idx = bayesian_idx
+        self._drift_boost = drift_boost
+        self._drift_dampen = drift_dampen
+
+    def combine(
+        self,
+        expert_probs: dict[str, float],
+        contract_id: str,
+        *,
+        is_drifting: bool = False,
+    ) -> float:
+        """Weighted combination with optional drift-aware reweighting.
+
+        When *is_drifting* is True and a bayesian_idx is configured, the
+        Bayesian expert's weight is boosted while all other experts are
+        dampened before combining.
+        """
+        if not is_drifting or self._bayesian_idx is None:
+            return super().combine(expert_probs, contract_id)
+
+        return self._combine_with_drift(expert_probs, contract_id)
+
+    def _combine_with_drift(
+        self,
+        expert_probs: dict[str, float],
+        contract_id: str,
+    ) -> float:
+        """Combine using drift-adjusted weights."""
+        base_weights = self.weights()
+        adjusted: dict[str, float] = {}
+
+        for i, name in enumerate(self._expert_names):
+            w = base_weights[name]
+            if i == self._bayesian_idx:
+                adjusted[name] = w * self._drift_boost
+            else:
+                adjusted[name] = w * self._drift_dampen
+
+        # Renormalize
+        total_adj = sum(adjusted.values())
+        if total_adj <= 0:
+            return super().combine(expert_probs, contract_id)
+        adjusted = {k: v / total_adj for k, v in adjusted.items()}
+
+        # Weighted combination using adjusted weights
+        total_weight = 0.0
+        combined = 0.0
+        cached_entry: dict[str, float] = {}
+
+        for name in self._expert_names:
+            if name not in expert_probs:
+                continue
+            p = expert_probs[name]
+            cached_entry[name] = p
+            combined += adjusted[name] * p
+            total_weight += adjusted[name]
+
+        if total_weight <= 0:
+            return 0.5
+
+        combined /= total_weight
+
+        # Cache for settlement lookup (uses parent's OrderedDict cache)
+        self._cache[contract_id] = cached_entry
+        self._cache.move_to_end(contract_id)
+        while len(self._cache) > self._cache_size:
+            self._cache.popitem(last=False)
+
+        return max(0.01, min(0.99, combined))
