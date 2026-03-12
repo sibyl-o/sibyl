@@ -26,7 +26,7 @@ except ImportError:
     torch = None  # type: ignore[assignment]
     nn = None  # type: ignore[assignment]
 
-from sibyl.learning.device import get_device
+from sibyl.learning.device import get_device  # noqa: E402
 
 _BaseModule = nn.Module if nn is not None else object
 

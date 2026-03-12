@@ -375,7 +375,8 @@ class CryptoFeatureExtractor:
                 features[key] = float("nan")
 
         # --- Bar Portion feature (Stoikov 2024, Item 5.5) ---
-        if "open" in df.columns and "high" in df.columns and "low" in df.columns and "close" in df.columns:
+        has_ohlc = all(c in df.columns for c in ("open", "high", "low", "close"))
+        if has_ohlc:
             open_val = float(df["open"].iloc[-1])
             high_val = float(df["high"].iloc[-1])
             low_val = float(df["low"].iloc[-1])
@@ -2695,7 +2696,8 @@ class CryptoFeatureExtractor:
     @staticmethod
     def _days_to_btc_futures_expiry(as_of: datetime) -> int:
         """Days to next CME BTC futures expiry (last Friday of month)."""
-        from datetime import date, timedelta as td
+        from datetime import date
+        from datetime import timedelta as td
         today = as_of.date() if hasattr(as_of, "date") else as_of
         import calendar as cal_mod
 

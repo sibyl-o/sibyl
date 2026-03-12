@@ -231,7 +231,7 @@ class HRPAllocator:
         asset_names: list[str],
     ) -> np.ndarray:
         """Replace covariance diagonal with implied vol estimates."""
-        n = hist_cov.shape[0]
+        hist_cov.shape[0]
         # Extract correlation from historical covariance
         std = np.sqrt(np.diag(hist_cov))
         std[std < 1e-10] = 1e-10

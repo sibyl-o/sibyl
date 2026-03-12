@@ -365,8 +365,13 @@ class VRPCalculator:
             return 0.5
 
         # Use the most recent quartile_window observations
-        recent = history[-self._quartile_window:] if len(history) > self._quartile_window else history
-        q25, q50, q75 = float(np.percentile(recent, 25)), float(np.percentile(recent, 50)), float(np.percentile(recent, 75))
+        if len(history) > self._quartile_window:
+            recent = history[-self._quartile_window:]
+        else:
+            recent = history
+        q25 = float(np.percentile(recent, 25))
+        q50 = float(np.percentile(recent, 50))
+        q75 = float(np.percentile(recent, 75))
         mn, mx = float(np.min(recent)), float(np.max(recent))
 
         # Interpolate within quartile bands

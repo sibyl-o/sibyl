@@ -37,10 +37,10 @@ except ImportError:
 
 
 def _quantile_loss(
-    pred_quantiles: "torch.Tensor",
-    target: "torch.Tensor",
+    pred_quantiles: torch.Tensor,
+    target: torch.Tensor,
     quantiles: tuple[float, ...] = (0.1, 0.5, 0.9),
-) -> "torch.Tensor":
+) -> torch.Tensor:
     """Pinball loss for quantile regression.
 
     Args:
@@ -167,7 +167,6 @@ class TFTTrainer:
 
         # Create model
         input_dim = len(feature_cols)
-        has_v2 = use_variable_selection or multi_horizon or use_quantiles
         model = TFTCryptoModel(
             input_dim=input_dim,
             lookback=lookback,

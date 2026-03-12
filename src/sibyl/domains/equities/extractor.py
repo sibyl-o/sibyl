@@ -2206,12 +2206,12 @@ class EquitiesFeatureExtractor:
         # IBS from OHLCV
         if prices is not None and len(prices) >= 1:
             row = prices.iloc[-1]
-            h = float(row.get("high", NAN))
-            l = float(row.get("low", NAN))
-            c = float(row.get("close", NAN))
-            bar_range = h - l
+            hi = float(row.get("high", NAN))
+            lo = float(row.get("low", NAN))
+            cl = float(row.get("close", NAN))
+            bar_range = hi - lo
             if bar_range > 1e-8:
-                features["ibs"] = (c - l) / bar_range
+                features["ibs"] = (cl - lo) / bar_range
             else:
                 features["ibs"] = 0.5
 

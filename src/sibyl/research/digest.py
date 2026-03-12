@@ -13,7 +13,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-
 # ---------------------------------------------------------------------------
 # Data structures
 # ---------------------------------------------------------------------------
@@ -189,7 +188,12 @@ def parse_digest_markdown(path: str | Path) -> list[DigestItem]:
             i += 1
             while i < len(lines):
                 bline = lines[i].strip()
-                if not bline or bline.startswith("###") or bline.startswith("## ") or bline.startswith("---"):
+                if (
+                    not bline
+                    or bline.startswith("###")
+                    or bline.startswith("## ")
+                    or bline.startswith("---")
+                ):
                     break
 
                 if bline.startswith("**Sources**:"):

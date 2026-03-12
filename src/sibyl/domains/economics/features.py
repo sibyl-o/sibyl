@@ -36,7 +36,7 @@ Feature groups (71 total):
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 
 import numpy as np
 import pandas as pd
@@ -882,8 +882,7 @@ class EconomicsFeatureExtractor:
                 # Make as_of tz-aware if needed for comparison
                 cmp_dt = as_of
                 if cmp_dt.tzinfo is None and fomc.tzinfo is not None:
-                    from datetime import timezone as _tz
-                    cmp_dt = cmp_dt.replace(tzinfo=_tz.utc)
+                    cmp_dt = cmp_dt.replace(tzinfo=UTC)
                 if fomc > cmp_dt:
                     hours_to_next = (fomc - cmp_dt).total_seconds() / 3600.0
                     break

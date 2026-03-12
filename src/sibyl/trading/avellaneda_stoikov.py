@@ -329,7 +329,7 @@ class ASCalibrator:
         distances = np.array([p[0] for p in points])
         log_rates = np.log(np.array([p[1] for p in points]))
 
-        n = len(distances)
+        len(distances)
         x_mean = float(np.mean(distances))
         y_mean = float(np.mean(log_rates))
         xy = float(np.sum((distances - x_mean) * (log_rates - y_mean)))

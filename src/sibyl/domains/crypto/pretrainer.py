@@ -32,7 +32,7 @@ import pandas as pd
 
 logger = logging.getLogger(__name__)
 
-from sibyl.learning.device import get_device
+from sibyl.learning.device import get_device  # noqa: E402
 
 try:
     import torch

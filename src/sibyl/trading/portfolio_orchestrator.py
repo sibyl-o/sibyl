@@ -420,10 +420,18 @@ class PortfolioOrchestrator:
         for i in range(n):
             for j in range(i + 1, n):
                 # d²V/dw_i dw_j via central finite difference
-                w_pp = w.copy(); w_pp[i] += bump; w_pp[j] += bump
-                w_pm = w.copy(); w_pm[i] += bump; w_pm[j] -= bump
-                w_mp = w.copy(); w_mp[i] -= bump; w_mp[j] += bump
-                w_mm = w.copy(); w_mm[i] -= bump; w_mm[j] -= bump
+                w_pp = w.copy()
+                w_pp[i] += bump
+                w_pp[j] += bump
+                w_pm = w.copy()
+                w_pm[i] += bump
+                w_pm[j] -= bump
+                w_mp = w.copy()
+                w_mp[i] -= bump
+                w_mp[j] += bump
+                w_mm = w.copy()
+                w_mm[i] -= bump
+                w_mm[j] -= bump
 
                 d2v = (_port_var(w_pp) - _port_var(w_pm) - _port_var(w_mp) + _port_var(w_mm))
                 d2v /= (4.0 * bump * bump)

@@ -67,7 +67,7 @@ class _GRN(_BaseModule):  # type: ignore[valid-type, misc]
         self.norm = nn.LayerNorm(output_dim)
         self.dropout = nn.Dropout(dropout)
 
-    def forward(self, x: "torch.Tensor", context: "torch.Tensor | None" = None) -> "torch.Tensor":
+    def forward(self, x: torch.Tensor, context: torch.Tensor | None = None) -> torch.Tensor:
         """x: (..., input_dim), context: (..., context_dim) -> (..., output_dim)."""
         if context is not None:
             inp = torch.cat([x, context.expand_as(x[..., : context.size(-1)])], dim=-1)
@@ -112,8 +112,8 @@ class _VariableSelectionNetwork(_BaseModule):  # type: ignore[valid-type, misc]
         self.n_features = n_features
 
     def forward(
-        self, x: "torch.Tensor", context: "torch.Tensor | None" = None,
-    ) -> "tuple[torch.Tensor, torch.Tensor]":
+        self, x: torch.Tensor, context: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
         """x: (B, L, F) -> (B, L, H), selection_weights: (B, L, F)."""
         # Transform each feature through its own GRN
         transformed = []
@@ -190,7 +190,7 @@ class _TFTNetwork(_BaseModule):  # type: ignore[valid-type, misc]
         # Cache for variable selection weights (set during forward pass)
         self._cached_var_weights: torch.Tensor | None = None
 
-    def forward(self, x: "torch.Tensor") -> "torch.Tensor | dict[str, torch.Tensor]":
+    def forward(self, x: torch.Tensor) -> torch.Tensor | dict[str, torch.Tensor]:
         """Forward pass: (batch, lookback, features) -> (batch, 1) probabilities.
 
         When V2 features are active and the network is in training mode,

@@ -313,7 +313,11 @@ class ISZeroExecutor:
 
         # Apply vol overlay
         if vol_profile is not None:
-            valid_vols = [vol_profile[k] for k in range(min(N, len(vol_profile))) if vol_profile[k] > 0]
+            valid_vols = [
+                vol_profile[k]
+                for k in range(min(N, len(vol_profile)))
+                if vol_profile[k] > 0
+            ]
             if valid_vols:
                 median_vol = float(np.median(valid_vols))
                 for k in range(min(N, len(vol_profile))):

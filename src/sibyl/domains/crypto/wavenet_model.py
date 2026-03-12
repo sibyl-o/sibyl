@@ -33,7 +33,7 @@ except ImportError:
     torch = None  # type: ignore[assignment]
     nn = None  # type: ignore[assignment]
 
-from sibyl.learning.device import get_device
+from sibyl.learning.device import get_device  # noqa: E402
 
 _BaseModule = nn.Module if nn is not None else object
 
@@ -138,8 +138,8 @@ class _WaveNetBlock(_BaseModule):  # type: ignore[valid-type, misc]
         self.skip_convs = nn.ModuleList()
         self.dropouts = nn.ModuleList()
 
-        for l in range(n_layers):
-            dilation = 2**l
+        for layer_idx in range(n_layers):
+            dilation = 2**layer_idx
             # 2x channels: first half = filter, second half = gate
             self.dilated_convs.append(
                 _CausalConv1d(

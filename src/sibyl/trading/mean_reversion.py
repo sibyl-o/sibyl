@@ -377,15 +377,15 @@ class MeanReversionStrategy(TradingStrategy):
         Returns value in [0, 1] or None if high/low unavailable.
         IBS < 0.3 indicates oversold bar (Elite Trader #2, r/algotrading #5).
         """
-        h = getattr(market_data, "high_cents", None)
-        l = getattr(market_data, "low_cents", None)
-        c = getattr(market_data, "last_price_cents", None)
-        if h is None or l is None or c is None:
+        hi = getattr(market_data, "high_cents", None)
+        lo = getattr(market_data, "low_cents", None)
+        cl = getattr(market_data, "last_price_cents", None)
+        if hi is None or lo is None or cl is None:
             return None
-        bar_range = h - l
+        bar_range = hi - lo
         if bar_range <= 0:
             return 0.5
-        return (c - l) / bar_range
+        return (cl - lo) / bar_range
 
     # ------------------------------------------------------------------
     # Time decay

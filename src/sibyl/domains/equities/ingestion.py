@@ -376,7 +376,9 @@ class EquityIngestion:
                 # /financial-growth returns 402 on Starter/Premium tier.
                 growth = None
                 if "financial_growth" not in _FMP_GATED_ENDPOINTS:
-                    growth = await fetcher.fetch_financial_growth(ticker, period="quarter", limit=20)
+                    growth = await fetcher.fetch_financial_growth(
+                        ticker, period="quarter", limit=20,
+                    )
                     await asyncio.sleep(self._fmp_delay)
 
                 rows = self._merge_fundamentals(ratios, key_metrics, profile, growth)

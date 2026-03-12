@@ -10,7 +10,7 @@ Reference: Ernie Chan #7 — cMDA AUC 0.779 vs MDA 0.716.
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 import numpy as np
 

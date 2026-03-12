@@ -71,7 +71,7 @@ class AttentionResult:
 # ---------------------------------------------------------------------------
 
 
-def _sparsemax(z: "torch.Tensor") -> "torch.Tensor":
+def _sparsemax(z: torch.Tensor) -> torch.Tensor:
     """Euclidean projection onto the probability simplex.
 
     Sorts *z* descending, finds the threshold index *k* where the
@@ -129,8 +129,8 @@ class _AttentionNetwork(_BaseModule):  # type: ignore[valid-type, misc]
         )
 
     def forward(
-        self, x: "torch.Tensor"
-    ) -> tuple["torch.Tensor", list["torch.Tensor"]]:
+        self, x: torch.Tensor
+    ) -> tuple[torch.Tensor, list[torch.Tensor]]:
         """Return (logits, masks) where masks is a list of per-step masks."""
         batch = x.size(0)
         prior_scales = torch.ones(batch, self.n_features, device=x.device)

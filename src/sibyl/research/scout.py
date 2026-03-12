@@ -216,7 +216,10 @@ class ResearchScout:
             source=source.name,
             access_method="reddit_mcp",
             urls=[f"r/{source.subreddit}"],
-            titles=[f"r/{source.subreddit} {source.sort}/{source.timeframe} (min score {source.min_score})"],
+            titles=[
+                f"r/{source.subreddit} {source.sort}/{source.timeframe}"
+                f" (min score {source.min_score})",
+            ],
             domain_focus=source.domain_focus,
             fetched_at=datetime.now(UTC).isoformat(),
         )
@@ -298,7 +301,8 @@ class ResearchScout:
             if title_el is None or not title_el.text:
                 continue
             title = " ".join(title_el.text.split())
-            summary = " ".join(summary_el.text.split()) if summary_el is not None and summary_el.text else ""
+            has_summary = summary_el is not None and summary_el.text
+            summary = " ".join(summary_el.text.split()) if has_summary else ""
             url = id_el.text.strip() if id_el is not None and id_el.text else ""
 
             # Extract arxiv_id from URL like "http://arxiv.org/abs/1805.01104v7"

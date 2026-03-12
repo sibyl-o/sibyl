@@ -94,7 +94,9 @@ class CryptoRAGAssistant:
         """Lazy-load sentence transformer."""
         if self._embedder is None:
             try:
-                from sentence_transformers import SentenceTransformer  # type: ignore[import-untyped]
+                from sentence_transformers import (
+                    SentenceTransformer,  # type: ignore[import-untyped]
+                )
 
                 self._embedder = SentenceTransformer(self._config.embed_model)
             except ImportError:
