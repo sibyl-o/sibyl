@@ -379,6 +379,75 @@ class PortfolioOrchestrator:
             return None
 
     @staticmethod
+    def cross_gamma_exposure(
+        returns: pd.DataFrame,
+        weights: dict[str, float],
+        bump_bps: float = 50.0,
+    ) -> dict[str, float]:
+        """Cross-gamma risk diagnostic via finite-difference second derivatives.
+
+        For each domain pair (i, j), bumps both weights and computes
+        d²V/dw_i dw_j where V is portfolio variance.  Reports the maximum
+        and mean absolute cross-gamma across all pairs.
+
+        This is a diagnostic tool — it logs the dominant pair and exposure
+        magnitude but does not modify allocations.
+
+        Args:
+            returns: DataFrame with domain columns, daily returns as rows.
+            weights: Current domain weights.
+            bump_bps: Bump size in basis points for finite differences.
+
+        Returns:
+            Dict with cross_gamma_max and cross_gamma_mean.
+        """
+        domains = [d for d in returns.columns if d in weights]
+        if len(domains) < 2 or len(returns) < 10:
+            return {"cross_gamma_max": 0.0, "cross_gamma_mean": 0.0}
+
+        cov = returns[domains].cov().values
+        w = np.array([weights.get(d, 0.0) for d in domains])
+        bump = bump_bps / 10000.0
+
+        def _port_var(w_vec: np.ndarray) -> float:
+            return float(w_vec @ cov @ w_vec)
+
+        cross_gammas: list[float] = []
+        max_gamma = 0.0
+        max_pair = ("", "")
+
+        n = len(domains)
+        for i in range(n):
+            for j in range(i + 1, n):
+                # d²V/dw_i dw_j via central finite difference
+                w_pp = w.copy(); w_pp[i] += bump; w_pp[j] += bump
+                w_pm = w.copy(); w_pm[i] += bump; w_pm[j] -= bump
+                w_mp = w.copy(); w_mp[i] -= bump; w_mp[j] += bump
+                w_mm = w.copy(); w_mm[i] -= bump; w_mm[j] -= bump
+
+                d2v = (_port_var(w_pp) - _port_var(w_pm) - _port_var(w_mp) + _port_var(w_mm))
+                d2v /= (4.0 * bump * bump)
+
+                abs_d2v = abs(d2v)
+                cross_gammas.append(abs_d2v)
+                if abs_d2v > max_gamma:
+                    max_gamma = abs_d2v
+                    max_pair = (domains[i], domains[j])
+
+        mean_gamma = float(np.mean(cross_gammas)) if cross_gammas else 0.0
+
+        if max_gamma > 0:
+            logger.info(
+                "Cross-gamma: max=%.6f (%s/%s), mean=%.6f",
+                max_gamma, max_pair[0], max_pair[1], mean_gamma,
+            )
+
+        return {
+            "cross_gamma_max": max_gamma,
+            "cross_gamma_mean": mean_gamma,
+        }
+
+    @staticmethod
     def extract_returns_from_checkpoints(
         checkpoint_paths: dict[str, str],
         min_history_days: int = 30,

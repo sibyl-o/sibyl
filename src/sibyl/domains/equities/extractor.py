@@ -164,6 +164,12 @@ class EquitiesFeatureExtractor:
         # Cat 14: Quality-value & composite features (6)
         features.update(self._cat14_quality_value_features(fundamentals, prices, as_of))
 
+        # Cat 13.4: Alt-ETF 5-day reversal (2)
+        features.update(self._cat13_alt_etf_features(prices))
+
+        # Cat 14.4: Momentum speed mixing (2)
+        features.update(self._momentum_blend_features(prices, macro))
+
         # Options IV features (v7) — injected from fetcher/cache
         if options_iv_features is not None:
             for key in (
@@ -403,6 +409,12 @@ class EquitiesFeatureExtractor:
             "ebitda_to_ev",                    # 14.1 EBITDA/EV
             "value_momentum_intersectional",   # 14.2 value * momentum
             "near_52w_high",                   # 14.3 proximity to 52-week high
+            # --- Cat 13: Alt-ETF Reversal (2) ---
+            "alt_etf_at_5d_high",              # 13.4 close at 5-day max
+            "alt_etf_at_5d_low",               # 13.4 close at 5-day min
+            # --- Cat 14.4: Momentum Speed Mixing (2) ---
+            "momentum_blend_3m_12m",           # 14.4 weighted 3M+12M momentum
+            "momentum_speed_regime",           # 14.4 0=slow(12M), 1=mixed, 2=fast(3M)
         ]
         return {n: NAN for n in names}
 
@@ -2312,5 +2324,118 @@ class EquitiesFeatureExtractor:
                             )
             except (ValueError, TypeError):
                 pass
+
+        return features
+
+    # ================================================================== #
+    #  Category 13.4: Alt-ETF 5-Day Reversal Features (2)                #
+    # ================================================================== #
+
+    def _cat13_alt_etf_features(
+        self,
+        prices: pd.DataFrame | None,
+    ) -> dict[str, float]:
+        """5-day high/low reversal features (Cat 13.4).
+
+        Features (2):
+            alt_etf_at_5d_high: 1.0 if close is at 5-day maximum.
+            alt_etf_at_5d_low: 1.0 if close is at 5-day minimum.
+        """
+        features: dict[str, float] = {
+            "alt_etf_at_5d_high": NAN,
+            "alt_etf_at_5d_low": NAN,
+        }
+
+        if prices is None or prices.empty:
+            return features
+
+        try:
+            close = prices["close"].values.astype(float)
+            if len(close) < 5:
+                return features
+
+            window = close[-5:]
+            last = close[-1]
+            features["alt_etf_at_5d_high"] = 1.0 if last >= np.nanmax(window) else 0.0
+            features["alt_etf_at_5d_low"] = 1.0 if last <= np.nanmin(window) else 0.0
+        except (ValueError, TypeError, KeyError):
+            pass
+
+        return features
+
+    # ================================================================== #
+    #  Category 14.4: Momentum Speed Mixing (2)                          #
+    # ================================================================== #
+
+    def _momentum_blend_features(
+        self,
+        prices: pd.DataFrame | None,
+        macro: dict[str, pd.DataFrame] | None,
+    ) -> dict[str, float]:
+        """Dual-speed momentum blend with regime tilt (Cat 14.4).
+
+        Uses VIX from macro dict for regime if available, else
+        realized vol fallback. Thresholds: VIX<15 slow, 15-25 mixed, >25 fast.
+
+        Features (2):
+            momentum_blend_3m_12m: Weighted blend of 3M + 12M momentum.
+            momentum_speed_regime: 0=slow(12M tilt), 1=mixed, 2=fast(3M tilt).
+        """
+        features: dict[str, float] = {
+            "momentum_blend_3m_12m": NAN,
+            "momentum_speed_regime": NAN,
+        }
+
+        if prices is None or prices.empty:
+            return features
+
+        try:
+            close = prices["close"].values.astype(float)
+            n = len(close)
+
+            if n <= 252 or close[-1] <= 0:
+                return features
+
+            # 3-month and 12-month log returns
+            if close[-64] <= 0 or close[-253] <= 0:
+                return features
+            ret_3m = np.log(close[-1] / close[-64])
+            ret_12m = np.log(close[-1] / close[-253])
+
+            # Regime from VIX or realized vol
+            vix = NAN
+            if macro is not None and "vix" in macro:
+                vix_df = macro["vix"]
+                if not vix_df.empty:
+                    vix = float(vix_df.iloc[-1].iloc[0])
+
+            if not np.isnan(vix):
+                if vix < 15:
+                    regime = 0  # slow
+                    w_3m = 0.3
+                elif vix <= 25:
+                    regime = 1  # mixed
+                    w_3m = 0.5
+                else:
+                    regime = 2  # fast
+                    w_3m = 0.7
+            else:
+                # Fallback: 30-day realized vol
+                log_rets = np.diff(np.log(close[-31:]))
+                rvol = float(np.std(log_rets)) if len(log_rets) > 1 else 0.0
+                if rvol < 0.01:
+                    regime = 0
+                    w_3m = 0.3
+                elif rvol <= 0.02:
+                    regime = 1
+                    w_3m = 0.5
+                else:
+                    regime = 2
+                    w_3m = 0.7
+
+            features["momentum_blend_3m_12m"] = w_3m * ret_3m + (1.0 - w_3m) * ret_12m
+            features["momentum_speed_regime"] = float(regime)
+        except (ValueError, TypeError, KeyError):
+            pass
 
         return features

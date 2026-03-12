@@ -270,6 +270,57 @@ class TickImbalanceBarAggregator:
         return bar
 
 
+def compute_scof_features(bars: list[AggregatedBar]) -> dict[str, float]:
+    """Derive SCOF and dollar speed features from aggregated bars.
+
+    Features:
+        scof_autocorr: Lag-1 autocorrelation of buy_volume_pct across bars.
+            High positive values indicate persistent order flow direction.
+        dollar_speed: Average dollar_volume / bar duration (USD/sec).
+            Measures information processing rate in dollar time.
+        scof_regime: Categorical 0=low (|scof|<0.2), 1=normal, 2=high (|scof|>0.5).
+
+    Args:
+        bars: List of AggregatedBar from any bar aggregator.
+
+    Returns:
+        Dict of 3 feature names to float values. NaN when insufficient data.
+    """
+    nan = float("nan")
+    result: dict[str, float] = {
+        "scof_autocorr": nan,
+        "dollar_speed": nan,
+        "scof_regime": nan,
+    }
+
+    if len(bars) < 3:
+        return result
+
+    # SCOF autocorrelation: lag-1 on buy_volume_pct
+    bvp = np.array([b.buy_volume_pct for b in bars])
+    if len(bvp) > 2 and np.std(bvp[:-1]) > 0 and np.std(bvp[1:]) > 0:
+        scof = float(np.corrcoef(bvp[:-1], bvp[1:])[0, 1])
+        result["scof_autocorr"] = scof
+
+        # Regime classification
+        abs_scof = abs(scof)
+        if abs_scof < 0.2:
+            result["scof_regime"] = 0.0
+        elif abs_scof > 0.5:
+            result["scof_regime"] = 2.0
+        else:
+            result["scof_regime"] = 1.0
+
+    # Dollar speed: avg dollar_volume / duration
+    durations = [b.end_ts - b.start_ts for b in bars]
+    dollar_vols = [b.dollar_volume for b in bars]
+    total_duration = sum(d for d in durations if d > 0)
+    if total_duration > 0:
+        result["dollar_speed"] = sum(dollar_vols) / total_duration
+
+    return result
+
+
 def compute_dollar_bar_features(bars: list[AggregatedBar]) -> dict[str, float]:
     """Derive 4 features from aggregated dollar bars.
 

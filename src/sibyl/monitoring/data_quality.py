@@ -87,6 +87,7 @@ class QualityReport:
     row_count: int
     is_healthy: bool
     issues: tuple[str, ...]  # frozen → tuple not list
+    exchange_source_mismatch: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -152,6 +153,9 @@ class DataQualityMonitor:
                 f"Too few rows: {row_count} < {cfg.min_rows} minimum"
             )
 
+        # -- exchange source mismatch -----------------------------------------
+        exchange_mismatch = self.flag_exchange_mismatch(df)
+
         is_healthy = len(issues) == 0
 
         return QualityReport(
@@ -164,6 +168,7 @@ class DataQualityMonitor:
             row_count=row_count,
             is_healthy=is_healthy,
             issues=tuple(issues),
+            exchange_source_mismatch=exchange_mismatch,
         )
 
     # ---- directory scan ----------------------------------------------------
@@ -226,6 +231,36 @@ class DataQualityMonitor:
             "worst_staleness_hours": max(r.staleness_hours for r in reports),
             "worst_completeness": min(r.completeness for r in reports),
         }
+
+    # ---- exchange mismatch ------------------------------------------------
+
+    @staticmethod
+    def flag_exchange_mismatch(
+        df: pd.DataFrame,
+        expected_exchange: str | None = None,
+        exchange_col: str = "exchange",
+    ) -> bool:
+        """Flag if data contains rows from multiple or unexpected exchanges.
+
+        Returns True if:
+          - The exchange column contains more than one distinct value, OR
+          - An expected_exchange is given and any rows don't match it.
+
+        Returns False if:
+          - The exchange column doesn't exist in the DataFrame.
+          - All exchange values are consistent (or match expected).
+        """
+        if exchange_col not in df.columns:
+            return False
+
+        unique = df[exchange_col].dropna().unique()
+        if len(unique) <= 1 and expected_exchange is None:
+            return False
+
+        if expected_exchange is not None:
+            return bool((df[exchange_col].dropna() != expected_exchange).any())
+
+        return len(unique) > 1
 
     # ---- internal ----------------------------------------------------------
 

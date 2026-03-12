@@ -66,7 +66,7 @@ class TestExtract:
         assert set(features.keys()) == set(expected_names)
 
     def test_feature_count(self, extractor):
-        assert len(extractor.feature_names()) == 192
+        assert len(extractor.feature_names()) == 197
 
     def test_insufficient_data_returns_nan(self, extractor):
         prices = _make_prices(1)
@@ -903,6 +903,8 @@ class TestBackwardCompat:
             # Cat 6: Calendar & external features
             "days_to_us_holiday", "days_to_btc_futures_expiry",
             "cross_asset_stress_flag",
+            # SCOF + Dollar Speed (Cat 15.1)
+            "scof_autocorr", "dollar_speed", "scof_regime",
         }
         assert supplementary == expected_supplementary
 

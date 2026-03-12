@@ -58,7 +58,19 @@ class OptionsImpliedCalculator:
 
     Consumes option chain data from the Deribit OptionsFetcher and converts
     it into probability estimates comparable to prediction market prices.
+
+    Args:
+        use_trading_days: If True, use 252 trading days / 6.5h per day
+            for annualization (appropriate for equities options).
+            Default False uses 365 calendar days (appropriate for 24/7
+            crypto markets).
     """
+
+    def __init__(self, *, use_trading_days: bool = False) -> None:
+        self._use_trading_days = use_trading_days
+        self._days_per_year = 252.0 if use_trading_days else 365.0
+        # 252 days × 6.5h = 1638h  vs  365 days × 24h = 8760h
+        self._hours_per_year = 1638.0 if use_trading_days else 8760.0
 
     def vertical_spread_prob(
         self,
@@ -143,7 +155,7 @@ class OptionsImpliedCalculator:
         if spot <= 0 or target <= 0 or iv <= 0 or days_to_expiry <= 0:
             return None
 
-        t = days_to_expiry / 365.0
+        t = days_to_expiry / self._days_per_year
         z = math.log(target / spot) / (iv * math.sqrt(t))
 
         # P(spot > target) = 1 - Φ(z) = Φ(-z)
@@ -197,7 +209,7 @@ class OptionsImpliedCalculator:
         if spot <= 0 or strike <= 0 or expiry_hours <= 0 or iv <= 0:
             return None
 
-        sigma_event = iv * math.sqrt(expiry_hours / 8760.0)
+        sigma_event = iv * math.sqrt(expiry_hours / self._hours_per_year)
         if sigma_event <= 0:
             return None
 
@@ -322,7 +334,7 @@ class OptionsImpliedCalculator:
                 from sibyl.domains.crypto.american_pricer import BAWPricer
 
                 baw = BAWPricer()
-                tte_years = days_to_expiry / 365.25
+                tte_years = days_to_expiry / self._days_per_year
                 a_prob = baw.implied_probability(
                     S=spot, target=target, T=tte_years, sigma=iv,
                 )

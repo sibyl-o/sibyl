@@ -328,6 +328,15 @@ class CryptoFeatureExtractor:
             for key in _DB_KEYS:
                 features[key] = float("nan")
 
+        # --- SCOF + Dollar Speed features (3, Cat 15.1) ---
+        _SCOF_KEYS = ("scof_autocorr", "dollar_speed", "scof_regime")
+        if dollar_bar_data is not None:
+            for key in _SCOF_KEYS:
+                features[key] = dollar_bar_data.get(key, float("nan"))
+        else:
+            for key in _SCOF_KEYS:
+                features[key] = float("nan")
+
         # --- OCaml DX IPC features (4) ---
         if ipc_vol_regime is not None:
             _REGIME_ORD = {"low": 0.0, "medium": 1.0, "high": 2.0}
@@ -381,6 +390,9 @@ class CryptoFeatureExtractor:
 
         # --- Cat 6: Calendar & Seasonality Signals (9) ---
         features.update(self._cat6_calendar_features(close, as_of, macro))
+
+        # --- Cat 14.4: Momentum Speed Mixing (2) ---
+        features.update(self._momentum_blend_features(close, macro))
 
         return features
 
@@ -469,6 +481,8 @@ class CryptoFeatureExtractor:
             # Dollar bar features require aggregated bar data
             "dollar_bar_duration_var", "dollar_bar_volume_clock",
             "dollar_bar_return_autocorr", "dollar_bar_buy_imbalance",
+            # SCOF features require aggregated bar data
+            "scof_autocorr", "dollar_speed", "scof_regime",
             # OCaml DX IPC features require running DX engine
             "ocaml_vol_regime", "ocaml_vol_percentile",
             "vol_arb_mean_zscore", "vol_arb_net_skew",
@@ -636,6 +650,13 @@ class CryptoFeatureExtractor:
             "btc_at_5d_high",          # BTC at 5-day max flag (6.7)
             "days_to_btc_futures_expiry",  # CME BTC futures last Friday (6.7)
             "cross_asset_stress_flag", # Multi-asset stress reversal (6.10)
+            # SCOF + Dollar Speed (Cat 15.1)
+            "scof_autocorr",           # Lag-1 autocorr of buy_volume_pct
+            "dollar_speed",            # Avg $/sec in volume time
+            "scof_regime",             # 0=low, 1=normal, 2=high
+            # Momentum Speed Mixing (Cat 14.4)
+            "momentum_blend_3m_12m",   # Weighted 3M+12M momentum, regime-tilted
+            "momentum_speed_regime",   # 0=slow(12M), 1=mixed, 2=fast(3M)
         ]
         return {n: float("nan") for n in names}
 
@@ -2735,3 +2756,54 @@ class CryptoFeatureExtractor:
                     stress_count += 1
 
         return 1.0 if stress_count >= 2 else 0.0
+
+    def _momentum_blend_features(
+        self, close: np.ndarray, macro: dict | None,
+    ) -> dict[str, float]:
+        """Dual-speed momentum blend with regime tilt (Cat 14.4).
+
+        Uses 30-day realized vol for regime classification.
+        Thresholds: <0.02 slow (w_3m=0.3), 0.02-0.04 mixed (0.5), >0.04 fast (0.7).
+
+        Features (2):
+            momentum_blend_3m_12m: Weighted blend of 3M + 12M log returns.
+            momentum_speed_regime: 0=slow(12M tilt), 1=mixed, 2=fast(3M tilt).
+        """
+        nan = float("nan")
+        features: dict[str, float] = {
+            "momentum_blend_3m_12m": nan,
+            "momentum_speed_regime": nan,
+        }
+
+        n = len(close)
+        b90 = self._bars(90)
+        b252 = self._bars(252)
+
+        if n <= b252 or close[-1] <= 0:
+            return features
+
+        if close[-1 - b90] <= 0 or close[-1 - b252] <= 0:
+            return features
+
+        ret_3m = math.log(close[-1] / close[-1 - b90])
+        ret_12m = math.log(close[-1] / close[-1 - b252])
+
+        # 30-day realized vol for regime
+        b30 = self._bars(30)
+        log_rets = np.diff(np.log(close[-b30 - 1:]))
+        rvol = float(np.std(log_rets)) if len(log_rets) > 1 else 0.0
+
+        if rvol < 0.02:
+            regime = 0  # slow
+            w_3m = 0.3
+        elif rvol <= 0.04:
+            regime = 1  # mixed
+            w_3m = 0.5
+        else:
+            regime = 2  # fast
+            w_3m = 0.7
+
+        features["momentum_blend_3m_12m"] = w_3m * ret_3m + (1.0 - w_3m) * ret_12m
+        features["momentum_speed_regime"] = float(regime)
+
+        return features

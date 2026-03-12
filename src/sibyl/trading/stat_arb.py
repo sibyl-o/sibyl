@@ -30,6 +30,7 @@ import math
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime
+from typing import Literal
 
 from sibyl.markets.base import MarketData, OrderBook, Position, Side
 from sibyl.trading.signal import Signal
@@ -48,6 +49,7 @@ class StatArbConfig(StrategyConfig):
     max_contracts_per_signal: int = 50
     cooldown_seconds: int = 30
     min_edge_cents: int = 2  # Minimum spread divergence in cents
+    spread_mode: Literal["price", "log_price", "auto"] = "price"
 
 
 @dataclass
@@ -69,13 +71,28 @@ class PairState:
     price_b: int | None = None
     spread_history: deque = field(default_factory=lambda: deque(maxlen=100))
     last_signal_at: datetime | None = None
+    spread_mode: str = "price"
+    # Auto-mode: track both until locked
+    _log_spread_history: deque = field(default_factory=lambda: deque(maxlen=100))
+    _auto_locked: str | None = None
+
+    def _raw_spread(self, mode: str) -> float | None:
+        """Compute spread in the given mode."""
+        if self.price_a is None or self.price_b is None:
+            return None
+        if mode == "log_price":
+            if self.price_a <= 0 or self.price_b <= 0:
+                return None
+            return math.log(self.price_a) - math.log(self.price_b)
+        return float(self.price_a - self.price_b)
 
     @property
-    def current_spread(self) -> int | None:
-        """Current spread: price_a - price_b in cents."""
-        if self.price_a is not None and self.price_b is not None:
-            return self.price_a - self.price_b
-        return None
+    def current_spread(self) -> float | None:
+        """Current spread in the configured mode."""
+        effective = self._auto_locked if self._auto_locked else self.spread_mode
+        if effective == "auto":
+            effective = "price"
+        return self._raw_spread(effective)
 
     @property
     def mean_spread(self) -> float | None:
@@ -160,6 +177,8 @@ class StatArbStrategy(TradingStrategy):
         self._pairs[pair_key] = PairState(
             definition=pair_def,
             spread_history=deque(maxlen=self._config.lookback_window),
+            spread_mode=self._config.spread_mode,
+            _log_spread_history=deque(maxlen=self._config.lookback_window),
         )
 
         # Map contracts to pairs for fast lookup
@@ -203,6 +222,25 @@ class StatArbStrategy(TradingStrategy):
             if spread is not None:
                 pair.spread_history.append(spread)
 
+            # Auto mode: also track log spread for variance comparison
+            if pair.spread_mode == "auto" and pair._auto_locked is None:
+                log_sp = pair._raw_spread("log_price")
+                if log_sp is not None:
+                    pair._log_spread_history.append(log_sp)
+                # Lock in mode after min_observations
+                if len(pair.spread_history) >= self._config.min_observations:
+                    price_var = self._deque_var(pair.spread_history)
+                    log_var = self._deque_var(pair._log_spread_history)
+                    if price_var is not None and log_var is not None:
+                        pair._auto_locked = "log_price" if log_var < price_var else "price"
+                        # Re-record history in locked mode
+                        logger.info(
+                            "StatArb auto-locked %s to %s mode (price_var=%.4f, log_var=%.4f)",
+                            pair.definition.contract_a,
+                            pair._auto_locked,
+                            price_var, log_var,
+                        )
+
             # Check for signal
             pair_signals = self._check_pair(pair)
             signals.extend(pair_signals)
@@ -226,7 +264,13 @@ class StatArbStrategy(TradingStrategy):
         if abs(z) < self._config.z_score_threshold:
             return []
 
-        if abs(spread) < self._config.min_edge_cents:
+        effective_mode = pair._auto_locked or pair.spread_mode
+        if effective_mode == "log_price":
+            # In log mode, convert min_edge_cents to log-scale threshold
+            log_threshold = math.log(1.0 + self._config.min_edge_cents / 50.0)
+            if abs(spread) < log_threshold:
+                return []
+        elif abs(spread) < self._config.min_edge_cents:
             return []
 
         signals = []
@@ -288,7 +332,7 @@ class StatArbStrategy(TradingStrategy):
             self._stats["signals_generated"] += len(signals)
             self._stats["convergence_trades"] += 1
             logger.info(
-                "STAT_ARB %s|%s: spread=%d z=%.2f signals=%d",
+                "STAT_ARB %s|%s: spread=%.4f z=%.2f signals=%d",
                 pair.definition.contract_a,
                 pair.definition.contract_b,
                 spread,
@@ -297,6 +341,15 @@ class StatArbStrategy(TradingStrategy):
             )
 
         return signals
+
+    @staticmethod
+    def _deque_var(d: deque) -> float | None:
+        """Variance of a deque of floats."""
+        if len(d) < 2:
+            return None
+        arr = list(d)
+        mean = sum(arr) / len(arr)
+        return sum((x - mean) ** 2 for x in arr) / (len(arr) - 1)
 
     def _extract_price(
         self, market_data: MarketData, orderbook: OrderBook | None
