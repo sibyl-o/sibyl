@@ -77,13 +77,19 @@ class TestContractLifecycleModelClassify:
     def test_terminal_near_settlement(self):
         """Hours to settlement <= terminal_hours -> TERMINAL."""
         model = ContractLifecycleModel()
-        assert model.classify(hours_listed=100.0, hours_to_settlement=3.0) == LifecycleStage.TERMINAL
-        assert model.classify(hours_listed=100.0, hours_to_settlement=0.0) == LifecycleStage.TERMINAL
+        assert (
+            model.classify(hours_listed=100.0, hours_to_settlement=3.0) == LifecycleStage.TERMINAL
+        )
+        assert (
+            model.classify(hours_listed=100.0, hours_to_settlement=0.0) == LifecycleStage.TERMINAL
+        )
 
     def test_opening_just_listed(self):
         """Hours listed <= opening_hours -> OPENING (unless terminal)."""
         model = ContractLifecycleModel()
-        assert model.classify(hours_listed=12.0, hours_to_settlement=100.0) == LifecycleStage.OPENING
+        assert (
+            model.classify(hours_listed=12.0, hours_to_settlement=100.0) == LifecycleStage.OPENING
+        )
 
     def test_terminal_overrides_opening(self):
         """Terminal takes priority even if also in opening window."""
@@ -98,7 +104,9 @@ class TestContractLifecycleModelClassify:
         # discovery boundary = 172 * 0.4 = 68.8h into midlife
         # hours_listed=50 -> time_into_midlife = 50 - 24 = 26 < 68.8
         model = ContractLifecycleModel()
-        assert model.classify(hours_listed=50.0, hours_to_settlement=150.0) == LifecycleStage.DISCOVERY
+        assert (
+            model.classify(hours_listed=50.0, hours_to_settlement=150.0) == LifecycleStage.DISCOVERY
+        )
 
     def test_mature_late_midlife(self):
         """After discovery boundary -> MATURE."""
@@ -106,7 +114,9 @@ class TestContractLifecycleModelClassify:
         # discovery boundary = 272 * 0.4 = 108.8h
         # hours_listed=200 -> time_into_midlife = 200 - 24 = 176 > 108.8
         model = ContractLifecycleModel()
-        assert model.classify(hours_listed=200.0, hours_to_settlement=100.0) == LifecycleStage.MATURE
+        assert (
+            model.classify(hours_listed=200.0, hours_to_settlement=100.0) == LifecycleStage.MATURE
+        )
 
     def test_near_boundary_with_tiny_midlife(self):
         """Near-boundary case: very small mid_life still classifies correctly."""
@@ -122,12 +132,16 @@ class TestContractLifecycleModelClassify:
     def test_boundary_terminal_exact(self):
         """Exactly at terminal_hours boundary -> TERMINAL."""
         model = ContractLifecycleModel()
-        assert model.classify(hours_listed=100.0, hours_to_settlement=4.0) == LifecycleStage.TERMINAL
+        assert (
+            model.classify(hours_listed=100.0, hours_to_settlement=4.0) == LifecycleStage.TERMINAL
+        )
 
     def test_boundary_opening_exact(self):
         """Exactly at opening_hours boundary -> OPENING."""
         model = ContractLifecycleModel()
-        assert model.classify(hours_listed=24.0, hours_to_settlement=100.0) == LifecycleStage.OPENING
+        assert (
+            model.classify(hours_listed=24.0, hours_to_settlement=100.0) == LifecycleStage.OPENING
+        )
 
 
 class TestContractLifecycleModelExtractFeatures:
@@ -184,8 +198,12 @@ class TestContractLifecycleModelExtractFeatures:
     def test_terminal_proximity_symmetric(self):
         """price=20 and price=80 should give same terminal_proximity."""
         model = ContractLifecycleModel()
-        f1 = model.extract_features(hours_listed=50.0, hours_to_settlement=150.0, current_price=20.0)
-        f2 = model.extract_features(hours_listed=50.0, hours_to_settlement=150.0, current_price=80.0)
+        f1 = model.extract_features(
+            hours_listed=50.0, hours_to_settlement=150.0, current_price=20.0
+        )
+        f2 = model.extract_features(
+            hours_listed=50.0, hours_to_settlement=150.0, current_price=80.0
+        )
         assert f1.terminal_proximity == pytest.approx(f2.terminal_proximity)
 
     def test_opening_premium(self):

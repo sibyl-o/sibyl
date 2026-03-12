@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 import numpy as np
@@ -15,7 +14,6 @@ torch = pytest.importorskip("torch")
 from sibyl.domains.crypto.diffusion_model import DiffusionConfig, DiffusionForecaster
 from sibyl.domains.crypto.diffusion_trainer import DiffusionTrainer
 
-
 # -- DiffusionForecaster model tests -----------------------------------------
 
 
@@ -24,8 +22,12 @@ class TestDiffusionForecasterModel:
 
     def test_not_fitted_raises(self) -> None:
         config = DiffusionConfig(
-            lookback=10, hidden_dim=16, n_gru_layers=1,
-            n_diffusion_steps=10, n_inference_steps=5, n_samples=3,
+            lookback=10,
+            hidden_dim=16,
+            n_gru_layers=1,
+            n_diffusion_steps=10,
+            n_inference_steps=5,
+            n_samples=3,
         )
         model = DiffusionForecaster(input_dim=5, config=config)
         assert not model.is_fitted
@@ -46,9 +48,14 @@ class TestDiffusionForecasterModel:
 
     def test_predict_single_returns_float(self) -> None:
         config = DiffusionConfig(
-            lookback=10, hidden_dim=16, n_gru_layers=1,
-            n_diffusion_steps=10, n_inference_steps=5, n_samples=3,
-            n_epochs=2, batch_size=4,
+            lookback=10,
+            hidden_dim=16,
+            n_gru_layers=1,
+            n_diffusion_steps=10,
+            n_inference_steps=5,
+            n_samples=3,
+            n_epochs=2,
+            batch_size=4,
         )
         model = DiffusionForecaster(input_dim=5, config=config)
         X = np.random.randn(20, 10, 5).astype(np.float32)
@@ -60,9 +67,14 @@ class TestDiffusionForecasterModel:
 
     def test_predict_proba_batch_shape(self) -> None:
         config = DiffusionConfig(
-            lookback=10, hidden_dim=16, n_gru_layers=1,
-            n_diffusion_steps=10, n_inference_steps=5, n_samples=3,
-            n_epochs=2, batch_size=4,
+            lookback=10,
+            hidden_dim=16,
+            n_gru_layers=1,
+            n_diffusion_steps=10,
+            n_inference_steps=5,
+            n_samples=3,
+            n_epochs=2,
+            batch_size=4,
         )
         model = DiffusionForecaster(input_dim=5, config=config)
         X = np.random.randn(20, 10, 5).astype(np.float32)
@@ -76,9 +88,14 @@ class TestDiffusionForecasterModel:
     def test_fit_method_works(self) -> None:
         """Lower-level fit() method trains the model."""
         config = DiffusionConfig(
-            lookback=10, hidden_dim=16, n_gru_layers=1,
-            n_diffusion_steps=10, n_inference_steps=5, n_samples=3,
-            n_epochs=2, batch_size=4,
+            lookback=10,
+            hidden_dim=16,
+            n_gru_layers=1,
+            n_diffusion_steps=10,
+            n_inference_steps=5,
+            n_samples=3,
+            n_epochs=2,
+            batch_size=4,
         )
         model = DiffusionForecaster(input_dim=5, config=config)
         X = np.random.randn(20, 10, 5).astype(np.float32)
@@ -91,9 +108,14 @@ class TestDiffusionForecasterModel:
     def test_predictions_in_valid_range(self) -> None:
         """All predictions from a trained model are in [0, 1]."""
         config = DiffusionConfig(
-            lookback=10, hidden_dim=16, n_gru_layers=1,
-            n_diffusion_steps=10, n_inference_steps=5, n_samples=5,
-            n_epochs=3, batch_size=8,
+            lookback=10,
+            hidden_dim=16,
+            n_gru_layers=1,
+            n_diffusion_steps=10,
+            n_inference_steps=5,
+            n_samples=5,
+            n_epochs=3,
+            batch_size=8,
         )
         model = DiffusionForecaster(input_dim=5, config=config)
         X = np.random.randn(30, 10, 5).astype(np.float32)

@@ -15,7 +15,6 @@ torch = pytest.importorskip("torch")
 from sibyl.domains.crypto.itransformer_model import ITransformerModel, _ITransformerNetwork
 from sibyl.domains.crypto.itransformer_trainer import ITransformerTrainer
 
-
 # -- _ITransformerNetwork tests -----------------------------------------------
 
 
@@ -69,9 +68,7 @@ class TestITransformerModel:
             model.predict_proba(np.zeros((6, 5)))
 
     def test_predict_single_returns_float_in_range(self) -> None:
-        model = ITransformerModel(
-            input_dim=5, lookback=6, d_model=8, n_heads=2, n_layers=1
-        )
+        model = ITransformerModel(input_dim=5, lookback=6, d_model=8, n_heads=2, n_layers=1)
         model._fitted = True
         seq = np.random.randn(6, 5).astype(np.float32)
         p = model.predict_single(seq)
@@ -79,9 +76,7 @@ class TestITransformerModel:
         assert 0.0 <= p <= 1.0
 
     def test_predict_proba_batch_returns_ndarray(self) -> None:
-        model = ITransformerModel(
-            input_dim=5, lookback=6, d_model=8, n_heads=2, n_layers=1
-        )
+        model = ITransformerModel(input_dim=5, lookback=6, d_model=8, n_heads=2, n_layers=1)
         model._fitted = True
         batch = np.random.randn(8, 6, 5).astype(np.float32)
         probs = model.predict_proba(batch)
@@ -90,9 +85,7 @@ class TestITransformerModel:
         assert all(0.0 <= p <= 1.0 for p in probs)
 
     def test_save_and_load(self, tmp_path: Path) -> None:
-        model = ITransformerModel(
-            input_dim=5, lookback=6, d_model=16, n_heads=2, n_layers=1
-        )
+        model = ITransformerModel(input_dim=5, lookback=6, d_model=16, n_heads=2, n_layers=1)
         model._fitted = True
 
         save_dir = tmp_path / "itransformer"

@@ -19,7 +19,6 @@ from sibyl.domains.crypto.gnn_model import (
 )
 from sibyl.domains.crypto.gnn_trainer import GNNTrainer
 
-
 # -- Helpers ---------------------------------------------------------------
 
 
@@ -51,8 +50,11 @@ class TestGNNNetwork:
 
     def test_forward_shape(self) -> None:
         config = GNNConfig(
-            n_assets=3, hidden_dim=8, n_gnn_layers=1,
-            n_temporal_layers=1, node_embed_dim=4,
+            n_assets=3,
+            hidden_dim=8,
+            n_gnn_layers=1,
+            n_temporal_layers=1,
+            node_embed_dim=4,
         )
         net = _GNNNetwork(input_dim=5, config=config)
         x = torch.randn(4, 3, 8, 5)  # (B, N, L, F)
@@ -61,8 +63,11 @@ class TestGNNNetwork:
 
     def test_output_range(self) -> None:
         config = GNNConfig(
-            n_assets=3, hidden_dim=8, n_gnn_layers=1,
-            n_temporal_layers=1, node_embed_dim=4,
+            n_assets=3,
+            hidden_dim=8,
+            n_gnn_layers=1,
+            n_temporal_layers=1,
+            node_embed_dim=4,
         )
         net = _GNNNetwork(input_dim=5, config=config)
         x = torch.randn(8, 3, 6, 5)
@@ -71,8 +76,11 @@ class TestGNNNetwork:
 
     def test_deterministic_eval(self) -> None:
         config = GNNConfig(
-            n_assets=3, hidden_dim=8, n_gnn_layers=1,
-            n_temporal_layers=1, node_embed_dim=4,
+            n_assets=3,
+            hidden_dim=8,
+            n_gnn_layers=1,
+            n_temporal_layers=1,
+            node_embed_dim=4,
         )
         net = _GNNNetwork(input_dim=5, config=config)
         net.eval()
@@ -96,8 +104,12 @@ class TestGNNCryptoModel:
 
     def test_predict_single_returns_float(self) -> None:
         config = GNNConfig(
-            n_assets=3, hidden_dim=8, n_gnn_layers=1,
-            n_temporal_layers=1, node_embed_dim=4, lookback=6,
+            n_assets=3,
+            hidden_dim=8,
+            n_gnn_layers=1,
+            n_temporal_layers=1,
+            node_embed_dim=4,
+            lookback=6,
         )
         model = GNNCryptoModel(input_dim=5, config=config)
         model._fitted = True
@@ -108,8 +120,12 @@ class TestGNNCryptoModel:
 
     def test_predict_proba_batch_shape(self) -> None:
         config = GNNConfig(
-            n_assets=3, hidden_dim=8, n_gnn_layers=1,
-            n_temporal_layers=1, node_embed_dim=4, lookback=6,
+            n_assets=3,
+            hidden_dim=8,
+            n_gnn_layers=1,
+            n_temporal_layers=1,
+            node_embed_dim=4,
+            lookback=6,
         )
         model = GNNCryptoModel(input_dim=5, config=config)
         model._fitted = True
@@ -121,8 +137,12 @@ class TestGNNCryptoModel:
 
     def test_save_and_load(self, tmp_path: Path) -> None:
         config = GNNConfig(
-            n_assets=3, hidden_dim=8, n_gnn_layers=1,
-            n_temporal_layers=1, node_embed_dim=4, lookback=6,
+            n_assets=3,
+            hidden_dim=8,
+            n_gnn_layers=1,
+            n_temporal_layers=1,
+            node_embed_dim=4,
+            lookback=6,
         )
         model = GNNCryptoModel(input_dim=5, config=config)
         model._fitted = True
@@ -152,7 +172,9 @@ class TestGNNCryptoModel:
 
     def test_config_json_contents(self, tmp_path: Path) -> None:
         config = GNNConfig(
-            n_assets=3, hidden_dim=16, n_gnn_layers=2,
+            n_assets=3,
+            hidden_dim=16,
+            n_gnn_layers=2,
             lookback=10,
         )
         model = GNNCryptoModel(input_dim=10, config=config)
@@ -174,7 +196,11 @@ class TestGNNTrainerHelpers:
     def test_build_multi_asset_sequences_shape(self) -> None:
         dfs, feat_cols = _make_multi_asset_dfs(n=50, n_features=5, n_assets=3)
         X, y = GNNTrainer._build_multi_asset_sequences(
-            dfs, feat_cols, "label", lookback=10, target_asset="BTC",
+            dfs,
+            feat_cols,
+            "label",
+            lookback=10,
+            target_asset="BTC",
         )
         assert X.shape == (40, 3, 10, 5)
         assert y.shape == (40,)
@@ -184,7 +210,11 @@ class TestGNNTrainerHelpers:
         dfs, feat_cols = _make_multi_asset_dfs(n=50, n_features=5, n_assets=3)
         # Use ETH as target, which is originally at index 1
         X, y = GNNTrainer._build_multi_asset_sequences(
-            dfs, feat_cols, "label", lookback=10, target_asset="ETH",
+            dfs,
+            feat_cols,
+            "label",
+            lookback=10,
+            target_asset="ETH",
         )
         # Labels should come from ETH
         eth_df = dfs["ETH"].tail(50).reset_index(drop=True)
@@ -194,7 +224,11 @@ class TestGNNTrainerHelpers:
     def test_too_short_data_returns_empty(self) -> None:
         dfs, feat_cols = _make_multi_asset_dfs(n=5, n_features=3, n_assets=2)
         X, y = GNNTrainer._build_multi_asset_sequences(
-            dfs, feat_cols, "label", lookback=10, target_asset="BTC",
+            dfs,
+            feat_cols,
+            "label",
+            lookback=10,
+            target_asset="BTC",
         )
         assert X.shape[0] == 0
         assert y.shape[0] == 0

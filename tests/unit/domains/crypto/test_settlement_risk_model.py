@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import math
-
 import pytest
 
 from sibyl.domains.crypto.settlement_risk_model import (

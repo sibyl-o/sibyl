@@ -19,7 +19,6 @@ from sibyl.domains.crypto.wavenet_model import (
 )
 from sibyl.domains.crypto.wavenet_trainer import WaveNetTrainer
 
-
 # -- Helpers ---------------------------------------------------------------
 
 
@@ -44,8 +43,10 @@ class TestWaveNetNetwork:
 
     def test_forward_shape(self) -> None:
         config = WaveNetConfig(
-            residual_channels=8, skip_channels=8,
-            n_blocks=1, n_layers=2,
+            residual_channels=8,
+            skip_channels=8,
+            n_blocks=1,
+            n_layers=2,
         )
         net = _WaveNetNetwork(input_dim=5, config=config)
         x = torch.randn(4, 8, 5)  # (B, L, F)
@@ -54,8 +55,10 @@ class TestWaveNetNetwork:
 
     def test_output_range(self) -> None:
         config = WaveNetConfig(
-            residual_channels=8, skip_channels=8,
-            n_blocks=1, n_layers=2,
+            residual_channels=8,
+            skip_channels=8,
+            n_blocks=1,
+            n_layers=2,
         )
         net = _WaveNetNetwork(input_dim=5, config=config)
         x = torch.randn(8, 6, 5)
@@ -64,8 +67,10 @@ class TestWaveNetNetwork:
 
     def test_deterministic_eval(self) -> None:
         config = WaveNetConfig(
-            residual_channels=8, skip_channels=8,
-            n_blocks=1, n_layers=2,
+            residual_channels=8,
+            skip_channels=8,
+            n_blocks=1,
+            n_layers=2,
         )
         net = _WaveNetNetwork(input_dim=5, config=config)
         net.eval()
@@ -88,8 +93,11 @@ class TestWaveNetCryptoModel:
 
     def test_predict_single_returns_float(self) -> None:
         config = WaveNetConfig(
-            residual_channels=8, skip_channels=8,
-            n_blocks=1, n_layers=2, lookback=6,
+            residual_channels=8,
+            skip_channels=8,
+            n_blocks=1,
+            n_layers=2,
+            lookback=6,
         )
         model = WaveNetCryptoModel(input_dim=5, config=config)
         model._fitted = True
@@ -100,8 +108,11 @@ class TestWaveNetCryptoModel:
 
     def test_predict_proba_batch_shape(self) -> None:
         config = WaveNetConfig(
-            residual_channels=8, skip_channels=8,
-            n_blocks=1, n_layers=2, lookback=6,
+            residual_channels=8,
+            skip_channels=8,
+            n_blocks=1,
+            n_layers=2,
+            lookback=6,
         )
         model = WaveNetCryptoModel(input_dim=5, config=config)
         model._fitted = True
@@ -113,8 +124,11 @@ class TestWaveNetCryptoModel:
 
     def test_save_and_load(self, tmp_path: Path) -> None:
         config = WaveNetConfig(
-            residual_channels=8, skip_channels=8,
-            n_blocks=1, n_layers=2, lookback=6,
+            residual_channels=8,
+            skip_channels=8,
+            n_blocks=1,
+            n_layers=2,
+            lookback=6,
         )
         model = WaveNetCryptoModel(input_dim=5, config=config)
         model._fitted = True
@@ -137,8 +151,11 @@ class TestWaveNetCryptoModel:
 
     def test_config_json_contents(self, tmp_path: Path) -> None:
         config = WaveNetConfig(
-            residual_channels=16, skip_channels=16,
-            n_blocks=2, n_layers=3, lookback=10,
+            residual_channels=16,
+            skip_channels=16,
+            n_blocks=2,
+            n_layers=3,
+            lookback=10,
         )
         model = WaveNetCryptoModel(input_dim=10, config=config)
         model._fitted = True
