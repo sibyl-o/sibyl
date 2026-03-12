@@ -318,5 +318,41 @@
     "implemented_at": "2026-02-26",
     "implemented_in_session": "N1",
     "benchmark": null
+  },
+  "volga-surface-vrp-position-sizing": {
+    "title": "Volga Surface Modeling for VRP Position Sizing",
+    "category": "strategy",
+    "status": "proposed",
+    "priority": 3,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "trading/vrp_harvest.py",
+        "action": "Add Volga/Vomma adjustment to position sizing"
+      },
+      {
+        "file": "domains/crypto/options_implied.py",
+        "action": "Compute Volga from existing SVI/eSSVI surface"
+      },
+      {
+        "file": "domains/equities/options_signal_generator.py",
+        "action": "Add Volga exposure metric"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "equities"
+    ],
+    "notes_file": "research/scout-digest-batch11.md",
+    "proposed_at": "2026-03-12T16:45:42.907080+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
   }
 }

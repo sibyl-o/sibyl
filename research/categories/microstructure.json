@@ -317,6 +317,42 @@
     "implemented_in_session": "M1",
     "benchmark": null
   },
+  "pmxt-polymarket-lob-data-backtest-replay": {
+    "title": "Open-Source Polymarket LOB Data for Backtest Replay",
+    "category": "microstructure",
+    "status": "proposed",
+    "priority": 2,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "exchanges/polymarket/scanner.py",
+        "action": "Integrate PMXT orderbook data download"
+      },
+      {
+        "file": "backtesting/multi_domain_backtester.py",
+        "action": "Add LOB replay mode for realistic fill simulation"
+      },
+      {
+        "file": "execution/fill_probability.py",
+        "action": "Validate FillProbabilityModel against real Polymarket book data"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "economics"
+    ],
+    "notes_file": "research/scout-digest-batch11.md",
+    "proposed_at": "2026-03-12T16:45:42.907080+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
   "prediction-market-lp-underwriting-economics": {
     "title": "Prediction Market LP Microstructure: Underwriting Not Market Making",
     "category": "microstructure",

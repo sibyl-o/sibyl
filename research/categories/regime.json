@@ -120,7 +120,43 @@
     "evaluated_at": null,
     "implemented_at": null,
     "implemented_in_session": null,
-    "benchmark": null,
-    "session": "E4 (RegimeMOEStacker in learning/regime_moe_stacker.py)"
+    "benchmark": null
+  },
+  "vix-correlation-regime-character-classification": {
+    "title": "VIX\u00d7Correlation Regime Character Classification",
+    "category": "regime",
+    "status": "proposed",
+    "priority": 2,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "learning/correlation_regime_detector.py",
+        "action": "Add VIX\u00d7Correlation 2D matrix character regime"
+      },
+      {
+        "file": "learning/hmm_regime_detector.py",
+        "action": "Integrate character states alongside directional"
+      },
+      {
+        "file": "trading/regime_execution_tactics.py",
+        "action": "Route on character (calm/trending/volatile) not direction"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "equities",
+      "economics"
+    ],
+    "notes_file": "research/scout-digest-batch11.md",
+    "proposed_at": "2026-03-12T16:45:42.907080+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
   }
 }
