@@ -200,12 +200,11 @@ class ResearchScout:
         using WebFetch or an ArXiv MCP tool.  This method constructs the
         API query URL and returns it as a result for the caller to fetch.
         """
-        base_url = "https://export.arxiv.org/api/query"
-        query_str = f"{base_url}?search_query={quote_plus(source.query)}&max_results={source.max_results}&sortBy=submittedDate&sortOrder=descending"
+        query_url = self.build_arxiv_query_url(source.query, source.max_results)
         return ScoutResult(
             source=source.name,
             access_method=source.access_method,
-            urls=[query_str],
+            urls=[query_url],
             titles=[f"ArXiv search: {source.query}"],
             domain_focus=source.domain_focus,
             fetched_at=datetime.now(UTC).isoformat(),
@@ -247,8 +246,30 @@ class ResearchScout:
     # ------------------------------------------------------------------
 
     @staticmethod
+    def build_arxiv_query_url(query: str, max_results: int = 10) -> str:
+        """Build an ArXiv API search URL from a query string."""
+        return (
+            f"https://export.arxiv.org/api/query"
+            f"?search_query={quote_plus(query)}"
+            f"&max_results={max_results}"
+            f"&sortBy=submittedDate&sortOrder=descending"
+        )
+
+    @staticmethod
+    def build_arxiv_id_url(arxiv_ids: list[str]) -> str:
+        """Build an ArXiv API URL for fetching specific papers by ID.
+
+        Parameters
+        ----------
+        arxiv_ids
+            List of ArXiv IDs, e.g. ``["1805.01104", "2305.19523"]``.
+        """
+        id_list = ",".join(arxiv_ids)
+        return f"https://export.arxiv.org/api/query?id_list={id_list}&max_results={len(arxiv_ids)}"
+
+    @staticmethod
     def parse_arxiv_xml(xml_text: str) -> list[dict[str, str]]:
-        """Parse ArXiv Atom XML response into list of {title, url, summary}.
+        """Parse ArXiv Atom XML response into structured paper dicts.
 
         Parameters
         ----------
@@ -258,23 +279,49 @@ class ResearchScout:
         Returns
         -------
         list[dict[str, str]]
-            Each dict has keys ``title``, ``url``, ``summary``.
+            Each dict has keys ``title``, ``url``, ``arxiv_id``,
+            ``authors``, ``summary``.
         """
         # Guard against XML bombs — ArXiv responses are typically <1 MB
         if len(xml_text) > 10 * 1024 * 1024:
             return []
         ns = {"atom": "http://www.w3.org/2005/Atom"}
-        root = ET.fromstring(xml_text)  # noqa: S314 — size-guarded above
+        try:
+            root = ET.fromstring(xml_text)  # noqa: S314 — size-guarded above
+        except ET.ParseError:
+            return []
         papers: list[dict[str, str]] = []
         for entry in root.findall("atom:entry", ns):
             title_el = entry.find("atom:title", ns)
             summary_el = entry.find("atom:summary", ns)
-            link_el = entry.find("atom:id", ns)
-            if title_el is not None:
-                title = " ".join(title_el.text.split()) if title_el.text else ""
-                summary = " ".join(summary_el.text.split()) if summary_el is not None and summary_el.text else ""
-                url = link_el.text.strip() if link_el is not None and link_el.text else ""
-                papers.append({"title": title, "url": url, "summary": summary})
+            id_el = entry.find("atom:id", ns)
+            if title_el is None or not title_el.text:
+                continue
+            title = " ".join(title_el.text.split())
+            summary = " ".join(summary_el.text.split()) if summary_el is not None and summary_el.text else ""
+            url = id_el.text.strip() if id_el is not None and id_el.text else ""
+
+            # Extract arxiv_id from URL like "http://arxiv.org/abs/1805.01104v7"
+            arxiv_id = ""
+            if "/abs/" in url:
+                raw_id = url.rsplit("/abs/", 1)[-1]
+                # Strip version suffix (v1, v7, etc.)
+                arxiv_id = raw_id.split("v")[0] if "v" in raw_id else raw_id
+
+            # Parse all authors
+            authors: list[str] = []
+            for author_el in entry.findall("atom:author", ns):
+                name_el = author_el.find("atom:name", ns)
+                if name_el is not None and name_el.text:
+                    authors.append(name_el.text.strip())
+
+            papers.append({
+                "title": title,
+                "url": url,
+                "arxiv_id": arxiv_id,
+                "authors": ", ".join(authors),
+                "summary": summary,
+            })
         return papers
 
     # ------------------------------------------------------------------

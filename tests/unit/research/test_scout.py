@@ -267,14 +267,18 @@ _SAMPLE_ARXIV_XML = textwrap.dedent("""\
     <?xml version="1.0" encoding="UTF-8"?>
     <feed xmlns="http://www.w3.org/2005/Atom">
       <entry>
-        <id>http://arxiv.org/abs/1805.01104v1</id>
+        <id>http://arxiv.org/abs/1805.01104v7</id>
         <title>Empirical Asset Pricing via Machine Learning</title>
         <summary>We perform a comparative analysis of machine learning methods.</summary>
+        <author><name>Shihao Gu</name></author>
+        <author><name>Bryan Kelly</name></author>
+        <author><name>Dacheng Xiu</name></author>
       </entry>
       <entry>
         <id>http://arxiv.org/abs/2305.19523v1</id>
         <title>Can LLMs Predict Stock Movements?</title>
         <summary>We study the ability of large language models.</summary>
+        <author><name>Alejandro Lopez-Lira</name></author>
       </entry>
     </feed>
 """)
@@ -287,14 +291,57 @@ class TestParseArxivXml:
 
     def test_parse_fields(self):
         papers = ResearchScout.parse_arxiv_xml(_SAMPLE_ARXIV_XML)
-        assert papers[0]["title"] == "Empirical Asset Pricing via Machine Learning"
-        assert "1805.01104" in papers[0]["url"]
-        assert "comparative analysis" in papers[0]["summary"]
+        p = papers[0]
+        assert p["title"] == "Empirical Asset Pricing via Machine Learning"
+        assert "1805.01104" in p["url"]
+        assert "comparative analysis" in p["summary"]
+
+    def test_parse_arxiv_id(self):
+        papers = ResearchScout.parse_arxiv_xml(_SAMPLE_ARXIV_XML)
+        assert papers[0]["arxiv_id"] == "1805.01104"
+        assert papers[1]["arxiv_id"] == "2305.19523"
+
+    def test_parse_authors(self):
+        papers = ResearchScout.parse_arxiv_xml(_SAMPLE_ARXIV_XML)
+        assert papers[0]["authors"] == "Shihao Gu, Bryan Kelly, Dacheng Xiu"
+        assert papers[1]["authors"] == "Alejandro Lopez-Lira"
+
+    def test_version_stripped_from_id(self):
+        """Version suffixes like v7 should be stripped from arxiv_id."""
+        papers = ResearchScout.parse_arxiv_xml(_SAMPLE_ARXIV_XML)
+        assert "v" not in papers[0]["arxiv_id"]
 
     def test_parse_empty(self):
         empty = '<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom"></feed>'
         papers = ResearchScout.parse_arxiv_xml(empty)
         assert papers == []
+
+    def test_parse_malformed_xml(self):
+        papers = ResearchScout.parse_arxiv_xml("not xml at all")
+        assert papers == []
+
+    def test_oversized_xml_rejected(self):
+        huge = "x" * (11 * 1024 * 1024)
+        papers = ResearchScout.parse_arxiv_xml(huge)
+        assert papers == []
+
+
+class TestBuildArxivUrls:
+    def test_query_url(self):
+        url = ResearchScout.build_arxiv_query_url("cat:q-fin.PM AND equity", max_results=15)
+        assert "export.arxiv.org/api/query" in url
+        assert "max_results=15" in url
+        assert "sortBy=submittedDate" in url
+
+    def test_id_url_single(self):
+        url = ResearchScout.build_arxiv_id_url(["1805.01104"])
+        assert "id_list=1805.01104" in url
+        assert "max_results=1" in url
+
+    def test_id_url_multiple(self):
+        url = ResearchScout.build_arxiv_id_url(["1805.01104", "2305.19523"])
+        assert "id_list=1805.01104,2305.19523" in url
+        assert "max_results=2" in url
 
 
 # ---------------------------------------------------------------------------
