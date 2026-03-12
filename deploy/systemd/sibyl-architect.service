@@ -1,0 +1,19 @@
+[Unit]
+Description=Sibyl Architect — autonomous supervisory daemon
+After=network-online.target
+
+[Service]
+Type=exec
+User=dro
+WorkingDirectory=/home/dro/rice/sibyl
+ExecStart=/home/dro/.local/bin/uv run sibyl architect start --config configs/architect.toml
+Restart=on-failure
+RestartSec=30
+WatchdogSec=600
+Nice=5
+StandardOutput=journal
+StandardError=journal
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=multi-user.target

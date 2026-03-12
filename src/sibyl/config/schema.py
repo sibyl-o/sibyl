@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from sibyl.architect.config import ArchitectConfig
 from sibyl.llm_budget import LLMBudgetConfig
 
 
@@ -669,4 +670,5 @@ class SibylConfig:
     device: DeviceManagerConfig = field(default_factory=DeviceManagerConfig)
     consensus_filter: ConsensusFilterConfig = field(default_factory=ConsensusFilterConfig)
     supervisor: dict = field(default_factory=dict)  # Loaded via configs/supervisor.toml
+    architect: ArchitectConfig = field(default_factory=ArchitectConfig)
     paper_mode: bool = True  # Default to paper trading (safe)

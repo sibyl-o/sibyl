@@ -1100,6 +1100,61 @@ def create_app(project_root: Path | None = None) -> Any:
     async def api_settlements() -> dict[str, Any]:
         return reader.read_settlements()
 
+    # -- Architect endpoints -------------------------------------------------
+
+    @app.get("/api/architect/state")
+    async def api_architect_state() -> dict[str, Any]:
+        """Current architect daemon state from DuckDB knowledge graph."""
+        try:
+            from sibyl.architect.knowledge_graph import KnowledgeGraph
+
+            kg = KnowledgeGraph(
+                db_path=str(reader.project_root / "data" / "architect.duckdb"),
+            )
+            result: dict[str, Any] = {
+                "snapshots": kg.snapshot_count(),
+                "decisions": kg.decision_count(),
+                "track_record": kg.intervention_track_record(),
+            }
+            kg.close()
+            return result
+        except Exception:
+            return {"error": "architect not available"}
+
+    @app.get("/api/architect/decisions")
+    async def api_architect_decisions(
+        limit: int = Query(20, ge=1, le=100),
+    ) -> list[dict[str, Any]]:
+        """Recent architect decisions from audit trail."""
+        try:
+            from sibyl.architect.knowledge_graph import KnowledgeGraph
+
+            kg = KnowledgeGraph(
+                db_path=str(reader.project_root / "data" / "architect.duckdb"),
+            )
+            decisions = kg.recent_decisions(limit=limit)
+            kg.close()
+            return decisions
+        except Exception:
+            return []
+
+    @app.get("/api/architect/graph")
+    async def api_architect_graph() -> dict[str, Any]:
+        """Cross-domain correlation graph data."""
+        try:
+            from sibyl.architect.knowledge_graph import KnowledgeGraph
+
+            kg = KnowledgeGraph(
+                db_path=str(reader.project_root / "data" / "architect.duckdb"),
+            )
+            result = {
+                "correlations": kg.cross_correlations(),
+            }
+            kg.close()
+            return result
+        except Exception:
+            return {"correlations": []}
+
     return app
 
 
