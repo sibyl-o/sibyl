@@ -868,6 +868,33 @@
     "implemented_in_session": null,
     "benchmark": null
   },
+  "volume-anomaly-sector-context-signal": {
+    "title": "Volume Anomaly + Sector Participation as Equity Entry Signal",
+    "category": "equities",
+    "status": "proposed",
+    "priority": "P3",
+    "effort": "small",
+    "ev_impact": "medium",
+    "papers": [
+      "r/options u/earlflannelshirt69 (relative volume + sector confirmation)"
+    ],
+    "code_targets": [
+      "domains/equities/feature_extractor.py",
+      "domains/equities/data/polygon_fetcher.py"
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "equities"
+    ],
+    "notes_file": "",
+    "proposed_at": "",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
   "walk-forward-analysis-oos-protocol": {
     "title": "Walk-Forward Analysis OOS Protocol",
     "category": "equities",

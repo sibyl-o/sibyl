@@ -411,6 +411,36 @@
     "implemented_in_session": null,
     "benchmark": null
   },
+  "event-impact-measurement-jaccard-dedup": {
+    "title": "T+0 Event Impact Measurement Framework via Jaccard Dedup",
+    "category": "feature_engineering",
+    "status": "proposed",
+    "priority": "P3",
+    "effort": "medium",
+    "ev_impact": "medium",
+    "papers": [
+      "r/algotrading u/Ok_Veterinarian446 (OSINT Jaccard engine, T+2h price impact logging)"
+    ],
+    "code_targets": [
+      "domains/shared/jaccard_dedup.py",
+      "domains/crypto/data/news_sentiment_fetcher.py",
+      "monitoring/data_quality_monitor.py"
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "equities",
+      "economics"
+    ],
+    "notes_file": "",
+    "proposed_at": "",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
   "feature-store": {
     "title": "Centralized Feature Store with Versioning",
     "category": "feature_engineering",
@@ -649,6 +679,35 @@
     "proposed_at": "2026-02-27T00:00:00+00:00",
     "evaluated_at": "2026-02-27T00:00:00+00:00",
     "implemented_at": "2026-02-27",
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "put-call-skew-shift-hedging-signal": {
+    "title": "Put/Call Skew Shift as Institutional Hedging Demand Signal",
+    "category": "feature_engineering",
+    "status": "proposed",
+    "priority": "P3",
+    "effort": "small",
+    "ev_impact": "medium",
+    "papers": [
+      "r/options u/Gullible_Parking4125 (OTM put skew dynamics + contrarian signal)"
+    ],
+    "code_targets": [
+      "domains/crypto/options_implied.py",
+      "domains/equities/options_signal_generator.py",
+      "domains/crypto/feature_extractor.py"
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "equities"
+    ],
+    "notes_file": "",
+    "proposed_at": "",
+    "evaluated_at": null,
+    "implemented_at": null,
     "implemented_in_session": null,
     "benchmark": null
   },

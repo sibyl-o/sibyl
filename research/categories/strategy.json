@@ -35,6 +35,63 @@
     "implemented_in_session": null,
     "benchmark": null
   },
+  "cross-asset-tail-convexity-score": {
+    "title": "Cross-Asset Tail Convexity Score (Tail Richness Ratio Screening)",
+    "category": "strategy",
+    "status": "proposed",
+    "priority": "P2",
+    "effort": "medium",
+    "ev_impact": "high",
+    "papers": [
+      "r/options u/Meile13 (tail convexity screening across 18 futures)"
+    ],
+    "code_targets": [
+      "trading/vrp_harvest.py",
+      "domains/equities/options_signal_generator.py",
+      "domains/crypto/options_implied.py"
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "equities",
+      "crypto"
+    ],
+    "notes_file": "",
+    "proposed_at": "",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "drawdown-resistant-vol-mr-negative-result": {
+    "title": "Drawdown-Resistant Vol Mean Reversion: Empirical Negative Result",
+    "category": "strategy",
+    "status": "proposed",
+    "priority": "P4",
+    "effort": "small",
+    "ev_impact": "low",
+    "papers": [
+      "r/algotrading (UVIX/SVIX regime overlay empirical tests, multiple posts)"
+    ],
+    "code_targets": [
+      "trading/regime_execution_tactics.py",
+      "trading/vrp_harvest.py"
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "equities"
+    ],
+    "notes_file": "",
+    "proposed_at": "",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
   "favorite-longshot-bias": {
     "title": "Favorite-Longshot Bias Exploitation",
     "category": "strategy",

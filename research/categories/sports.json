@@ -558,6 +558,33 @@
     "implemented_in_session": null,
     "benchmark": null
   },
+  "mlb-strikeout-pitcher-hitter-matchup-distribution": {
+    "title": "MLB K Props: Pitcher\u00d7Hitter Matchup Distribution Model",
+    "category": "sports",
+    "status": "proposed",
+    "priority": "P3",
+    "effort": "medium",
+    "ev_impact": "medium",
+    "papers": [
+      "r/sportsbook u/KSplitAnalytics (K% interaction + batters-faced distribution)"
+    ],
+    "code_targets": [
+      "domains/mlb/feature_extractor.py",
+      "domains/mlb/model.py"
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "mlb"
+    ],
+    "notes_file": "",
+    "proposed_at": "",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
   "network-hierarchy-as-alternative-to-elo": {
     "title": "Network Hierarchy as Alternative to Elo",
     "category": "sports",
