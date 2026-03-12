@@ -86,6 +86,8 @@ _FILE_PREFIX_TO_CATEGORY: dict[str, str] = {
     "domains/crypto/feature": "feature_engineering",
     "domains/weather/": "weather",
     "domains/equities/": "equities",
+    "domains/economics/": "strategy",
+    "domains/shared/": "feature_engineering",
     "domains/nfl/": "sports",
     "domains/mlb/": "sports",
     "domains/nhl/": "sports",

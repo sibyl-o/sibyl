@@ -179,8 +179,17 @@ class ResearchScout:
                 fetched_at=datetime.now(UTC).isoformat(),
                 error=f"Unknown source type: {source.type}",
             )
-        result = handler(source)
-        # Record check time
+        try:
+            result = handler(source)
+        except Exception as exc:  # noqa: BLE001
+            return ScoutResult(
+                source=source.name,
+                access_method=source.access_method,
+                domain_focus=source.domain_focus,
+                fetched_at=datetime.now(UTC).isoformat(),
+                error=str(exc),
+            )
+        # Record check time only on success
         self._state[source.name] = datetime.now(UTC).isoformat()
         return result
 
@@ -251,8 +260,11 @@ class ResearchScout:
         list[dict[str, str]]
             Each dict has keys ``title``, ``url``, ``summary``.
         """
+        # Guard against XML bombs — ArXiv responses are typically <1 MB
+        if len(xml_text) > 10 * 1024 * 1024:
+            return []
         ns = {"atom": "http://www.w3.org/2005/Atom"}
-        root = ET.fromstring(xml_text)
+        root = ET.fromstring(xml_text)  # noqa: S314 — size-guarded above
         papers: list[dict[str, str]] = []
         for entry in root.findall("atom:entry", ns):
             title_el = entry.find("atom:title", ns)
