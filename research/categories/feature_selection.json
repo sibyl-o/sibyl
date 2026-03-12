@@ -2,7 +2,7 @@
   "active-learning-query": {
     "title": "Active Learning Query Strategy",
     "category": "feature_selection",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 5,
     "effort": "medium",
     "ev_impact": "moderate",
@@ -19,13 +19,7 @@
         "file": "src/sibyl/learning/active_learning.py",
         "symbol": "ActiveLearner",
         "action": "new",
-        "notes": "Uncertainty sampling to prioritize unlabeled contracts for model improvement"
-      },
-      {
-        "file": "src/sibyl/domains/crypto/trainer.py",
-        "symbol": "CryptoModelTrainer.train",
-        "action": "extend",
-        "notes": "Integrate active learning query loop into training pipeline"
+        "notes": "Entropy/margin/least-confident uncertainty sampling for query prioritization"
       }
     ],
     "depends_on": [],
@@ -40,8 +34,8 @@
     "notes_file": null,
     "proposed_at": "2026-02-24T00:00:00+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-03-11",
+    "implemented_in_session": "Batch3",
     "benchmark": null
   },
   "boruta-shap": {

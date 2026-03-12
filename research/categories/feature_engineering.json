@@ -177,7 +177,7 @@
   "synthetic-data-augmentation": {
     "title": "Synthetic Data Augmentation Beyond TailGAN (VAE/Flow)",
     "category": "feature_engineering",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 5,
     "effort": "medium",
     "ev_impact": "moderate",
@@ -187,7 +187,7 @@
         "file": "src/sibyl/domains/shared/synthetic_augmentation.py",
         "symbol": "VAEAugmentor",
         "action": "new",
-        "notes": "VAE and normalizing flow alternatives to TailGAN for training data augmentation"
+        "notes": "β-VAE tail-focused data augmentation with KL divergence + MSE reconstruction loss"
       }
     ],
     "depends_on": [],
@@ -201,39 +201,37 @@
     "notes_file": null,
     "proposed_at": "2026-02-25T00:00:00+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-03-11",
+    "implemented_in_session": "Batch3",
     "benchmark": null
   },
   "causal-inference": {
     "title": "Causal Discovery for Feature Engineering (PC/FCI Algorithms)",
     "category": "feature_engineering",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 5,
     "effort": "high",
     "ev_impact": "moderate",
     "papers": [],
     "code_targets": [
       {
-        "file": "src/sibyl/learning/causal_discovery.py",
-        "symbol": "CausalFeatureDiscovery",
+        "file": "src/sibyl/learning/causal_selector.py",
+        "symbol": "CausalFeatureSelector",
         "action": "new",
-        "notes": "PC/FCI causal graph learning to identify truly causal features vs spurious correlations"
+        "notes": "PC algorithm DAG discovery for causal feature selection"
       }
     ],
     "depends_on": [],
     "blocks": [],
-    "new_deps": [
-      "causal-learn"
-    ],
+    "new_deps": [],
     "domains": [
       "crypto"
     ],
     "notes_file": null,
     "proposed_at": "2026-02-25T00:00:00+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-03-09",
+    "implemented_in_session": "Digest",
     "benchmark": null
   },
   "feature-store": {
@@ -268,7 +266,7 @@
   "market-microstructure-features": {
     "title": "Market Microstructure Features",
     "category": "feature_engineering",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 5,
     "effort": "medium",
     "ev_impact": "moderate",
@@ -303,8 +301,8 @@
     "notes_file": null,
     "proposed_at": "2026-02-24T00:00:00+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-02-27",
+    "implemented_in_session": "Pipeline",
     "benchmark": null
   },
   "sample-uniqueness-weights": {

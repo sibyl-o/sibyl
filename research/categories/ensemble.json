@@ -160,7 +160,7 @@
   "model-distillation": {
     "title": "Ensemble Knowledge Distillation to Single Model",
     "category": "ensemble",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 5,
     "effort": "medium",
     "ev_impact": "moderate",
@@ -170,7 +170,7 @@
         "file": "src/sibyl/learning/distillation.py",
         "symbol": "EnsembleDistiller",
         "action": "new",
-        "notes": "Distill 5-model ensemble into single XGBoost/LightGBM for faster inference"
+        "notes": "Temperature-scaled soft label distillation from N teachers to single XGBoost student"
       }
     ],
     "depends_on": [],
@@ -182,8 +182,8 @@
     "notes_file": null,
     "proposed_at": "2026-02-25T00:00:00+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-03-11",
+    "implemented_in_session": "Batch3",
     "benchmark": null
   },
   "multi-task-domain-learning": {
@@ -488,7 +488,7 @@
   "finsrag-rag-time-series": {
     "title": "FinSrag: RAG for Financial Time Series Forecasting",
     "category": "ensemble",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 4,
     "effort": "medium",
     "ev_impact": "significant",
@@ -505,7 +505,7 @@
         "file": "src/sibyl/domains/crypto/rag_retriever.py",
         "symbol": "FinancialPatternRetriever",
         "action": "new",
-        "notes": "Embedding index of historical price patterns. Retrieves analogous sequences for LLM context. +8% accuracy over standard retrieval (ICLR 2025 FinAI). Integration with existing ClaudeNewsAnalyzer pipeline"
+        "notes": "PCA-reduced pattern embeddings with cosine similarity retrieval and similarity-weighted outcome prediction"
       }
     ],
     "depends_on": [],
@@ -517,8 +517,8 @@
     "notes_file": null,
     "proposed_at": "2026-02-27T00:00:00+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-03-11",
+    "implemented_in_session": "Batch3",
     "benchmark": null
   },
   "fincast-foundation-model": {

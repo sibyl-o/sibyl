@@ -250,17 +250,17 @@
   "cross-exchange-latency-arb": {
     "title": "Sub-Second Cross-Exchange Divergence Detection",
     "category": "execution",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 5,
     "effort": "medium",
     "ev_impact": "significant",
     "papers": [],
     "code_targets": [
       {
-        "file": "src/sibyl/execution/arb_orchestrator.py",
-        "symbol": "ArbOrchestrator",
-        "action": "extend",
-        "notes": "Fast-path divergence detection using WebSocket price feeds"
+        "file": "src/sibyl/execution/latency_arb.py",
+        "symbol": "LatencyArbDetector",
+        "action": "new",
+        "notes": "Per-contract cross-exchange price tracking with BPS divergence signals, latency measurement, and cooldown suppression"
       }
     ],
     "depends_on": [],
@@ -272,8 +272,8 @@
     "notes_file": null,
     "proposed_at": "2026-02-25T00:00:00+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-03-11",
+    "implemented_in_session": "Batch3",
     "benchmark": null
   },
   "event-driven-calendar": {
@@ -1256,7 +1256,7 @@
   "hawkes-market-maker": {
     "title": "Hawkes Process Market Making (Self-Exciting Order Arrivals)",
     "category": "execution",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 5,
     "effort": "medium",
     "ev_impact": "significant",
@@ -1311,8 +1311,8 @@
     "notes_file": "research/papers/hawkes-market-maker.md",
     "proposed_at": "2026-02-27T00:00:00+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-03-11",
+    "implemented_in_session": "Batch3",
     "benchmark": null
   },
   "logit-jump-diffusion-predmarket": {

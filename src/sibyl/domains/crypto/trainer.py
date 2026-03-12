@@ -116,6 +116,7 @@ class CryptoModelTrainer:
         use_patch_tst: bool = False,
         use_mamba: bool = False,
         use_kan: bool = False,
+        use_wavenet: bool = False,
         use_neural_stacker: bool = False,
         use_pretrain: bool = False,
         nan_filter: bool = False,
@@ -1309,10 +1310,39 @@ class CryptoModelTrainer:
                         exc_info=True,
                     )
 
+        # Optional: Train WaveNet expert (requires torch)
+        if use_wavenet:
+            with log_timing(logger, "dl_expert_wavenet"):
+                try:
+                    from sibyl.domains.crypto.wavenet_trainer import WaveNetTrainer
+
+                    wavenet_trainer = WaveNetTrainer()
+                    wavenet_model = wavenet_trainer.train(
+                        df=samples,
+                        feature_cols=pruned_features,
+                        label_col="label",
+                        lookback=30,
+                        n_epochs=50,
+                        patience=5,
+                    )
+                    wavenet_dir = str(self._output_dir / "wavenet")
+                    wavenet_model.save(wavenet_dir)
+                    logger.info("WaveNet expert saved to %s", wavenet_dir)
+                except ImportError:
+                    logger.warning(
+                        "WaveNet requires torch. Install: pip install 'sibyl[deep]'"
+                    )
+                except Exception:
+                    logger.warning(
+                        "WaveNet training failed, continuing without",
+                        exc_info=True,
+                    )
+
         # Phase 6: Retrain DirichletStacker with all available DL experts
         any_dl_trained = (
             use_tft or use_chronos or use_itransformer
             or use_patch_tst or use_mamba or use_kan
+            or use_wavenet
         )
         if any_dl_trained and dirichlet_stacker is not None:
             with log_timing(logger, "stacker_retrain_dl"):
@@ -1328,6 +1358,7 @@ class CryptoModelTrainer:
                     use_patch_tst=use_patch_tst,
                     use_mamba=use_mamba,
                     use_kan=use_kan,
+                    use_wavenet=use_wavenet,
                 )
             if retrained_stacker is not None:
                 dirichlet_stacker = retrained_stacker
@@ -1348,6 +1379,7 @@ class CryptoModelTrainer:
                     use_patch_tst=use_patch_tst,
                     use_mamba=use_mamba,
                     use_kan=use_kan,
+                    use_wavenet=use_wavenet,
                 )
 
         # Log artifacts to MLflow
@@ -2197,6 +2229,7 @@ class CryptoModelTrainer:
         use_patch_tst: bool = False,
         use_mamba: bool = False,
         use_kan: bool = False,
+        use_wavenet: bool = False,
     ) -> Any | None:
         """Retrain DirichletStacker with all available DL expert predictions.
 
@@ -2215,7 +2248,7 @@ class CryptoModelTrainer:
         expert_preds: dict[str, list[float]] = {}
         expert_lookbacks: dict[str, int] = {}
 
-        # Feature-based DL experts: TFT, iTransformer, PatchTST, Mamba, KAN
+        # Feature-based DL experts: TFT, iTransformer, PatchTST, Mamba, KAN, WaveNet
         # All use the same _build_sequences pattern on extracted features
         _feature_experts: list[tuple[bool, str, str, type, int]] = []
 
@@ -2260,6 +2293,15 @@ class CryptoModelTrainer:
                 from sibyl.domains.crypto.kan_model import KANModel
                 _feature_experts.append(
                     (True, "kan", "kan", KANModel, 30),
+                )
+            except ImportError:
+                pass
+
+        if use_wavenet:
+            try:
+                from sibyl.domains.crypto.wavenet_model import WaveNetCryptoModel
+                _feature_experts.append(
+                    (True, "wavenet", "wavenet", WaveNetCryptoModel, 30),
                 )
             except ImportError:
                 pass
@@ -2441,6 +2483,7 @@ class CryptoModelTrainer:
         use_patch_tst: bool = False,
         use_mamba: bool = False,
         use_kan: bool = False,
+        use_wavenet: bool = False,
     ) -> Any | None:
         """Train NeuralStacker as alternative to DirichletStacker.
 
@@ -2472,6 +2515,7 @@ class CryptoModelTrainer:
             ("patch_tst", use_patch_tst, "patch_tst_expert.pt"),
             ("mamba", use_mamba, "mamba_expert.pt"),
             ("kan", use_kan, "kan_expert.pt"),
+            ("wavenet", use_wavenet, "wavenet_expert.pt"),
         ]
         for name, enabled, filename in dl_configs:
             if not enabled or name not in expert_names:

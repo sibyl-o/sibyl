@@ -162,7 +162,7 @@
   "attention-feature-selection": {
     "title": "Learned Sparse Attention for Feature Importance",
     "category": "deep_learning",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 5,
     "effort": "medium",
     "ev_impact": "moderate",
@@ -179,13 +179,7 @@
         "file": "src/sibyl/learning/attention_selection.py",
         "symbol": "AttentionFeatureSelector",
         "action": "new",
-        "notes": "Sparsemax attention over features, sequential step-wise selection, feature importance masks"
-      },
-      {
-        "file": "src/sibyl/domains/crypto/trainer.py",
-        "symbol": "CryptoModelTrainer",
-        "action": "extend",
-        "notes": "Optional attention-based feature selection as alternative to BorutaSHAP"
+        "notes": "Sparsemax attention with sequential step-wise selection and prior scale decay"
       }
     ],
     "depends_on": [],
@@ -195,8 +189,8 @@
     "notes_file": null,
     "proposed_at": "2026-02-25T00:00:00+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-03-11",
+    "implemented_in_session": "Batch3",
     "benchmark": null
   },
   "temporal-contrastive": {
@@ -586,7 +580,7 @@
   "wavenet-crypto": {
     "title": "WaveNet Dilated Causal Convolutions for Multi-Scale Patterns",
     "category": "deep_learning",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 5,
     "effort": "medium",
     "ev_impact": "moderate",
@@ -603,13 +597,19 @@
         "file": "src/sibyl/domains/crypto/wavenet_model.py",
         "symbol": "WaveNetCryptoModel",
         "action": "new",
-        "notes": "Dilated causal convolutions (1,2,4,8,...) for multi-scale temporal patterns, skip connections, DirichletStacker expert"
+        "notes": "Dilated causal convolutions with gated activations, skip connections, and DirichletStacker expert integration"
+      },
+      {
+        "file": "src/sibyl/domains/crypto/wavenet_trainer.py",
+        "symbol": "WaveNetTrainer",
+        "action": "new",
+        "notes": "Sliding-window sequence training with temporal split, early stopping, GPU fallback"
       },
       {
         "file": "src/sibyl/domains/crypto/trainer.py",
         "symbol": "CryptoModelTrainer",
         "action": "extend",
-        "notes": "Add --wavenet CLI flag, dilation schedule tuning, receptive field size configuration"
+        "notes": "use_wavenet flag wired into train(), stacker retrain, and neural stacker"
       }
     ],
     "depends_on": [],
@@ -619,8 +619,8 @@
     "notes_file": null,
     "proposed_at": "2026-02-25T00:00:00+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-03-11",
+    "implemented_in_session": "Batch3",
     "benchmark": null
   },
   "deep-hedging": {
