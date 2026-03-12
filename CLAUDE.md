@@ -63,7 +63,7 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | `src/sibyl/domains/shared/` | FOMC/CPI calendar, FOMCMinutesAnalyzer (keyword hawkish/dovish scoring), Glicko-2 ratings, Becker loader, CPCVSplitter, target permutation test, TailGAN (WGAN-GP stress scenarios), VAEAugmentor (β-VAE tail-focused synthetic data), LogitDiffusionCalibrator (jump-diffusion pricing for prediction markets), MacroDataProvider (shared FRED parquet reader, TTL-cached), CrossDomainSignalProvider (inter-domain signal sharing: econ↔equities), FMPMacroFetcher (sector perf, treasury, risk premium), JaccardDedup (rolling headline deduplication), TextBaselineExpert (TF-IDF k-NN outcome prior) |
 | `src/sibyl/models/` | Local model registry (JSON-backed catalog, lifecycle, CLI) |
 | `src/sibyl/cli/` | Typer CLI: `sibyl markets/model/research/compare/arb/calibrate/logs/monitor/execution-report/dashboard/allocate` |
-| `src/sibyl/research/` | Research registry (278 items, 20 categories, CLI with --phase filter), ResearchScout (33 sources: arxiv/reddit/web/github/hackernews), digest pipeline |
+| `src/sibyl/research/` | Research registry (285 items, 20 categories, CLI with --phase filter), ResearchScout (34 sources: arxiv/reddit/web/github/hackernews), digest pipeline |
 | `src/sibyl/serving/` | gRPC model serving: server (load/predict/health endpoints), client (async inference), manifest (model artifact packaging), model_loader (dynamic model loading), proto definitions |
 | `src/sibyl/config/` | TOML config loader, schema (TraderConfig, MonitorConfig, PPOTunerConfig, AllocationConfig) |
 | `src/sibyl/supervisor/` | Autonomous paper trading oversight: Watcher (5-min scan, settlement replay, refit queue), Retrainer (subprocess train → validate → deploy), Analyst (daily Claude Haiku diagnosis + meta-learning), InterventionTracker |
@@ -185,8 +185,8 @@ Dev: pytest, ruff, mypy
 - 7 domains: NFL, Crypto, Economics, MLB, NHL, Weather, Equities
 - Trained models: NFL v3 (418 features, 61.8% acc, 0.661 AUC), Crypto v11 (31 features from 129, 87.45% acc, 0.963 AUC, PBO 0.838, +ChronosLite +NeuralRegime +HMM passthrough +liquidity features), Economics Bayesian v3 (15 features, 6000 draws, Rhat 1.004, ESS 1757, 0 divergences, CPI per-indicator model) — production; Crypto v6-v10 experimental/deprecated, Crypto v12 (32 features from 129, 76.21% acc, 0.879 AUC, PBO 0.810, all 6 DL expert artifacts) — experimental, Crypto v13 (60 features from 129, 76.4% acc, 0.883 AUC) — experimental, Crypto v14 (32 features from 82, 84.5% acc, 0.941 AUC, 0.323 RMSE, PBO 0.000, edge_residual mode, 5 ensemble + 3 DL experts) — experimental, Equities v7a_short (cross_sectional_rank_21d, IC=0.053, hit=58.7%, 24 features) — experimental best, Weather v1 (bias-corrected GFS), Economics Bayesian v1/v2 — deprecated
 - Production infra: 20 systemd units (15 services + 5 timers), deploy hook, 3 bootstraps
-- Research registry: 278 items across 20 categories (192 implemented, 85 proposed, 1 superseded) + 96/101 unified digest items (95%)
-- Research scout: 33 configured sources in `configs/research_sources.toml`, 5 types (arxiv, reddit, web, github, hackernews), IDF-weighted dedup
+- Research registry: 285 items across 20 categories (192 implemented, 92 proposed, 1 superseded) + 96/101 unified digest items (95%)
+- Research scout: 34 configured sources in `configs/research_sources.toml`, 5 types (arxiv, reddit, web, github, hackernews), IDF-weighted dedup
 
 > Full session-by-session changelog: `docs/SESSION_LOG.md`
 

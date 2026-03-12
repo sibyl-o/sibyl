@@ -9,6 +9,7 @@
     "execution": "execution.json",
     "feature_engineering": "feature_engineering.json",
     "feature_selection": "feature_selection.json",
+    "infrastructure": "infrastructure.json",
     "llm_signals": "llm_signals.json",
     "microstructure": "microstructure.json",
     "monitoring": "monitoring.json",
@@ -21,9 +22,9 @@
     "weather": "weather.json"
   },
   "stats": {
-    "total": 262,
+    "total": 285,
     "implemented": 192,
-    "proposed": 69,
+    "proposed": 92,
     "superseded": 1
   }
 }

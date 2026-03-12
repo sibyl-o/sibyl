@@ -64,6 +64,17 @@ check_interval_days = 7
 domain_focus = ["nfl", "mlb", "nhl"]
 
 [[sources]]
+name = "r-algobetting"
+type = "reddit"
+access_method = "reddit_mcp"
+subreddit = "algobetting"
+sort = "top"
+timeframe = "week"
+min_score = 5
+check_interval_days = 7
+domain_focus = ["nfl", "mlb", "nhl", "crypto", "economics"]
+
+[[sources]]
 name = "r-options"
 type = "reddit"
 access_method = "reddit_mcp"

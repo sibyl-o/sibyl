@@ -1,0 +1,280 @@
+{
+  "autonomy-level-supervisor-gates": {
+    "title": "Anthropic Agent Autonomy Measurement Framework for Supervisor",
+    "category": "infrastructure",
+    "status": "proposed",
+    "priority": 3,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "papers": [
+      {
+        "title": "Measuring the autonomy of AI agents",
+        "source": "Anthropic Research",
+        "date": "2026-02-18"
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "supervisor/watcher.py",
+        "action": "add autonomy level annotations"
+      },
+      {
+        "file": "supervisor/analyst.py",
+        "action": "configurable approval gates per action"
+      },
+      {
+        "file": "config/schema.py",
+        "action": "add SupervisorAutonomyConfig"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "nfl",
+      "economics"
+    ],
+    "notes_file": "research/scout-digest-batch9.md",
+    "proposed_at": "2026-03-12T16:29:00.681932+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "duckdb-1.5-nonblocking-variant": {
+    "title": "DuckDB 1.5 Non-Blocking Checkpointing and VARIANT Type",
+    "category": "infrastructure",
+    "status": "proposed",
+    "priority": 3,
+    "effort": "low",
+    "ev_impact": "moderate",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "pyproject.toml",
+        "action": "upgrade duckdb pin to >=1.5.0"
+      },
+      {
+        "file": "monitoring/log_query_engine.py",
+        "action": "test non-blocking checkpoint"
+      },
+      {
+        "file": "monitoring/adverse_selection_analyzer.py",
+        "action": "benchmark concurrent queries"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "nfl",
+      "economics"
+    ],
+    "notes_file": "research/scout-digest-batch9.md",
+    "proposed_at": "2026-03-12T16:29:00.681932+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "ocaml-algebraic-effects-exchange": {
+    "title": "OCaml Algebraic Effects for Concurrent Exchange Handlers",
+    "category": "infrastructure",
+    "status": "proposed",
+    "priority": 4,
+    "effort": "high",
+    "ev_impact": "moderate",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "ocaml/lib/exchange/deribit_rest.ml",
+        "action": "prototype effects-based client"
+      },
+      {
+        "file": "ocaml/lib/exchange/exchange_client.ml",
+        "action": "effects-based retry/circuit-breaker"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "equities"
+    ],
+    "notes_file": "research/scout-digest-batch9.md",
+    "proposed_at": "2026-03-12T16:29:00.681932+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "pandas-3.0-cow-migration": {
+    "title": "Pandas 3.0 Copy-on-Write Migration Audit",
+    "category": "infrastructure",
+    "status": "proposed",
+    "priority": 2,
+    "effort": "medium-high",
+    "ev_impact": "moderate",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "domains/*/feature_extractor.py",
+        "action": "audit chained indexing patterns"
+      },
+      {
+        "file": "domains/*/trainer.py",
+        "action": "audit .values and inplace usage"
+      },
+      {
+        "file": "learning/*.py",
+        "action": "audit CoW-incompatible patterns"
+      },
+      {
+        "file": "monitoring/*.py",
+        "action": "audit CoW-incompatible patterns"
+      }
+    ],
+    "depends_on": [
+      "xgboost-3.2-multi-target-vector-leaf"
+    ],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "nfl",
+      "crypto",
+      "mlb",
+      "nhl",
+      "economics",
+      "equities"
+    ],
+    "notes_file": "research/scout-digest-batch9.md",
+    "proposed_at": "2026-03-12T16:29:00.681932+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "structured-concurrency-livetrader": {
+    "title": "Structured Concurrency for LiveTrader WebSocket Lifecycle",
+    "category": "infrastructure",
+    "status": "proposed",
+    "priority": 4,
+    "effort": "medium-high",
+    "ev_impact": "moderate",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "execution/live_trader.py",
+        "action": "evaluate asyncio.TaskGroup"
+      },
+      {
+        "file": "execution/streaming_trader.py",
+        "action": "refactor dual-mode task management"
+      },
+      {
+        "file": "exchanges/kalshi/websocket.py",
+        "action": "structured lifetime for WS connections"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "nfl",
+      "economics"
+    ],
+    "notes_file": "research/scout-digest-batch9.md",
+    "proposed_at": "2026-03-12T16:29:00.681932+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "unix-style-agent-supervisor": {
+    "title": "Unix-Style Single-Run Agent Architecture for Supervisor",
+    "category": "infrastructure",
+    "status": "proposed",
+    "priority": 3,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "supervisor/watcher.py",
+        "action": "refactor to pure run(input)->output"
+      },
+      {
+        "file": "supervisor/retrainer.py",
+        "action": "refactor to pure run(input)->output"
+      },
+      {
+        "file": "supervisor/analyst.py",
+        "action": "replace shared state with message passing"
+      },
+      {
+        "file": "supervisor/intervention_tracker.py",
+        "action": "externalize as message log"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto",
+      "nfl",
+      "economics"
+    ],
+    "notes_file": "research/scout-digest-batch9.md",
+    "proposed_at": "2026-03-12T16:29:00.681932+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "xgboost-3.2-multi-target-vector-leaf": {
+    "title": "XGBoost 3.2 Multi-Target Vector Leaf Trees",
+    "category": "infrastructure",
+    "status": "proposed",
+    "priority": 2,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "pyproject.toml",
+        "action": "upgrade xgboost pin to >=3.2.0"
+      },
+      {
+        "file": "domains/mlb/trainer.py",
+        "action": "evaluate multi-target for win/spread/total"
+      },
+      {
+        "file": "domains/nhl/trainer.py",
+        "action": "evaluate multi-target for win/puck_line/total"
+      },
+      {
+        "file": "domains/crypto/trainer.py",
+        "action": "test 3.2 API compatibility"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "mlb",
+      "nhl",
+      "crypto",
+      "nfl"
+    ],
+    "notes_file": "research/scout-digest-batch9.md",
+    "proposed_at": "2026-03-12T16:29:00.681932+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  }
+}
