@@ -281,6 +281,21 @@ uv run pytest tests/unit/trading/ -q            # ~884 tests
 
 This is the proven pattern from the Bayesian expert implementation (S2 session).
 
+### Safety protocol (worktree guard + progress log)
+
+Three hooks prevent work loss from worktree cleanup, compaction, and orphaned agents:
+
+1. **`claude-worktree-guard`** (WorktreeRemove): Auto-commits dirty worktrees before removal. Safety net only — agents SHOULD commit before returning.
+2. **`claude-subagent-checkpoint`** (SubagentStop): Logs agent completion (id, type, summary) to `~/.claude/plans/agent-progress.log`. Survives compaction.
+3. **`claude-progress-writer`** (PostToolUse on Bash): Logs every `git commit` command with hash, branch, and message to the same progress log.
+
+**Agent discipline** (do these BEFORE returning results from a worktree agent):
+- `git add -A && git commit -m "description"` — commit all work
+- `git push origin HEAD` — push the branch so it survives worktree cleanup
+- Include the branch name and commit hash in the result message
+
+**After compaction**, read `~/.claude/plans/agent-progress.log` to recover what agents did.
+
 ## Documentation Sync
 
 When making code changes, keep these in sync:
